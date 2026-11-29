@@ -29,7 +29,7 @@ buildGoModule {
 
   # The hash of the modules go.sum names: tools/nix-test.sh --update writes it, after a change
   # of them, and nix flake check fails while it is behind.
-  vendorHash = "sha256-LfOBiD869KpmbI7156pIx06Kw/sA2N9NxunwVyKO5e0=";
+  vendorHash = "sha256-ZO0EA4X3jEg3aFV5C+IKQgEYTU43XBzJ+dNdi9R6P7k=";
 
   subPackages = [ "cmd/ipv6ddns" ];
 
