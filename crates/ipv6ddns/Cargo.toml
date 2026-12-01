@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 base64 = { workspace = true }
 clap = { workspace = true }
+crossterm = { workspace = true }
 hickory-proto = { workspace = true }
 config = { workspace = true }
 http-body-util = { workspace = true }
