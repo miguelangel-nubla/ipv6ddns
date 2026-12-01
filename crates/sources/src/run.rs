@@ -22,6 +22,8 @@ pub struct Status {
     /// How many times it was asked, and how many of them something went wrong.
     pub asked: u64,
     pub failed: u64,
+    /// The second, of the clock of the wall, it last answered without an error.
+    pub last_success: Option<u64>,
     /// What went wrong the last time: none when nothing did.
     pub error: Option<String>,
 }
@@ -75,6 +77,13 @@ pub async fn run(
                 _ => {}
             }
             now.failed += u64::from(outcome.error.is_some());
+            if outcome.error.is_none() {
+                now.last_success = Some(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |since| since.as_secs()),
+                );
+            }
             failing.clone_from(&outcome.error);
             now.error = outcome.error;
         }

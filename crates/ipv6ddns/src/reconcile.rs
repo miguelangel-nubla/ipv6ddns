@@ -48,6 +48,9 @@ struct NameState {
     writing: bool,
     error: Option<String>,
     updated: Option<Instant>,
+    /// How many times the provider was asked, and how many of them it failed.
+    updates: u64,
+    failures: u64,
 }
 
 /// A name's state, for the report.
@@ -61,6 +64,9 @@ pub struct NameStatus {
     /// Why the last update failed, when it did.
     pub error: Option<String>,
     pub updated: Option<Instant>,
+    /// How many times the provider was asked, and how many of them it failed.
+    pub updates: u64,
+    pub failures: u64,
     /// When it is written next, when something waits to be.
     pub due: Option<Instant>,
 }
@@ -215,6 +221,8 @@ impl Reconciler {
             return;
         };
         state.writing = false;
+        state.updates += 1;
+        state.failures += u64::from(result.is_err());
         match result {
             Ok(()) => {
                 state.sent = Some(sent);
@@ -259,6 +267,8 @@ impl Reconciler {
                     .map(|sent| sent.iter().copied().collect()),
                 error: state.error.clone(),
                 updated: state.updated,
+                updates: state.updates,
+                failures: state.failures,
                 due: state.due,
             })
             .collect()

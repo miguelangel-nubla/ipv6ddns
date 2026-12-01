@@ -115,7 +115,7 @@ What `go test -update` regenerates today, `cargo xtask` does: CI fails when a ge
 | Processes, file locks | std, rustix |
 | The terminal view | crossterm |
 | The log | tracing |
-| Metrics | prometheus-client |
+| Metrics | ours: the text format is a line a value, every value is read from the state when it is asked for, and the Go writes it itself too. prometheus-client keeps counts of its own, which there are none of |
 | Route 53 | aws-sigv4, AWS's own, over reqwest, and quick-xml for its bodies. The provider takes static keys alone, so the SDK and its credential chain aren't needed |
 | The documents of SSDP and WS-Discovery, and Route 53's bodies | quick-xml |
 | Asking a device for its document | hyper's client, as the web server is hyper's |
@@ -388,7 +388,7 @@ Nothing else is new: the report, the metrics and the terminal view have no setti
 - **The report is one tree, drawn three ways.** A function makes it from the state: sections, lines, and for each line whether it works, waits or fails. The text of `/status.txt`, the page of `/`, and the terminal view draw that tree, so they can't differ. A browser gets the page and anything else the text, as now.
 - **`/status.json` stays its own shape**, made from the same state, and gains what the Go's has and this lacks: the listeners with their sockets, the certificates, the configuration with its secrets hidden, the warnings, and the process.
 - **`/healthz` fails with 503 while a resolver has no socket open**, and says which.
-- **Metrics are prometheus-client's.** The names are the Go's, but for the program's own: `go_goroutines` and `go_memstats_heap_inuse_bytes` have no meaning here, and `process_resident_memory_bytes` and `process_open_fds` take their place, on Linux.
+- **Metrics are written here**, as the Go writes them: every value is read from the state when it is asked for, so a library that keeps counts has nothing to keep. The names are the Go's, with `zone` where it had `endpoint`, but for the program's own: `go_goroutines` and `go_memstats_heap_inuse_bytes` have no meaning here, and `process_resident_memory_bytes` and `process_open_fds` take their place, on Linux.
 - **The terminal view is crossterm's**: the same tree, drawn again when the state changes, with the log kept off the screen as in the Go.
 
 ### The order of the work
