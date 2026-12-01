@@ -1,17 +1,15 @@
 //! ICMPv6: echo, and the neighbor discovery of RFC 4861. The messages as a raw ICMPv6 socket
-//! gives and takes them: from the type on, with the checksum left to the kernel.
+//! gives and takes them: from the type on, with the checksum left to the kernel. They are
+//! read and written by etherparse: what is here says which of them the discovery takes.
 
 use std::net::Ipv6Addr;
 
+use etherparse::icmpv6::{NdpOptionSlice, NdpOptionsIterator};
+use etherparse::{IcmpEchoHeader, Icmpv6Header, Icmpv6Slice, Icmpv6Type};
+
 use crate::Mac;
 
-const ECHO_REQUEST: u8 = 128;
-const ECHO_REPLY: u8 = 129;
-const NEIGHBOR_SOLICITATION: u8 = 135;
-const NEIGHBOR_ADVERTISEMENT: u8 = 136;
-
 const OPTION_SOURCE_LINK_LAYER: u8 = 1;
-const OPTION_TARGET_LINK_LAYER: u8 = 2;
 
 /// The hop limit of every neighbor discovery message: one that passed a router has less, and
 /// is no neighbor's.
@@ -43,41 +41,36 @@ impl Message {
     /// Reads a message, if it is one of those and well formed. Anything else is none: other
     /// types, a message cut short, an option of length zero, a code that isn't zero.
     pub fn parse(packet: &[u8]) -> Option<Self> {
-        let (&[kind, code, _, _], rest) = packet.split_first_chunk()?;
-        if code != 0 {
+        let message = Icmpv6Slice::from_slice(packet).ok()?;
+        if message.code_u8() != 0 {
             return None;
         }
-        match kind {
-            ECHO_REPLY => {
-                let (head, _) = rest.split_first_chunk::<4>()?;
-                Some(Self::EchoReply {
-                    id: u16::from_be_bytes([head[0], head[1]]),
-                    sequence: u16::from_be_bytes([head[2], head[3]]),
-                })
-            }
-            NEIGHBOR_SOLICITATION => {
-                let (_reserved, rest) = rest.split_first_chunk::<4>()?;
-                let (target, options) = rest.split_first_chunk::<16>()?;
+        match message.icmp_type() {
+            Icmpv6Type::EchoReply(echo) => Some(Self::EchoReply {
+                id: echo.id,
+                sequence: echo.seq,
+            }),
+            Icmpv6Type::NeighborSolicitation => {
+                let (target, options) = message.payload().split_first_chunk::<16>()?;
                 let target = Ipv6Addr::from(*target);
                 if target.is_multicast() {
                     return None;
                 }
                 Some(Self::Solicitation {
                     target,
-                    source_mac: link_layer_option(options, OPTION_SOURCE_LINK_LAYER)?,
+                    source_mac: link_layer_option(options, true)?,
                 })
             }
-            NEIGHBOR_ADVERTISEMENT => {
-                let (flags, rest) = rest.split_first_chunk::<4>()?;
-                let (target, options) = rest.split_first_chunk::<16>()?;
+            Icmpv6Type::NeighborAdvertisement(flags) => {
+                let (target, options) = message.payload().split_first_chunk::<16>()?;
                 let target = Ipv6Addr::from(*target);
                 if target.is_multicast() {
                     return None;
                 }
                 Some(Self::Advertisement {
                     target,
-                    target_mac: link_layer_option(options, OPTION_TARGET_LINK_LAYER)?,
-                    solicited: flags[0] & 0x40 != 0,
+                    target_mac: link_layer_option(options, false)?,
+                    solicited: flags.solicited,
                 })
             }
             _ => None,
@@ -85,43 +78,43 @@ impl Message {
     }
 }
 
-/// The MAC of the link-layer option of that type, among the options: `Some(None)` without it,
-/// and `None` when the options are not well formed, which makes the whole message none
-/// (RFC 4861, 6.1). An option of that type that is no Ethernet address, or a group's, is as none.
-fn link_layer_option(mut options: &[u8], wanted: u8) -> Option<Option<Mac>> {
+/// The MAC of the source's link-layer option among the options, or of the target's:
+/// `Some(None)` without it, and `None` when the options are not well formed, which makes the
+/// whole message none (RFC 4861, 6.1). An option that is no Ethernet address, or a group's,
+/// is as none.
+fn link_layer_option(options: &[u8], of_the_source: bool) -> Option<Option<Mac>> {
     let mut found = None;
-    while !options.is_empty() {
-        let (&[kind, units], _) = options.split_first_chunk()?;
-        let length = usize::from(units) * 8;
-        if length == 0 || length > options.len() {
-            return None;
-        }
-        let (option, rest) = options.split_at(length);
-        if kind == wanted
-            && found.is_none()
-            && let Ok(bytes) = <[u8; 6]>::try_from(&option[2..])
+    for option in NdpOptionsIterator::from_slice(options) {
+        let address = match option.ok()? {
+            NdpOptionSlice::SourceLinkLayerAddress(o) if of_the_source => o.link_layer_address(),
+            NdpOptionSlice::TargetLinkLayerAddress(o) if !of_the_source => o.link_layer_address(),
+            _ => continue,
+        };
+        if found.is_none()
+            && let Ok(bytes) = <[u8; 6]>::try_from(address)
         {
             let mac = Mac::new(bytes);
             if !mac.is_multicast() && !mac.is_zero() {
                 found = Some(mac);
             }
         }
-        options = rest;
     }
     Some(found)
 }
 
 /// An echo request, which every host answers: sent to all of a link at once, it finds them.
 pub fn echo_request(id: u16, sequence: u16) -> Vec<u8> {
-    let mut packet = vec![ECHO_REQUEST, 0, 0, 0];
-    packet.extend_from_slice(&id.to_be_bytes());
-    packet.extend_from_slice(&sequence.to_be_bytes());
-    packet
+    let echo = IcmpEchoHeader { id, seq: sequence };
+    Icmpv6Header::new(Icmpv6Type::EchoRequest(echo))
+        .to_bytes()
+        .to_vec()
 }
 
 /// A solicitation for `target`, from the host of `source_mac`: the answer tells the target's MAC.
 pub fn solicitation(target: Ipv6Addr, source_mac: Mac) -> Vec<u8> {
-    let mut packet = vec![NEIGHBOR_SOLICITATION, 0, 0, 0, 0, 0, 0, 0];
+    let mut packet = Icmpv6Header::new(Icmpv6Type::NeighborSolicitation)
+        .to_bytes()
+        .to_vec();
     packet.extend_from_slice(&target.octets());
     packet.extend_from_slice(&[OPTION_SOURCE_LINK_LAYER, 1]);
     packet.extend_from_slice(&source_mac.bytes());
@@ -143,6 +136,10 @@ pub const ALL_NODES: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ECHO_REPLY: u8 = 129;
+    const NEIGHBOR_ADVERTISEMENT: u8 = 136;
+    const OPTION_TARGET_LINK_LAYER: u8 = 2;
 
     fn mac() -> Mac {
         Mac::new([0x00, 0x11, 0x22, 0x33, 0x44, 0x55])

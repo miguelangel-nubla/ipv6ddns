@@ -1,25 +1,20 @@
 //! DNS messages, of RFC 1035, as far as the discovery reads and writes them: a question for
-//! one name, and the address and pointer records of an answer. mDNS, LLMNR, NetBIOS and
-//! reverse DNS all speak in this shape.
+//! one name, and the address and pointer records of an answer. mDNS, LLMNR and reverse DNS
+//! speak in this shape. hickory-proto reads and writes them: what is here says what the
+//! discovery takes of a message, and how many of its records at most.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+use hickory_proto::op::{Message as Wire, MessageType, OpCode, Query};
+use hickory_proto::rr::{Name, RData, RecordType};
 
 pub const TYPE_A: u16 = 1;
 pub const TYPE_PTR: u16 = 12;
 pub const TYPE_AAAA: u16 = 28;
-/// NetBIOS's node status.
-pub const TYPE_NBSTAT: u16 = 33;
 pub const CLASS_IN: u16 = 1;
 
-/// The flag of a message that is an answer.
-const RESPONSE: u16 = 0x8000;
 /// The flag that asks a server to find the answer elsewhere when it doesn't have it.
 pub const RECURSION_DESIRED: u16 = 0x0100;
-
-/// The longest name, in its bytes on the wire.
-const LONGEST_NAME: usize = 255;
-/// How many times a name may point elsewhere in its message: one that points more loops.
-const MOST_POINTERS: usize = 16;
 
 /// A message, read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,153 +53,83 @@ pub enum Data {
     A(Ipv4Addr),
     Aaaa(Ipv6Addr),
     Ptr(String),
-    /// Of any other type, as it is on the wire.
-    Other(Vec<u8>),
+    /// Of any other type.
+    Other,
 }
 
 impl Message {
     /// Reads a message, and at most `most` of its records. Nothing is taken from one that is
-    /// wrong anywhere before that: a message cut short, a name that loops.
+    /// wrong anywhere: a message cut short, a name that loops.
     pub fn parse(packet: &[u8], most: usize) -> Option<Self> {
-        let (head, _) = packet.split_first_chunk::<12>()?;
-        let word = |at: usize| u16::from_be_bytes([head[at], head[at + 1]]);
-        let flags = word(2);
-        let (questions, answers, authorities, additionals) = (word(4), word(6), word(8), word(10));
-        let mut at = 12;
-        let mut message = Self {
-            id: word(0),
-            response: flags & RESPONSE != 0,
-            opcode: ((flags >> 11) & 0xf) as u8,
-            rcode: (flags & 0xf) as u8,
-            questions: Vec::new(),
-            records: Vec::new(),
-            answers,
-        };
-        for _ in 0..questions {
-            let name = name(packet, &mut at)?;
-            let rest = packet.get(at..at + 4)?;
-            message.questions.push(Question {
-                name,
-                kind: u16::from_be_bytes([rest[0], rest[1]]),
-                class: u16::from_be_bytes([rest[2], rest[3]]) & 0x7fff,
-            });
-            at += 4;
-        }
-        let sections = [(answers, true), (authorities, false), (additionals, true)];
-        for (count, taken) in sections {
-            for _ in 0..count {
-                if message.records.len() >= most {
-                    return Some(message);
-                }
-                let record = record(packet, &mut at)?;
-                if taken {
-                    message.records.push(record);
-                }
-            }
-        }
-        Some(message)
+        let wire = Wire::from_vec(packet).ok()?;
+        let questions = wire
+            .queries
+            .iter()
+            .map(|query| Question {
+                name: text(&query.name),
+                kind: u16::from(query.query_type),
+                class: u16::from(query.query_class),
+            })
+            .collect();
+        let records = wire
+            .answers
+            .iter()
+            .chain(&wire.additionals)
+            .take(most)
+            .map(|record| Record {
+                name: text(&record.name),
+                kind: u16::from(record.record_type()),
+                class: u16::from(record.dns_class),
+                ttl: record.ttl,
+                data: match &record.data {
+                    RData::A(a) => Data::A(a.0),
+                    RData::AAAA(aaaa) => Data::Aaaa(aaaa.0),
+                    RData::PTR(ptr) => Data::Ptr(text(&ptr.0)),
+                    _ => Data::Other,
+                },
+            })
+            .collect();
+        Some(Self {
+            id: wire.metadata.id,
+            response: wire.metadata.message_type == MessageType::Response,
+            opcode: u8::from(wire.metadata.op_code),
+            rcode: wire.metadata.response_code.low(),
+            questions,
+            records,
+            answers: u16::try_from(wire.answers.len()).unwrap_or(u16::MAX),
+        })
     }
 }
 
-fn record(packet: &[u8], at: &mut usize) -> Option<Record> {
-    let name = name(packet, at)?;
-    let head = packet.get(*at..*at + 10)?;
-    let kind = u16::from_be_bytes([head[0], head[1]]);
-    let class = u16::from_be_bytes([head[2], head[3]]) & 0x7fff;
-    let ttl = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
-    let length = usize::from(u16::from_be_bytes([head[8], head[9]]));
-    let start = *at + 10;
-    let raw = packet.get(start..start + length)?;
-    *at = start + length;
-    let data = match kind {
-        TYPE_A => Data::A(Ipv4Addr::from(<[u8; 4]>::try_from(raw).ok()?)),
-        TYPE_AAAA => Data::Aaaa(Ipv6Addr::from(<[u8; 16]>::try_from(raw).ok()?)),
-        TYPE_PTR => {
-            let mut inside = start;
-            let target = self::name(packet, &mut inside)?;
-            if inside != start + length {
-                return None;
-            }
-            Data::Ptr(target)
-        }
-        _ => Data::Other(raw.to_vec()),
-    };
-    Some(Record {
-        name,
-        kind,
-        class,
-        ttl,
-        data,
-    })
-}
-
-/// Reads the name at `at`, and moves `at` past it. Its labels are joined by dots, in lower
-/// case: a byte of a label that is a dot, or neither printable ASCII nor a space, is read as `?`, so that a
-/// label is never taken for two.
-fn name(packet: &[u8], at: &mut usize) -> Option<String> {
+/// A name as text: its labels joined by dots, in lower case. A byte of a label that is a dot,
+/// or neither printable ASCII nor a space, is read as `?`, so that a label is never taken for
+/// two.
+fn text(name: &Name) -> String {
     let mut text = String::new();
-    let mut here = *at;
-    let mut pointers = 0;
-    let mut length = 0;
-    // Where the name ends in the message: after its first pointer, if it has one.
-    let mut end = None;
-    loop {
-        let size = usize::from(*packet.get(here)?);
-        match size & 0xc0 {
-            0xc0 => {
-                let low = usize::from(*packet.get(here + 1)?);
-                end.get_or_insert(here + 2);
-                pointers += 1;
-                if pointers > MOST_POINTERS {
-                    return None;
-                }
-                here = (size & 0x3f) << 8 | low;
-            }
-            0 if size == 0 => {
-                *at = end.unwrap_or(here + 1);
-                return Some(text);
-            }
-            0 => {
-                let label = packet.get(here + 1..here + 1 + size)?;
-                length += size + 1;
-                if length > LONGEST_NAME {
-                    return None;
-                }
-                if !text.is_empty() {
-                    text.push('.');
-                }
-                text.extend(label.iter().map(|&byte| {
-                    if (byte.is_ascii_graphic() || byte == b' ') && byte != b'.' {
-                        char::from(byte.to_ascii_lowercase())
-                    } else {
-                        '?'
-                    }
-                }));
-                here += 1 + size;
-            }
-            _ => return None,
+    for label in name.iter() {
+        if !text.is_empty() {
+            text.push('.');
         }
+        text.extend(label.iter().map(|&byte| {
+            if (byte.is_ascii_graphic() || byte == b' ') && byte != b'.' {
+                char::from(byte.to_ascii_lowercase())
+            } else {
+                '?'
+            }
+        }));
     }
+    text
 }
 
 /// A question for one name, as a message: none for a name that can't be written, as one with
 /// a label of more than 63 bytes.
 pub fn query(id: u16, name: &str, kind: u16, flags: u16) -> Option<Vec<u8>> {
-    let mut packet = Vec::with_capacity(18 + name.len());
-    packet.extend_from_slice(&id.to_be_bytes());
-    packet.extend_from_slice(&flags.to_be_bytes());
-    packet.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
-    for label in name.split('.').filter(|label| !label.is_empty()) {
-        packet.push(u8::try_from(label.len()).ok().filter(|l| *l <= 63)?);
-        packet.extend_from_slice(label.as_bytes());
-    }
-    if packet.len() - 12 >= LONGEST_NAME {
-        return None;
-    }
-    packet.push(0);
-    packet.extend_from_slice(&kind.to_be_bytes());
-    packet.extend_from_slice(&CLASS_IN.to_be_bytes());
-    Some(packet)
+    let mut name = Name::from_ascii(name).ok()?;
+    name.set_fqdn(true);
+    let mut message = Wire::new(id, MessageType::Query, OpCode::Query);
+    message.metadata.recursion_desired = flags & RECURSION_DESIRED != 0;
+    message.add_query(Query::query(name, RecordType::from(kind)));
+    message.to_vec().ok()
 }
 
 /// The name whose pointer record tells the name of an address: `5.1.168.192.in-addr.arpa`.
@@ -289,7 +214,7 @@ pub(crate) mod testing {
                     encode_name(&mut raw, target);
                     (TYPE_PTR, raw)
                 }
-                Data::Other(raw) => (TYPE_NBSTAT, raw.clone()),
+                Data::Other => (16, vec![3, b'k', b'=', b'v']),
             };
             packet.extend_from_slice(&kind.to_be_bytes());
             packet.extend_from_slice(&class.to_be_bytes());

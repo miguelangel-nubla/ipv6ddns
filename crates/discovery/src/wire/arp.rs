@@ -1,14 +1,11 @@
 //! ARP, of RFC 826, for IPv4 over Ethernet: the message as a packet socket gives and takes it,
-//! from the hardware type on, without the Ethernet header.
+//! from the hardware type on, without the Ethernet header, read and written by etherparse.
 
 use std::net::Ipv4Addr;
 
-use crate::Mac;
+use etherparse::{ArpEthIpv4Packet, ArpOperation, ArpPacket};
 
-const HARDWARE_ETHERNET: u16 = 1;
-const PROTOCOL_IPV4: u16 = 0x0800;
-const REQUEST: u16 = 1;
-const REPLY: u16 = 2;
+use crate::Mac;
 
 /// The length of a message for IPv4 over Ethernet.
 pub const LENGTH: usize = 28;
@@ -31,45 +28,36 @@ impl Message {
     /// Reads a message, if it is one for IPv4 over Ethernet and well formed. A frame is padded
     /// to Ethernet's shortest, so what follows the message is passed over.
     pub fn parse(packet: &[u8]) -> Option<Self> {
-        let (head, rest) = packet.split_first_chunk::<8>()?;
-        if u16::from_be_bytes([head[0], head[1]]) != HARDWARE_ETHERNET
-            || u16::from_be_bytes([head[2], head[3]]) != PROTOCOL_IPV4
-            || head[4] != 6
-            || head[5] != 4
-        {
-            return None;
-        }
-        let request = match u16::from_be_bytes([head[6], head[7]]) {
-            REQUEST => true,
-            REPLY => false,
+        let message = ArpPacket::from_slice(packet).ok()?.try_eth_ipv4().ok()?;
+        let request = match message.operation {
+            ArpOperation::REQUEST => true,
+            ArpOperation::REPLY => false,
             _ => return None,
         };
-        let (sender_mac, rest) = rest.split_first_chunk::<6>()?;
-        let (sender_ip, rest) = rest.split_first_chunk::<4>()?;
-        let (target_mac, rest) = rest.split_first_chunk::<6>()?;
-        let (target_ip, _) = rest.split_first_chunk::<4>()?;
         Some(Self {
             request,
-            sender_mac: Mac::new(*sender_mac),
-            sender_ip: Ipv4Addr::from(*sender_ip),
-            target_mac: Mac::new(*target_mac),
-            target_ip: Ipv4Addr::from(*target_ip),
+            sender_mac: Mac::new(message.sender_mac),
+            sender_ip: Ipv4Addr::from(message.sender_ipv4),
+            target_mac: Mac::new(message.target_mac),
+            target_ip: Ipv4Addr::from(message.target_ipv4),
         })
     }
 
     /// The message, as it is sent.
     pub fn bytes(&self) -> [u8; LENGTH] {
+        let message = ArpEthIpv4Packet {
+            operation: if self.request {
+                ArpOperation::REQUEST
+            } else {
+                ArpOperation::REPLY
+            },
+            sender_mac: self.sender_mac.bytes(),
+            sender_ipv4: self.sender_ip.octets(),
+            target_mac: self.target_mac.bytes(),
+            target_ipv4: self.target_ip.octets(),
+        };
         let mut packet = [0u8; LENGTH];
-        packet[0..2].copy_from_slice(&HARDWARE_ETHERNET.to_be_bytes());
-        packet[2..4].copy_from_slice(&PROTOCOL_IPV4.to_be_bytes());
-        packet[4] = 6;
-        packet[5] = 4;
-        let operation = if self.request { REQUEST } else { REPLY };
-        packet[6..8].copy_from_slice(&operation.to_be_bytes());
-        packet[8..14].copy_from_slice(&self.sender_mac.bytes());
-        packet[14..18].copy_from_slice(&self.sender_ip.octets());
-        packet[18..24].copy_from_slice(&self.target_mac.bytes());
-        packet[24..28].copy_from_slice(&self.target_ip.octets());
+        packet.copy_from_slice(&ArpPacket::from(message).to_bytes());
         packet
     }
 }

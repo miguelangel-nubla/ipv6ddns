@@ -103,10 +103,13 @@ What `go test -update` regenerates today, `cargo xtask` does: CI fails when a ge
 | The flags, the manual page | clap, clap_mangen |
 | ACME | instant-acme, rcgen |
 | Noise, protobuf | snow, prost |
-| mDNS, LLMNR, NetBIOS and reverse DNS, for the names | ours: a question and the address and pointer records of an answer are all the discovery reads, with its own limits |
+| ARP, ICMPv6 with neighbor discovery, and the IP and UDP headers of what is heard | etherparse: it reads and writes them, and nothing else. smoltcp was tried first, and can't be had for its parsing alone: it builds its whole network stack |
+| DNS messages: mDNS, LLMNR, reverse DNS | hickory-proto, as the resolver's. What the discovery takes of a message, and how many records, stays ours |
+| DHCP, LLDP and NetBIOS messages | ours. dhcproto was tried: it loses the name a host sends as text in its option for the name in full, as Windows does, and panics in a debug build on that option cut short. NetBIOS has the header of DNS and is not DNS. No well-used crate reads LLDP |
+| mDNS as a protocol, for the names | ours, over those messages: a library of mDNS doesn't tell who sent a record nor by which interface, which is how a name is given to its host |
 | mDNS, for Home Assistant's announcement | ours, over hickory-proto's messages |
 | Linux's links, addresses and neighbor table | rtnetlink |
-| Raw sockets | socket2, libc |
+| Raw sockets, packet sockets, the packet filter of macOS | socket2, nix, libc. pnet's datalink was weighed and left: it blocks, with a thread for each interface and protocol, and sets no filter in the kernel on Linux, so every IP packet of the machine would be copied to hear DHCP |
 | Processes, file locks | std, rustix |
 | The terminal view | crossterm |
 | The log | tracing |
