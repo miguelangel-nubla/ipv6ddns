@@ -9,7 +9,7 @@ mod linux;
 mod unix;
 
 #[cfg(target_vendor = "apple")]
-pub use apple::{neighbors, watch_links};
+pub use apple::{Frame, PacketSocket, neighbors, watch_links};
 #[cfg(target_os = "linux")]
 pub use linux::{Frame, PacketSocket, watch_links};
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
