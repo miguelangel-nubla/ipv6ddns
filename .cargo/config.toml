@@ -1,0 +1,3 @@
+[alias]
+# The files made of the code: cargo xtask man, and what else crates/xtask makes.
+xtask = "run --quiet --package xtask --"

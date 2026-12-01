@@ -1,28 +1,39 @@
-.\" Generated from the code by go test ./cmd/ipv6ddns \-update: edit it, not this page.
-.TH IPV6DDNS 1 "" ipv6ddns "User Commands"
+.\" Made of the code by cargo xtask man: edit the flags, or crates/xtask/man, and not this page.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
+.TH IPV6DDNS 1  ipv6ddns "User Commands"
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
 .SH NAME
-ipv6ddns \- DNS names for every device on your network, on the LAN and on the internet, wherever its addresses move
+ipv6ddns \- DNS names for every device on your network, wherever its addresses move
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
 .SH SYNOPSIS
-.B ipv6ddns
-[\fB\-\-config\fR \fIfile\fR]
-[\fB\-\-live\fR]
-[\fB\-\-version\fR]
+\fBipv6ddns\fR [\fB\-\-config\fR] [\fB\-\-check\fR] [\fB\-\-live\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
 .SH DESCRIPTION
-ipv6ddns discovers the hosts of the network, with their addresses and names, and keeps the addresses of those its configuration chooses, IPv6 and IPv4, in the records of a DNS provider. It updates a name when its addresses change.
+ipv6ddns discovers the hosts of the network, with their addresses and names, and keeps the addresses of those its configuration chooses, IPv6 and IPv4, in the records of a DNS provider, or answers them from its own DNS server. It updates a name when its addresses change.
 .PP
 It runs until it is stopped. On SIGINT or SIGTERM the updates in progress get up to 30 seconds to finish, and a second signal stops it at once.
 .PP
-Local discovery needs raw sockets: root, or the CAP_NET_RAW capability.
+The discovery asks the hosts themselves with raw sockets: as root, or with the CAP_NET_RAW capability. Without them it asks the kernel's tables, and finds less.
+.ie \n(.g .ds Aq \(aq
+.el .ds Aq '
 .SH OPTIONS
 .TP
-\fB\-\-config\fR \fIfile\fR
-The configuration file, YAML or JSON: the names to keep, the providers, the discovery, the level of the log and the web server. Without it: config.yaml, or /etc/ipv6ddns/config.yaml, the first there is.
+\fB\-\-config\fR \fI<FILE>\fR
+The configuration file: config.yaml, or else /etc/ipv6ddns/config.yaml, without it
+.TP
+\fB\-\-check\fR
+Read the configuration, tell what is wrong with it, and end without starting
 .TP
 \fB\-\-live\fR
-Show the state in the terminal, updating, instead of the log.
+Show the report in the terminal, as it changes, instead of the log: q, Esc or Ctrl\-C ends it. It needs a terminal
 .TP
-\fB\-\-version\fR
-Show the version, and exit.
+\fB\-h\fR, \fB\-\-help\fR
+Print help
+.TP
+\fB\-V\fR, \fB\-\-version\fR
+Print version
 .PP
 Everything else is in the configuration file.
 .SH FILES
@@ -35,7 +46,7 @@ The configuration, when the one before is not there: the system's, as a package 
 .SH EXIT STATUS
 .TP
 0
-Stopped by SIGINT or SIGTERM, or after \-\-version.
+Stopped by SIGINT or SIGTERM, after \fB\-\-version\fR, or a configuration \fB\-\-check\fR found fine.
 .TP
 1
 A failure, as an address it can't listen on.

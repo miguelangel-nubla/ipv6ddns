@@ -9,6 +9,7 @@ pub mod desired;
 pub mod device;
 pub mod dns;
 pub mod encrypted;
+pub mod flags;
 pub mod forward;
 pub mod listen;
 pub mod live;

@@ -20,6 +20,7 @@ aws-sigv4 = { version = "1", default-features = false, features = ["sign-http", 
 base64 = "0.23"
 crossterm = "0.29"
 clap = { version = "4", features = ["derive"] }
+clap_mangen = "0.3"
 config = { path = "crates/config" }
 hickory-proto = { version = "0.26", default-features = false, features = ["mdns", "std"] }
 http-body-util = "0.1"

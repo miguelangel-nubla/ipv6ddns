@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use config::{Config, LogFormat, LogLevel, Sources};
+use ipv6ddns::flags::Flags;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
@@ -15,22 +16,6 @@ const EXIT_CONFIGURATION: u8 = 78;
 
 /// Where the configuration is looked for, without `--config`.
 const DEFAULT_PATHS: [&str; 2] = ["config.yaml", "/etc/ipv6ddns/config.yaml"];
-
-/// DNS names for every device on your network, wherever its addresses move.
-#[derive(Parser)]
-#[command(version, about)]
-struct Flags {
-    /// The configuration file: config.yaml, or else /etc/ipv6ddns/config.yaml, without it.
-    #[arg(long, value_name = "FILE")]
-    config: Option<PathBuf>,
-    /// Read the configuration, tell what is wrong with it, and end without starting.
-    #[arg(long)]
-    check: bool,
-    /// Show the report in the terminal, as it changes, instead of the log: q, Esc or Ctrl-C
-    /// ends it. It needs a terminal.
-    #[arg(long)]
-    live: bool,
-}
 
 fn main() -> ExitCode {
     let flags = Flags::parse();
