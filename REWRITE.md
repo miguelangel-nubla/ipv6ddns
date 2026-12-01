@@ -461,12 +461,14 @@ Settled before this design, as its first step: **every target is built whole by 
 
 ### What is built, and how
 
-- **goreleaser's Rust builder, with cargo-zigbuild**, from one Linux runner: the archives, the packages and the images, as the Go's are made now. The targets that need a machine of their own are built on it before, and their binaries given to goreleaser as prebuilt ones.
+- **The binaries are built by cargo-zigbuild**, by the same loop as CI's job `targets`, and given to goreleaser as prebuilt ones (`builder: prebuilt`): goreleaser packages and publishes alone, as nothing of Rust's makes packages of four systems and images too. Its own Rust builder, which is newer, is not needed.
+- **A binary that is built and doesn't start fails before a release**: CI runs each Linux one's `--version` under QEMU's emulation of its processor, as the Go's ARMv5 and MIPS ones once stopped on an instruction their processor lacked.
+- **The release job doesn't run the tests again**: it checks that CI passed on the commit of the tag. Run again under the release runner's load, a test once failed where CI had passed, and that tag was never released.
 - **The version is in the source**: the workspace's version, `0.0.0` now, is set in `Cargo.toml` by the commit that is tagged, so that `--version`, the report, the device and every User-Agent say it, also of a build from the source archive, as Homebrew's. The release job fails when the tag and `Cargo.toml` differ.
 - **The packages keep their files**: the systemd unit, the OpenRC script, the scripts of install and removal, `/etc/ipv6ddns/config.yaml` written once and never replaced. That configuration, and the example the archives have, are written again in the rewrite's keys. The manual page is made by `clap_mangen`, of the flags themselves, by `cargo xtask man`.
 - **The images are the Go's**: Alpine, with the tools a command source's script needs, and the app's image the same with its `run.sh` and its starting configuration. Their platforms are those that have a static binary.
 - **Nix**: `nix/package.nix` builds with `rustPlatform.buildRustPackage`, its `cargoHash` written in the file and kept by CI as the Go's `vendorHash` is: a pull request that changes the lock file fails its check, and the hash it should have is in the failure. The NixOS module and its VM test stay, with the configuration they write in the new keys.
-- **Homebrew**: the formula, in the tap's repository, builds from the source archive, as it does now with Go: with `depends_on "rust" => :build` and `cargo install`, and the starting configuration it writes in the new keys.
+- **Homebrew**: the formula, in the tap's repository, installs the release's archive of macOS, of its processor, and no longer builds from source: building Rust there would need a toolchain of a gigabyte and minutes of compiling. The zig-built macOS binary was run on a Mac, with the system's trust of certificates, before this was decided.
 - **`tools/package-test.sh` and `tools/live-providers.sh`** run against the Rust: the first installs the packages in their systems and checks the service starts, discovers and stops; the second is `tools/live-providers-rust.sh`, which takes its place.
 
 ### The documentation
