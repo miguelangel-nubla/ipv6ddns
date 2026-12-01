@@ -28,6 +28,7 @@ discovery = { workspace = true }
 esphome = { workspace = true }
 sha1 = { workspace = true }
 plugins = { workspace = true }
+portable-atomic = { workspace = true }
 providers = { workspace = true }
 quinn = { workspace = true }
 reqwest = { workspace = true }
