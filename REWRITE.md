@@ -395,7 +395,7 @@ Nothing else is new: the report, the metrics and the terminal view have no setti
 
 1. **The report**: the tree, the text and the page, `/status.txt`, what `/status.json` lacks, and `/healthz`.
 2. **Metrics.**
-3. **ACME**, tested against Pebble, Let's Encrypt's own test server, in a container, with a zone served by this program's resolver as the challenge's provider: so the whole of it runs with no account anywhere.
+3. **ACME**, tested against Pebble, Let's Encrypt's own test server, in a container, with BIND beside it as the zone's provider, by dynamic updates, and as the server Pebble asks: so the whole of it runs with no account anywhere.
 4. **The terminal view.**
 
 ## Testing
