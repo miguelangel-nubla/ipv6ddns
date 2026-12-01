@@ -29,12 +29,26 @@ pub struct Packet {
 
 /// Held as tokio's UDP socket, which is how tokio watches a socket of datagrams of any kind: it
 /// is read and written here with the system's calls, never with UDP's.
-pub struct Icmp6Socket(UdpSocket);
+pub struct Icmp6Socket {
+    socket: UdpSocket,
+    /// Whether it sends any message: one opened without the right to a raw socket sends
+    /// pings alone, and still hears everything.
+    raw: bool,
+}
 
 impl Icmp6Socket {
     /// Opens the socket: it needs the capability CAP_NET_RAW, or root.
     pub fn open() -> io::Result<Self> {
-        let socket = Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6))?;
+        let (socket, raw) = match Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6)) {
+            Ok(socket) => (socket, true),
+            // macOS gives anyone a socket for pings, which hears every ICMPv6 message.
+            #[cfg(target_vendor = "apple")]
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => (
+                Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::ICMPV6))?,
+                false,
+            ),
+            Err(error) => return Err(error),
+        };
         socket.set_nonblocking(true)?;
         // A neighbor discovery message is only taken with a hop limit of 255.
         socket.set_unicast_hops_v6(255)?;
@@ -42,8 +56,16 @@ impl Icmp6Socket {
         // Not what this machine sends to a group it is in.
         socket.set_multicast_loop_v6(false)?;
         setsockopt(&socket, sockopt::Ipv6RecvPacketInfo, &true)?;
-        setsockopt(&socket, sockopt::Ipv6RecvHopLimit, &true)?;
-        Ok(Self(UdpSocket::from_std(socket.into())?))
+        socket.set_recv_hoplimit_v6(true)?;
+        Ok(Self {
+            socket: UdpSocket::from_std(socket.into())?,
+            raw,
+        })
+    }
+
+    /// Whether a neighbor solicitation can be sent: with a raw socket alone.
+    pub fn can_solicit(&self) -> bool {
+        self.raw
     }
 
     /// Waits for the next message. One the system gave without telling its interface or its
@@ -51,8 +73,8 @@ impl Icmp6Socket {
     pub async fn receive(&self) -> io::Result<Packet> {
         loop {
             let packet = self
-                .0
-                .async_io(Interest::READABLE, || receive(&self.0))
+                .socket
+                .async_io(Interest::READABLE, || receive(&self.socket))
                 .await?;
             if let Some(packet) = packet {
                 return Ok(packet);
@@ -73,12 +95,12 @@ impl Icmp6Socket {
             ipi6_addr: libc::in6_addr {
                 s6_addr: from.octets(),
             },
-            ipi6_ifindex: index,
+            ipi6_ifindex: index as _,
         };
-        self.0
+        self.socket
             .async_io(Interest::WRITABLE, || {
                 sendmsg(
-                    self.0.as_raw_fd(),
+                    self.socket.as_raw_fd(),
                     &[IoSlice::new(data)],
                     &[ControlMessage::Ipv6PacketInfo(&info)],
                     MsgFlags::empty(),
@@ -105,7 +127,18 @@ fn receive(socket: &UdpSocket) -> io::Result<Option<Packet>> {
         for control in message.cmsgs()? {
             match control {
                 ControlMessageOwned::Ipv6PacketInfo(info) => index = Some(info.ipi6_ifindex),
+                #[cfg(target_os = "linux")]
                 ControlMessageOwned::Ipv6HopLimit(limit) => hop_limit = u8::try_from(limit).ok(),
+                // Where the library doesn't read it: an integer, as the system writes one.
+                ControlMessageOwned::Unknown(unknown)
+                    if unknown.cmsg_header.cmsg_level == libc::IPPROTO_IPV6
+                        && unknown.cmsg_header.cmsg_type == libc::IPV6_HOPLIMIT =>
+                {
+                    hop_limit = unknown
+                        .data_bytes
+                        .first_chunk::<4>()
+                        .and_then(|bytes| u8::try_from(i32::from_ne_bytes(*bytes)).ok());
+                }
                 _ => {}
             }
         }

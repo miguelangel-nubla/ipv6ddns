@@ -106,7 +106,7 @@ impl LinkUdp {
                     ipi6_addr: libc::in6_addr {
                         s6_addr: Ipv6Addr::UNSPECIFIED.octets(),
                     },
-                    ipi6_ifindex: index,
+                    ipi6_ifindex: index as _,
                 };
                 self.socket
                     .async_io(Interest::WRITABLE, || {
@@ -120,9 +120,7 @@ impl LinkUdp {
                 let to = SockaddrIn::from(to);
                 let none = libc::in_addr { s_addr: 0 };
                 let info = libc::in_pktinfo {
-                    ipi_ifindex: i32::try_from(index).map_err(|_| {
-                        io::Error::new(io::ErrorKind::InvalidInput, "no such interface")
-                    })?,
+                    ipi_ifindex: index as _,
                     ipi_spec_dst: none,
                     ipi_addr: none,
                 };
@@ -154,7 +152,10 @@ fn receive(socket: &UdpSocket) -> io::Result<Option<Datagram>> {
             match control {
                 ControlMessageOwned::Ipv6PacketInfo(info) => index = Some(info.ipi6_ifindex),
                 ControlMessageOwned::Ipv4PacketInfo(info) => {
-                    index = u32::try_from(info.ipi_ifindex).ok();
+                    // An integer of another type on each system.
+                    #[allow(clippy::unnecessary_cast)]
+                    let of_this_system = info.ipi_ifindex as u32;
+                    index = Some(of_this_system);
                 }
                 _ => {}
             }
