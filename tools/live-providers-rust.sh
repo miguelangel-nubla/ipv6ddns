@@ -5,6 +5,10 @@
 #
 #   tools/live-providers-rust.sh [the arguments of the test binary, as a test's name]
 #
+# With ROUTEROS=1 a MikroTik RouterOS is started too, a machine under QEMU in a container:
+# its image is downloaded the first time, and kept in a Docker volume. The MikroTik plugin is
+# tested against it as well.
+#
 # With UNIFI=1 the UniFi Network Application is started too, with its MongoDB: it takes
 # minutes to come up, and has no DNS to ask, so its records are read back by its API.
 #
@@ -19,12 +23,17 @@ ADGUARDHOME_IMAGE=${ADGUARDHOME_IMAGE:-adguard/adguardhome:v1.0.0@sha256:f00a586
 BIND_IMAGE=${BIND_IMAGE:-internetsystemsconsortium/bind9:9.20@sha256:978201d91548ec63c3b1c1befd5e6a3c9fa127f79f9058fd82d8e3493fe90ce1}
 UNIFI_IMAGE=${UNIFI_IMAGE:-lscr.io/linuxserver/unifi-network-application:10.6.109-ls155@sha256:053a608b25f578bb92b7b4f59e3835f6cc6dd0c7500c30b24ac0e27e1742ab20}
 MONGO_IMAGE=${MONGO_IMAGE:-mongo@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1}
+# The machine RouterOS runs in, under QEMU: Alpine 3.22 has QEMU 10.0, and the 11.0 of later
+# ones forwards no UDP to the machine, so its DNS never answers.
+ROUTEROS_RUNNER_IMAGE=${ROUTEROS_RUNNER_IMAGE:-alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f}
+ROUTEROS_VERSION=${ROUTEROS_VERSION:-7.20.4}
+ROUTEROS_SHA256=${ROUTEROS_SHA256:-336946180bc979e04118e718c157b6cfc214a7f0ed5d9e4a6a9f3ac64b9c417c}
 PIHOLE_IMAGE=${PIHOLE_IMAGE:-pihole/pihole:2026.11.0@sha256:66c798d79a95c2691f280329c3611dba1746117c61c9f331907ca35a06a52778}
 
 prefix=ipv6ddns-live-rust-$$
 password=live-$$
 zone=live-rust.example
-servers="technitium gravity adguardhome pihole bind unifi unifi-mongo"
+servers="technitium gravity adguardhome pihole bind unifi unifi-mongo routeros"
 work=$(mktemp -d)
 
 cleanup() {
@@ -72,6 +81,35 @@ docker run -d --name "$prefix-gravity" $publish -p 127.0.0.1::8008/tcp \
 docker run -d --name "$prefix-adguardhome" $publish -p 127.0.0.1::3000/tcp -p 127.0.0.1::80/tcp "$ADGUARDHOME_IMAGE" >/dev/null
 docker run -d --name "$prefix-pihole" $publish -p 127.0.0.1::80/tcp \
 	-e FTLCONF_webserver_api_password="$password" -e FTLCONF_dns_listeningMode=all "$PIHOLE_IMAGE" >/dev/null
+
+# RouterOS: an x86 machine, emulated unless the container has KVM.
+if [ -n "${ROUTEROS:-}" ]; then
+	kvm=
+	if [ -w /dev/kvm ]; then
+		kvm='--device /dev/kvm'
+	fi
+	# shellcheck disable=SC2086 # The ports are several arguments.
+	docker run -d --name "$prefix-routeros" $kvm $publish -p 127.0.0.1::80/tcp -p 127.0.0.1::8728/tcp -p 127.0.0.1::8729/tcp \
+		-v ipv6ddns-live-routeros:/cache -e VERSION="$ROUTEROS_VERSION" -e SHA256="$ROUTEROS_SHA256" "$ROUTEROS_RUNNER_IMAGE" sh -euc '
+			apk add -q qemu-system-x86_64
+			if [ ! -f "/cache/chr-$VERSION.img" ]; then
+				wget -q -O /tmp/chr.zip "https://download.mikrotik.com/routeros/$VERSION/chr-$VERSION.img.zip"
+				echo "$SHA256  /tmp/chr.zip" | sha256sum -c -s || {
+					echo "chr-$VERSION.img.zip is not of the SHA-256 $SHA256" >&2
+					exit 1
+				}
+				unzip -q -o /tmp/chr.zip -d /tmp
+				mv "/tmp/chr-$VERSION.img" /cache/
+			fi
+			cp "/cache/chr-$VERSION.img" /tmp/chr.img
+			accel=tcg
+			if [ -w /dev/kvm ]; then
+				accel=kvm
+			fi
+			forward=hostfwd=tcp::80-:80,hostfwd=tcp::8728-:8728,hostfwd=tcp::8729-:8729,hostfwd=udp::53-:53
+			exec qemu-system-x86_64 -accel "$accel" -m 256 -nographic -drive file=/tmp/chr.img,format=raw,if=virtio \
+				-device virtio-net-pci,netdev=net -netdev "user,id=net,$forward"' >/dev/null
+fi
 
 # UniFi first, as it takes the longest: in the network of its MongoDB, which has the port, with
 # a user of each of its databases, made at MongoDB's first start.
@@ -222,6 +260,46 @@ if [ -n "${UNIFI:-}" ]; then
 	echo "live-providers-rust: UniFi Network ($UNIFI_IMAGE)"
 fi
 
+# RouterOS: as it boots the first time, with the user admin and no password. Over its REST API:
+# its DNS answers this machine, a record that is none of an update's, and a certificate of its
+# own for the API over TLS, which the tests pin.
+plugins=
+if [ -n "${ROUTEROS:-}" ]; then
+	routeros=http://127.0.0.1:$(port routeros 80/tcp)
+	routeros_api() {
+		path=$1
+		shift
+		curl -fs -m 60 -u admin: -H 'Content-Type: application/json' "$routeros/rest/$path" "$@"
+	}
+	tries=0
+	until curl -fs -m 5 -u admin: "$routeros/rest/system/resource" >/dev/null 2>&1; do
+		tries=$((tries + 1))
+		if [ "$tries" -gt 300 ]; then
+			echo "live-providers-rust: RouterOS did not come up within 5 minutes" >&2
+			docker logs --tail 5 "$prefix-routeros" >&2 || true
+			exit 1
+		fi
+		sleep 1
+	done
+	routeros_api ip/dns/set -d '{"allow-remote-requests":"yes"}' >/dev/null
+	routeros_api ip/dns/static/add -d "{\"name\":\"other.$zone\",\"type\":\"AAAA\",\"address\":\"2001:db8::f\"}" >/dev/null
+	routeros_api ip/dns/static/add -d "{\"name\":\"live.$zone\",\"type\":\"TXT\",\"text\":\"keep\"}" >/dev/null
+	routeros_api certificate/add -d '{"name":"live","common-name":"router.lan","key-size":"prime256v1"}' >/dev/null
+	routeros_api certificate/sign -d '{".id":"live"}' >/dev/null
+	routeros_api ip/service/set -d '{".id":"api-ssl","certificate":"live"}' >/dev/null
+	routeros_fingerprint=$(routeros_api 'certificate?name=live' | json_field fingerprint)
+	routeros_settings="\"username\":\"admin\",\"password\":\"\",\"zone\":\"$zone\",\"ttl\":\"5m\""
+	export IPV6DDNS_LIVE_MIKROTIK="{\"address\":\"127.0.0.1:$(port routeros 8728/tcp)\",$routeros_settings}"
+	export IPV6DDNS_LIVE_MIKROTIK_TLS="{\"address\":\"127.0.0.1:$(port routeros 8729/tcp)\",\"tls\":true,\"tls_fingerprint\":\"$routeros_fingerprint\",$routeros_settings}"
+	IPV6DDNS_LIVE_MIKROTIK_DNS="127.0.0.1:$(port routeros 53/udp)"
+	export IPV6DDNS_LIVE_MIKROTIK_DNS IPV6DDNS_LIVE_MIKROTIK_TLS_DNS="$IPV6DDNS_LIVE_MIKROTIK_DNS"
+	plugins=yes
+	echo "live-providers-rust: RouterOS $(routeros_api system/resource | json_field version)"
+fi
+
 echo "live-providers-rust: BIND ($BIND_IMAGE), Technitium ($TECHNITIUM_IMAGE), Gravity ($GRAVITY_IMAGE), AdGuard Home ($ADGUARDHOME_IMAGE), Pi-hole ($PIHOLE_IMAGE)"
 # shellcheck disable=SC2086 # The tests are several arguments.
 cargo test --locked -p providers $tests -- --nocapture --test-threads=1 "$@"
+if [ -n "$plugins" ]; then
+	cargo test --locked -p plugins --test live_mikrotik -- --nocapture "$@"
+fi
