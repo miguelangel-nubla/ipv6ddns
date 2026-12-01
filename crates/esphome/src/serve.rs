@@ -177,12 +177,25 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut sent: Option<Entities> = None;
     let mut greeted = false;
     let mut counted = false;
+    let mut heard = tokio::time::Instant::now();
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
         let mut ends = false;
         tokio::select! {
-            raw = tokio::time::timeout(SILENT, frames.recv()) => {
-                let Ok(Some(raw)) = raw else { break };
+            // A connection made with another key than the device's now ends, as when Home
+            // Assistant gave it its key over another: its client connects again with it.
+            _ = tick.tick() => {
+                if heard.elapsed() > SILENT {
+                    break;
+                }
+                if *server.key.read().unwrap_or_else(PoisonError::into_inner) != key {
+                    break;
+                }
+            }
+            raw = frames.recv() => {
+                let Some(raw) = raw else { break };
+                heard = tokio::time::Instant::now();
                 let Ok((kind, data)) = frame::open(raw, &mut mode) else { break };
                 match kind {
                     id::HELLO_REQUEST => {
