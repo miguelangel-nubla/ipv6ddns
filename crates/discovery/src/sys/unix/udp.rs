@@ -70,6 +70,17 @@ impl LinkUdp {
         }
     }
 
+    /// Whether what it sends to a group is heard on this machine too: by another program here,
+    /// as a Home Assistant on the same machine.
+    pub fn loop_back(&self, on: bool) -> io::Result<()> {
+        let socket = SockRef::from(&self.socket);
+        if self.v6 {
+            socket.set_multicast_loop_v6(on)
+        } else {
+            socket.set_multicast_loop_v4(on)
+        }
+    }
+
     /// Takes what is sent to the group on the interface of that index.
     pub fn join(&self, group: IpAddr, index: u32) -> io::Result<()> {
         let socket = SockRef::from(&self.socket);
