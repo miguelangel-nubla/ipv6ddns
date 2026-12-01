@@ -7,6 +7,7 @@ ipv6ddns and ipv6disc, rewritten in Rust as one Cargo workspace. The work is on 
 - **One workspace for both.** Discovery is a crate of the workspace, not a library of another repository. The ipv6disc repository stays as it is until the cutover.
 - **A clean break.** The configuration, the flags, `/status.json` and `/metrics` may change where a better shape is possible. A migration page tells users what to change.
 - **The targets with a prebuilt Rust standard library only.** Against the Go release, that loses every MIPS, OpenBSD, and the BSDs on ARM: FreeBSD and NetBSD have a prebuilt standard library on x86 alone. ARMv5, v6 and v7 stay.
+- **The name stays ipv6ddns.** The repository, the binary, the packages, the image, the tap and the app keep it.
 - **A long-lived `rust` branch.** At the cutover, the Rust replaces the Go in one release, under the same repository, packages, image, tap and app.
 
 ## What changes in the design
@@ -36,7 +37,7 @@ crates/
 
 A crate is added in the phase that gives it code, not before. More may be split off when a part earns it, as `acme`. No package is published to crates.io.
 
-The packages are named by what they do, without the product's name, so that a new name for the product renames the binary alone.
+The library crates are named by what they do, without the product's name: they are parts of the workspace, not products of their own.
 
 ## Libraries
 
@@ -101,5 +102,4 @@ The first slice comes before the rest on purpose. It runs the design end to end 
 
 ## Open
 
-- **The product's name.** ipv6ddns finds IPv4 hosts too, and is a DNS server. A new name costs least when it is decided before the cutover, which then renames the repository, the packages, the image, the tap and the app at once. Nothing in the code waits for it.
 - **ipv6disc on its own.** ipv6disc is also a command, with its own packages, and a Go library. The options are a `discover` subcommand of the one binary, a second binary of the workspace, or the discovery crate published on crates.io. To decide by phase 4.
