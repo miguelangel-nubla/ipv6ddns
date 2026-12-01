@@ -9,6 +9,7 @@ pub mod mikrotik;
 pub mod parse;
 mod poll;
 pub mod ssh;
+pub mod unifi;
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -65,10 +66,11 @@ pub enum Settings {
     Linux(ssh::Settings),
     Freebsd(ssh::Settings),
     Mikrotik(mikrotik::Settings),
+    Unifi(unifi::Settings),
 }
 
 /// The types of plugin, as `type:` takes them.
-pub const TYPES: &[&str] = &["linux", "freebsd", "mikrotik"];
+pub const TYPES: &[&str] = &["linux", "freebsd", "mikrotik", "unifi"];
 
 impl Settings {
     /// Reads the settings of the plugin of that type: none, of a name that is no type's. The
@@ -82,6 +84,7 @@ impl Settings {
             "linux" => ssh::Settings::deserialize(settings).map(Self::Linux),
             "freebsd" => ssh::Settings::deserialize(settings).map(Self::Freebsd),
             "mikrotik" => mikrotik::Settings::deserialize(settings).map(Self::Mikrotik),
+            "unifi" => unifi::Settings::deserialize(settings).map(Self::Unifi),
             _ => return None,
         })
     }
@@ -92,6 +95,7 @@ impl Settings {
         match self {
             Self::Linux(settings) | Self::Freebsd(settings) => settings.check(),
             Self::Mikrotik(settings) => settings.check(),
+            Self::Unifi(settings) => settings.check(),
         }
     }
 
@@ -101,12 +105,14 @@ impl Settings {
             Self::Linux(_) => "linux",
             Self::Freebsd(_) => "freebsd",
             Self::Mikrotik(_) => "mikrotik",
+            Self::Unifi(_) => "unifi",
         }
     }
 
-    /// What reads the router of these settings, for the plugin of that name.
-    pub fn source(&self, name: &str) -> Box<dyn Source> {
-        match self {
+    /// What reads the router of these settings, for the plugin of that name. It fails when
+    /// what it needs of the system can't be had, as its trusted certificates.
+    pub fn source(&self, name: &str) -> Result<Box<dyn Source>, String> {
+        Ok(match self {
             Self::Linux(settings) => {
                 Box::new(ssh::OverSsh::new(name, ssh::System::Linux, settings))
             }
@@ -114,7 +120,8 @@ impl Settings {
                 Box::new(ssh::OverSsh::new(name, ssh::System::Freebsd, settings))
             }
             Self::Mikrotik(settings) => Box::new(mikrotik::Mikrotik::new(settings)),
-        }
+            Self::Unifi(settings) => Box::new(unifi::Unifi::new(settings)?),
+        })
     }
 }
 

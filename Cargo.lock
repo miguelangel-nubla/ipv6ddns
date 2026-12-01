@@ -1834,7 +1834,12 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "discovery",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "reqwest",
  "routers",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
