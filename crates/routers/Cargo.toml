@@ -9,11 +9,16 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+ring = { workspace = true }
 russh = { workspace = true }
+rustls = { workspace = true }
+rustls-platform-verifier = { workspace = true }
+tokio-rustls = { workspace = true }
 tokio = { workspace = true, features = ["fs", "io-util", "net", "sync", "time"] }
 values = { workspace = true }
 
 [dev-dependencies]
+rcgen = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

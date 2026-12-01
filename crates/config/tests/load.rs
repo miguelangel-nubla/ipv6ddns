@@ -350,8 +350,8 @@ plugins:
     assert_eq!(
         problems,
         [
-            "plugins.a.type: it is missing: write the plugin's type, one of linux, freebsd",
-            "plugins.b.type: \"cisco\" is no type of plugin: write one of linux, freebsd",
+            "plugins.a.type: it is missing: write the plugin's type, one of linux, freebsd, mikrotik",
+            "plugins.b.type: \"cisco\" is no type of plugin: write one of linux, freebsd, mikrotik",
             "plugins.c.password: it is missing, and so is identity_file: write one of the two, or both",
             "plugins.d.host_key: \"aa:bb\" is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:...",
             "plugins.e.port: there is no such key here: the keys are address, username, password, identity_file, host_key",

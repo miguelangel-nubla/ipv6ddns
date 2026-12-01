@@ -97,7 +97,7 @@ What `go test -update` regenerates today, `cargo xtask` does: CI fails when a ge
 | HTTP server: the report, DoH, metrics | hyper, hyper-util. There are six routes, and each connection needs its listener and the client's name, which a framework hides |
 | HTTP client | reqwest, with rustls |
 | SSH: OpenWrt, Windows, the Linux and FreeBSD plugins | russh |
-| MikroTik's RouterOS API | ours, as the protocol is small, unless a crate does it over TLS with a pinned certificate: settled in phase 4 |
+| MikroTik's RouterOS API | ours: the protocol is words with their lengths, and the TLS with a pinned certificate is the one the other routers use |
 | YAML | serde-saphyr, if it holds up in phase 3: see below |
 | The JSON schema | schemars |
 | The flags, the manual page | clap, clap_mangen |
@@ -248,7 +248,7 @@ Each phase starts with the design of its part, shown for review, and ends with i
 8. **Home Assistant.** The device, its mDNS announcement, and the app.
 9. **The release and the cutover.** goreleaser's Rust builder, for the archives, the packages and the images, the app's among them; the Nix flake, with its hash kept by CI; the Homebrew formula, in the tap's repository; `tools/package-test.sh` and `tools/live-providers.sh` running the Rust; the documentation and the migration page. Then the release that replaces the Go.
 
-**Where it is.** Phases 0 to 3 are done. Of phase 4, on Linux: IPv4 by ARP, the names by mDNS, LLMNR, NetBIOS and reverse DNS, and what is heard of DHCP and LLDP, each with a live test. The plugins of a Linux and of a FreeBSD router, over SSH with the host's key pinned, are tested against OpenSSH. Still to do of phase 4: the MikroTik and UniFi plugins, the other systems, and SSDP and WSD, which come last: they name few hosts that nothing else names, and each needs an HTTP request to a device.
+**Where it is.** Phases 0 to 3 are done. Of phase 4, on Linux: IPv4 by ARP, the names by mDNS, LLMNR, NetBIOS and reverse DNS, and what is heard of DHCP and LLDP, each with a live test. The plugins of a Linux and of a FreeBSD router, over SSH with the host's key pinned, are tested against OpenSSH. The MikroTik plugin speaks the router's API, over TLS with the certificate pinned or without, and is tested against a fake of it alone: there is no RouterOS to run in a container. Still to do of phase 4: the UniFi plugin, the other systems, and SSDP and WSD, which come last: they name few hosts that nothing else names, and each needs an HTTP request to a device.
 
 The first slice comes before the rest on purpose. It runs the design end to end along one path, while changing that design is still cheap.
 

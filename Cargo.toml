@@ -30,6 +30,9 @@ providers = { path = "crates/providers" }
 reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "query", "rustls-no-provider"] }
 routers = { path = "crates/routers" }
 rtnetlink = "0.24"
+rcgen = "0.14"
+ring = "0.17"
+rustls-platform-verifier = "0.7"
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive", "rc"] }
@@ -38,6 +41,7 @@ serde_path_to_error = "0.1"
 serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
 socket2 = { version = "0.6", features = ["all"] }
 tokio = "1.48"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util = "0.7"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt", "json"] }
