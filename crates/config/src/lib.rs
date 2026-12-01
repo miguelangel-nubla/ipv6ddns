@@ -1,3 +1,83 @@
 //! The configuration of ipv6ddns: its types, and how a file is read into them.
+//!
+//! [`load`] reads a file's text. What it returns is valid: every value is of a type that only
+//! a valid text makes, and what one key says of another was checked.
 
+pub mod filter;
+mod load;
+pub mod names;
+mod secrets;
 pub mod yaml;
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use indexmap::IndexMap;
+
+pub use filter::Filter;
+pub use load::{Problem, load};
+pub use names::NameSpec;
+pub use secrets::Sources;
+
+/// A configuration.
+#[derive(Clone, Debug)]
+pub struct Config {
+    pub log: Log,
+    pub discovery: discovery::Settings,
+    /// The zones the names are written in, by the name the tasks call each.
+    pub zones: IndexMap<String, Zone>,
+    pub tasks: IndexMap<String, Task>,
+    pub web: Option<Web>,
+}
+
+/// A zone at a provider, with the access to it.
+#[derive(Clone, Debug)]
+pub struct Zone {
+    pub settings: providers::Settings,
+    /// How long a name's addresses must stay as they are before they are written: an address
+    /// that comes and goes within it is never written.
+    pub debounce: Duration,
+    /// How long after an update that failed the next one is tried.
+    pub retry: Duration,
+}
+
+/// A task: which addresses of which hosts, and the names that get them.
+#[derive(Clone, Debug)]
+pub struct Task {
+    /// The addresses it takes: those any of these filters matches.
+    pub hosts: Vec<Filter>,
+    /// The names that get them, by zone.
+    pub names: IndexMap<String, Vec<NameSpec>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogLevel {
+    Debug,
+    #[default]
+    Info,
+    Warn,
+    Error,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LogFormat {
+    /// Text on a terminal, and JSON otherwise.
+    #[default]
+    Auto,
+    Text,
+    Json,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Log {
+    pub level: LogLevel,
+    pub format: LogFormat,
+}
+
+/// The web server: the report, and `/status.json`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Web {
+    pub listen: Vec<SocketAddr>,
+}

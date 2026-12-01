@@ -1,0 +1,255 @@
+//! What a filter takes, of hosts as the discovery shows them.
+// Helpers of tests, outside a test function, where clippy.toml already allows it.
+#![allow(clippy::unwrap_used)]
+
+use std::net::IpAddr;
+
+use config::Filter;
+use discovery::{
+    Config, Event, Interface, Listing, Mac, Origin, Protocol, Reporter, Sighting, Snapshot, Table,
+    Way,
+};
+use tokio::time::Instant;
+
+const NAS: &str = "00:11:22:33:44:55";
+const PHONE: &str = "02:aa:bb:cc:dd:ee";
+const SELF: &str = "00:11:22:00:00:01";
+
+fn mac(text: &str) -> Mac {
+    text.parse().unwrap()
+}
+
+fn ndp(on: &str) -> Origin {
+    Origin::Protocol {
+        protocol: Protocol::Ndp,
+        way: Way::Answered,
+        on: Interface::new(on),
+    }
+}
+
+/// A network with a NAS, a phone with a random MAC, and the machine itself.
+fn hosts() -> Snapshot {
+    let hour = std::time::Duration::from_secs(3600);
+    let mut table = Table::new(Config {
+        ipv6: Some(hour),
+        ipv4: Some(hour),
+        names: None,
+    });
+    let now = Instant::now();
+    let seen = |m: &str, ip: &str, origin: Origin| {
+        Event::Seen(Sighting::now(mac(m), ip.parse().unwrap(), origin))
+    };
+    let router = Origin::Reported {
+        by: Reporter::plugin("router", "mikrotik"),
+        from: Listing::Neighbors,
+        on: None,
+    };
+    let lease = Origin::Reported {
+        by: Reporter::plugin("router", "mikrotik"),
+        from: Listing::Leases,
+        on: None,
+    };
+    for event in [
+        // Made from its MAC, and another that isn't.
+        seen(NAS, "2001:db8:1:0:211:22ff:fe33:4455", ndp("eth0")),
+        seen(NAS, "2001:db8:1::5", ndp("eth0")),
+        seen(NAS, "fd00::5", ndp("eth1")),
+        seen(NAS, "fe80::211:22ff:fe33:4455", ndp("eth0")),
+        seen(NAS, "192.168.1.5", router.clone()),
+        seen(NAS, "192.168.1.5", lease),
+        seen(PHONE, "2001:db8:1::abcd", router),
+        seen(PHONE, "100.64.0.9", ndp("eth0")),
+        seen(PHONE, "93.184.216.9", ndp("eth0")),
+        Event::Own {
+            mac: mac(SELF),
+            ip: "2001:db8:1::1".parse().unwrap(),
+            on: Interface::new("eth0"),
+            temporary: false,
+        },
+        Event::Own {
+            mac: mac(SELF),
+            ip: "2001:db8:1::7e57".parse().unwrap(),
+            on: Interface::new("eth0"),
+            temporary: true,
+        },
+    ] {
+        table.apply(event, now);
+    }
+    table.snapshot()
+}
+
+/// The addresses the filter written in `yaml` takes.
+fn taken(yaml: &str) -> Vec<String> {
+    let filter: Filter = serde_json::from_value(config::yaml::tree(yaml).unwrap())
+        .unwrap_or_else(|error| panic!("{yaml}: {error}"));
+    let snapshot = hosts();
+    let mut taken: Vec<IpAddr> = snapshot
+        .hosts
+        .values()
+        .flat_map(|host| {
+            host.addresses
+                .values()
+                .filter(|a| filter.matches(host, a))
+                .map(|a| a.ip)
+        })
+        .collect();
+    taken.sort();
+    taken.iter().map(ToString::to_string).collect()
+}
+
+#[test]
+fn a_filter_that_says_nothing_takes_the_ipv6_addresses_that_work_past_their_link() {
+    assert_eq!(
+        taken("{}"),
+        [
+            "2001:db8:1::1",
+            "2001:db8:1::5",
+            "2001:db8:1::7e57",
+            "2001:db8:1::abcd",
+            "2001:db8:1:0:211:22ff:fe33:4455",
+            "fd00::5"
+        ]
+    );
+}
+
+#[test]
+fn a_host_is_told_by_its_mac() {
+    assert_eq!(
+        taken(&format!("mac: {NAS}")),
+        [
+            "2001:db8:1::5",
+            "2001:db8:1:0:211:22ff:fe33:4455",
+            "fd00::5"
+        ]
+    );
+    assert_eq!(taken(&format!("mac: [{PHONE}, {SELF}]")).len(), 3);
+    // Every MAC of a maker, by its first three bytes: the NAS and the machine itself.
+    assert_eq!(taken("mac: 00:11:22:00:00:00/ff:ff:ff:00:00:00").len(), 5);
+    assert_eq!(taken("mac_type: [local]"), ["2001:db8:1::abcd"]);
+    assert_eq!(taken("mac_type: [global]").len(), 5);
+}
+
+#[test]
+fn a_link_local_address_is_taken_only_when_asked_for() {
+    assert_eq!(
+        taken("address:\n  type: [link_local]"),
+        ["fe80::211:22ff:fe33:4455"]
+    );
+    assert!(
+        !taken("address:\n  type: [eui64]")
+            .iter()
+            .any(|a| a.starts_with("fe80")),
+        "of its MAC too, and not asked for"
+    );
+    assert!(
+        taken("address:\n  type: ['!link_local']")
+            .iter()
+            .all(|a| !a.starts_with("fe80"))
+    );
+}
+
+#[test]
+fn an_address_is_told_by_its_family_and_its_kinds() {
+    assert_eq!(
+        taken("address:\n  family: [4]"),
+        ["93.184.216.9", "100.64.0.9", "192.168.1.5"]
+    );
+    assert_eq!(taken("address:\n  family: [4, 6]").len(), 9);
+    assert_eq!(
+        taken("address:\n  family: [4]\n  type: [private]"),
+        ["192.168.1.5"]
+    );
+    assert_eq!(
+        taken("address:\n  family: [4]\n  type: [cgnat]"),
+        ["100.64.0.9"]
+    );
+    assert_eq!(
+        taken("address:\n  family: [4]\n  type: [global]"),
+        ["93.184.216.9"]
+    );
+    assert_eq!(taken("address:\n  type: [ula]"), ["fd00::5"]);
+    assert_eq!(
+        taken("address:\n  type: [global, eui64]"),
+        ["2001:db8:1:0:211:22ff:fe33:4455"]
+    );
+    assert_eq!(
+        taken(&format!("mac: {NAS}\naddress:\n  type: [global, random]")),
+        ["2001:db8:1::5"]
+    );
+    assert_eq!(taken("address:\n  type: [temporary]"), ["2001:db8:1::7e57"]);
+    assert_eq!(
+        taken("self: true\naddress:\n  type: ['!temporary']"),
+        ["2001:db8:1::1"]
+    );
+}
+
+#[test]
+fn this_machine_is_taken_or_left_out() {
+    assert_eq!(taken("self: true"), ["2001:db8:1::1", "2001:db8:1::7e57"]);
+    assert_eq!(taken("self: false").len(), 4);
+}
+
+#[test]
+fn an_address_is_told_by_its_network_and_its_bits() {
+    assert_eq!(taken("address:\n  prefix: fd00::/8"), ["fd00::5"]);
+    assert_eq!(
+        taken("address:\n  family: [4]\n  prefix: 192.168.0.0/16"),
+        ["192.168.1.5"]
+    );
+    // Whatever the network, the addresses that end in 5.
+    assert_eq!(
+        taken("address:\n  mask: ['::5/::ffff:ffff:ffff:ffff']"),
+        ["2001:db8:1::5", "fd00::5"]
+    );
+    assert_eq!(
+        taken("address:\n  family: [4]\n  mask: ['0.0.0.5/0.0.0.255', '0.0.0.9/0.0.0.255']").len(),
+        3
+    );
+}
+
+#[test]
+fn an_address_is_told_by_how_it_was_seen() {
+    assert_eq!(
+        taken("address:\n  seen:\n    - protocol: ndp\n      on: eth1"),
+        ["fd00::5"]
+    );
+    assert_eq!(
+        taken("address:\n  seen:\n    - reported:\n        by: router"),
+        ["2001:db8:1::abcd"]
+    );
+    assert_eq!(
+        taken("address:\n  family: [4]\n  seen:\n    - reported:\n        from: leases"),
+        ["192.168.1.5"]
+    );
+    assert_eq!(
+        taken("address:\n  family: [4]\n  not_seen:\n    - reported: {}"),
+        ["93.184.216.9", "100.64.0.9"]
+    );
+    assert_eq!(
+        taken("address:\n  seen:\n    - way: heard"),
+        Vec::<String>::new()
+    );
+    // A protocol and a report are two ways: one entry of both matches neither.
+    assert_eq!(
+        taken("address:\n  seen:\n    - protocol: ndp\n      reported: {}"),
+        Vec::<String>::new()
+    );
+    // This machine's own addresses were not seen: they are told by self.
+    assert!(
+        !taken("address:\n  seen:\n    - protocol: ndp").contains(&"2001:db8:1::1".to_string())
+    );
+}
+
+#[test]
+fn a_filter_says_what_is_wrong_in_its_own_words() {
+    let read = |yaml: &str| {
+        serde_json::from_value::<Filter>(config::yaml::tree(yaml).unwrap())
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(read("address:\n  family: [5]").contains("5 is no family of addresses: write 4 or 6"));
+    assert!(read("address:\n  mask: ['::1']").contains("is not an address and a mask"));
+    assert!(read("address:\n  mask: ['::1/255.0.0.0']").contains("of one family"));
+    assert!(read("mac: [zz]").contains("is not a MAC address"));
+    assert!(read("ip:\n  type: [global]").contains("unknown field `ip`"));
+}

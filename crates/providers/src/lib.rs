@@ -86,8 +86,7 @@ pub trait Provider: Send + Sync {
 }
 
 /// The settings of a zone, by its provider.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(tag = "provider", rename_all = "snake_case")]
+#[derive(Clone, Debug)]
 pub enum Settings {
     Cloudflare(cloudflare::Settings),
     Technitium(technitium::Settings),
@@ -97,6 +96,19 @@ pub enum Settings {
 pub const PROVIDERS: &[&str] = &["cloudflare", "technitium"];
 
 impl Settings {
+    /// Reads the settings of the provider of that name: none, of a name that is no provider's.
+    /// The provider's own type reads them, so what is wrong is said at its key.
+    pub fn read<'de, D: serde::Deserializer<'de>>(
+        provider: &str,
+        settings: D,
+    ) -> Option<Result<Self, D::Error>> {
+        Some(match provider {
+            "cloudflare" => cloudflare::Settings::deserialize(settings).map(Self::Cloudflare),
+            "technitium" => technitium::Settings::deserialize(settings).map(Self::Technitium),
+            _ => return None,
+        })
+    }
+
     /// The provider of these settings. It fails on what the settings' types can't say, as two
     /// settings that don't go together.
     pub fn build(&self, http: &Http) -> Result<Arc<dyn Provider>, String> {
@@ -108,6 +120,15 @@ impl Settings {
                 Arc::new(technitium::Technitium::new(settings.clone(), http.clone())?)
             }
         })
+    }
+
+    /// The zone's name, of a provider whose settings say it: one that asks its server has none
+    /// until then.
+    pub fn zone(&self) -> Option<&Fqdn> {
+        match self {
+            Self::Cloudflare(settings) => Some(&settings.zone),
+            Self::Technitium(settings) => Some(&settings.zone),
+        }
     }
 
     /// The provider's name, as `provider:` says it.

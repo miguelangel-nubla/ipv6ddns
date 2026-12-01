@@ -1,0 +1,468 @@
+//! Reading a configuration's text into its types, with every problem said where it is.
+
+use std::fmt;
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use discovery::links::Selection;
+use indexmap::IndexMap;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+use values::Span;
+
+use crate::filter::Filter;
+use crate::names::{NameSpec, in_zone};
+use crate::secrets::{Sources, expand};
+use crate::{Config, Log, LogFormat, LogLevel, Task, Web, Zone};
+
+/// Something wrong in a configuration: where, and what, with what to write instead.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Problem {
+    /// The key it is at, as `tasks.nas.names.lan[0]`: empty, of the file as a whole.
+    pub path: String,
+    /// The line of the file, when the reader tells it.
+    pub line: Option<u64>,
+    pub message: String,
+}
+
+impl Problem {
+    pub(crate) fn at(path: &str, message: impl Into<String>) -> Self {
+        Self {
+            path: path.to_string(),
+            line: None,
+            message: message.into(),
+        }
+    }
+}
+
+/// Where the problem is first, then what is wrong.
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.path.is_empty(), self.line) {
+            (false, _) => write!(f, "{}: {}", self.path, self.message),
+            (true, Some(line)) => write!(f, "line {line}: {}", self.message),
+            (true, None) => f.write_str(&self.message),
+        }
+    }
+}
+
+const TOP: &[&str] = &["log", "discovery", "zones", "tasks", "web"];
+
+const DEBOUNCE: Duration = Duration::from_secs(10);
+const RETRY: Duration = Duration::from_secs(60);
+
+/// Reads a configuration. It returns every problem it finds, not the first alone, but for
+/// what can't be told past a first one: the YAML itself.
+pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
+    let mut tree = crate::yaml::tree(text).map_err(|error| {
+        vec![Problem {
+            path: String::new(),
+            line: error.line,
+            message: format!("the file is not YAML: {}", error.message),
+        }]
+    })?;
+    let mut problems = Vec::new();
+    expand(&mut tree, "", sources, &mut problems);
+
+    let mut top = match tree {
+        Value::Object(map) => map,
+        // An empty file is a configuration with nothing in it: the discovery alone.
+        Value::Null => Map::new(),
+        _ => {
+            return Err(vec![Problem::at(
+                "",
+                "the file is not a configuration: it has keys at its start, as zones: and tasks:",
+            )]);
+        }
+    };
+    for key in top.keys().filter(|key| !TOP.contains(&key.as_str())) {
+        problems.push(Problem::at(
+            key,
+            format!(
+                "there is no such key: the keys of a configuration are {}",
+                TOP.join(", ")
+            ),
+        ));
+    }
+
+    let log: LogSection = section(&mut top, "log", &mut problems).unwrap_or_default();
+    let discovery: DiscoverySection =
+        section(&mut top, "discovery", &mut problems).unwrap_or_default();
+    let web: Option<WebSection> = section(&mut top, "web", &mut problems);
+    let zones = zones(top.remove("zones"), &mut problems);
+    let tasks = tasks(top.remove("tasks"), &zones, &mut problems);
+    let web = web.and_then(|web| listen(web, &mut problems));
+    let discovery = discovery.settings(&mut problems);
+
+    if !problems.is_empty() {
+        return Err(problems);
+    }
+    Ok(Config {
+        log: Log {
+            level: log.level,
+            format: log.format,
+        },
+        discovery,
+        zones,
+        tasks,
+        web,
+    })
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LogSection {
+    /// What is logged: `debug`, `info`, `warn` or `error`, each with those after it.
+    #[serde(default)]
+    level: LogLevel,
+    /// `text`, `json`, or `auto`: text on a terminal, and JSON otherwise.
+    #[serde(default)]
+    format: LogFormat,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscoverySection {
+    /// The interfaces the discovery runs on: all of them, without it.
+    #[serde(default)]
+    interfaces: Vec<String>,
+    /// The interfaces it doesn't run on.
+    #[serde(default)]
+    exclude_interfaces: Vec<String>,
+    /// How long an address stays after it was last seen.
+    #[serde(default)]
+    lifetime: Option<Span>,
+    /// How often every host is asked for again: a third of the lifetime, without it.
+    #[serde(default)]
+    rediscover: Option<Span>,
+}
+
+impl DiscoverySection {
+    fn settings(self, problems: &mut Vec<Problem>) -> discovery::Settings {
+        let mut settings = discovery::Settings::default();
+        if let Some(lifetime) = self.lifetime {
+            if lifetime.0 < Duration::from_secs(30) {
+                problems.push(Problem::at("discovery.lifetime", "less than 30 seconds is too short a time to ask a host again in before it expires: write 30s at the least, as lifetime: 1h"));
+            }
+            settings.table.ipv6 = Some(lifetime.0);
+            settings.table.names = Some(lifetime.0);
+            settings.rediscover = lifetime.0 / 3;
+        }
+        if let Some(rediscover) = self.rediscover {
+            if rediscover.0 < Duration::from_secs(1) {
+                problems.push(Problem::at("discovery.rediscover", "less than a second floods the network with questions: write a second at the least, as rediscover: 20m"));
+            }
+            settings.rediscover = rediscover.0;
+        }
+        for name in self
+            .interfaces
+            .iter()
+            .filter(|name| self.exclude_interfaces.contains(name))
+        {
+            problems.push(Problem::at(
+                "discovery.exclude_interfaces",
+                format!("{name} is in interfaces too: write it in one of the two"),
+            ));
+        }
+        settings.interfaces = Selection {
+            only: self.interfaces,
+            except: self.exclude_interfaces,
+        };
+        settings
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WebSection {
+    /// Where the web server listens: each an address and a port, as `[::1]:8053`, or a port
+    /// alone, for every address of the machine.
+    listen: Vec<Value>,
+}
+
+fn listen(web: WebSection, problems: &mut Vec<Problem>) -> Option<Web> {
+    let mut addresses = Vec::new();
+    for (i, entry) in web.listen.iter().enumerate() {
+        let path = format!("web.listen[{i}]");
+        let text = match entry {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string().trim_end_matches(".0").to_string(),
+            _ => {
+                problems.push(Problem::at(&path, "not an address and a port: write both, as [::1]:8053, or a port alone, as 8053"));
+                continue;
+            }
+        };
+        match text.parse::<u16>().map(|port| SocketAddr::from(([0u16; 8], port))).or_else(|_| text.parse::<SocketAddr>()) {
+            Ok(address) if address.port() != 0 => addresses.push(address),
+            _ => problems.push(Problem::at(&path, format!("{text:?} is not an address and a port: write both, as [::1]:8053 or 192.168.1.5:8053, or a port alone, as 8053"))),
+        }
+    }
+    if web.listen.is_empty() {
+        problems.push(Problem::at("web.listen", "it is empty: write where the web server listens, as - 8053, or leave web: out for no web server"));
+    }
+    Some(Web { listen: addresses })
+}
+
+#[derive(Deserialize)]
+struct ZoneCommon {
+    #[serde(default)]
+    debounce: Option<Span>,
+    #[serde(default)]
+    retry: Option<Span>,
+}
+
+fn zones(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, Zone> {
+    let mut zones = IndexMap::new();
+    let Some(map) = named(value, "zones", "a zone", problems) else {
+        return zones;
+    };
+    for (name, value) in map {
+        let path = format!("zones.{name}");
+        let Value::Object(mut settings) = value else {
+            problems.push(Problem::at(&path, "not the settings of a zone: write its provider and what the provider needs, as provider: cloudflare"));
+            continue;
+        };
+        // What every zone has, taken out of what its provider reads.
+        let common = Value::Object(
+            settings
+                .iter()
+                .filter(|(key, _)| matches!(key.as_str(), "debounce" | "retry"))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        );
+        settings.retain(|key, _| !matches!(key.as_str(), "debounce" | "retry"));
+        let common: Option<ZoneCommon> = typed(common, &path, problems);
+        if !settings.contains_key("provider") {
+            problems.push(Problem::at(
+                &format!("{path}.provider"),
+                format!(
+                    "it is missing: write the zone's provider, one of {}",
+                    providers::PROVIDERS.join(", ")
+                ),
+            ));
+            continue;
+        }
+        let named = match settings.remove("provider") {
+            Some(Value::String(name)) => name,
+            _ => String::new(),
+        };
+        let mut track = serde_path_to_error::Track::new();
+        let reader = serde_path_to_error::Deserializer::new(Value::Object(settings), &mut track);
+        let provider = match providers::Settings::read(&named, reader) {
+            Some(Ok(provider)) => Some(provider),
+            Some(Err(error)) => {
+                problems.push(problem_at(
+                    &path,
+                    &track.path().to_string(),
+                    &error.to_string(),
+                ));
+                None
+            }
+            None => {
+                problems.push(Problem::at(
+                    &format!("{path}.provider"),
+                    format!(
+                        "{named:?} is no provider: write one of {}",
+                        providers::PROVIDERS.join(", ")
+                    ),
+                ));
+                None
+            }
+        };
+        let (Some(common), Some(provider)) = (common, provider) else {
+            continue;
+        };
+        let retry = common.retry.map_or(RETRY, |span| span.0);
+        if retry < Duration::from_secs(1) {
+            problems.push(Problem::at(&format!("{path}.retry"), "less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m"));
+        }
+        zones.insert(
+            name,
+            Zone {
+                settings: provider,
+                debounce: common.debounce.map_or(DEBOUNCE, |span| span.0),
+                retry,
+            },
+        );
+    }
+    // What the settings' types can't say, as a TTL the provider refuses: said by making it.
+    if let Ok(http) = providers::Http::new() {
+        for (name, zone) in &zones {
+            if let Err(message) = zone.settings.build(&http) {
+                let (key, message) = message.split_once(": ").unwrap_or(("", &message));
+                problems.push(Problem::at(&format!("zones.{name}.{key}"), message));
+            }
+        }
+    }
+    zones
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskSection {
+    /// The addresses the task takes: those any of these filters matches.
+    hosts: Vec<Filter>,
+    /// The names that get them, by zone.
+    names: IndexMap<String, Vec<NameSpec>>,
+}
+
+fn tasks(
+    value: Option<Value>,
+    zones: &IndexMap<String, Zone>,
+    problems: &mut Vec<Problem>,
+) -> IndexMap<String, Task> {
+    let mut tasks = IndexMap::new();
+    let Some(map) = named(value, "tasks", "a task", problems) else {
+        return tasks;
+    };
+    for (name, value) in map {
+        let path = format!("tasks.{name}");
+        let Some(task) = typed::<TaskSection>(value, &path, problems) else {
+            continue;
+        };
+        if task.hosts.is_empty() {
+            problems.push(Problem::at(&format!("{path}.hosts"), "it is empty, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55"));
+        }
+        if task.names.is_empty() {
+            problems.push(Problem::at(&format!("{path}.names"), "it is empty, so the task writes no name: write a zone and its names, as lan: [nas]"));
+        }
+        for (zone, names) in &task.names {
+            let path = format!("{path}.names.{zone}");
+            let Some(known) = zones.get(zone) else {
+                let all: Vec<&str> = zones.keys().map(String::as_str).collect();
+                let which = if all.is_empty() {
+                    "there are no zones: write one under zones:".to_string()
+                } else {
+                    format!("the zones are {}", all.join(", "))
+                };
+                problems.push(Problem::at(
+                    &path,
+                    format!("there is no zone {zone}: {which}"),
+                ));
+                continue;
+            };
+            if names.is_empty() {
+                problems.push(Problem::at(&path, "it is empty: write the names the task has in this zone, as - nas, or - \"@\" for the zone itself"));
+            }
+            for (i, spec) in names.iter().enumerate() {
+                // A name written as it is is tried in its zone now, where the zone is known.
+                if let (false, Some(origin)) = (spec.is_template(), known.settings.zone())
+                    && let Err(message) = in_zone(spec.as_str(), origin)
+                {
+                    problems.push(Problem::at(&format!("{path}[{i}]"), message));
+                }
+            }
+        }
+        tasks.insert(
+            name,
+            Task {
+                hosts: task.hosts,
+                names: task.names,
+            },
+        );
+    }
+    tasks
+}
+
+/// The value of a key that is a map of names, as `zones:` is.
+fn named(
+    value: Option<Value>,
+    key: &str,
+    one: &str,
+    problems: &mut Vec<Problem>,
+) -> Option<Map<String, Value>> {
+    match value {
+        None | Some(Value::Null) => None,
+        Some(Value::Object(map)) => Some(map),
+        Some(_) => {
+            problems.push(Problem::at(
+                key,
+                format!("not a list by name: write a name for each, and under it what {one} has"),
+            ));
+            None
+        }
+    }
+}
+
+/// Takes a key out of the top of the file and reads it as its type.
+fn section<T: DeserializeOwned>(
+    top: &mut Map<String, Value>,
+    key: &str,
+    problems: &mut Vec<Problem>,
+) -> Option<T> {
+    match top.remove(key) {
+        None | Some(Value::Null) => None,
+        Some(value) => typed(value, key, problems),
+    }
+}
+
+/// Reads a value as a type: what is wrong is a problem at its key, under `path`.
+fn typed<T: DeserializeOwned>(value: Value, path: &str, problems: &mut Vec<Problem>) -> Option<T> {
+    match serde_path_to_error::deserialize::<_, T>(value) {
+        Ok(read) => Some(read),
+        Err(error) => {
+            problems.push(problem_at(
+                path,
+                &error.path().to_string(),
+                &error.inner().to_string(),
+            ));
+            None
+        }
+    }
+}
+
+/// The problem that serde says in `message`, at the key `inner` under `path`.
+fn problem_at(path: &str, inner: &str, message: &str) -> Problem {
+    let mut at = match inner {
+        "." | "" => path.to_string(),
+        inner if inner.starts_with('[') => format!("{path}{inner}"),
+        inner => format!("{path}.{inner}"),
+    };
+    let message = reword(message, &mut at);
+    Problem::at(&at, message)
+}
+
+/// serde's words for what is wrong, in this program's: with the key of what is unknown or
+/// missing added to where the problem is.
+fn reword(message: &str, path: &mut String) -> String {
+    let quoted = |text: &str| text.split('`').nth(1).map(str::to_string);
+    let listed = |text: &str| {
+        text.split_once("expected ")
+            .map(|(_, list)| {
+                list.trim_start_matches("one of ")
+                    .replace('`', "")
+                    .replace(" or ", ", ")
+            })
+            .unwrap_or_default()
+    };
+    if message.starts_with("unknown field")
+        && let Some(key) = quoted(message)
+    {
+        // Where the reader followed the key itself, the path has it already.
+        if !path.ends_with(&format!(".{key}")) {
+            path.push_str(&format!(".{key}"));
+        }
+        return format!(
+            "there is no such key here: the keys are {}",
+            listed(message)
+        );
+    }
+    if message.starts_with("missing field")
+        && let Some(key) = quoted(message)
+    {
+        path.push_str(&format!(".{key}"));
+        return "it is missing".to_string();
+    }
+    if message.starts_with("unknown variant")
+        && let Some(value) = quoted(message)
+    {
+        return format!("{value:?} is none of: {}", listed(message));
+    }
+    if let Some(rest) = message.strip_prefix("invalid type: ")
+        && let Some((found, expected)) = rest.split_once(", expected ")
+    {
+        return format!("{found} is written where {expected} is expected");
+    }
+    message.to_string()
+}
