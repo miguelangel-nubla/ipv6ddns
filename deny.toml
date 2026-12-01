@@ -1,0 +1,37 @@
+# What cargo-deny checks in the dependencies, in CI: see .github/workflows/rust.yaml.
+
+[graph]
+all-features = true
+
+[advisories]
+# A vulnerability is always an error. An ignored advisory is written here with why it doesn't
+# apply.
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Permissive licenses, which the Apache-2.0 binaries can carry. A dependency under another one is
+# an error until it is added here, with which dependency needs it.
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+# The list is written ahead of the dependencies that need it.
+unused-allowed-license = "allow"
+
+[licenses.private]
+# The workspace's own crates, which aren't published.
+ignore = true
+
+[bans]
+wildcards = "deny"
+multiple-versions = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
