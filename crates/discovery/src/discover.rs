@@ -149,9 +149,8 @@ mod system {
         Ok(())
     }
 
-    /// What needs packet sockets, which Linux alone has: ARP, and what is heard of DHCP and
-    /// LLDP.
-    #[cfg(target_os = "linux")]
+    /// What reads and writes whole frames: ARP, and what is heard of DHCP and LLDP. Linux
+    /// has packet sockets for it, and macOS a packet filter, for root alone.
     mod packets {
         use std::io;
         use std::sync::Arc;
@@ -159,7 +158,8 @@ mod system {
         use tokio::sync::{mpsc, watch};
         use tokio::task::JoinSet;
         use tokio_util::sync::CancellationToken;
-        use tracing::warn;
+        #[allow(unused_imports)]
+        use tracing::{info, warn};
 
         use super::Settings;
         use crate::links::Link;
@@ -175,21 +175,42 @@ mod system {
             heard: Option<listen::Sockets>,
         }
 
-        /// Opens the sockets, before anything starts: IPv4 can't be found without ARP's.
+        /// Opens the sockets, before anything starts.
         pub(super) fn open(settings: &Settings) -> io::Result<Packets> {
-            let arp = match settings.table.ipv4 {
-                Some(_) => Some(PacketSocket::open(ETHERTYPE_ARP).map_err(|error| {
-                    io::Error::new(error.kind(), format!("discovery: the ARP socket can't be opened: {error}. Run ipv6ddns as root, or with the capability CAP_NET_RAW"))
-                })?),
+            let arp = match settings
+                .table
+                .ipv4
+                .map(|_| PacketSocket::open(ETHERTYPE_ARP))
+            {
+                Some(Ok(socket)) => Some(socket),
+                // Linux finds no IPv4 host without it.
+                #[cfg(target_os = "linux")]
+                Some(Err(error)) => {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!(
+                            "discovery: the ARP socket can't be opened: {error}. Run ipv6ddns as root, or with the capability CAP_NET_RAW"
+                        ),
+                    ));
+                }
+                #[cfg(not(target_os = "linux"))]
+                Some(Err(error)) => {
+                    info!(%error, "discovery.ipv4: without root there is no packet filter to ask the hosts over ARP: the system's own table is read");
+                    None
+                }
                 None => None,
             };
-            // What is only heard is done without: a system may refuse a filter.
+            // What is only heard is done without.
             let heard = match settings.table.names.map(|_| listen::Sockets::open()) {
                 Some(Ok(sockets)) => Some(sockets),
+                #[cfg(target_os = "linux")]
                 Some(Err(error)) => {
                     warn!(%error, "discovery: DHCP and LLDP can't be heard: the names said there are not known");
                     None
                 }
+                // Without root, as the log already says of the ping.
+                #[cfg(not(target_os = "linux"))]
+                Some(Err(_)) => None,
                 None => None,
             };
             Ok(Packets { arp, heard })
@@ -212,68 +233,6 @@ mod system {
                     stop.clone(),
                 ));
             }
-            if let Some(arp) = packets.arp {
-                tasks.spawn(crate::arp::run(
-                    arp,
-                    links,
-                    reports.clone(),
-                    requests,
-                    settings.rediscover,
-                    stop.clone(),
-                ));
-            }
-        }
-    }
-
-    /// macOS has a packet filter for root alone: with it IPv4 is found by ARP, as on Linux,
-    /// and without it by the system's own table, when the system gives it.
-    #[cfg(target_vendor = "apple")]
-    mod packets {
-        use std::io;
-        use std::sync::Arc;
-
-        use tokio::sync::{mpsc, watch};
-        use tokio::task::JoinSet;
-        use tokio_util::sync::CancellationToken;
-        use tracing::info;
-
-        use super::Settings;
-        use crate::links::Link;
-        use crate::model::Request;
-        use crate::run::Reports;
-        use crate::sys::PacketSocket;
-
-        const ETHERTYPE_ARP: u16 = 0x0806;
-
-        pub(super) struct Packets {
-            arp: Option<PacketSocket>,
-        }
-
-        pub(super) fn open(settings: &Settings) -> io::Result<Packets> {
-            let arp = match settings
-                .table
-                .ipv4
-                .map(|_| PacketSocket::open(ETHERTYPE_ARP))
-            {
-                Some(Ok(socket)) => Some(socket),
-                Some(Err(error)) => {
-                    info!(%error, "discovery.ipv4: without root there is no packet filter to ask the hosts over ARP: the system's own table is read");
-                    None
-                }
-                None => None,
-            };
-            Ok(Packets { arp })
-        }
-
-        pub(super) fn start(
-            packets: Packets,
-            settings: &Settings,
-            links: watch::Receiver<Arc<Vec<Link>>>,
-            reports: &Reports,
-            requests: mpsc::Receiver<Request>,
-            stop: &CancellationToken,
-            tasks: &mut JoinSet<()>,
-        ) {
             if settings.table.ipv4.is_none() {
                 return;
             }
@@ -284,11 +243,14 @@ mod system {
                         arp, links, reports, requests, rediscover, stop,
                     ));
                 }
+                #[cfg(target_vendor = "apple")]
                 None => {
                     tasks.spawn(crate::arp::by_kernel::run(
                         links, reports, requests, rediscover, stop,
                     ));
                 }
+                #[cfg(not(target_vendor = "apple"))]
+                None => {}
             }
         }
     }

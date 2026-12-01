@@ -489,3 +489,121 @@ async fn it_finds_a_host_over_both_families_and_keeps_it_while_it_answers() {
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
+
+/// The names the host of that MAC has, each with what said it.
+fn names_of(snapshot: &Snapshot, mac: Mac) -> Vec<String> {
+    snapshot
+        .hosts
+        .get(&mac)
+        .map(|host| {
+            host.names
+                .values()
+                .flat_map(|name| {
+                    name.said
+                        .iter()
+                        .map(move |said| format!("{} by {}", name.name, said.origin))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn it_hears_the_names_a_host_tells_its_dhcp_server_and_the_link() {
+    use etherparse::PacketBuilder;
+
+    let wire = Wire::new();
+    let peer = Peer::start(&wire).await;
+    let (mac, index) = (peer.link.mac, peer.link.index);
+    let hour = Duration::from_secs(3600);
+    let table = Config {
+        ipv6: Some(hour),
+        ipv4: Some(hour),
+        names: Some(hour),
+    };
+    let stop = CancellationToken::new();
+    let mut discovery = Discovery::start(wire.settings(table), stop.clone()).unwrap();
+    let local = IpAddr::V6(wire.their_link_local());
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the host's link-local address",
+        |s| !origins(s, mac, local).is_empty(),
+    )
+    .await;
+
+    // Over IPv4: a request to every host, with its name.
+    let mut request = vec![0u8; 236];
+    request[..3].copy_from_slice(&[1, 1, 6]);
+    request[28..34].copy_from_slice(&mac.bytes());
+    request.extend_from_slice(&[0x63, 0x82, 0x53, 0x63, 53, 1, 3, 12, 7]);
+    request.extend_from_slice(b"laptop4");
+    request.push(255);
+    let mut over_v4 = Vec::new();
+    PacketBuilder::ipv4([0, 0, 0, 0], [255, 255, 255, 255], 64)
+        .udp(68, 67)
+        .write(&mut over_v4, &request)
+        .unwrap();
+
+    // Over IPv6: a solicitation to the servers' group, with its name.
+    let mut solicit = vec![1, 0xaa, 0xbb, 0xcc, 0, 39, 0, 9, 0, 7];
+    solicit.extend_from_slice(b"laptop6");
+    let servers: Ipv6Addr = "ff02::1:2".parse().unwrap();
+    let mut over_v6 = Vec::new();
+    PacketBuilder::ipv6(wire.their_link_local().octets(), servers.octets(), 1)
+        .udp(546, 547)
+        .write(&mut over_v6, &solicit)
+        .unwrap();
+
+    // Over LLDP: a frame to the nearest bridge's group.
+    let mut announcement = vec![2, 7, 4];
+    announcement.extend_from_slice(&mac.bytes());
+    announcement.extend_from_slice(&[4, 3, 5, b'p', b'1', 6, 2, 0, 120, 10, 6]);
+    announcement.extend_from_slice(b"switch");
+    announcement.extend_from_slice(&[0, 0]);
+
+    let sockets = [0x0800u16, IPV6, 0x88cc].map(|protocol| {
+        let socket = PacketSocket::open(protocol).unwrap();
+        assert!(socket.follow(std::slice::from_ref(&peer.link)).is_empty());
+        socket
+    });
+    let telling = tokio::spawn(async move {
+        let everyone = arp::BROADCAST;
+        let dhcp_servers = Mac::new([0x33, 0x33, 0x00, 0x01, 0x00, 0x02]);
+        let nearest_bridge = Mac::new([0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e]);
+        loop {
+            sockets[0].send(&over_v4, index, everyone).await.unwrap();
+            sockets[1]
+                .send(&over_v6, index, dhcp_servers)
+                .await
+                .unwrap();
+            sockets[2]
+                .send(&announcement, index, nearest_bridge)
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+
+    let by = format!("by dhcp on {}", wire.ours);
+    let wanted = [
+        format!("laptop4 {by}"),
+        format!("laptop6 {by}"),
+        format!("switch by lldp on {}", wire.ours),
+    ];
+    let end = Instant::now() + SOON;
+    loop {
+        let names = names_of(&discovery.hosts.now(), mac);
+        if wanted.iter().all(|name| names.contains(name)) {
+            break;
+        }
+        if timeout_at(end, discovery.hosts.next()).await.is_err() {
+            panic!(
+                "the names were not all heard within {SOON:?}: wanted {wanted:?}, heard {names:?}"
+            );
+        }
+    }
+    telling.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
