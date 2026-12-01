@@ -1,0 +1,304 @@
+//! The certificates the encrypted entries show: read from their files at the start, and read
+//! again when a renewal writes new ones.
+
+use std::net::IpAddr;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::time::{Duration, SystemTime};
+
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::sign::CertifiedKey;
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+
+/// How often the files are looked at for a renewal.
+const AGAIN: Duration = Duration::from_secs(5);
+
+/// A certificate as it is shown: with its key, the names it is for, and its end.
+pub struct Shown {
+    pub key: Arc<CertifiedKey>,
+    /// The names it is for, in lower case: of DNS, and addresses as they are written.
+    pub names: Vec<String>,
+    /// The second it ends, of the clock of the wall.
+    pub not_after: i64,
+}
+
+/// A certificate of `certificates`.
+pub struct Cert {
+    pub name: String,
+    files: config::Certificate,
+    shown: RwLock<Arc<Shown>>,
+    /// When its files were last changed, as they were read.
+    stamps: Mutex<[Option<SystemTime>; 2]>,
+    /// Why files written since don't read: the certificate before is shown meanwhile.
+    pub error: Mutex<Option<String>>,
+}
+
+/// Whether a name of a certificate is for a name asked: itself, or a wildcard of one label.
+pub fn is_for(of_certificate: &str, asked: &str) -> bool {
+    let asked = asked.trim_end_matches('.').to_ascii_lowercase();
+    match of_certificate.strip_prefix("*.") {
+        Some(above) => asked
+            .split_once('.')
+            .is_some_and(|(label, rest)| !label.is_empty() && rest == above),
+        None => of_certificate == asked,
+    }
+}
+
+fn read(files: &config::Certificate) -> Result<Shown, String> {
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&files.certificate)
+        .and_then(Iterator::collect)
+        .map_err(|error| {
+            format!(
+                "{} is not read as certificates in PEM: {error}",
+                files.certificate.display()
+            )
+        })?;
+    let Some(first) = chain.first() else {
+        return Err(format!(
+            "{} has no certificate: it is the file of the certificate with its chain, in PEM, as Let's Encrypt's fullchain.pem",
+            files.certificate.display()
+        ));
+    };
+    let key = PrivateKeyDer::from_pem_file(&files.key).map_err(|error| {
+        format!(
+            "{} is not read as a private key in PEM: {error}",
+            files.key.display()
+        )
+    })?;
+    let (_, parsed) = x509_parser::parse_x509_certificate(first).map_err(|error| {
+        format!(
+            "{} has what is no certificate: {error}",
+            files.certificate.display()
+        )
+    })?;
+    let mut names = Vec::new();
+    if let Ok(Some(alternative)) = parsed.subject_alternative_name() {
+        for name in &alternative.value.general_names {
+            match name {
+                x509_parser::extensions::GeneralName::DNSName(name) => {
+                    names.push(name.to_ascii_lowercase())
+                }
+                x509_parser::extensions::GeneralName::IPAddress(bytes) => {
+                    let ip = <[u8; 4]>::try_from(*bytes)
+                        .map(IpAddr::from)
+                        .ok()
+                        .or_else(|| <[u8; 16]>::try_from(*bytes).map(IpAddr::from).ok());
+                    names.extend(ip.map(|ip| ip.to_string()));
+                }
+                _ => {}
+            }
+        }
+    }
+    let not_after = parsed.validity().not_after.timestamp();
+    let provider = rustls::crypto::ring::default_provider();
+    // The two as a pair: a key of another certificate is said now, and not at a handshake.
+    let key = CertifiedKey::from_der(chain, key, &provider).map_err(|error| {
+        format!(
+            "{} and {} are not a pair: {error}",
+            files.certificate.display(),
+            files.key.display()
+        )
+    })?;
+    Ok(Shown {
+        key: Arc::new(key),
+        names,
+        not_after,
+    })
+}
+
+fn stamps(files: &config::Certificate) -> [Option<SystemTime>; 2] {
+    let of = |file: &Path| {
+        std::fs::metadata(file)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    };
+    [of(&files.certificate), of(&files.key)]
+}
+
+impl Cert {
+    /// Reads a certificate: one whose files don't read as a pair stops the start.
+    pub fn new(name: &str, files: &config::Certificate) -> Result<Arc<Self>, String> {
+        let stamps = stamps(files);
+        let shown = read(files)?;
+        Ok(Arc::new(Self {
+            name: name.to_string(),
+            files: files.clone(),
+            shown: RwLock::new(Arc::new(shown)),
+            stamps: Mutex::new(stamps),
+            error: Mutex::new(None),
+        }))
+    }
+
+    /// The certificate as it is shown now.
+    pub fn shown(&self) -> Arc<Shown> {
+        Arc::clone(&self.shown.read().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Reads the files again when they changed. Ones that don't read keep the certificate
+    /// that is shown, and the log says why, once.
+    pub fn renew(&self) {
+        let now = stamps(&self.files);
+        {
+            let mut before = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
+            if *before == now {
+                return;
+            }
+            *before = now;
+        }
+        let mut error = self.error.lock().unwrap_or_else(PoisonError::into_inner);
+        match read(&self.files) {
+            Ok(shown) => {
+                info!(certificate = %self.name, "certificate {}: its files changed, and it is shown from now on: for {}", self.name, shown.names.join(", "));
+                *self.shown.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(shown);
+                *error = None;
+            }
+            Err(why) => {
+                if error.as_ref() != Some(&why) {
+                    warn!(certificate = %self.name, "certificate {}: its files changed, and don't read: {why}. The one before is shown meanwhile", self.name);
+                }
+                *error = Some(why);
+            }
+        }
+    }
+}
+
+/// Looks at the files of the certificates every few seconds, until `stop`.
+pub async fn watch(certificates: Vec<Arc<Cert>>, stop: CancellationToken) {
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(AGAIN) => {}
+        }
+        for certificate in &certificates {
+            certificate.renew();
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::path::PathBuf;
+
+    /// Writes a certificate that signs itself, for those names, and returns its files.
+    pub fn write(folder: &std::path::Path, file: &str, names: &[&str]) -> config::Certificate {
+        let made = rcgen::generate_simple_self_signed(
+            names.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        let files = config::Certificate {
+            certificate: folder.join(format!("{file}.pem")),
+            key: folder.join(format!("{file}.key")),
+        };
+        std::fs::write(&files.certificate, made.cert.pem()).unwrap();
+        std::fs::write(&files.key, made.signing_key.serialize_pem()).unwrap();
+        files
+    }
+
+    pub fn folder(of: &str) -> PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("ipv6ddns-certs-{of}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{folder, write};
+    use super::*;
+
+    #[test]
+    fn a_name_of_a_certificate_is_for_itself_or_one_label_under_a_wildcard() {
+        assert!(is_for("dns.lan.example.com", "DNS.lan.example.com."));
+        assert!(is_for("*.lan.example.com", "kids.lan.example.com"));
+        assert!(!is_for("*.lan.example.com", "a.kids.lan.example.com"));
+        assert!(!is_for("*.lan.example.com", "lan.example.com"));
+        assert!(!is_for("dns.lan.example.com", "lan.example.com"));
+    }
+
+    #[test]
+    fn a_certificate_is_read_with_its_names_and_again_when_its_files_change() {
+        let folder = folder("renew");
+        let files = write(
+            &folder,
+            "home",
+            &[
+                "dns.lan.example.com",
+                "*.dns.lan.example.com",
+                "192.168.1.2",
+            ],
+        );
+        let certificate = Cert::new("home", &files).unwrap();
+        let shown = certificate.shown();
+        assert_eq!(
+            shown.names,
+            [
+                "dns.lan.example.com",
+                "*.dns.lan.example.com",
+                "192.168.1.2"
+            ]
+        );
+        assert!(shown.not_after > 1_800_000_000);
+
+        // Files that don't read keep the one that is shown.
+        let later = SystemTime::now() + Duration::from_secs(10);
+        std::fs::write(&files.certificate, "not a certificate").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&files.certificate)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        certificate.renew();
+        assert!(
+            certificate
+                .error
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .contains("has no certificate")
+        );
+        assert_eq!(certificate.shown().names.len(), 3);
+
+        // A renewal, for another name.
+        let renewed = write(&folder, "home", &["other.example.com"]);
+        std::fs::File::options()
+            .write(true)
+            .open(&renewed.certificate)
+            .unwrap()
+            .set_modified(later + Duration::from_secs(10))
+            .unwrap();
+        certificate.renew();
+        assert_eq!(certificate.shown().names, ["other.example.com"]);
+        assert!(certificate.error.lock().unwrap().is_none());
+
+        // What is no pair stops the start.
+        let other = write(&folder, "other", &["x.example.com"]);
+        let mixed = config::Certificate {
+            certificate: files.certificate.clone(),
+            key: other.key,
+        };
+        assert!(
+            Cert::new("mixed", &mixed)
+                .err()
+                .unwrap()
+                .contains("are not a pair")
+        );
+        let missing = config::Certificate {
+            certificate: folder.join("none.pem"),
+            key: files.key.clone(),
+        };
+        assert!(
+            Cert::new("missing", &missing)
+                .err()
+                .unwrap()
+                .contains("is not read as certificates in PEM")
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}

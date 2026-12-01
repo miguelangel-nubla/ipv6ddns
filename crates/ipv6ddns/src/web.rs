@@ -49,19 +49,7 @@ pub async fn serve(
         tokio::spawn(async move {
             let service = service_fn(move |request: Request<Incoming>| {
                 let state = state.clone();
-                async move {
-                    if refused {
-                        let mut response = Response::new(Full::new(Bytes::from(
-                            "this address is none the web server answers\n",
-                        )));
-                        *response.status_mut() = StatusCode::FORBIDDEN;
-                        return Ok(response);
-                    }
-                    if request.uri().path() == crate::push::PATH {
-                        return Ok(update(request, &state, from.ip()).await);
-                    }
-                    Ok::<_, Infallible>(answer(&request, &state))
-                }
+                async move { Ok::<_, Infallible>(respond(request, &state, from.ip(), refused).await) }
             });
             let connection = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service);
@@ -76,6 +64,27 @@ pub async fn serve(
             }
         });
     }
+}
+
+/// Answers a request of the web server. `refused` is whether its client is outside those the
+/// web server answers there.
+pub async fn respond(
+    request: Request<Incoming>,
+    state: &State,
+    from: std::net::IpAddr,
+    refused: bool,
+) -> Response<Full<Bytes>> {
+    if refused {
+        let mut response = Response::new(Full::new(Bytes::from(
+            "this address is none the web server answers\n",
+        )));
+        *response.status_mut() = StatusCode::FORBIDDEN;
+        return response;
+    }
+    if request.uri().path() == crate::push::PATH {
+        return update(request, state, from).await;
+    }
+    answer(&request, state)
 }
 
 /// How long a refused password waits for its answer: it slows guessing.

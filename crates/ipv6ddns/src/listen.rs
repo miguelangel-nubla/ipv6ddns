@@ -19,7 +19,9 @@ use tracing::{debug, info, warn};
 use values::Prefix;
 
 use crate::app::State;
+use crate::certs::Cert;
 use crate::dns::{Allow, Runtime};
+use crate::encrypted::Member;
 
 /// How often the machine's addresses are read again.
 const AGAIN: Duration = Duration::from_secs(10);
@@ -87,46 +89,66 @@ pub fn machine() -> Vec<Local> {
     Vec::new()
 }
 
-/// Which server an entry is of.
-#[derive(Clone)]
-enum Server {
-    Dns(Arc<Runtime>),
-    Web,
-}
-
-impl Server {
-    fn told(&self) -> String {
-        match self {
-            Self::Dns(runtime) => format!("the resolver {}", runtime.name),
-            Self::Web => "the web server".to_string(),
-        }
-    }
-}
-
-/// An entry of a listener, with its server.
+/// An entry of a listener, with its servers.
 struct Plan {
     entry: config::Entry,
-    server: Server,
-    /// The clients written for it: the server's own, or else the listener's.
-    allow: Option<Vec<Prefix>>,
+    listener: String,
+    /// The resolver of its listener, and the clients written for it: the resolver's own, or
+    /// else the listener's.
+    resolver: Option<Arc<Runtime>>,
+    dns_allow: Option<Vec<Prefix>>,
+    /// Whether the web server answers on its listener, and the clients written for it.
+    web: bool,
+    web_allow: Option<Vec<Prefix>>,
+    /// What its listener shows on its encrypted entries.
+    certificate: Option<Arc<Cert>>,
+    server_name: Option<String>,
     /// The addresses of an entry that is a host name, as found at the start.
     host: Vec<IpAddr>,
 }
 
+impl Plan {
+    /// Whose it is, for what is said of it.
+    fn told(&self) -> String {
+        match (self.entry.scheme, &self.resolver) {
+            (Scheme::Http, _) => "the web server".to_string(),
+            (Scheme::Https, _) | (_, None) => format!("the listener {}", self.listener),
+            (_, Some(runtime)) => format!("the resolver {}", runtime.name),
+        }
+    }
+
+    /// Whether another is of the same server: the two are then one socket.
+    fn same_server(&self, other: &Plan) -> bool {
+        match (&self.resolver, &other.resolver) {
+            _ if self.entry.scheme == Scheme::Http => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Proto {
+    Udp,
+    Tcp,
+}
+
+type Key = (Proto, SocketAddr);
+
 /// A socket there should be.
 struct Want<'a> {
-    plan: &'a Plan,
+    scheme: Scheme,
     at: SocketAddr,
     /// The network of its address, which a resolver answers when no clients are written.
     network: Prefix,
+    /// Whose it is: several listeners', of an encrypted one they share.
+    plans: Vec<&'a Plan>,
 }
 
-type Key = (bool, SocketAddr);
-
-/// The sockets of one address and port, open.
+/// A socket, open.
 enum Open {
-    Dns(UdpSocket, TcpListener),
-    Web(TcpListener),
+    Udp(UdpSocket),
+    Tcp(TcpListener),
 }
 
 fn socket_address(local: &Local, port: u16) -> SocketAddr {
@@ -138,8 +160,11 @@ fn socket_address(local: &Local, port: u16) -> SocketAddr {
     }
 }
 
-/// The sockets the plans want, of the machine as it is: each address and port once. Two
-/// servers that want one are an error, however their entries are written.
+/// The sockets the plans want, of the machine as it is: each address and port once.
+///
+/// - Two servers that want one are an error, however their entries are written.
+/// - Encrypted entries of one scheme, of several listeners, share one: a client is given the
+///   listener of the name it asks.
 fn wants<'a>(plans: &'a [Plan], machine: &[Local]) -> Result<BTreeMap<Key, Want<'a>>, String> {
     let mut wanted: BTreeMap<Key, Want<'a>> = BTreeMap::new();
     for plan in plans {
@@ -155,48 +180,116 @@ fn wants<'a>(plans: &'a [Plan], machine: &[Local]) -> Result<BTreeMap<Key, Want<
                 .filter(|local| plan.host.contains(&local.ip))
                 .collect(),
         };
+        let scheme = plan.entry.scheme;
+        let protos: &[Proto] = match scheme {
+            Scheme::Dns => &[Proto::Udp, Proto::Tcp],
+            Scheme::Quic => &[Proto::Udp],
+            _ => &[Proto::Tcp],
+        };
         for local in here {
             let at = socket_address(local, plan.entry.port);
-            // DNS takes the port of UDP and of TCP, and the web server that of TCP: the two
-            // can't have one address and port.
-            let key = (false, at);
-            if let Some(other) = wanted.get(&key) {
-                let same = match (&other.plan.server, &plan.server) {
-                    (Server::Dns(a), Server::Dns(b)) => Arc::ptr_eq(a, b),
-                    (Server::Web, Server::Web) => true,
-                    _ => false,
+            for proto in protos {
+                let Some(other) = wanted.get_mut(&(*proto, at)) else {
+                    wanted.insert(
+                        (*proto, at),
+                        Want {
+                            scheme,
+                            at,
+                            network: local.network,
+                            plans: vec![plan],
+                        },
+                    );
+                    continue;
                 };
-                if !same {
+                let first = other.plans[0];
+                if other.scheme == scheme && scheme.encrypted() {
+                    if !other
+                        .plans
+                        .iter()
+                        .any(|known| known.listener == plan.listener)
+                    {
+                        other.plans.push(plan);
+                    }
+                } else if other.scheme != scheme || !first.same_server(plan) {
+                    let why =
+                        if other.scheme != scheme && other.scheme.encrypted() && scheme.encrypted()
+                        {
+                            "Only encrypted entries of one scheme share an address and port"
+                        } else {
+                            "An address and port is one server's"
+                        };
                     return Err(format!(
-                        "{} and {} both listen on {at}: the first as {}, the second as {}. An address and port is one server's: write another port or another address for one of them",
-                        other.plan.server.told(),
-                        plan.server.told(),
-                        other.plan.entry.written,
+                        "{} and {} both listen on {at}: the first as {}, the second as {}. {why}: write another port or another address for one of them",
+                        first.told(),
+                        plan.told(),
+                        first.entry.written,
                         plan.entry.written
                     ));
                 }
-                continue;
             }
-            wanted.insert(
-                key,
-                Want {
-                    plan,
-                    at,
-                    network: local.network,
-                },
-            );
         }
     }
     Ok(wanted)
 }
 
-async fn open(want: &Want<'_>) -> std::io::Result<Open> {
-    Ok(match want.plan.server {
-        Server::Dns(_) => Open::Dns(
-            UdpSocket::bind(want.at).await?,
-            TcpListener::bind(want.at).await?,
-        ),
-        Server::Web => Open::Web(TcpListener::bind(want.at).await?),
+/// Whether two names of certificates are for one name: the same, or one a wildcard the other
+/// is under.
+fn for_one_name(a: &str, b: &str) -> bool {
+    a == b || crate::certs::is_for(a, b) || crate::certs::is_for(b, a)
+}
+
+/// What the listeners of one address and port must have, for a client to be given its own.
+fn told_apart(want: &Want<'_>) -> Result<(), String> {
+    for (i, plan) in want.plans.iter().enumerate() {
+        let Some(certificate) = &plan.certificate else {
+            return Err(format!(
+                "listeners.{}: {} is encrypted, and the listener has no certificate",
+                plan.listener, plan.entry.written
+            ));
+        };
+        let names = certificate.shown().names.clone();
+        // The name its clients ask is one the certificate is for: they check it.
+        if let Some(server_name) = &plan.server_name
+            && !names
+                .iter()
+                .any(|name| crate::certs::is_for(name, server_name))
+        {
+            return Err(format!(
+                "listeners.{}.server_name: {server_name} is no name of the certificate {}, which is for {}: its clients would refuse it. Write a name of the certificate",
+                plan.listener,
+                certificate.name,
+                names.join(", ")
+            ));
+        }
+        if plan.server_name.is_some() {
+            continue;
+        }
+        // A name two certificates are for goes to the first listener: a later one needs a
+        // name of its own.
+        for before in &want.plans[..i] {
+            let theirs = before
+                .certificate
+                .as_ref()
+                .map(|certificate| certificate.shown().names.clone())
+                .unwrap_or_default();
+            if let Some(both) = names
+                .iter()
+                .find(|name| theirs.iter().any(|other| for_one_name(name, other)))
+            {
+                return Err(format!(
+                    "listeners.{}.server_name: it is missing: the listener shares {} with the listener {}, and the certificates of both are for {both}, so every client that asks that name is the first's. Write the name the clients of {} ask, as server_name: kids.dns.example.com",
+                    plan.listener, want.at, before.listener, plan.listener
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn open(key: &Key) -> std::io::Result<Open> {
+    Ok(match key.0 {
+        Proto::Udp => Open::Udp(UdpSocket::bind(key.1).await?),
+        Proto::Tcp => Open::Tcp(TcpListener::bind(key.1).await?),
     })
 }
 
@@ -204,6 +297,8 @@ async fn open(want: &Want<'_>) -> std::io::Result<Open> {
 pub struct Bound {
     plans: Vec<Plan>,
     open: Vec<(Key, Open)>,
+    /// The certificates, to read again when their files change.
+    pub certificates: Vec<Arc<Cert>>,
 }
 
 /// Opens the sockets of every listener, before anything starts: one that can't be opened
@@ -212,25 +307,24 @@ pub async fn bind(
     config: &Config,
     runtimes: &IndexMap<String, Arc<Runtime>>,
 ) -> Result<Bound, String> {
+    let mut certificates: IndexMap<String, Arc<Cert>> = IndexMap::new();
+    for (name, files) in &config.certificates {
+        certificates.insert(
+            name.clone(),
+            Cert::new(name, files).map_err(|error| format!("certificates.{name}: {error}"))?,
+        );
+    }
     let mut plans = Vec::new();
     for (name, listener) in &config.listeners {
         let resolver = config
             .resolvers
             .iter()
             .find(|(_, resolver)| resolver.listeners.contains(name));
+        let web = config
+            .web
+            .as_ref()
+            .is_some_and(|web| web.listeners.contains(name));
         for entry in &listener.listen {
-            let (server, own) = match entry.scheme {
-                Scheme::Dns => {
-                    let Some((resolver_name, settings)) = resolver else {
-                        continue;
-                    };
-                    let Some(runtime) = runtimes.get(resolver_name) else {
-                        continue;
-                    };
-                    (Server::Dns(Arc::clone(runtime)), settings.allow.clone())
-                }
-                Scheme::Http => (Server::Web, None),
-            };
             let mut host = Vec::new();
             if let At::Host(name) = &entry.at {
                 let found = tokio::net::lookup_host((name.as_str(), entry.port)).await.map_err(|error| format!("listeners: {} can't be listened on: the name {name} is not found: {error}", entry.written))?;
@@ -238,18 +332,40 @@ pub async fn bind(
             }
             plans.push(Plan {
                 entry: entry.clone(),
-                server,
-                allow: own.or_else(|| listener.allow.clone()),
+                listener: name.clone(),
+                resolver: resolver
+                    .filter(|_| entry.scheme.of_resolver())
+                    .and_then(|(resolver_name, _)| runtimes.get(resolver_name))
+                    .cloned(),
+                dns_allow: resolver
+                    .and_then(|(_, settings)| settings.allow.clone())
+                    .or_else(|| listener.allow.clone()),
+                web: web && entry.scheme.of_web(),
+                web_allow: listener.allow.clone(),
+                certificate: listener
+                    .tls
+                    .as_ref()
+                    .and_then(|name| certificates.get(name))
+                    .cloned(),
+                server_name: listener
+                    .server_name
+                    .as_ref()
+                    .map(|name| name.as_str().to_string()),
                 host,
             });
         }
     }
     let machine = machine();
     let wanted = wants(&plans, &machine)?;
+    for want in wanted.values().filter(|want| want.scheme.encrypted()) {
+        told_apart(want)?;
+    }
     // An address that is written must be the machine's: a network or a port alone may have
     // none yet.
     for plan in &plans {
-        let any = wanted.values().any(|want| std::ptr::eq(want.plan, plan));
+        let any = wanted
+            .values()
+            .any(|want| want.plans.iter().any(|of| std::ptr::eq(*of, plan)));
         if !any && matches!(plan.entry.at, At::Address(_) | At::Host(_)) {
             return Err(format!(
                 "listeners: {} can't be listened on: the machine has no such address",
@@ -265,13 +381,14 @@ pub async fn bind(
     }
     let mut opened = Vec::new();
     for (key, want) in &wanted {
-        match open(want).await {
+        let written = &want.plans[0].entry;
+        match open(key).await {
             Ok(open) => opened.push((*key, open)),
             // An address that is not ready yet, as an IPv6 one the system still checks: it
             // gets its socket at the next reading.
             Err(error)
                 if error.kind() == std::io::ErrorKind::AddrNotAvailable
-                    && !matches!(want.plan.entry.at, At::Address(_)) =>
+                    && !matches!(written.at, At::Address(_)) =>
             {
                 debug!(at = %want.at, "an address is not ready to be listened on yet");
             }
@@ -287,7 +404,7 @@ pub async fn bind(
                 };
                 return Err(format!(
                     "listeners: {} can't be listened on, at {}: {error}{hint}",
-                    want.plan.entry.written, want.at
+                    written.written, want.at
                 ));
             }
         }
@@ -296,51 +413,103 @@ pub async fn bind(
     Ok(Bound {
         plans,
         open: opened,
+        certificates: certificates.into_values().collect(),
     })
+}
+
+/// The listeners of an encrypted socket, each with its servers.
+fn members(want: &Want<'_>) -> Vec<Member> {
+    want.plans
+        .iter()
+        .filter_map(|plan| {
+            Some(Member {
+                listener: plan.listener.clone(),
+                server_name: plan.server_name.clone(),
+                certificate: plan.certificate.clone()?,
+                resolver: plan.resolver.clone(),
+                dns_allow: Arc::new(plan.dns_allow.clone().unwrap_or_else(|| vec![want.network])),
+                web: plan.web,
+                web_allow: plan.web_allow.clone().map(Arc::new),
+            })
+        })
+        .collect()
 }
 
 /// Serves a socket, until its token is cancelled.
 fn serve(want: &Want<'_>, open: Open, state: &State, stop: CancellationToken) {
-    match (open, &want.plan.server) {
-        (Open::Dns(udp, tcp), Server::Dns(runtime)) => {
-            // Without clients written, those of the network of the address.
-            let allow: Allow = Arc::new(
-                want.plan
-                    .allow
-                    .clone()
-                    .unwrap_or_else(|| vec![want.network]),
-            );
+    let plan = want.plans[0];
+    // Without clients written, a resolver answers those of the network of the address.
+    let dns_allow: Allow = Arc::new(plan.dns_allow.clone().unwrap_or_else(|| vec![want.network]));
+    match (want.scheme, open, &plan.resolver) {
+        (Scheme::Dns, Open::Udp(socket), Some(runtime)) => {
             info!(at = %want.at, resolver = %runtime.name, "the resolver {} listens", runtime.name);
             tokio::spawn(crate::dns::serve_udp(
-                udp,
+                socket,
                 Arc::clone(runtime),
-                Arc::clone(&allow),
-                stop.clone(),
+                dns_allow,
+                stop,
             ));
-            tokio::spawn(crate::dns::serve_tcp(tcp, Arc::clone(runtime), allow, stop));
         }
-        (Open::Web(listener), _) => {
+        (Scheme::Dns, Open::Tcp(listener), Some(runtime)) => {
+            tokio::spawn(crate::dns::serve_tcp(
+                listener,
+                Arc::clone(runtime),
+                dns_allow,
+                stop,
+            ));
+        }
+        (Scheme::Http, Open::Tcp(listener), _) => {
             info!(address = %want.at, "the web server listens");
             // Without clients written, everyone.
-            let allow = want.plan.allow.clone().map(Arc::new);
+            let allow = plan.web_allow.clone().map(Arc::new);
             tokio::spawn(crate::web::serve(listener, state.clone(), allow, stop));
         }
-        (Open::Dns(..), Server::Web) => {}
+        (Scheme::Tls | Scheme::Https, Open::Tcp(listener), _) => {
+            let members = members(want);
+            let listeners: Vec<&str> = members
+                .iter()
+                .map(|member| member.listener.as_str())
+                .collect();
+            info!(at = %want.at, "{}://{} is listened on, for the listener {}", want.scheme.name(), want.at, listeners.join(", "));
+            tokio::spawn(crate::encrypted::serve(
+                listener,
+                want.scheme,
+                members,
+                state.clone(),
+                stop,
+            ));
+        }
+        (Scheme::Quic, Open::Udp(socket), _) => {
+            let members = members(want);
+            let (at, scheme) = (want.at, want.scheme);
+            info!(at = %at, "{}://{at} is listened on", scheme.name());
+            tokio::spawn(async move {
+                let socket = match socket.into_std() {
+                    Ok(socket) => socket,
+                    Err(error) => {
+                        return warn!(%at, "DNS over QUIC can't be served at {at}: {error}");
+                    }
+                };
+                if let Err(error) = crate::encrypted::serve_quic(socket, members, stop).await {
+                    warn!(%at, "DNS over QUIC can't be served at {at}: {error}");
+                }
+            });
+        }
+        _ => {}
     }
 }
 
 impl Bound {
     /// Whether any socket is the web server's.
     pub fn has_web(&self) -> bool {
-        self.plans
-            .iter()
-            .any(|plan| matches!(plan.server, Server::Web))
+        self.plans.iter().any(|plan| plan.web)
     }
 
     /// Serves the sockets, and follows the machine's addresses, until `stop`.
     pub fn run(self, tasks: &mut JoinSet<()>, state: State, stop: CancellationToken) {
+        tasks.spawn(crate::certs::watch(self.certificates.clone(), stop.clone()));
         tasks.spawn(async move {
-            let Self { plans, open: opened } = self;
+            let Self { plans, open: opened, .. } = self;
             let mut serving: BTreeMap<Key, CancellationToken> = BTreeMap::new();
             let mut ready: BTreeMap<Key, Open> = opened.into_iter().collect();
             loop {
@@ -363,11 +532,11 @@ impl Bound {
                             }
                             let socket = match ready.remove(key) {
                                 Some(socket) => socket,
-                                None => match open(want).await {
+                                None => match open(key).await {
                                     Ok(socket) => socket,
                                     Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable => continue,
                                     Err(error) => {
-                                        warn!(at = %want.at, "{} can't be listened on, at {}: {error}", want.plan.entry.written, want.at);
+                                        warn!(at = %want.at, "{} can't be listened on, at {}: {error}", want.plans[0].entry.written, want.at);
                                         continue;
                                     }
                                 },
@@ -400,28 +569,52 @@ mod tests {
         }
     }
 
-    fn plan(written: &str, at: At, port: u16, server: Server) -> Plan {
+    /// A plan of a listener: of that resolver, or the web server's without one.
+    fn plan(listener: &str, written: &str, at: At, resolver: Option<&Arc<Runtime>>) -> Plan {
+        let (scheme, rest) = written.split_once("://").unwrap();
+        let scheme = match scheme {
+            "dns" => Scheme::Dns,
+            "http" => Scheme::Http,
+            "tls" => Scheme::Tls,
+            "https" => Scheme::Https,
+            _ => Scheme::Quic,
+        };
+        let port = rest
+            .rsplit(':')
+            .next()
+            .and_then(|port| port.parse().ok())
+            .unwrap_or(match scheme {
+                Scheme::Dns => 53,
+                Scheme::Http => 8053,
+                Scheme::Https => 443,
+                _ => 853,
+            });
         Plan {
             entry: config::Entry {
-                scheme: if matches!(server, Server::Web) {
-                    Scheme::Http
-                } else {
-                    Scheme::Dns
-                },
+                scheme,
                 at,
                 port,
                 written: written.to_string(),
             },
-            server,
-            allow: None,
+            listener: listener.to_string(),
+            resolver: resolver.cloned(),
+            dns_allow: None,
+            web: resolver.is_none(),
+            web_allow: None,
+            certificate: None,
+            server_name: None,
             host: Vec::new(),
         }
     }
 
-    fn resolver(name: &str) -> Server {
+    fn resolver(name: &str) -> Arc<Runtime> {
         let text = "listeners:\n  l:\n    listen: dns://127.0.0.1\nresolvers:\n  r:\n    listeners: [l]\n    upstream: 127.0.0.1\n";
         let config = config::load(text, &config::Sources::none()).unwrap();
-        Server::Dns(Runtime::new(name, &config.resolvers["r"]))
+        Runtime::new(name, &config.resolvers["r"])
+    }
+
+    fn network(text: &str) -> At {
+        At::Network(text.parse().unwrap())
     }
 
     #[test]
@@ -436,60 +629,62 @@ mod tests {
         let lan = resolver("lan");
         let plans = [
             plan(
+                "lan",
                 "dns://192.168.1.0/24",
-                At::Network("192.168.1.0/24".parse().unwrap()),
-                53,
-                lan.clone(),
+                network("192.168.1.0/24"),
+                Some(&lan),
             ),
             plan(
+                "lan",
                 "dns://192.168.1.2",
                 At::Address("192.168.1.2".parse().unwrap()),
-                53,
-                lan.clone(),
+                Some(&lan),
             ),
-            plan("http://8053", At::Every, 8053, Server::Web),
+            plan("web", "http://8053", At::Every, None),
         ];
         let wanted = wants(&plans, &machine).unwrap();
         let told: Vec<String> = wanted
-            .values()
-            .map(|want| format!("{} of {}", want.at, want.network))
+            .iter()
+            .map(|((proto, _), want)| format!("{proto:?} {} of {}", want.at, want.network))
             .collect();
         assert_eq!(
             told,
             [
-                "10.0.0.2:8053 of 10.0.0.0/8",
-                "127.0.0.1:8053 of 127.0.0.0/8",
-                "192.168.1.2:53 of 192.168.1.0/24",
-                "192.168.1.2:8053 of 192.168.1.0/24",
-                "[fd00::2]:8053 of fd00::/64",
-                "[fe80::2%7]:8053 of fe80::/64",
+                "Udp 192.168.1.2:53 of 192.168.1.0/24",
+                "Tcp 10.0.0.2:8053 of 10.0.0.0/8",
+                "Tcp 127.0.0.1:8053 of 127.0.0.0/8",
+                "Tcp 192.168.1.2:53 of 192.168.1.0/24",
+                "Tcp 192.168.1.2:8053 of 192.168.1.0/24",
+                "Tcp [fd00::2]:8053 of fd00::/64",
+                "Tcp [fe80::2%7]:8053 of fe80::/64",
             ],
-            "the same address and port written two ways is one socket"
+            "the same address and port written two ways is one socket, and DNS is of UDP and of TCP"
         );
         // The prefix changed: the addresses are others, and so are the sockets.
         let later = [local("192.168.1.2", 24, 0), local("fd00:1::2", 64, 0)];
-        assert_eq!(wants(&plans, &later).unwrap().len(), 3);
+        assert_eq!(wants(&plans, &later).unwrap().len(), 4);
     }
 
     #[test]
     fn two_servers_can_not_have_one_address_and_port_however_written() {
         let machine = [local("192.168.1.2", 24, 0)];
+        let (lab, lan) = (resolver("lab"), resolver("lan"));
         let plans = [
             plan(
+                "a",
                 "dns://192.168.1.0/24",
-                At::Network("192.168.1.0/24".parse().unwrap()),
-                53,
-                resolver("lab"),
+                network("192.168.1.0/24"),
+                Some(&lab),
             ),
-            plan("dns://53", At::Every, 53, resolver("lan")),
+            plan("b", "dns://53", At::Every, Some(&lan)),
         ];
         assert_eq!(
             wants(&plans, &machine).err().unwrap(),
             "the resolver lab and the resolver lan both listen on 192.168.1.2:53: the first as dns://192.168.1.0/24, the second as dns://53. An address and port is one server's: write another port or another address for one of them"
         );
         let plans = [
-            plan("dns://8053", At::Every, 8053, resolver("lan")),
-            plan("http://8053", At::Every, 8053, Server::Web),
+            plan("a", "dns://8053", At::Every, Some(&lan)),
+            plan("b", "http://8053", At::Every, None),
         ];
         assert!(
             wants(&plans, &machine)
@@ -497,6 +692,88 @@ mod tests {
                 .unwrap()
                 .starts_with("the resolver lan and the web server both listen on 192.168.1.2:8053")
         );
+        // DNS over TLS is of TCP and DNS over QUIC of UDP: they have one port together, and
+        // plain DNS can have neither's.
+        let plans = [
+            plan("a", "tls://853", At::Every, Some(&lan)),
+            plan("a", "quic://853", At::Every, Some(&lan)),
+        ];
+        assert_eq!(wants(&plans, &machine).unwrap().len(), 2);
+        let plans = [
+            plan("a", "tls://853", At::Every, Some(&lan)),
+            plan("b", "dns://853", At::Every, Some(&lab)),
+        ];
+        assert!(wants(&plans, &machine).is_err());
+        let plans = [
+            plan("a", "tls://443", At::Every, Some(&lan)),
+            plan("b", "https://443", At::Every, Some(&lab)),
+        ];
+        assert!(
+            wants(&plans, &machine)
+                .err()
+                .unwrap()
+                .contains("Only encrypted entries of one scheme share an address and port")
+        );
+    }
+
+    #[test]
+    fn the_encrypted_entries_of_several_listeners_share_a_socket_when_they_are_told_apart() {
+        use crate::certs::testing::{folder, write};
+        let machine = [local("192.168.1.2", 24, 0)];
+        let (lan, kids) = (resolver("lan"), resolver("kids"));
+        let folder = folder("apart");
+        let certificate =
+            |name: &str, names: &[&str]| Cert::new(name, &write(&folder, name, names)).unwrap();
+        let shared = |first: (&[&str], Option<&str>), second: (&[&str], Option<&str>)| {
+            let mut plans = [
+                plan(
+                    "lan",
+                    "tls://192.168.1.2",
+                    network("192.168.1.0/24"),
+                    Some(&lan),
+                ),
+                plan("kids", "tls://853", At::Every, Some(&kids)),
+            ];
+            plans[0].certificate = Some(certificate("lan", first.0));
+            plans[0].server_name = first.1.map(str::to_string);
+            plans[1].certificate = Some(certificate("kids", second.0));
+            plans[1].server_name = second.1.map(str::to_string);
+            let wanted = wants(&plans, &machine).unwrap();
+            assert_eq!(wanted.len(), 1, "one socket");
+            let want = wanted.values().next().unwrap();
+            assert_eq!(want.plans.len(), 2);
+            told_apart(want)
+        };
+        // Certificates of names of their own need nothing more.
+        assert_eq!(
+            shared(
+                (&["dns.lan.example.com"], None),
+                (&["dns.kids.example.com"], None)
+            ),
+            Ok(())
+        );
+        // Both for a name: the later listener needs the name its clients ask.
+        let error = shared(
+            (&["dns.example.com", "*.dns.example.com"], None),
+            (&["kids.dns.example.com"], None),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("listeners.kids.server_name: it is missing: the listener shares 192.168.1.2:853 with the listener lan, and the certificates of both are for kids.dns.example.com"), "{error}");
+        assert_eq!(
+            shared(
+                (&["dns.example.com", "*.dns.example.com"], None),
+                (&["*.dns.example.com"], Some("kids.dns.example.com"))
+            ),
+            Ok(())
+        );
+        // A name the certificate is not for is one its clients would refuse.
+        let error = shared(
+            (&["dns.example.com"], Some("other.example.com")),
+            (&["kids.example.com"], None),
+        )
+        .unwrap_err();
+        assert!(error.starts_with("listeners.lan.server_name: other.example.com is no name of the certificate lan, which is for dns.example.com"), "{error}");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[cfg(unix)]

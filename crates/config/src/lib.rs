@@ -14,7 +14,10 @@ use std::time::Duration;
 
 use indexmap::IndexMap;
 
-pub use dns::{At, Entry, Listener, LocalZone, Resolver, Scheme, Upstream, UpstreamHost};
+pub use dns::{
+    At, Certificate, Entry, Listener, LocalZone, Resolver, Scheme, Transport, Upstream,
+    UpstreamHost,
+};
 pub use filter::Filter;
 pub use load::{Problem, load};
 pub use names::NameSpec;
@@ -35,6 +38,8 @@ pub struct Config {
     pub resolvers: IndexMap<String, Resolver>,
     /// The lists of names to block, by the name the resolvers call each.
     pub blocklists: IndexMap<String, dns::Blocklist>,
+    /// The certificates the encrypted entries show, by the name the listeners call each.
+    pub certificates: IndexMap<String, Certificate>,
     pub tasks: IndexMap<String, Task>,
     /// What asks a router for the hosts it knows, by the name the report calls each.
     pub plugins: IndexMap<String, Plugin>,

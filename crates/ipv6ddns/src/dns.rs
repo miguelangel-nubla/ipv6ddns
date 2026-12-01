@@ -2,7 +2,7 @@
 //! DNS over UDP and TCP.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
@@ -11,7 +11,7 @@ use config::Config;
 use resolver::{Address, Blocklist, Cache, Kind, Message, Route, Step, View, Zone};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
@@ -326,8 +326,11 @@ pub async fn serve_udp(
 }
 
 /// Answers the queries of one connection, each with its length before it.
-async fn connection(mut stream: TcpStream, from: SocketAddr, runtime: Arc<Runtime>, allow: Allow) {
-    let allowed = allows(&allow, from.ip());
+pub async fn connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    mut stream: S,
+    allowed: bool,
+    runtime: Arc<Runtime>,
+) {
     loop {
         let mut length = [0u8; 2];
         match timeout(IDLE, stream.read_exact(&mut length)).await {
@@ -380,7 +383,7 @@ pub async fn serve_tcp(
             let _permit = permit;
             tokio::select! {
                 () = stop.cancelled() => {}
-                () = connection(stream, from, runtime, allow) => {}
+                () = connection(stream, allows(&allow, from.ip()), runtime) => {}
             }
         });
     }
@@ -429,7 +432,7 @@ tasks:
 
     /// A resolver of the configuration above, with that upstream server, and the name `nas`
     /// with an address.
-    fn runtime(server: SocketAddr) -> Arc<Runtime> {
+    fn runtime(server: std::net::SocketAddr) -> Arc<Runtime> {
         let mut config = config::load(CONFIG, &config::Sources::none()).unwrap();
         config.resolvers["lan"].upstream = vec![upstream(server)];
         // The servers of the domain forwarded are others: where no one answers.
