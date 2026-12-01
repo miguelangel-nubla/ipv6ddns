@@ -1,7 +1,7 @@
 #!/bin/sh
 # The providers of the Rust rewrite against the real servers, each in a container that is
-# removed at the end: Technitium DNS Server, Gravity, AdGuard Home and Pi-hole. Each provider
-# writes, and its server's own DNS is asked what it answers.
+# removed at the end: Technitium DNS Server, Gravity, AdGuard Home, Pi-hole and BIND. Each
+# provider writes, and its server's own DNS is asked what it answers.
 #
 #   tools/live-providers-rust.sh [the arguments of the test binary, as a test's name]
 #
@@ -12,17 +12,21 @@ cd "$(dirname "$0")/.."
 TECHNITIUM_IMAGE=${TECHNITIUM_IMAGE:-technitium/dns-server:15.6.2@sha256:eb48ac5c135f4ab936b536f74f853d53e15ab39ef37fdbc9598a089b90d9f245}
 GRAVITY_IMAGE=${GRAVITY_IMAGE:-ghcr.io/beryju/gravity:v0.34.0@sha256:477047a127d07a5c5d96691a668939e74ab7a348aa8e766b5ba9c35b30135acc}
 ADGUARDHOME_IMAGE=${ADGUARDHOME_IMAGE:-adguard/adguardhome:v1.0.0@sha256:f00a586f0d1caa74f149340bfb225014960310488ffa838406b89256900a96c2}
+# ISC's image is of amd64 alone.
+BIND_IMAGE=${BIND_IMAGE:-internetsystemsconsortium/bind9:9.20@sha256:978201d91548ec63c3b1c1befd5e6a3c9fa127f79f9058fd82d8e3493fe90ce1}
 PIHOLE_IMAGE=${PIHOLE_IMAGE:-pihole/pihole:2026.11.0@sha256:66c798d79a95c2691f280329c3611dba1746117c61c9f331907ca35a06a52778}
 
 prefix=ipv6ddns-live-rust-$$
 password=live-$$
 zone=live-rust.example
-servers="technitium gravity adguardhome pihole"
+servers="technitium gravity adguardhome pihole bind"
+work=$(mktemp -d)
 
 cleanup() {
 	for server in $servers; do
 		docker rm -f "$prefix-$server" >/dev/null 2>&1 || true
 	done
+	rm -rf "$work"
 }
 trap cleanup EXIT INT TERM
 
@@ -63,6 +67,43 @@ docker run -d --name "$prefix-gravity" $publish -p 127.0.0.1::8008/tcp \
 docker run -d --name "$prefix-adguardhome" $publish -p 127.0.0.1::3000/tcp -p 127.0.0.1::80/tcp "$ADGUARDHOME_IMAGE" >/dev/null
 docker run -d --name "$prefix-pihole" $publish -p 127.0.0.1::80/tcp \
 	-e FTLCONF_webserver_api_password="$password" -e FTLCONF_dns_listeningMode=all "$PIHOLE_IMAGE" >/dev/null
+
+# BIND: the primary of the zone, which takes the updates a TSIG key signs, with a record that
+# is none of an update's. Its zone file is copied where BIND can write its journal.
+bind_secret=$(head -c 32 /dev/urandom | base64)
+mkdir -p "$work/bind"
+cat >"$work/bind/named.conf" <<CONF
+options {
+	directory "/var/cache/bind";
+	listen-on { any; };
+	listen-on-v6 { none; };
+	recursion no;
+	allow-query { any; };
+	dnssec-validation no;
+};
+key "live-key." {
+	algorithm hmac-sha256;
+	secret "$bind_secret";
+};
+zone "$zone" {
+	type primary;
+	file "/var/lib/bind/$zone.zone";
+	update-policy { grant live-key. zonesub ANY; };
+};
+CONF
+cat >"$work/bind/$zone.zone" <<ZONE
+\$TTL 300
+@	IN SOA ns.$zone. hostmaster.$zone. 1 3600 600 86400 60
+@	IN NS ns.$zone.
+@	IN TXT "keep"
+ns	IN A 127.0.0.1
+other	IN AAAA 2001:db8::f
+live	IN TXT "keep"
+ZONE
+chmod -R a+rX "$work/bind"
+docker run -d --name "$prefix-bind" --platform linux/amd64 $publish -p 127.0.0.1::53/tcp -v "$work/bind:/etc/bind/live:ro" --entrypoint sh "$BIND_IMAGE" -c "
+	cp /etc/bind/live/$zone.zone /var/lib/bind/ && chown bind:bind /var/lib/bind/$zone.zone
+	exec named -u bind -g -c /etc/bind/live/named.conf" >/dev/null
 
 # Technitium: an API token, a primary zone, and a record that is none of an update's.
 technitium=http://127.0.0.1:$(port technitium 5380/tcp)
@@ -133,5 +174,9 @@ curl -fs -o /dev/null -X DELETE -H "X-FTL-SID: $sid" "$pihole/api/auth"
 export IPV6DDNS_LIVE_PIHOLE="{\"url\":\"$pihole\",\"password\":\"$password\",\"zone\":\"$zone\"}"
 export IPV6DDNS_LIVE_PIHOLE_DNS="127.0.0.1:$(port pihole 53/udp)"
 
-echo "live-providers-rust: Technitium ($TECHNITIUM_IMAGE), Gravity ($GRAVITY_IMAGE), AdGuard Home ($ADGUARDHOME_IMAGE), Pi-hole ($PIHOLE_IMAGE)"
+wait_for BIND docker exec "$prefix-bind" dig +short +tcp @127.0.0.1 "$zone" SOA
+export IPV6DDNS_LIVE_RFC2136="{\"server\":\"127.0.0.1:$(port bind 53/tcp)\",\"zone\":\"$zone\",\"ttl\":\"5m\",\"tsig_key\":\"live-key\",\"tsig_secret\":\"$bind_secret\"}"
+export IPV6DDNS_LIVE_RFC2136_DNS="127.0.0.1:$(port bind 53/udp)"
+
+echo "live-providers-rust: BIND ($BIND_IMAGE), Technitium ($TECHNITIUM_IMAGE), Gravity ($GRAVITY_IMAGE), AdGuard Home ($ADGUARDHOME_IMAGE), Pi-hole ($PIHOLE_IMAGE)"
 cargo test --locked -p providers --test live --test live_technitium -- --nocapture --test-threads=1 "$@"

@@ -18,6 +18,7 @@ pub mod ovh;
 pub mod pihole;
 pub mod porkbun;
 mod records;
+pub mod rfc2136;
 pub mod technitium;
 #[cfg(test)]
 mod testing;
@@ -103,6 +104,7 @@ pub enum Settings {
     Cloudflare(cloudflare::Settings),
     Gravity(gravity::Settings),
     PiHole(pihole::Settings),
+    Rfc2136(rfc2136::Settings),
     Desec(desec::Settings),
     DigitalOcean(digitalocean::Settings),
     DuckDns(duckdns::Settings),
@@ -125,6 +127,7 @@ pub const PROVIDERS: &[&str] = &[
     "hetzner",
     "ovh",
     "pihole",
+    "rfc2136",
     "porkbun",
     "technitium",
 ];
@@ -141,6 +144,7 @@ impl Settings {
             "adguardhome" => adguardhome::Settings::deserialize(settings).map(Self::AdGuardHome),
             "gravity" => gravity::Settings::deserialize(settings).map(Self::Gravity),
             "pihole" => pihole::Settings::deserialize(settings).map(Self::PiHole),
+            "rfc2136" => rfc2136::Settings::deserialize(settings).map(Self::Rfc2136),
             "desec" => desec::Settings::deserialize(settings).map(Self::Desec),
             "digitalocean" => digitalocean::Settings::deserialize(settings).map(Self::DigitalOcean),
             "duckdns" => duckdns::Settings::deserialize(settings).map(Self::DuckDns),
@@ -173,6 +177,7 @@ impl Settings {
             Self::PiHole(settings) => {
                 Arc::new(pihole::PiHole::new(settings.clone(), http.clone())?)
             }
+            Self::Rfc2136(settings) => Arc::new(rfc2136::Rfc2136::new(settings.clone())?),
             Self::Desec(settings) => Arc::new(desec::Desec::new(settings.clone(), http.clone())?),
             Self::DigitalOcean(settings) => Arc::new(digitalocean::DigitalOcean::new(
                 settings.clone(),
@@ -201,6 +206,7 @@ impl Settings {
             Self::AdGuardHome(settings) => Some(&settings.zone),
             Self::Gravity(settings) => Some(&settings.zone),
             Self::PiHole(settings) => Some(&settings.zone),
+            Self::Rfc2136(settings) => Some(&settings.zone),
             Self::Desec(settings) => Some(&settings.zone),
             Self::DigitalOcean(settings) => Some(&settings.zone),
             Self::Gandi(settings) => Some(&settings.zone),
@@ -220,6 +226,7 @@ impl Settings {
             Self::AdGuardHome(_) => "adguardhome",
             Self::Gravity(_) => "gravity",
             Self::PiHole(_) => "pihole",
+            Self::Rfc2136(_) => "rfc2136",
             Self::Desec(_) => "desec",
             Self::DigitalOcean(_) => "digitalocean",
             Self::DuckDns(_) => "duckdns",
