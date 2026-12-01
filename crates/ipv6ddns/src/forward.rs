@@ -1,11 +1,12 @@
-//! Asking the upstream servers: each in its turn, with two seconds, until one answers.
+//! Asking the upstream servers: each in its turn, with two seconds, until one answers. A
+//! server is asked over plain DNS, over TLS or over HTTPS, as it is written.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use config::{Upstream, UpstreamHost};
+use config::{Transport, Upstream, UpstreamHost};
 use resolver::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpStream, UdpSocket};
@@ -28,16 +29,66 @@ struct Found {
     until: Option<Instant>,
 }
 
+/// How long a connection kept open to a server may wait for the next question.
+const KEPT_OPEN: Duration = Duration::from_secs(30);
+/// What an encrypted question's length is a multiple of, as RFC 8467 recommends: its size
+/// says less of the name asked.
+const PADDED_TO: usize = 128;
+
+type TlsStream = tokio_rustls::client::TlsStream<TcpStream>;
+
 struct Server {
     upstream: Upstream,
     found: Mutex<Found>,
     failures: AtomicU64,
+    /// The connections over TLS that wait for a next question, each with when it was last
+    /// used: one carries one question at a time.
+    idle: Mutex<Vec<(TlsStream, Instant)>>,
+    /// The client of HTTPS, made for the addresses it connects to.
+    https: Mutex<Option<(Vec<SocketAddr>, reqwest::Client)>>,
 }
 
 /// The upstream servers of a resolver.
 pub struct Forwarder {
     servers: Vec<Server>,
     bootstrap: Vec<SocketAddr>,
+    /// How the encrypted servers are checked: as the system trusts certificates, for the host
+    /// as it is written.
+    tls: Option<Arc<rustls::ClientConfig>>,
+}
+
+/// A question as an encrypted server is sent it: with padding, when it has EDNS to carry it.
+fn padded(question: &Message) -> Result<Vec<u8>, String> {
+    use hickory_proto::rr::rdata::opt::EdnsOption;
+    let plain = question.to_vec().map_err(|error| error.to_string())?;
+    if question.edns.is_none() {
+        return Ok(plain);
+    }
+    // The option takes four bytes of its own.
+    let padding = (PADDED_TO - (plain.len() + 4) % PADDED_TO) % PADDED_TO;
+    let mut padded = question.clone();
+    if let Some(edns) = &mut padded.edns {
+        edns.options_mut()
+            .insert(EdnsOption::Unknown(12, vec![0; padding]));
+    }
+    padded.to_vec().map_err(|error| error.to_string())
+}
+
+/// One question and its answer over a connection, each with its length before it.
+async fn exchange<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    stream: &mut S,
+    bytes: &[u8],
+) -> std::io::Result<Vec<u8>> {
+    let length = u16::try_from(bytes.len())
+        .map_err(|_| std::io::Error::other("the question is too long"))?;
+    let mut framed = length.to_be_bytes().to_vec();
+    framed.extend_from_slice(bytes);
+    stream.write_all(&framed).await?;
+    let mut length = [0u8; 2];
+    stream.read_exact(&mut length).await?;
+    let mut whole = vec![0u8; usize::from(u16::from_be_bytes(length))];
+    stream.read_exact(&mut whole).await?;
+    Ok(whole)
 }
 
 /// A number no one can guess, for a question's identifier.
@@ -147,9 +198,181 @@ impl Forwarder {
                     upstream: upstream.clone(),
                     found: Mutex::default(),
                     failures: AtomicU64::new(0),
+                    idle: Mutex::default(),
+                    https: Mutex::default(),
                 })
                 .collect(),
             bootstrap: bootstrap.to_vec(),
+            tls: routers::tls::client(None).ok(),
+        }
+    }
+
+    /// The same, with another way to check the encrypted servers: for the tests, whose
+    /// servers have certificates no one else trusts.
+    pub fn checked_by(mut self, tls: Arc<rustls::ClientConfig>) -> Self {
+        self.tls = Some(tls);
+        self
+    }
+
+    /// The name a server's certificate must be for: the host as it is written.
+    fn name_of(server: &Server) -> Result<rustls::pki_types::ServerName<'static>, String> {
+        match &server.upstream.host {
+            UpstreamHost::Address(ip) => Ok(rustls::pki_types::ServerName::IpAddress((*ip).into())),
+            UpstreamHost::Name(name) => rustls::pki_types::ServerName::try_from(name.clone())
+                .map_err(|error| error.to_string()),
+        }
+    }
+
+    /// Asks a server over TLS: on a connection kept from before, or a new one. One the server
+    /// closed meanwhile is told by the question failing on it, which is asked again on a new.
+    async fn over_tls(
+        &self,
+        server: &Server,
+        address: SocketAddr,
+        question: &Message,
+    ) -> Result<Message, String> {
+        let bytes = padded(question)?;
+        let read = |whole: Vec<u8>| match Message::from_vec(&whole) {
+            Ok(answer) if answers(&answer, question) => Ok(answer),
+            Ok(_) => Err("it answered another question".to_string()),
+            Err(error) => Err(format!("what it answered is no message: {error}")),
+        };
+        let kept = {
+            let mut idle = server.idle.lock().unwrap_or_else(PoisonError::into_inner);
+            let now = Instant::now();
+            idle.retain(|(_, used)| now.duration_since(*used) < KEPT_OPEN);
+            idle.pop()
+        };
+        if let Some((mut stream, _)) = kept
+            && let Ok(whole) = exchange(&mut stream, &bytes).await
+        {
+            server
+                .idle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((stream, Instant::now()));
+            return read(whole);
+        }
+        let mut config = (**self
+            .tls
+            .as_ref()
+            .ok_or("TLS can't be set up: the certificates the system trusts can't be read")?)
+        .clone();
+        config.alpn_protocols = vec![b"dot".to_vec()];
+        let tcp = TcpStream::connect(address)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut stream = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(Self::name_of(server)?, tcp)
+            .await
+            .map_err(|error| format!("its certificate is not believed, or TLS failed: {error}"))?;
+        let whole = exchange(&mut stream, &bytes)
+            .await
+            .map_err(|error| error.to_string())?;
+        server
+            .idle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((stream, Instant::now()));
+        read(whole)
+    }
+
+    /// Asks a server over HTTPS, of RFC 8484: a POST of the message, to the addresses found
+    /// alone, with no proxy and no redirect.
+    async fn over_https(
+        &self,
+        server: &Server,
+        addresses: &[SocketAddr],
+        path: &str,
+        question: &Message,
+    ) -> Result<Message, String> {
+        let host = match &server.upstream.host {
+            UpstreamHost::Address(IpAddr::V6(ip)) => format!("[{ip}]"),
+            UpstreamHost::Address(ip) => ip.to_string(),
+            UpstreamHost::Name(name) => name.clone(),
+        };
+        let client = {
+            let mut made = server.https.lock().unwrap_or_else(PoisonError::into_inner);
+            match &*made {
+                Some((of, client)) if of == addresses => client.clone(),
+                _ => {
+                    let tls = self.tls.as_ref().ok_or(
+                        "TLS can't be set up: the certificates the system trusts can't be read",
+                    )?;
+                    // HTTP/2 where the server has it, which some have alone.
+                    let mut over_http = (**tls).clone();
+                    over_http.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+                    let mut builder = reqwest::Client::builder()
+                        .no_proxy()
+                        .redirect(reqwest::redirect::Policy::none())
+                        .pool_idle_timeout(KEPT_OPEN)
+                        .tls_backend_preconfigured(over_http);
+                    if let UpstreamHost::Name(name) = &server.upstream.host {
+                        builder = builder.resolve_to_addrs(name, addresses);
+                    }
+                    let client = builder
+                        .build()
+                        .map_err(|error| format!("the HTTPS client can't be made: {error}"))?;
+                    *made = Some((addresses.to_vec(), client.clone()));
+                    client
+                }
+            }
+        };
+        // The identifier of a question over HTTPS is zero: the same question is the same bytes.
+        let mut zero = question.clone();
+        zero.metadata.id = 0;
+        let url = format!("https://{host}:{}{path}", server.upstream.port);
+        let plain = |error: reqwest::Error| {
+            let error = error.without_url();
+            let mut said = error.to_string();
+            let mut cause = std::error::Error::source(&error);
+            while let Some(inner) = cause {
+                said = format!("{said}: {inner}");
+                cause = inner.source();
+            }
+            said
+        };
+        let response = client
+            .post(url)
+            .header("content-type", "application/dns-message")
+            .header("accept", "application/dns-message")
+            .body(padded(&zero)?)
+            .send()
+            .await
+            .map_err(plain)?;
+        if response.status() != reqwest::StatusCode::OK {
+            return Err(format!("it answered HTTP {}", response.status().as_u16()));
+        }
+        let body = response.bytes().await.map_err(plain)?;
+        match Message::from_vec(&body) {
+            Ok(answer) if answers(&answer, &zero) => Ok(answer),
+            Ok(_) => Err("it answered another question".to_string()),
+            Err(error) => Err(format!("what it answered is no message: {error}")),
+        }
+    }
+
+    /// Asks a server at one of its addresses, as it is written, within its time. An answer
+    /// with an extended code is about this resolver's own question: it is none.
+    async fn ask_server(
+        &self,
+        server: &Server,
+        address: SocketAddr,
+        all: &[SocketAddr],
+        question: &Message,
+    ) -> Result<Message, String> {
+        let asked = async {
+            match &server.upstream.transport {
+                Transport::Plain => ask_at(address, question).await,
+                Transport::Tls => self.over_tls(server, address, question).await,
+                Transport::Https(path) => self.over_https(server, all, path, question).await,
+            }
+        };
+        match timeout(EACH, asked).await {
+            Ok(Ok(answer)) if u16::from(answer.metadata.response_code) > 15 => {
+                Err(format!("it answered {}", answer.metadata.response_code))
+            }
+            Ok(result) => result,
+            Err(_) => Err(format!("no answer within {} seconds", EACH.as_secs())),
         }
     }
 
@@ -235,14 +458,20 @@ impl Forwarder {
         let mut question = question.clone();
         for server in &self.servers {
             // One whose addresses were never found is passed over, as one that is down.
-            for address in self.addresses(server).await {
+            let all = self.addresses(server).await;
+            for address in &all {
+                let address = *address;
                 question.metadata.id = new_id();
-                match ask(address, &question).await {
+                match self.ask_server(server, address, &all, &question).await {
                     Ok(answer) => return Some(answer),
                     Err(error) => {
                         server.failures.fetch_add(1, Ordering::Relaxed);
                         debug!(upstream = %server.upstream.written, %address, "an upstream server did not answer: {error}");
                     }
+                }
+                // Over HTTPS the client tries every address itself: once is all of them.
+                if matches!(server.upstream.transport, Transport::Https(_)) {
+                    break;
                 }
             }
         }
@@ -468,5 +697,208 @@ mod tests {
                 .is_some()
         );
         assert!(forwarder.status()[0].2.is_empty());
+    }
+
+    /// A resolver served over TLS and over HTTPS, with a certificate for those names, which
+    /// answers `who.test. TXT upstream`: where it is, and how a client believes it.
+    async fn encrypted(
+        of: &str,
+        names: &[&str],
+    ) -> (
+        SocketAddr,
+        SocketAddr,
+        Arc<rustls::ClientConfig>,
+        tokio_util::sync::CancellationToken,
+    ) {
+        use crate::certs::testing::{folder, write};
+        let text = "listeners:\n  l:\n    listen: dns://127.0.0.1\nresolvers:\n  r:\n    listeners: [l]\n    upstream: 127.0.0.1:1\n    records:\n      - who.test. TXT upstream\n";
+        let config = config::load(text, &config::Sources::none()).unwrap();
+        let folder = folder(of);
+        let certificate = crate::certs::Cert::new("up", &write(&folder, "up", names)).unwrap();
+        let member = crate::encrypted::Member {
+            listener: "up".into(),
+            server_name: None,
+            certificate: Arc::clone(&certificate),
+            resolver: Some(crate::dns::Runtime::new("r", &config.resolvers["r"])),
+            dns_allow: Arc::new(vec!["127.0.0.0/8".parse().unwrap()]),
+            web: false,
+            web_allow: None,
+        };
+        let stop = tokio_util::sync::CancellationToken::new();
+        let mut at = Vec::new();
+        for scheme in [config::Scheme::Tls, config::Scheme::Https] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            at.push(listener.local_addr().unwrap());
+            tokio::spawn(crate::encrypted::serve(
+                listener,
+                scheme,
+                vec![member.clone()],
+                crate::app::State::empty(),
+                stop.clone(),
+            ));
+        }
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(certificate.shown().key.cert[0].clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let believed = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let _ = std::fs::remove_dir_all(&folder);
+        (at[0], at[1], Arc::new(believed), stop)
+    }
+
+    fn written(text: &str, host: UpstreamHost, port: u16, transport: Transport) -> Upstream {
+        Upstream {
+            host,
+            port,
+            transport,
+            written: text.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_is_asked_over_tls_on_a_connection_that_is_kept() {
+        let (tls, _, believed, stop) = encrypted("up-tls", &["127.0.0.1", "dns.example.net"]).await;
+        let by_address = written(
+            "tls://127.0.0.1",
+            UpstreamHost::Address(tls.ip()),
+            tls.port(),
+            Transport::Tls,
+        );
+        let forwarder = Forwarder::new(&[by_address], &[]).checked_by(Arc::clone(&believed));
+        for _ in 0..3 {
+            let answer = forwarder
+                .ask(&question("who.test.", RecordType::TXT))
+                .await
+                .unwrap();
+            assert_eq!(answer.answers[0].data.to_string(), "upstream");
+        }
+        assert_eq!(
+            forwarder.servers[0].idle.lock().unwrap().len(),
+            1,
+            "one connection, used again"
+        );
+
+        // The server closes it meanwhile: the question is asked again on a new one.
+        stop.cancel();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (again, _, believed, _stop) = encrypted("up-tls-again", &["127.0.0.1"]).await;
+        let moved = Forwarder::new(
+            &[written(
+                "tls://127.0.0.1",
+                UpstreamHost::Address(again.ip()),
+                again.port(),
+                Transport::Tls,
+            )],
+            &[],
+        )
+        .checked_by(believed);
+        moved.servers[0]
+            .idle
+            .lock()
+            .unwrap()
+            .extend(forwarder.servers[0].idle.lock().unwrap().drain(..));
+        assert!(
+            moved
+                .ask(&question("who.test.", RecordType::TXT))
+                .await
+                .is_some()
+        );
+        assert_eq!(moved.status()[0].1, 0, "no failure is counted");
+    }
+
+    #[tokio::test]
+    async fn a_certificate_that_is_not_for_the_host_as_written_is_not_believed() {
+        let (tls, https, believed, _stop) = encrypted("up-name", &["dns.example.net"]).await;
+        // By its address, which the certificate is not for.
+        let by_address = written(
+            "tls://127.0.0.1",
+            UpstreamHost::Address(tls.ip()),
+            tls.port(),
+            Transport::Tls,
+        );
+        let forwarder = Forwarder::new(&[by_address], &[]).checked_by(Arc::clone(&believed));
+        assert!(
+            forwarder
+                .ask(&question("who.test.", RecordType::TXT))
+                .await
+                .is_none()
+        );
+        assert_eq!(forwarder.status()[0].1, 1);
+
+        // By its name, which the bootstrap server tells the address of: over TLS and HTTPS.
+        let bootstrap = serve("127.0.0.1", 0, ResponseCode::NoError).await;
+        let name = UpstreamHost::Name("dns.example.net".into());
+        for server in [
+            written(
+                "tls://dns.example.net",
+                name.clone(),
+                tls.port(),
+                Transport::Tls,
+            ),
+            written(
+                "https://dns.example.net/dns-query",
+                name.clone(),
+                https.port(),
+                Transport::Https("/dns-query".into()),
+            ),
+        ] {
+            let forwarder = Forwarder::new(std::slice::from_ref(&server), &[bootstrap])
+                .checked_by(Arc::clone(&believed));
+            let answer = forwarder
+                .ask(&question("who.test.", RecordType::TXT))
+                .await
+                .unwrap_or_else(|| panic!("{} did not answer", server.written));
+            assert_eq!(
+                answer.answers[0].data.to_string(),
+                "upstream",
+                "{}",
+                server.written
+            );
+            assert!(
+                forwarder
+                    .ask(&question("who.test.", RecordType::TXT))
+                    .await
+                    .is_some(),
+                "and again"
+            );
+        }
+        // Another path is not where it answers.
+        let wrong = written(
+            "https://dns.example.net/other",
+            name,
+            https.port(),
+            Transport::Https("/other".into()),
+        );
+        let forwarder = Forwarder::new(&[wrong], &[bootstrap]).checked_by(believed);
+        assert!(
+            forwarder
+                .ask(&question("who.test.", RecordType::TXT))
+                .await
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn an_encrypted_question_is_padded_when_it_has_edns() {
+        let plain = question("www.example.org.", RecordType::A);
+        assert_eq!(
+            padded(&plain).unwrap(),
+            plain.to_vec().unwrap(),
+            "without EDNS there is nowhere to pad"
+        );
+        for name in [
+            "a.example.",
+            "www.example.org.",
+            "a-much-longer-name-than-the-others.subdomain.example.org.",
+        ] {
+            let mut with = question(name, RecordType::AAAA);
+            with.set_edns(hickory_proto::op::Edns::new());
+            let bytes = padded(&with).unwrap();
+            assert_eq!(bytes.len() % 128, 0, "{name}: {}", bytes.len());
+            assert!(Message::from_vec(&bytes).is_ok());
+        }
     }
 }
