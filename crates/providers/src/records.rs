@@ -61,6 +61,25 @@ pub(crate) fn relative(name: &Fqdn, zone: &Fqdn, apex: &str) -> Result<String, E
     }
 }
 
+/// An identifier nobody else has, for a record a provider wants named: as a UUID is written.
+pub(crate) fn new_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let random = || {
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+    };
+    let (a, b) = (random(), random());
+    format!(
+        "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+        a >> 32,
+        (a >> 16) & 0xffff,
+        a & 0xfff,
+        0x8000 | (b >> 48) & 0x3fff,
+        b & 0xffff_ffff_ffff
+    )
+}
+
 /// A record a server has.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Kept<Id> {

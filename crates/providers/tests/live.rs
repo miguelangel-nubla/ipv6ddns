@@ -1,0 +1,158 @@
+//! Each provider against its real server, which `tools/live-providers-rust.sh` starts in a
+//! container: the provider writes, and the server's own DNS is asked what it answers. A
+//! provider whose settings are not in the environment has no server, and its test does
+//! nothing.
+#![allow(clippy::unwrap_used)]
+
+use std::collections::BTreeSet;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+use hickory_proto::op::{Message, MessageType, OpCode, Query};
+use hickory_proto::rr::{Name, RData, RecordType};
+use providers::{Http, Settings, Values};
+use serde_json::Value;
+use tokio::net::UdpSocket;
+use tokio::time::{Instant, sleep, timeout};
+use values::Fqdn;
+
+/// The settings of a provider, of `IPV6DDNS_LIVE_<NAME>`, and where its server answers DNS,
+/// of `IPV6DDNS_LIVE_<NAME>_DNS`.
+fn server(provider: &str) -> Option<(Value, SocketAddr)> {
+    let variable = format!("IPV6DDNS_LIVE_{}", provider.to_uppercase());
+    let Ok(text) = std::env::var(&variable) else {
+        eprintln!(
+            "{variable} is not set: there is no server to test against. tools/live-providers-rust.sh starts one"
+        );
+        return None;
+    };
+    let dns = std::env::var(format!("{variable}_DNS"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    Some((serde_json::from_str(&text).unwrap(), dns))
+}
+
+/// The addresses the server answers for a name, over both types.
+async fn answers(dns: SocketAddr, name: &Fqdn) -> BTreeSet<IpAddr> {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let mut found = BTreeSet::new();
+    for (id, kind) in [(1, RecordType::A), (2, RecordType::AAAA)] {
+        let mut query = Message::new(id, MessageType::Query, OpCode::Query);
+        query.add_query(Query::query(
+            Name::from_ascii(name.with_dot()).unwrap(),
+            kind,
+        ));
+        socket.send_to(&query.to_vec().unwrap(), dns).await.unwrap();
+        let mut buffer = [0u8; 4096];
+        let Ok(Ok((length, _))) =
+            timeout(Duration::from_secs(2), socket.recv_from(&mut buffer)).await
+        else {
+            continue;
+        };
+        let Ok(answer) = Message::from_vec(&buffer[..length]) else {
+            continue;
+        };
+        for record in &answer.answers {
+            match &record.data {
+                RData::A(a) => found.insert(IpAddr::V4(a.0)),
+                RData::AAAA(aaaa) => found.insert(IpAddr::V6(aaaa.0)),
+                _ => false,
+            };
+        }
+    }
+    found
+}
+
+/// Waits until the server answers exactly these addresses for the name: a server may take a
+/// moment to serve what it was told.
+async fn until_answers(dns: SocketAddr, name: &Fqdn, wanted: &[&str]) {
+    let wanted: BTreeSet<IpAddr> = wanted.iter().map(|a| a.parse().unwrap()).collect();
+    let end = Instant::now() + Duration::from_secs(15);
+    loop {
+        let has = answers(dns, name).await;
+        if has == wanted {
+            return;
+        }
+        assert!(
+            Instant::now() < end,
+            "{name} answers {has:?}, and not {wanted:?}, 15 seconds after it was written"
+        );
+        sleep(Duration::from_millis(300)).await;
+    }
+}
+
+fn addresses(list: &[&str]) -> Values {
+    Values::Addresses(list.iter().map(|a| a.parse().unwrap()).collect())
+}
+
+/// What every provider does: it makes a name's records exactly the addresses, and leaves
+/// what is another's.
+async fn keeps_a_name(provider: &str) {
+    let Some((settings, dns)) = server(provider) else {
+        return;
+    };
+    let settings = Settings::read(provider, settings.clone())
+        .unwrap()
+        .unwrap_or_else(|error| panic!("the settings {settings}: {error}"));
+    let server = settings.build(&Http::new().unwrap()).unwrap();
+    let zone = server.zone().await.unwrap();
+    let name = zone.child("live").unwrap();
+    let other = zone.child("other").unwrap();
+    // What the script put there, which is none of an update's.
+    until_answers(dns, &other, &["2001:db8::f"]).await;
+
+    server
+        .set(&name, &addresses(&["2001:db8::1", "192.0.2.1"]))
+        .await
+        .unwrap();
+    until_answers(dns, &name, &["2001:db8::1", "192.0.2.1"]).await;
+
+    // The prefix changed, and there is a second address.
+    server
+        .set(
+            &name,
+            &addresses(&["2001:db8:1::1", "2001:db8:1::2", "192.0.2.1"]),
+        )
+        .await
+        .unwrap();
+    until_answers(dns, &name, &["2001:db8:1::1", "2001:db8:1::2", "192.0.2.1"]).await;
+
+    // The same again changes nothing, and no IPv4 address removes that one alone.
+    server
+        .set(
+            &name,
+            &addresses(&["2001:db8:1::1", "2001:db8:1::2", "192.0.2.1"]),
+        )
+        .await
+        .unwrap();
+    server
+        .set(&name, &addresses(&["2001:db8:1::1"]))
+        .await
+        .unwrap();
+    until_answers(dns, &name, &["2001:db8:1::1"]).await;
+
+    server.set(&name, &addresses(&[])).await.unwrap();
+    until_answers(dns, &name, &[]).await;
+    until_answers(dns, &other, &["2001:db8::f"]).await;
+}
+
+#[tokio::test]
+async fn adguardhome() {
+    keeps_a_name("adguardhome").await;
+}
+
+#[tokio::test]
+async fn gravity() {
+    keeps_a_name("gravity").await;
+}
+
+#[tokio::test]
+async fn pihole() {
+    keeps_a_name("pihole").await;
+}
+
+#[tokio::test]
+async fn technitium() {
+    keeps_a_name("technitium").await;
+}
