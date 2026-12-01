@@ -643,6 +643,35 @@ fn configuration(state: &State) -> Option<Line> {
     Some(Line::new("Config:").with(under))
 }
 
+/// The device of Home Assistant: who it is, whether it has its key, and whether Home
+/// Assistant is connected.
+fn device(state: &State) -> Option<Line> {
+    let server = state.device.as_ref()?;
+    let connected = state
+        .home_assistant
+        .as_ref()
+        .is_some_and(|connected| *connected.borrow());
+    let has_key = server
+        .key
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some();
+    let (mood, told) = match (has_key, connected) {
+        (false, _) => (
+            Mood::Waits,
+            "it waits for Home Assistant to give it its key: add it there",
+        ),
+        (true, false) => (Mood::Waits, "Home Assistant is not connected"),
+        (true, true) => (Mood::Works, "Home Assistant is connected"),
+    };
+    let head = Line::new(format!(
+        "Home Assistant: {} ({}): {told}",
+        server.device.name, server.device.mac
+    ))
+    .mood(mood);
+    Some(head)
+}
+
 /// The report of the state as it is now: its sections, each with what is under it.
 pub fn report(state: &State) -> Vec<Line> {
     let now = Instant::now();
@@ -652,6 +681,7 @@ pub fn report(state: &State) -> Vec<Line> {
     sections.extend(listeners(state));
     sections.extend(sources(state));
     sections.extend(plugins(state));
+    sections.extend(device(state));
     sections.extend(blocklists(state));
     sections.push(discovery(state, now));
     sections.extend(configuration(state));

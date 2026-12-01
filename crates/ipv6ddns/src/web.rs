@@ -394,6 +394,12 @@ pub fn status(state: &State) -> Value {
         "resolvers": resolvers,
         "blocklists": blocklists,
         "listeners": listening,
+        "homeassistant": state.device.as_ref().map(|server| json!({
+            "name": server.device.name,
+            "mac": server.device.mac,
+            "has_key": server.key.read().unwrap_or_else(std::sync::PoisonError::into_inner).is_some(),
+            "connected": state.home_assistant.as_ref().is_some_and(|connected| *connected.borrow()),
+        })),
         "certificates": certificates,
         "hosts": hosts,
     })

@@ -44,6 +44,10 @@ pub struct State {
     pub sockets: Arc<std::sync::RwLock<Vec<Socket>>>,
     /// The configuration as it was read: none, of a state made for a test.
     pub config: Option<Arc<Config>>,
+    /// The device of Home Assistant: none, without the block.
+    pub device: Option<Arc<esphome::Server>>,
+    /// Whether a client of the device that has its key is connected.
+    pub home_assistant: Option<watch::Receiver<bool>>,
 }
 
 /// A socket that is open: whose it is, and where.
@@ -78,6 +82,8 @@ impl State {
             certificates: Vec::new(),
             sockets: Arc::default(),
             config: None,
+            device: None,
+            home_assistant: None,
         }
     }
 
@@ -133,7 +139,7 @@ pub async fn run_with(
     for (name, source) in &config.sources {
         // A push source is not asked: it is given its addresses.
         asked.push(match &source.settings {
-            sources::Settings::Push(_) => None,
+            sources::Settings::Push(_) | sources::Settings::HomeAssistant(_) => None,
             settings => Some(
                 settings
                     .source(&source.folder)
@@ -195,6 +201,7 @@ pub async fn run_with(
     }
     let mut source_states = IndexMap::new();
     let mut pushes = IndexMap::new();
+    let mut watched = Vec::new();
     let given_changed = Arc::new(Notify::new());
     for ((name, source), asks) in config.sources.iter().zip(asked) {
         let (status_tx, status_rx) = watch::channel(sources::Status::default());
@@ -211,6 +218,14 @@ pub async fn run_with(
                 .map_err(|error| format!("sources.{name}: {error}"))?;
                 tasks.spawn(Arc::clone(&push).run(stop.clone()));
                 pushes.insert(name.clone(), push);
+            } else if let sources::Settings::HomeAssistant(settings) = &source.settings {
+                watched.push(sources::homeassistant::Entity::new(
+                    name,
+                    settings,
+                    source.settings.lifetime(),
+                    status_tx,
+                    Arc::clone(&given_changed),
+                ));
             }
             continue;
         };
@@ -227,6 +242,20 @@ pub async fn run_with(
     if !pushes.is_empty() && !bound.has_web() {
         warn!("there is a push source, and no web server: nothing takes its router's updates");
     }
+    // The device of Home Assistant, which its sources are told the states of.
+    let device = match &config.homeassistant {
+        Some(settings) => {
+            let wanted = watched
+                .iter()
+                .map(|source| (source.entity.clone(), source.attribute.clone()))
+                .collect();
+            Some(
+                crate::device::make(settings, &config.state_dir, wanted)
+                    .map_err(|error| format!("homeassistant: {error}"))?,
+            )
+        }
+        None => None,
+    };
     let state = State {
         hosts: discovery.hosts.clone(),
         plugins: plugin_states,
@@ -239,7 +268,20 @@ pub async fn run_with(
         certificates: bound.certificates.clone(),
         sockets: Arc::default(),
         config: Some(Arc::new(config.clone())),
+        device: device.as_ref().map(|made| Arc::clone(&made.server)),
+        home_assistant: device.as_ref().map(|made| made.connected.subscribe()),
     };
+    if let Some(made) = device {
+        for source in &watched {
+            tasks.spawn(Arc::clone(source).run(made.connected.subscribe(), stop.clone()));
+        }
+        tasks.spawn(crate::device::run(
+            made,
+            state.clone(),
+            watched,
+            stop.clone(),
+        ));
+    }
     // The keys of dynamic updates, now that what they write to is there.
     for (name, settings) in &config.resolvers {
         if settings.updates.keys.is_empty() {
