@@ -114,7 +114,7 @@ What `go test -update` regenerates today, `cargo xtask` does: CI fails when a ge
 | The terminal view | crossterm |
 | The log | tracing |
 | Metrics | prometheus-client |
-| Route 53 | aws-sigv4 over reqwest, and quick-xml for its bodies. The provider takes static keys alone, so the SDK's credential chain isn't needed |
+| Route 53 | aws-sigv4, AWS's own, over reqwest, and quick-xml for its bodies. The provider takes static keys alone, so the SDK and its credential chain aren't needed |
 | The documents of SSDP and WS-Discovery, and Route 53's bodies | quick-xml |
 | Asking a device for its document | hyper's client, as the web server is hyper's |
 | Hashes: OVH's signature, fingerprints | sha1, sha2 |
@@ -256,7 +256,7 @@ Each phase starts with the design of its part, shown for review, and ends with i
 
 **Where it is.** Phases 0 to 4 are done, on Linux and on macOS. The discovery finds the hosts over IPv6 and, when asked, over IPv4; it asks them their names by mDNS, reverse DNS, NetBIOS and LLMNR, hears those they tell a DHCP server and the link, and asks the devices of SSDP and WS-Discovery for the document that names them. The plugins read a Linux and a FreeBSD router over SSH, a MikroTik one and a UniFi controller by their APIs. Each part has a live test against a real kernel or a real server, but for MikroTik, which is tested against a fake of its API: `tools/live-test-rust.sh` for Linux, `tools/live-test-macos.sh` for macOS, which needs root, and `tools/live-plugins-rust.sh` and `tools/live-providers-rust.sh` for the servers.
 
-**Phase 5, so far.** Sixteen of the providers. Technitium, AdGuard Home, Pi-hole, Gravity, dynamic updates (RFC 2136) and UniFi are tested against their real servers in containers (`tools/live-providers-rust.sh`, with `UNIFI=1` for UniFi): the first five by asking the server's own DNS what it answers after each update, and UniFi by reading its records back. Cloudflare, deSEC, DigitalOcean, Duck DNS, Gandi, Hetzner, OVH, Porkbun, OPNsense and pfSense are tested against a fake of each API alone. Still to do: MikroTik, OpenWrt, Windows and Route 53; the TXT records through the reconcilers; and the sources.
+**Phase 5, so far.** Every provider but the built-in resolver, which is phase 6. Eight are tested against their real servers (`tools/live-providers-rust.sh`): Technitium, AdGuard Home, Pi-hole, Gravity, dynamic updates (RFC 2136, at BIND), OpenWrt, and with `ROUTEROS=1` MikroTik, by asking each server's own DNS what it answers after an update; and with `UNIFI=1` UniFi, whose records are read back by its API. Cloudflare, deSEC, DigitalOcean, Duck DNS, Gandi, Hetzner, OVH, Porkbun, Route 53, OPNsense and pfSense are tested against a fake of each API alone, as each needs an account or has no container. The Windows provider's scripts and what it reads of their output are tested, and it was never run against a Windows server. Still to do: the TXT records through the reconcilers; and the sources.
 
 **Put off, by decision:** the discovery on FreeBSD, NetBSD, Windows and Solaris. It runs nothing of its own there yet, and the plugins work: each of the four needs code of its own and a real kernel to test it against, which is a virtual machine for three of them and a runner of CI for Windows. FreeBSD comes first when it is taken up, as it shares most of macOS's.
 

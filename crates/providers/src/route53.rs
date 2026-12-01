@@ -1,0 +1,575 @@
+//! Amazon Route 53, by its API, with the keys of a user: each request signed as AWS signs.
+//! The zone is told by its identifier, and its name is asked of Route 53.
+
+use std::collections::BTreeSet;
+use std::time::SystemTime;
+
+use async_trait::async_trait;
+use aws_credential_types::Credentials;
+use aws_sigv4::http_request::{SignableBody, SignableRequest, SigningSettings, sign};
+use aws_sigv4::sign::v4;
+use quick_xml::Reader;
+use quick_xml::events::Event;
+use reqwest::Method;
+use serde::Deserialize;
+use tokio::sync::Mutex;
+use values::{Fqdn, Secret, Span};
+
+use crate::http::{Answer, Http, send};
+use crate::records::{canonical, kinds, quoted};
+use crate::{Error, Provider, Values};
+
+const API: &str = "https://route53.amazonaws.com";
+const VERSION: &str = "2013-04-01";
+/// Route 53 is one service for every region, signed for this one.
+const REGION: &str = "us-east-1";
+const DEFAULT_TTL: u64 = 300;
+/// The TTL of a challenge's TXT records, which are read once and removed.
+const TEXT_TTL: u64 = 60;
+
+/// The settings of a hosted zone at Route 53.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// The access key of a user that may read the zone and change its records.
+    pub access_key_id: String,
+    pub secret_access_key: Secret,
+    /// The identifier of the hosted zone, as `Z0123456789ABCDEFGHIJ`: its name is asked of
+    /// Route 53.
+    pub hosted_zone_id: String,
+    /// The TTL of the records: five minutes without it.
+    #[serde(default)]
+    pub ttl: Option<Span>,
+    /// Where the API is: another than Route 53's only in the tests.
+    #[serde(skip)]
+    pub api: Option<String>,
+}
+
+pub struct Route53 {
+    settings: Settings,
+    ttl: u64,
+    http: Http,
+    /// The zone's name, once Route 53 told it.
+    zone: Mutex<Option<Fqdn>>,
+}
+
+/// A set of records, as Route 53 lists it.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct RecordSet {
+    name: String,
+    kind: String,
+    ttl: u64,
+    values: Vec<String>,
+    /// Set, of one of several sets of a name that Route 53 chooses among, as weighted ones.
+    chosen_by: bool,
+}
+
+/// The text of each element of a document, with the names of the elements it is in.
+fn texts(document: &str) -> Vec<(Vec<String>, String)> {
+    let mut reader = Reader::from_str(document);
+    let mut path: Vec<String> = Vec::new();
+    let mut found = Vec::new();
+    while let Ok(event) = reader.read_event() {
+        match event {
+            Event::Start(element) => {
+                let local = element.local_name();
+                let name: &str = local.as_ref();
+                path.push(name.to_string());
+            }
+            Event::End(_) => {
+                path.pop();
+            }
+            Event::Text(text) => {
+                let text: &str = &text;
+                found.push((path.clone(), text.trim().to_string()));
+            }
+            Event::GeneralRef(reference) => {
+                // What a text escapes, as the quotes of a TXT record's value.
+                let name: &str = &reference;
+                let c = match name {
+                    "quot" => "\"",
+                    "amp" => "&",
+                    "lt" => "<",
+                    "gt" => ">",
+                    "apos" => "'",
+                    _ => "",
+                };
+                match found.last_mut().filter(|(at, _)| *at == path) {
+                    Some((_, text)) => text.push_str(c),
+                    None => found.push((path.clone(), c.to_string())),
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The sets of records of a list.
+fn record_sets(document: &str) -> Vec<RecordSet> {
+    let mut sets: Vec<RecordSet> = Vec::new();
+    let mut previous: Vec<String> = Vec::new();
+    for (path, text) in texts(document) {
+        let Some(at) = path.iter().position(|part| part == "ResourceRecordSet") else {
+            continue;
+        };
+        // A new set starts at the name of one.
+        let field = path[at + 1..].join("/");
+        if field == "Name" || sets.is_empty() {
+            sets.push(RecordSet::default());
+        }
+        let Some(set) = sets.last_mut() else { continue };
+        match field.as_str() {
+            "Name" => set.name = text,
+            "Type" => set.kind = text,
+            "TTL" => set.ttl = text.parse().unwrap_or(0),
+            "ResourceRecords/ResourceRecord/Value" if path == previous => {
+                // The rest of a value that a reference to a character cut in two.
+                if let Some(value) = set.values.last_mut() {
+                    value.push_str(&text);
+                }
+            }
+            "ResourceRecords/ResourceRecord/Value" => set.values.push(text),
+            "SetIdentifier" => set.chosen_by = true,
+            _ => {}
+        }
+        previous = path;
+    }
+    sets
+}
+
+/// A name as Route 53 writes one, in the form it is compared in: in small letters, without
+/// the dot at its end, and with the star it writes as `\052`.
+fn plain(name: &str) -> String {
+    name.trim_end_matches('.')
+        .replace("\\052", "*")
+        .to_ascii_lowercase()
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// A change of a batch: the set as it is to be, or as it is, to delete it.
+fn change(action: &str, name: &str, kind: &str, ttl: u64, values: &[String]) -> String {
+    let records: String = values
+        .iter()
+        .map(|value| {
+            format!(
+                "<ResourceRecord><Value>{}</Value></ResourceRecord>",
+                escaped(value)
+            )
+        })
+        .collect();
+    format!(
+        "<Change><Action>{action}</Action><ResourceRecordSet><Name>{}</Name><Type>{kind}</Type><TTL>{ttl}</TTL><ResourceRecords>{records}</ResourceRecords></ResourceRecordSet></Change>",
+        escaped(name)
+    )
+}
+
+impl Route53 {
+    pub fn new(settings: Settings, http: Http) -> Result<Self, String> {
+        let id = settings.hosted_zone_id.trim();
+        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Err(format!(
+                "hosted_zone_id: {:?} is not the identifier of a hosted zone: write it as the console shows it, as Z0123456789ABCDEFGHIJ",
+                settings.hosted_zone_id
+            ));
+        }
+        Ok(Self {
+            ttl: settings.ttl.map_or(DEFAULT_TTL, |span| span.0.as_secs()),
+            settings,
+            http,
+            zone: Mutex::new(None),
+        })
+    }
+
+    /// Asks the API about the hosted zone: `path` is what follows the zone in the URL.
+    async fn call(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<String>,
+    ) -> Result<Answer, Error> {
+        let api = self.settings.api.as_deref().unwrap_or(API);
+        let base = format!(
+            "{api}/{VERSION}/hostedzone/{}{path}",
+            self.settings.hosted_zone_id.trim()
+        );
+        let url = if query.is_empty() {
+            reqwest::Url::parse(&base)
+        } else {
+            reqwest::Url::parse_with_params(&base, query)
+        }
+        .map_err(|error| Error::new(format!("the API's URL is no URL: {error}")))?;
+        let body = body.unwrap_or_default();
+        let unsigned = |error: &dyn std::fmt::Display| {
+            Error::new(format!("the request can't be signed: {error}"))
+        };
+        let identity = Credentials::new(
+            &self.settings.access_key_id,
+            self.settings.secret_access_key.expose(),
+            None,
+            None,
+            "settings",
+        )
+        .into();
+        let params = v4::SigningParams::builder()
+            .identity(&identity)
+            .region(REGION)
+            .name("route53")
+            .time(SystemTime::now())
+            .settings(SigningSettings::default())
+            .build()
+            .map_err(|error| unsigned(&error))?
+            .into();
+        let headers = [("content-type", "text/xml")];
+        let signable = SignableRequest::new(
+            method.as_str(),
+            url.as_str(),
+            headers.into_iter(),
+            SignableBody::Bytes(body.as_bytes()),
+        )
+        .map_err(|error| unsigned(&error))?;
+        let (instructions, _) = sign(signable, &params)
+            .map_err(|error| unsigned(&error))?
+            .into_parts();
+        let mut request = self
+            .http
+            .client()
+            .request(method, url)
+            .header("content-type", "text/xml");
+        for (name, value) in instructions.headers() {
+            request = request.header(name, value);
+        }
+        if !body.is_empty() {
+            request = request.body(body);
+        }
+        let answer = send(request).await?;
+        if answer.status.is_success() {
+            return Ok(answer);
+        }
+        let said = texts(&String::from_utf8_lossy(&answer.body));
+        let of = |field: &str| {
+            said.iter()
+                .find(|(path, _)| path.last().is_some_and(|last| last == field))
+                .map(|(_, text)| text.clone())
+                .unwrap_or_default()
+        };
+        let (code, message) = (of("Code"), of("Message"));
+        let hint = match code.as_str() {
+            "InvalidClientTokenId" | "SignatureDoesNotMatch" | "UnrecognizedClientException" => {
+                ". The keys are refused: check access_key_id and secret_access_key"
+            }
+            "AccessDenied" | "AccessDeniedException" => {
+                ". The user may not do this: it needs route53:GetHostedZone, route53:ListResourceRecordSets and route53:ChangeResourceRecordSets on the zone"
+            }
+            "NoSuchHostedZone" => {
+                ". The account has no hosted zone of that identifier: check hosted_zone_id"
+            }
+            _ => "",
+        };
+        let mut error = answer.refused(&format!("{code}: {message}{hint}"));
+        // Asked too often, or while a change of the zone before this one is not done.
+        if ["Throttling", "PriorRequestNotComplete"].contains(&code.as_str())
+            && error.retry_after.is_none()
+        {
+            error.retry_after = Some(std::time::Duration::from_secs(2));
+        }
+        Err(error)
+    }
+}
+
+#[async_trait]
+impl Provider for Route53 {
+    async fn zone(&self) -> Result<Fqdn, Error> {
+        let mut known = self.zone.lock().await;
+        if let Some(zone) = &*known {
+            return Ok(zone.clone());
+        }
+        let id = self.settings.hosted_zone_id.trim();
+        let answer = self
+            .call(Method::GET, "", &[], None)
+            .await
+            .map_err(|e| e.while_doing(format_args!("asking for the hosted zone {id}")))?;
+        let said = texts(&String::from_utf8_lossy(&answer.body));
+        let name = said
+            .iter()
+            .find(|(path, _)| path.ends_with(&["HostedZone".to_string(), "Name".to_string()]))
+            .map(|(_, text)| plain(text))
+            .unwrap_or_default();
+        let zone: Fqdn = name.parse().map_err(|_| {
+            Error::new(format!(
+                "Route 53 told no name of the hosted zone {id}: {name:?}"
+            ))
+        })?;
+        *known = Some(zone.clone());
+        Ok(zone)
+    }
+
+    async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
+        let ttl = match values {
+            Values::Addresses(_) => self.ttl,
+            Values::Text(_) => TEXT_TTL,
+        };
+        let owner = name.with_dot();
+        let mut changes = String::new();
+        for (kind, wanted) in kinds(values) {
+            let query = [
+                ("name", owner.clone()),
+                ("type", kind.to_string()),
+                ("maxitems", "10".to_string()),
+            ];
+            let listed = self
+                .call(Method::GET, "/rrset", &query, None)
+                .await
+                .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?;
+            // The list starts at the name asked, and goes on to those after it.
+            let sets: Vec<RecordSet> = record_sets(&String::from_utf8_lossy(&listed.body))
+                .into_iter()
+                .filter(|set| plain(&set.name) == name.as_str() && set.kind == kind)
+                .collect();
+            if sets.iter().any(|set| set.chosen_by) {
+                return Err(Error::new(format!(
+                    "{name} has several sets of {kind} records that Route 53 chooses among, as weighted ones: such a name is not kept by ipv6ddns"
+                )));
+            }
+            let current = sets.first();
+            let mut has = BTreeSet::new();
+            for value in current.iter().flat_map(|set| &set.values) {
+                has.insert(canonical(kind, value).ok_or_else(|| {
+                    Error::new(format!("{name} has a record of the type {kind} that is {value:?}, which is not of its type"))
+                })?);
+            }
+            match current {
+                Some(current) if wanted.is_empty() => {
+                    // A set is deleted as it is, value for value.
+                    changes.push_str(&change(
+                        "DELETE",
+                        &owner,
+                        kind,
+                        current.ttl,
+                        &current.values,
+                    ));
+                }
+                None if wanted.is_empty() => {}
+                _ if has == wanted && current.is_some_and(|set| set.ttl == ttl) => {}
+                _ => {
+                    let values: Vec<String> = wanted
+                        .iter()
+                        .map(|value| {
+                            if kind == "TXT" {
+                                quoted(value)
+                            } else {
+                                value.clone()
+                            }
+                        })
+                        .collect();
+                    changes.push_str(&change("UPSERT", &owner, kind, ttl, &values));
+                }
+            }
+        }
+        if changes.is_empty() {
+            return Ok(());
+        }
+        // One batch: Route 53 takes all of it, or none.
+        let batch = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ChangeResourceRecordSetsRequest xmlns=\"https://route53.amazonaws.com/doc/{VERSION}/\"><ChangeBatch><Changes>{changes}</Changes></ChangeBatch></ChangeResourceRecordSetsRequest>"
+        );
+        self.call(Method::POST, "/rrset", &[], Some(batch))
+            .await
+            .map_err(|e| e.while_doing(format_args!("writing the records of {name}")))?;
+        Ok(())
+    }
+
+    fn writes_text(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::testing::{Fake, Reply, Request};
+
+    type Sets = Arc<StdMutex<BTreeMap<(String, String), (u64, Vec<String>)>>>;
+
+    fn xml(status: u16, body: String) -> Reply {
+        Reply::text(status, &body)
+    }
+
+    fn serve(sets: &Sets, batches: &Arc<StdMutex<usize>>) -> Fake {
+        let (sets, batches) = (Arc::clone(sets), Arc::clone(batches));
+        Fake::start(move |request: Request| {
+            let signed = request
+                .headers
+                .get("authorization")
+                .cloned()
+                .unwrap_or_default();
+            if !signed.starts_with("AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/")
+                || !signed.contains("/us-east-1/route53/aws4_request")
+                || !request.headers.contains_key("x-amz-date")
+            {
+                return xml(403, "<ErrorResponse><Error><Type>Sender</Type><Code>InvalidClientTokenId</Code><Message>The security token included in the request is invalid.</Message></Error></ErrorResponse>".into());
+            }
+            let mut sets = sets.lock().unwrap();
+            match (request.method.as_str(), request.path.as_str()) {
+                ("GET", "/2013-04-01/hostedzone/Z123") => xml(200, "<GetHostedZoneResponse><HostedZone><Id>/hostedzone/Z123</Id><Name>Example.com.</Name></HostedZone></GetHostedZoneResponse>".into()),
+                ("GET", "/2013-04-01/hostedzone/Z123/rrset") => {
+                    // From the name asked on, as Route 53 lists: the names after it too.
+                    let from = (request.query["name"].clone(), request.query["type"].clone());
+                    let listed: String = sets
+                        .range(from..)
+                        .map(|((name, kind), (ttl, values))| {
+                            let records: String = values.iter().map(|v| format!("<ResourceRecord><Value>{}</Value></ResourceRecord>", v.replace('"', "&quot;"))).collect();
+                            format!("<ResourceRecordSet><Name>{}</Name><Type>{kind}</Type><TTL>{ttl}</TTL><ResourceRecords>{records}</ResourceRecords></ResourceRecordSet>", name.replace('*', "\\052"))
+                        })
+                        .collect();
+                    xml(200, format!("<ListResourceRecordSetsResponse><ResourceRecordSets>{listed}</ResourceRecordSets></ListResourceRecordSetsResponse>"))
+                }
+                ("POST", "/2013-04-01/hostedzone/Z123/rrset") => {
+                    *batches.lock().unwrap() += 1;
+                    let body = String::from_utf8_lossy(&request.body).into_owned();
+                    for change in body.split("<Change>").skip(1) {
+                        let field = |tag: &str| change.split(&format!("<{tag}>")).nth(1).and_then(|rest| rest.split(&format!("</{tag}>")).next()).unwrap_or_default().to_string();
+                        let values: Vec<String> = change.split("<Value>").skip(1).filter_map(|rest| rest.split("</Value>").next()).map(str::to_string).collect();
+                        let key = (field("Name"), field("Type"));
+                        if field("Action") == "DELETE" {
+                            // Deleted only as it is.
+                            if sets.get(&key) != Some(&(field("TTL").parse().unwrap(), values)) {
+                                return xml(400, "<ErrorResponse><Error><Code>InvalidChangeBatch</Code><Message>values provided do not match the current values</Message></Error></ErrorResponse>".into());
+                            }
+                            sets.remove(&key);
+                        } else {
+                            sets.insert(key, (field("TTL").parse().unwrap(), values));
+                        }
+                    }
+                    xml(200, "<ChangeResourceRecordSetsResponse><ChangeInfo><Status>PENDING</Status></ChangeInfo></ChangeResourceRecordSetsResponse>".into())
+                }
+                _ => xml(404, "<ErrorResponse><Error><Code>NoSuchHostedZone</Code><Message>No hosted zone found with ID: Z999</Message></Error></ErrorResponse>".into()),
+            }
+        })
+    }
+
+    fn provider(fake: &Fake, key: &str, zone: &str) -> Route53 {
+        let mut settings: Settings = serde_json::from_value(json!({"access_key_id": key, "secret_access_key": "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY", "hosted_zone_id": zone})).unwrap();
+        settings.api = Some(fake.url());
+        Route53::new(settings, Http::new().unwrap()).unwrap()
+    }
+
+    fn addresses(list: &[&str]) -> Values {
+        Values::Addresses(list.iter().map(|a| a.parse().unwrap()).collect())
+    }
+
+    fn stored(sets: &Sets) -> Vec<String> {
+        sets.lock()
+            .unwrap()
+            .iter()
+            .map(|((name, kind), (ttl, values))| format!("{name} {kind} {ttl} {values:?}"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn the_zone_is_asked_and_its_records_change_in_one_batch() {
+        let (sets, batches): (Sets, _) = (Arc::default(), Arc::new(StdMutex::new(0)));
+        sets.lock().unwrap().insert(
+            ("other.example.com.".into(), "AAAA".into()),
+            (300, vec!["2001:db8::f".into()]),
+        );
+        let fake = serve(&sets, &batches);
+        let route53 = provider(&fake, "AKIDEXAMPLE", "Z123");
+        assert_eq!(route53.zone().await.unwrap().as_str(), "example.com");
+        let name: Fqdn = "nas.example.com".parse().unwrap();
+        route53
+            .set(&name, &addresses(&["2001:db8::1", "192.0.2.1"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            stored(&sets),
+            [
+                r#"nas.example.com. A 300 ["192.0.2.1"]"#,
+                r#"nas.example.com. AAAA 300 ["2001:db8::1"]"#,
+                r#"other.example.com. AAAA 300 ["2001:db8::f"]"#
+            ]
+        );
+        assert_eq!(*batches.lock().unwrap(), 1, "both types in one batch");
+
+        // The same writes nothing, and none of a type deletes its set as it is.
+        route53
+            .set(&name, &addresses(&["2001:db8::1", "192.0.2.1"]))
+            .await
+            .unwrap();
+        assert_eq!(*batches.lock().unwrap(), 1);
+        route53.set(&name, &addresses(&[])).await.unwrap();
+        assert_eq!(stored(&sets).len(), 1);
+
+        // A wildcard, which Route 53 writes in its own way, and a text in quotes.
+        let star: Fqdn = "*.nas.example.com".parse().unwrap();
+        route53
+            .set(&star, &addresses(&["2001:db8::2"]))
+            .await
+            .unwrap();
+        route53
+            .set(&star, &addresses(&["2001:db8::2"]))
+            .await
+            .unwrap();
+        assert_eq!(*batches.lock().unwrap(), 3, "the wildcard is found again");
+        let challenge: Fqdn = "_acme-challenge.example.com".parse().unwrap();
+        let text = Values::Text(["token".to_string()].into());
+        route53.set(&challenge, &text).await.unwrap();
+        route53.set(&challenge, &text).await.unwrap();
+        assert_eq!(*batches.lock().unwrap(), 4, "the text is found again");
+        assert!(
+            stored(&sets)
+                .contains(&r#"_acme-challenge.example.com. TXT 60 ["\"token\""]"#.to_string()),
+            "{:?}",
+            stored(&sets)
+        );
+        route53
+            .set(&challenge, &Values::Text(Default::default()))
+            .await
+            .unwrap();
+        assert_eq!(stored(&sets).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn what_it_refuses_says_what_to_check() {
+        let (sets, batches): (Sets, _) = (Arc::default(), Arc::new(StdMutex::new(0)));
+        let fake = serve(&sets, &batches);
+        let error = provider(&fake, "AKIDOTHER", "Z123")
+            .zone()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "asking for the hosted zone Z123: HTTP 403: InvalidClientTokenId: The security token included in the request is invalid.. The keys are refused: check access_key_id and secret_access_key"
+        );
+        assert!(!error.contains("wJalr"));
+        let error = provider(&fake, "AKIDEXAMPLE", "Z999")
+            .zone()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("NoSuchHostedZone") && error.contains("check hosted_zone_id"),
+            "{error}"
+        );
+        let bad: Settings = serde_json::from_value(json!({"access_key_id": "k", "secret_access_key": "s", "hosted_zone_id": "/hostedzone/Z1"})).unwrap();
+        assert!(
+            Route53::new(bad, Http::new().unwrap())
+                .err()
+                .unwrap()
+                .starts_with("hosted_zone_id: ")
+        );
+    }
+}

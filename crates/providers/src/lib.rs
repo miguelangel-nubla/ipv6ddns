@@ -23,10 +23,12 @@ pub mod pihole;
 pub mod porkbun;
 mod records;
 pub mod rfc2136;
+pub mod route53;
 pub mod technitium;
 #[cfg(test)]
 mod testing;
 pub mod unifi;
+pub mod windows;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -114,7 +116,9 @@ pub enum Settings {
     Opnsense(opnsense::Settings),
     Pfsense(pfsense::Settings),
     Rfc2136(rfc2136::Settings),
+    Route53(route53::Settings),
     Unifi(unifi::Settings),
+    Windows(windows::Settings),
     Desec(desec::Settings),
     DigitalOcean(digitalocean::Settings),
     DuckDns(duckdns::Settings),
@@ -142,9 +146,11 @@ pub const PROVIDERS: &[&str] = &[
     "pfsense",
     "pihole",
     "rfc2136",
+    "route53",
     "porkbun",
     "technitium",
     "unifi",
+    "windows",
 ];
 
 impl Settings {
@@ -164,7 +170,9 @@ impl Settings {
             "opnsense" => opnsense::Settings::deserialize(settings).map(Self::Opnsense),
             "pfsense" => pfsense::Settings::deserialize(settings).map(Self::Pfsense),
             "rfc2136" => rfc2136::Settings::deserialize(settings).map(Self::Rfc2136),
+            "route53" => route53::Settings::deserialize(settings).map(Self::Route53),
             "unifi" => unifi::Settings::deserialize(settings).map(Self::Unifi),
+            "windows" => windows::Settings::deserialize(settings).map(Self::Windows),
             "desec" => desec::Settings::deserialize(settings).map(Self::Desec),
             "digitalocean" => digitalocean::Settings::deserialize(settings).map(Self::DigitalOcean),
             "duckdns" => duckdns::Settings::deserialize(settings).map(Self::DuckDns),
@@ -206,7 +214,11 @@ impl Settings {
             Self::Mikrotik(settings) => Arc::new(mikrotik::Mikrotik::new(settings.clone())?),
             Self::OpenWrt(settings) => Arc::new(openwrt::OpenWrt::new(settings.clone())?),
             Self::Rfc2136(settings) => Arc::new(rfc2136::Rfc2136::new(settings.clone())?),
+            Self::Route53(settings) => {
+                Arc::new(route53::Route53::new(settings.clone(), http.clone())?)
+            }
             Self::Unifi(settings) => Arc::new(unifi::Unifi::new(settings.clone())?),
+            Self::Windows(settings) => Arc::new(windows::Windows::new(settings.clone())?),
             Self::Desec(settings) => Arc::new(desec::Desec::new(settings.clone(), http.clone())?),
             Self::DigitalOcean(settings) => Arc::new(digitalocean::DigitalOcean::new(
                 settings.clone(),
@@ -241,6 +253,7 @@ impl Settings {
             Self::Pfsense(settings) => Some(&settings.zone),
             Self::Rfc2136(settings) => Some(&settings.zone),
             Self::Unifi(settings) => Some(&settings.zone),
+            Self::Windows(settings) => Some(&settings.zone),
             Self::Desec(settings) => Some(&settings.zone),
             Self::DigitalOcean(settings) => Some(&settings.zone),
             Self::Gandi(settings) => Some(&settings.zone),
@@ -249,6 +262,8 @@ impl Settings {
             Self::Porkbun(settings) => Some(&settings.zone),
             // Its names are all of Duck DNS's own zone, which the provider tells.
             Self::DuckDns(_) => None,
+            // Its zone is told by an identifier, and its name asked of Route 53.
+            Self::Route53(_) => None,
         }
     }
 
@@ -265,7 +280,9 @@ impl Settings {
             Self::Opnsense(_) => "opnsense",
             Self::Pfsense(_) => "pfsense",
             Self::Rfc2136(_) => "rfc2136",
+            Self::Route53(_) => "route53",
             Self::Unifi(_) => "unifi",
+            Self::Windows(_) => "windows",
             Self::Desec(_) => "desec",
             Self::DigitalOcean(_) => "digitalocean",
             Self::DuckDns(_) => "duckdns",
