@@ -208,7 +208,7 @@ Not there yet, each with its phase: an `address.family` of 4 finds nothing until
 - **The tests are written for this design**, not translated. A test says what the part must do, in the part's own terms.
 - **REVIEW.md is read for each part, as a list of lessons.** An entry about a problem any design has gets a test here. An entry about how the Go is built, as most of those about a mutex, is passed over.
 - **Each crate has its tests**, on paused time.
-- **The providers** are tested against a fake of each API, and live against the real servers, in the containers of `tools/live-providers.sh`. What the Go's fakes learned of each API, as an answer that pages or a record that is disabled, is in the Rust fakes too.
+- **The providers** are tested against a fake of each API, and live against the real servers, in containers: `tools/live-providers-rust.sh`, with the images of `tools/live-providers.sh`. What the Go's fakes learned of each API, as an answer that pages or a record that is disabled, is in the Rust fakes too.
 - **Every parser of what comes from the network or from a file has a fuzz target**, run each night.
 - **The live tests** run in a Rust harness of network namespaces. They need Linux and root, and run with `cargo test --features live`. The scripts in Python that play the other side, as Home Assistant's client, are used as they are.
 - **CI** checks the formatting, runs clippy with warnings as errors, runs the tests on Linux, macOS and Windows, and from phase 2 on FreeBSD too. It checks licenses and advisories with cargo-deny, and from phase 2 compiles every target of the release and runs the live tests.

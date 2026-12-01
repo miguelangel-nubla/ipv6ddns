@@ -186,7 +186,7 @@ mod tests {
         let file = std::env::temp_dir().join(&name);
         std::fs::write(&file, "from-a-file\n").unwrap();
         let (value, problems) = expanded(json!({"token": reference(&format!("file:{name}"))}));
-        // Left in the system's folder of temporary files, which the system empties.
+        let _ = std::fs::remove_file(&file);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(value["token"], "from-a-file");
     }
