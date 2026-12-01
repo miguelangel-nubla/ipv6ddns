@@ -545,6 +545,27 @@ impl Bound {
                             serve(want, socket, &state, token.clone());
                             serving.insert(*key, token);
                         }
+                        // The sockets that are open, for the report, and how many each
+                        // resolver has: one with none serves no one.
+                        let mut open = Vec::new();
+                        for (key, want) in wanted.iter().filter(|(key, _)| serving.contains_key(key)) {
+                            for plan in &want.plans {
+                                // DNS has a socket of UDP and one of TCP: told once.
+                                if want.scheme == Scheme::Dns && key.0 == Proto::Tcp {
+                                    continue;
+                                }
+                                open.push(crate::app::Socket {
+                                    listener: plan.listener.clone(),
+                                    resolver: plan.resolver.as_ref().map(|runtime| runtime.name.clone()),
+                                    scheme: want.scheme.name(),
+                                    at: key.1,
+                                });
+                            }
+                        }
+                        for runtime in state.resolvers.values() {
+                            runtime.set_sockets(open.iter().filter(|socket| socket.resolver.as_deref() == Some(runtime.name.as_str())).count());
+                        }
+                        *state.sockets.write().unwrap_or_else(std::sync::PoisonError::into_inner) = open;
                         // What each resolver tells of its encrypted entries, as they are
                         // served now.
                         for runtime in state.resolvers.values() {
