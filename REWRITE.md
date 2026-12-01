@@ -479,7 +479,7 @@ Settled before this design, as its first step: **every target is built whole by 
 
 The Go is removed on `rust`; `rust` is merged into `dev` and `dev` into `main`; and the tag is pushed. Each of those is pushed only when you say so. Then the app's repository is updated, by hand, as it is for every release.
 
-The version: the configuration doesn't read the Go's, so the release says so in its number. The recommendation is **1.0.0**: a number after 0.31 would read as one more of the same.
+The version is **0.32.0**, by decision.
 
 ### The order of the work
 
