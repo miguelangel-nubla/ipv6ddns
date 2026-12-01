@@ -4,12 +4,18 @@
 //! of hosts, takes the events in, and publishes a [`Snapshot`] after each change: see [`run`].
 //! Nothing else reads or writes the table.
 
+mod discover;
 mod hostname;
+pub mod links;
 mod mac;
 mod model;
+pub mod ndp;
 mod run;
+pub mod sys;
 mod table;
+pub mod wire;
 
+pub use discover::{Discovery, Settings};
 pub use hostname::HostName;
 pub use mac::{Mac, ParseMacError};
 pub use model::{

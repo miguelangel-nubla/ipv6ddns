@@ -45,6 +45,66 @@ jobs:
       -
         name: Tests
         run: cargo test --workspace --locked
+  # Every target of the release compiles: what differs by system, in each system's form. It
+  # links nothing, so it needs no linker of any: how each is linked is the release's.
+  targets:
+    runs-on: ubuntu-latest
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      -
+        name: Set up Rust
+        run: |
+          rustup toolchain install
+          rustup target add $TARGETS
+      -
+        name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      -
+        name: Lints, for each target
+        run: |
+          for target in $TARGETS; do
+            echo "::group::$target"
+            cargo clippy --workspace --all-targets --locked --target "$target" -- -D warnings
+            echo "::endgroup::"
+          done
+    env:
+      # REWRITE.md's release targets.
+      TARGETS: >-
+        x86_64-unknown-linux-musl
+        i686-unknown-linux-musl
+        aarch64-unknown-linux-musl
+        armv5te-unknown-linux-musleabi
+        arm-unknown-linux-musleabihf
+        armv7-unknown-linux-musleabihf
+        riscv64gc-unknown-linux-musl
+        powerpc64-unknown-linux-musl
+        powerpc64le-unknown-linux-musl
+        loongarch64-unknown-linux-musl
+        aarch64-apple-darwin
+        x86_64-apple-darwin
+        x86_64-pc-windows-msvc
+        i686-pc-windows-msvc
+        aarch64-pc-windows-msvc
+        x86_64-unknown-freebsd
+        i686-unknown-freebsd
+        x86_64-unknown-netbsd
+        x86_64-pc-solaris
+  # The discovery against a real kernel, in network namespaces: as root, in a container.
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      -
+        name: Live tests
+        run: tools/live-test-rust.sh
   # The licenses of the dependencies, and their advisories, by deny.toml.
   deny:
     runs-on: ubuntu-latest

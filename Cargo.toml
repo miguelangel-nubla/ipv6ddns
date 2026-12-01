@@ -13,6 +13,13 @@ publish = false
 
 [workspace.dependencies]
 discovery = { path = "crates/discovery" }
+futures = { version = "0.3", default-features = false, features = ["std"] }
+libc = "0.2"
+nix = { version = "0.32", default-features = false, features = ["net", "socket", "uio"] }
+netlink-packet-core = "0.9"
+netlink-packet-route = "0.34"
+rtnetlink = "0.24"
+socket2 = { version = "0.6", features = ["all"] }
 tokio = "1.48"
 tokio-util = "0.7"
 tracing = "0.1"
