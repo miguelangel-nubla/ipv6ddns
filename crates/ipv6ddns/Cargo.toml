@@ -27,6 +27,7 @@ plugins = { workspace = true }
 providers = { workspace = true }
 quinn = { workspace = true }
 reqwest = { workspace = true }
+routers = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 resolver = { workspace = true }
