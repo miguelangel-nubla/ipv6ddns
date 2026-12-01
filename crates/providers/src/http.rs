@@ -37,6 +37,38 @@ impl Http {
             .map_err(|error| format!("the HTTP client can't be made: {error}"))
     }
 
+    /// The client for a server of one's own, at `url`: this one, or one that takes only the
+    /// certificate of that fingerprint. What is wrong is said at the setting's key.
+    pub(crate) fn of_a_server(&self, url: &str, fingerprint: Option<&str>) -> Result<Self, String> {
+        let parsed = reqwest::Url::parse(url.trim()).ok();
+        let Some(parsed) =
+            parsed.filter(|u| ["http", "https"].contains(&u.scheme()) && u.has_host())
+        else {
+            return Err(format!(
+                "url: {url:?} is not the URL of a server: write it as http://192.168.1.2:3000 or https://dns.lan"
+            ));
+        };
+        let Some(fingerprint) = fingerprint else {
+            return Ok(self.clone());
+        };
+        let pinned = routers::tls::fingerprint(fingerprint)
+            .map_err(|error| format!("tls_fingerprint: {error}"))?;
+        if parsed.scheme() != "https" {
+            return Err("tls_fingerprint: it is of a certificate, and the URL is not https: write the URL with https, or the password is sent as it is".to_string());
+        }
+        let config = routers::tls::client(Some(pinned))?;
+        Client::builder()
+            .timeout(TIMEOUT)
+            .connect_timeout(Duration::from_secs(10))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")))
+            .tls_backend_preconfigured((*config).clone())
+            .build()
+            .map(Self)
+            .map_err(|error| format!("the HTTP client can't be made: {error}"))
+    }
+
     pub(crate) fn client(&self) -> &Client {
         &self.0
     }

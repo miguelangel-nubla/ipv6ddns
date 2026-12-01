@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 async-trait = { workspace = true }
 reqwest = { workspace = true }
+routers = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -20,6 +21,7 @@ tracing = { workspace = true }
 values = { workspace = true }
 
 [dev-dependencies]
+hickory-proto = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }

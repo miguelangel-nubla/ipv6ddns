@@ -98,7 +98,7 @@ async fn it_keeps_a_name_at_a_real_server() {
     let settings: Settings = serde_json::from_value(json.clone()).unwrap();
     let technitium = Technitium::new(settings, Http::new().unwrap()).unwrap();
     let name: Fqdn = format!("live.{}", server.zone).parse().unwrap();
-    let other = format!("other.{}", server.zone);
+    let other = format!("extra.{}", server.zone);
     assert_eq!(technitium.zone().await.unwrap().as_str(), server.zone);
 
     // What was there before, which is none of an update's: another name, and another type.

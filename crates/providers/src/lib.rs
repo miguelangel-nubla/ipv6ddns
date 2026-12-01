@@ -5,14 +5,17 @@
 //! answers with them: so an update that failed halfway is finished by the next, and the caller
 //! needs to remember nothing of what the server has.
 
+pub mod adguardhome;
 pub mod cloudflare;
 pub mod desec;
 pub mod digitalocean;
 pub mod duckdns;
 pub mod gandi;
+pub mod gravity;
 pub mod hetzner;
 mod http;
 pub mod ovh;
+pub mod pihole;
 pub mod porkbun;
 mod records;
 pub mod technitium;
@@ -96,7 +99,10 @@ pub trait Provider: Send + Sync {
 /// The settings of a zone, by its provider.
 #[derive(Clone, Debug)]
 pub enum Settings {
+    AdGuardHome(adguardhome::Settings),
     Cloudflare(cloudflare::Settings),
+    Gravity(gravity::Settings),
+    PiHole(pihole::Settings),
     Desec(desec::Settings),
     DigitalOcean(digitalocean::Settings),
     DuckDns(duckdns::Settings),
@@ -109,13 +115,16 @@ pub enum Settings {
 
 /// The names of the providers, as `provider:` takes them.
 pub const PROVIDERS: &[&str] = &[
+    "adguardhome",
     "cloudflare",
     "desec",
     "digitalocean",
     "duckdns",
     "gandi",
+    "gravity",
     "hetzner",
     "ovh",
+    "pihole",
     "porkbun",
     "technitium",
 ];
@@ -129,6 +138,9 @@ impl Settings {
     ) -> Option<Result<Self, D::Error>> {
         Some(match provider {
             "cloudflare" => cloudflare::Settings::deserialize(settings).map(Self::Cloudflare),
+            "adguardhome" => adguardhome::Settings::deserialize(settings).map(Self::AdGuardHome),
+            "gravity" => gravity::Settings::deserialize(settings).map(Self::Gravity),
+            "pihole" => pihole::Settings::deserialize(settings).map(Self::PiHole),
             "desec" => desec::Settings::deserialize(settings).map(Self::Desec),
             "digitalocean" => digitalocean::Settings::deserialize(settings).map(Self::DigitalOcean),
             "duckdns" => duckdns::Settings::deserialize(settings).map(Self::DuckDns),
@@ -150,6 +162,16 @@ impl Settings {
             }
             Self::Technitium(settings) => {
                 Arc::new(technitium::Technitium::new(settings.clone(), http.clone())?)
+            }
+            Self::AdGuardHome(settings) => Arc::new(adguardhome::AdGuardHome::new(
+                settings.clone(),
+                http.clone(),
+            )?),
+            Self::Gravity(settings) => {
+                Arc::new(gravity::Gravity::new(settings.clone(), http.clone())?)
+            }
+            Self::PiHole(settings) => {
+                Arc::new(pihole::PiHole::new(settings.clone(), http.clone())?)
             }
             Self::Desec(settings) => Arc::new(desec::Desec::new(settings.clone(), http.clone())?),
             Self::DigitalOcean(settings) => Arc::new(digitalocean::DigitalOcean::new(
@@ -176,6 +198,9 @@ impl Settings {
         match self {
             Self::Cloudflare(settings) => Some(&settings.zone),
             Self::Technitium(settings) => Some(&settings.zone),
+            Self::AdGuardHome(settings) => Some(&settings.zone),
+            Self::Gravity(settings) => Some(&settings.zone),
+            Self::PiHole(settings) => Some(&settings.zone),
             Self::Desec(settings) => Some(&settings.zone),
             Self::DigitalOcean(settings) => Some(&settings.zone),
             Self::Gandi(settings) => Some(&settings.zone),
@@ -192,6 +217,9 @@ impl Settings {
         match self {
             Self::Cloudflare(_) => "cloudflare",
             Self::Technitium(_) => "technitium",
+            Self::AdGuardHome(_) => "adguardhome",
+            Self::Gravity(_) => "gravity",
+            Self::PiHole(_) => "pihole",
             Self::Desec(_) => "desec",
             Self::DigitalOcean(_) => "digitalocean",
             Self::DuckDns(_) => "duckdns",

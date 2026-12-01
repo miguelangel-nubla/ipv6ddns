@@ -1,0 +1,336 @@
+//! Pi-hole, by its API: version 6. The names are its local DNS records, which have no zone
+//! and no TTL.
+
+use async_trait::async_trait;
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+use values::{Fqdn, Secret};
+
+use crate::http::{Answer, Http, send};
+use crate::{Error, Provider, Values, parse_address};
+
+/// The settings of a Pi-hole.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// Where its web interface is, as `http://192.168.1.2`.
+    pub url: String,
+    /// The password of the web interface, or an application password, which it takes alone
+    /// when two-factor login is on. Not needed when it asks for none.
+    #[serde(default)]
+    pub password: Option<Secret>,
+    /// The zone the names are of, as `lan`: Pi-hole has none, so it only completes a name
+    /// written without it.
+    pub zone: Fqdn,
+    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
+    /// certificate must be one the system trusts.
+    #[serde(default)]
+    pub tls_fingerprint: Option<String>,
+}
+
+pub struct PiHole {
+    settings: Settings,
+    url: String,
+    http: Http,
+    /// The session Pi-hole gave, kept from one update to the next: it has only a few to
+    /// give, and each lasts half an hour past its last request.
+    session: Mutex<Option<String>>,
+}
+
+impl PiHole {
+    pub fn new(settings: Settings, http: Http) -> Result<Self, String> {
+        let http = http.of_a_server(&settings.url, settings.tls_fingerprint.as_deref())?;
+        Ok(Self {
+            url: settings.url.trim().trim_end_matches('/').to_string(),
+            settings,
+            http,
+            session: Mutex::new(None),
+        })
+    }
+
+    /// The URL of the list of records, or of one entry of it, written as the path takes it.
+    fn hosts(&self, entry: Option<&str>) -> Result<reqwest::Url, Error> {
+        let mut url = reqwest::Url::parse(&format!("{}/api/config/dns/hosts", self.url))
+            .map_err(|error| Error::new(format!("the URL is no URL: {error}")))?;
+        if let Some(entry) = entry
+            && let Ok(mut path) = url.path_segments_mut()
+        {
+            path.push(entry);
+        }
+        Ok(url)
+    }
+
+    async fn once(
+        &self,
+        method: &Method,
+        url: &reqwest::Url,
+        session: Option<&str>,
+    ) -> Result<Answer, Error> {
+        let mut request = self.http.client().request(method.clone(), url.clone());
+        if let Some(session) = session {
+            request = request.header("X-FTL-SID", session);
+        }
+        send(request).await
+    }
+
+    /// Logs in, and returns the session.
+    async fn login(&self) -> Result<String, Error> {
+        let password = self
+            .settings
+            .password
+            .as_ref()
+            .map(Secret::expose)
+            .unwrap_or_default();
+        let request = self
+            .http
+            .client()
+            .post(format!("{}/api/auth", self.url))
+            .json(&json!({"password": password}));
+        let answer = send(request).await?;
+        let body: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
+        let session = &body["session"];
+        match session["sid"].as_str() {
+            Some(sid) if answer.status.is_success() && session["valid"] == true => Ok(sid.to_string()),
+            _ => Err(answer.refused(&format!(
+                "Pi-hole refuses the password. With two-factor login on, write an application password. It said: {}",
+                self.said(&answer)
+            ))),
+        }
+    }
+
+    /// What Pi-hole says is wrong, of an answer of its API.
+    fn said(&self, answer: &Answer) -> String {
+        let (message, hint) = (
+            answer.field(&["error", "message"]),
+            answer.field(&["error", "hint"]),
+        );
+        match (message.is_empty(), hint.is_empty()) {
+            (true, _) => "not an answer of the API of Pi-hole 6: check the URL, and that it is not an older Pi-hole".to_string(),
+            (false, true) => message,
+            (false, false) => format!("{message}: {hint}"),
+        }
+    }
+
+    /// Asks the API, with the session it has: when Pi-hole takes it no longer, it logs in
+    /// again, once.
+    async fn call(&self, method: Method, url: &reqwest::Url) -> Result<Answer, Error> {
+        let mut session = self.session.lock().await;
+        let mut answer = self.once(&method, url, session.as_deref()).await?;
+        if answer.status.as_u16() == 401 {
+            let new = self.login().await?;
+            answer = self.once(&method, url, Some(&new)).await?;
+            *session = Some(new);
+            if answer.status.as_u16() == 401 {
+                *session = None;
+                return Err(answer.refused("Pi-hole refuses the session it just gave"));
+            }
+        }
+        // An entry that is not there is as gone as one that was deleted.
+        let gone = method == Method::DELETE && answer.status.as_u16() == 404;
+        if answer.status.is_success() || gone {
+            return Ok(answer);
+        }
+        Err(answer.refused(&self.said(&answer)))
+    }
+}
+
+#[async_trait]
+impl Provider for PiHole {
+    async fn zone(&self) -> Result<Fqdn, Error> {
+        Ok(self.settings.zone.clone())
+    }
+
+    async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
+        let Values::Addresses(wanted) = values else {
+            return Err(Error::new("Pi-hole's API writes no TXT records"));
+        };
+        let listed: Value = self
+            .call(Method::GET, &self.hosts(None)?)
+            .await
+            .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?
+            .json("Pi-hole's API")?;
+        let entries: Vec<&str> = listed["config"]["dns"]["hosts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let mut kept = Vec::new();
+        for entry in entries {
+            // An address and this name alone: a line with more names is whoever wrote it's.
+            let fields: Vec<&str> = entry.split_whitespace().collect();
+            let [address, host] = fields.as_slice() else {
+                continue;
+            };
+            let (true, Some(ip)) = (
+                host.trim_end_matches('.')
+                    .eq_ignore_ascii_case(name.as_str()),
+                parse_address(address),
+            ) else {
+                continue;
+            };
+            // The first of a wanted address stays: the same written another way goes.
+            if wanted.contains(&ip) && !kept.contains(&ip) {
+                kept.push(ip);
+                continue;
+            }
+            self.call(Method::DELETE, &self.hosts(Some(entry))?)
+                .await
+                .map_err(|e| {
+                    e.while_doing(format_args!("deleting the record {address} of {name}"))
+                })?;
+        }
+        for ip in wanted.iter().filter(|ip| !kept.contains(ip)) {
+            self.call(Method::PUT, &self.hosts(Some(&format!("{ip} {name}")))?)
+                .await
+                .map_err(|e| e.while_doing(format_args!("making the record {ip} of {name}")))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    use super::*;
+    use crate::testing::{Fake, Reply, Request};
+
+    #[derive(Default)]
+    struct Server {
+        hosts: Vec<String>,
+        logins: u32,
+        /// The session it takes: another is refused.
+        session: String,
+    }
+
+    fn serve(server: &Arc<StdMutex<Server>>) -> Fake {
+        let server = Arc::clone(server);
+        Fake::start(move |request: Request| {
+            let mut server = server.lock().unwrap();
+            if request.path == "/api/auth" {
+                if request.json()["password"] != "secret" {
+                    return Reply::json(
+                        401,
+                        json!({"session": {"valid": false, "sid": null}, "error": {"key": "unauthorized", "message": "Unauthorized", "hint": null}}),
+                    );
+                }
+                server.logins += 1;
+                server.session = format!("sid-{}", server.logins);
+                return Reply::json(
+                    200,
+                    json!({"session": {"valid": true, "sid": server.session}}),
+                );
+            }
+            if server.session.is_empty()
+                || request.headers.get("x-ftl-sid") != Some(&server.session)
+            {
+                return Reply::json(
+                    401,
+                    json!({"error": {"key": "unauthorized", "message": "Unauthorized", "hint": null}}),
+                );
+            }
+            let Some(rest) = request.path.strip_prefix("/api/config/dns/hosts") else {
+                return Reply::text(404, "<html>404</html>");
+            };
+            // The entry is written in the path, with its space as a path has one.
+            let entry = rest.trim_start_matches('/').replace("%20", " ");
+            match request.method.as_str() {
+                "GET" => Reply::json(200, json!({"config": {"dns": {"hosts": server.hosts}}})),
+                "PUT" => {
+                    server.hosts.push(entry);
+                    Reply::json(201, json!({}))
+                }
+                "DELETE" if server.hosts.contains(&entry) => {
+                    server.hosts.retain(|host| *host != entry);
+                    Reply::text(204, "")
+                }
+                "DELETE" => Reply::json(
+                    404,
+                    json!({"error": {"key": "not_found", "message": "Item not found", "hint": null}}),
+                ),
+                _ => Reply::json(
+                    400,
+                    json!({"error": {"key": "bad_request", "message": "no", "hint": "none"}}),
+                ),
+            }
+        })
+    }
+
+    fn provider(url: &str, password: &str) -> PiHole {
+        let settings: Settings =
+            serde_json::from_value(json!({"url": url, "password": password, "zone": "lan"}))
+                .unwrap();
+        PiHole::new(settings, Http::new().unwrap()).unwrap()
+    }
+
+    fn addresses(list: &[&str]) -> Values {
+        Values::Addresses(list.iter().map(|a| a.parse().unwrap()).collect())
+    }
+
+    #[tokio::test]
+    async fn it_makes_the_records_of_a_name_exactly_its_addresses() {
+        let server = Arc::new(StdMutex::new(Server::default()));
+        server.lock().unwrap().hosts = vec![
+            "2001:db8::f other.lan".into(),
+            "2001:db8::7 nas.lan www.lan".into(),
+            "2001:db8::1 nas.lan".into(),
+            "2001:0db8::1 nas.lan".into(),
+            "2001:db8::9 NAS.lan".into(),
+        ];
+        let fake = serve(&server);
+        let pihole = provider(&fake.url(), "secret");
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        pihole
+            .set(&name, &addresses(&["2001:db8::1", "192.168.1.9"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            server.lock().unwrap().hosts,
+            [
+                "2001:db8::f other.lan",
+                "2001:db8::7 nas.lan www.lan",
+                "2001:db8::1 nas.lan",
+                "192.168.1.9 nas.lan"
+            ]
+        );
+
+        // The session is kept, and asked again when Pi-hole forgot it.
+        pihole
+            .set(&name, &addresses(&["2001:db8::1", "192.168.1.9"]))
+            .await
+            .unwrap();
+        assert_eq!(server.lock().unwrap().logins, 1);
+        server.lock().unwrap().session = "another".into();
+        pihole.set(&name, &addresses(&[])).await.unwrap();
+        assert_eq!(server.lock().unwrap().logins, 2);
+        assert_eq!(server.lock().unwrap().hosts.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn what_is_wrong_says_what_to_write() {
+        let server = Arc::new(StdMutex::new(Server::default()));
+        let fake = serve(&server);
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        let error = provider(&fake.url(), "guess")
+            .set(&name, &addresses(&[]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("reading the records of nas.lan: HTTP 401: Pi-hole refuses the password. With two-factor login on, write an application password"), "{error}");
+        assert!(!error.contains("guess"));
+        // The API at another place of the server is another thing's.
+        let elsewhere = provider(&format!("{}/elsewhere", fake.url()), "secret")
+            .set(&name, &addresses(&[]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            elsewhere.contains("HTTP 401")
+                || elsewhere.contains("not an answer of the API of Pi-hole 6"),
+            "{elsewhere}"
+        );
+    }
+}

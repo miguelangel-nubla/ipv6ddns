@@ -2033,10 +2033,12 @@ name = "providers"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "hickory-proto",
  "http-body-util",
  "hyper",
  "hyper-util",
  "reqwest",
+ "routers",
  "rustls",
  "serde",
  "serde_json",
