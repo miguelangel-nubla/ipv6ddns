@@ -10,15 +10,18 @@ publish.workspace = true
 
 [dependencies]
 async-trait = { workspace = true }
+aws-credential-types = { workspace = true }
+aws-sigv4 = { workspace = true }
 base64 = { workspace = true }
 hickory-proto = { workspace = true, features = ["dnssec-ring"] }
+quick-xml = { workspace = true }
 reqwest = { workspace = true }
 routers = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha1 = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "net", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "process", "sync", "time"] }
 tracing = { workspace = true }
 values = { workspace = true }
 
