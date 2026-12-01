@@ -949,6 +949,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
+name = "plugins"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "discovery",
+ "tokio",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "potential_utf"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
