@@ -7,7 +7,7 @@ pub mod ask;
 pub mod mdns;
 pub mod netbios;
 pub mod pointer;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub(crate) mod worker;
 
 use std::collections::HashMap;

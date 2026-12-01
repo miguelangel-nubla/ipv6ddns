@@ -129,10 +129,10 @@ pub fn source_for(link: &Link, target: Ipv6Addr) -> Option<Ipv6Addr> {
         .or_else(|| own().map(|(ip, _)| ip).next())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub(crate) use worker::run;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 mod worker {
     use std::collections::HashSet;
     use std::net::{IpAddr, Ipv6Addr};
@@ -167,10 +167,19 @@ mod worker {
         let mut swept: HashSet<(u32, Ipv6Addr)> = HashSet::new();
         let mut again = interval(rediscover);
         again.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // The addresses whose MAC the kernel is asked for, once it had the time to find it.
+        let mut wanted: Vec<(Ipv6Addr, crate::model::Interface)> = Vec::new();
+        let mut look = interval(Duration::from_secs(1));
+        look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             let current = Arc::clone(&links.borrow());
             tokio::select! {
                 () = stop.cancelled() => return,
+                _ = look.tick(), if !wanted.is_empty() => {
+                    for event in from_the_kernel(&current, std::mem::take(&mut wanted)) {
+                        reports.tell(event).await;
+                    }
+                }
                 packet = socket.receive() => match packet {
                     Ok(packet) => {
                         let Some(link) = current.iter().find(|l| l.index == packet.index) else { continue };
@@ -184,7 +193,26 @@ mod worker {
                     }
                 },
                 request = requests.recv() => match request {
-                    Some(request) => ask(&socket, &current, request).await,
+                    Some(request) if socket.can_solicit() => ask(&socket, &current, request).await,
+                    // Without the right to solicit, the host is pinged, which makes the
+                    // kernel find its MAC: the kernel is asked for it after.
+                    Some(request) => {
+                        let (target, on, resolve) = match request {
+                            Request::Probe { ip: IpAddr::V6(ip), on, .. } => (ip, on, false),
+                            Request::Resolve { ip: IpAddr::V6(ip), on } => (ip, vec![on], true),
+                            Request::Probe { .. } | Request::Resolve { .. } => continue,
+                        };
+                        for link in current.iter().filter(|l| on.contains(&l.interface)) {
+                            let Some(from) = source_for(link, target) else { continue };
+                            sequence = sequence.wrapping_add(1);
+                            if let Err(error) = socket.send(&echo_request(echo_id, sequence), target, link.index, from).await {
+                                debug!(%error, on = %link.interface, %target, "discovery: the ping was not sent");
+                            }
+                            if resolve && wanted.len() < 1024 {
+                                wanted.push((target, link.interface.clone()));
+                            }
+                        }
+                    }
                     None => return,
                 },
                 changed = links.changed() => {
@@ -210,6 +238,42 @@ mod worker {
                 }
             }
         }
+    }
+
+    /// What the kernel's neighbor table says of the addresses whose MAC is wanted.
+    #[cfg(target_vendor = "apple")]
+    fn from_the_kernel(
+        links: &[Link],
+        wanted: Vec<(Ipv6Addr, crate::model::Interface)>,
+    ) -> Vec<crate::model::Event> {
+        use crate::model::{Event, Listing, Origin, Reporter, Sighting};
+        let Ok(table) = crate::sys::neighbors(true) else {
+            return Vec::new();
+        };
+        wanted
+            .into_iter()
+            .filter_map(|(ip, on)| {
+                let link = links.iter().find(|link| link.interface == on)?;
+                let entry = table.iter().find(|n| {
+                    n.index == link.index && n.ip == IpAddr::V6(ip) && n.mac != link.mac
+                })?;
+                let origin = Origin::Reported {
+                    by: Reporter::kernel(),
+                    from: Listing::Neighbors,
+                    on: Some(on),
+                };
+                Some(Event::Seen(Sighting::now(entry.mac, entry.ip, origin)))
+            })
+            .collect()
+    }
+
+    /// A system whose socket always solicits never asks its kernel.
+    #[cfg(not(target_vendor = "apple"))]
+    fn from_the_kernel(
+        _: &[Link],
+        _: Vec<(Ipv6Addr, crate::model::Interface)>,
+    ) -> Vec<crate::model::Event> {
+        Vec::new()
     }
 
     /// Each address of each link that a ping is sent from: the hosts answer from their address
