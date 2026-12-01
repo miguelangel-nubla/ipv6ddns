@@ -46,6 +46,8 @@ pub struct Config {
     /// What gives addresses that are not found on the network, by the name the tasks call each.
     pub sources: IndexMap<String, Source>,
     pub web: Option<Web>,
+    /// The device of Home Assistant: none, without the block.
+    pub homeassistant: Option<HomeAssistant>,
     /// The folder of the files ipv6ddns writes and reads back at its start: the
     /// configuration's, without `state_dir`.
     pub state_dir: std::path::PathBuf,
@@ -111,6 +113,22 @@ pub enum LogFormat {
 pub struct Log {
     pub level: LogLevel,
     pub format: LogFormat,
+}
+
+/// The device ipv6ddns is in Home Assistant, by its ESPHome integration.
+#[derive(Clone, Debug)]
+pub struct HomeAssistant {
+    /// The listeners Home Assistant connects on: their entries of `esphome://`.
+    pub listeners: Vec<String>,
+    /// Its name on the network, which each instance needs its own of.
+    pub name: String,
+    /// The name Home Assistant shows.
+    pub friendly_name: String,
+    /// The key its clients speak with: none, of a device Home Assistant gives its key, which
+    /// is kept in `homeassistant.state` of the state folder.
+    pub key: Option<[u8; 32]>,
+    /// Whether it announces itself, so that Home Assistant finds it.
+    pub announce: bool,
 }
 
 /// The web server: the report, and `/status.json`.

@@ -138,6 +138,20 @@ pub struct Command {
     pub lifetime: Option<Span>,
 }
 
+/// The addresses in the state of an entity of Home Assistant's, or of its attribute.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeAssistant {
+    /// The entity, as `sensor.router_wan_ip`.
+    pub entity: String,
+    /// Its attribute that has the addresses: its state, without it.
+    #[serde(default)]
+    pub attribute: Option<String>,
+    /// How long what it told stays while Home Assistant is away, or the entity has no value.
+    #[serde(default)]
+    pub lifetime: Option<Span>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Static {
@@ -153,10 +167,11 @@ pub enum Settings {
     Dns(Dns),
     Command(Command),
     Push(push::Settings),
+    HomeAssistant(HomeAssistant),
 }
 
 /// The types of source, as `type:` takes them.
-pub const TYPES: &[&str] = &["static", "http", "dns", "command", "push"];
+pub const TYPES: &[&str] = &["static", "http", "dns", "command", "push", "homeassistant"];
 
 const EVERY: Duration = Duration::from_secs(300);
 
@@ -172,6 +187,7 @@ impl Settings {
             "dns" => Dns::deserialize(settings).map(Self::Dns),
             "command" => Command::deserialize(settings).map(Self::Command),
             "push" => push::Settings::deserialize(settings).map(Self::Push),
+            "homeassistant" => HomeAssistant::deserialize(settings).map(Self::HomeAssistant),
             _ => return None,
         })
     }
@@ -184,12 +200,14 @@ impl Settings {
             Self::Dns(_) => "dns",
             Self::Command(_) => "command",
             Self::Push(_) => "push",
+            Self::HomeAssistant(_) => "homeassistant",
         }
     }
 
     fn times(&self) -> (Option<Span>, Option<Span>) {
         match self {
             Self::Static(_) | Self::Push(_) => (None, None),
+            Self::HomeAssistant(s) => (None, s.lifetime),
             Self::Http(s) => (s.every, s.lifetime),
             Self::Dns(s) => (s.every, s.lifetime),
             Self::Command(s) => (s.every, s.lifetime),
@@ -271,6 +289,22 @@ impl Settings {
             }
             return Ok(());
         }
+        if let Self::HomeAssistant(s) = self {
+            let (domain, object) = s.entity.split_once('.').unwrap_or_default();
+            let valid = |part: &str| {
+                !part.is_empty()
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            };
+            if !valid(domain) || !valid(object) {
+                return Err(format!(
+                    "entity: {:?} is not the id of an entity of Home Assistant's: write it as sensor.router_wan_ip",
+                    s.entity
+                ));
+            }
+            return Ok(());
+        }
         if self.every() < Duration::from_secs(1) {
             return Err("every: less than a second asks without a pause: write a second at the least, as every: 5m".into());
         }
@@ -293,8 +327,8 @@ impl Settings {
             Self::Http(s) => Box::new(http::Http::new(s)?),
             Self::Dns(s) => Box::new(dns::Dns::new(&s.family)),
             Self::Command(s) => Box::new(command::Command::new(s, folder)),
-            Self::Push(_) => {
-                return Err("a push source is not asked: it is given its addresses".into());
+            Self::Push(_) | Self::HomeAssistant(_) => {
+                return Err("this source is not asked: it is given its addresses".into());
             }
         })
     }

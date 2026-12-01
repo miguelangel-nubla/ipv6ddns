@@ -26,6 +26,8 @@ pub enum Scheme {
     Https,
     /// DNS over QUIC, over UDP, for a resolver.
     Quic,
+    /// ESPHome's native API, for the device of Home Assistant.
+    Esphome,
 }
 
 impl Scheme {
@@ -36,6 +38,7 @@ impl Scheme {
             Self::Tls => "tls",
             Self::Https => "https",
             Self::Quic => "quic",
+            Self::Esphome => "esphome",
         }
     }
 
@@ -45,6 +48,7 @@ impl Scheme {
             Self::Http => 8053,
             Self::Tls | Self::Quic => 853,
             Self::Https => 443,
+            Self::Esphome => 6053,
         }
     }
 
@@ -55,7 +59,7 @@ impl Scheme {
 
     /// Whether a resolver serves it, and whether the web server does.
     pub fn of_resolver(self) -> bool {
-        !matches!(self, Self::Http)
+        !matches!(self, Self::Http | Self::Esphome)
     }
 
     pub fn of_web(self) -> bool {
@@ -451,9 +455,10 @@ fn entry(text: &str) -> Result<Entry, String> {
         "tls" => Scheme::Tls,
         "https" => Scheme::Https,
         "quic" => Scheme::Quic,
+        "esphome" => Scheme::Esphome,
         other => {
             return Err(format!(
-                "{text:?} has the scheme {other}, which is none: write dns://, tls://, quic://, https:// or http://"
+                "{text:?} has the scheme {other}, which is none: write dns://, tls://, quic://, https://, http:// or esphome://"
             ));
         }
     };
@@ -1265,6 +1270,7 @@ pub(crate) fn check(
     listeners: &IndexMap<String, Listener>,
     resolvers: &IndexMap<String, Resolver>,
     web: Option<&[String]>,
+    device: Option<&[String]>,
     certificates: &IndexMap<String, Certificate>,
     // The certificates written, also those whose settings are wrong.
     written: &[String],
@@ -1275,14 +1281,25 @@ pub(crate) fn check(
             .values()
             .any(|resolver| resolver.listeners.contains(name));
         let of_web = web.is_some_and(|web| web.contains(name));
-        if !of_resolver && !of_web {
-            problems.push(Problem::at(&format!("listeners.{name}"), "no server uses it: name it in a resolver's listeners or in web.listeners, or leave it out"));
+        let of_device = device.is_some_and(|device| device.contains(name));
+        if !of_resolver && !of_web && !of_device {
+            problems.push(Problem::at(&format!("listeners.{name}"), "no server uses it: name it in a resolver's listeners, in web.listeners or in homeassistant.listeners, or leave it out"));
             continue;
+        }
+        if of_device
+            && !listener
+                .listen
+                .iter()
+                .any(|entry| entry.scheme == Scheme::Esphome)
+            && !listener.listen.is_empty()
+        {
+            problems.push(Problem::at(&format!("listeners.{name}.listen"), "the device of Home Assistant uses the listener, and it has no entry of its own: write one, as - esphome://192.168.1.0/24"));
         }
         for (i, entry) in listener.listen.iter().enumerate() {
             let at = format!("listeners.{name}.listen[{i}]");
             match entry.scheme {
                 Scheme::Dns | Scheme::Tls | Scheme::Quic if !of_resolver => problems.push(Problem::at(&at, format!("{} is DNS, which only a resolver serves, and none uses {name}: name it in a resolver's listeners, or leave the entry out", entry.written))),
+                Scheme::Esphome if !of_device => problems.push(Problem::at(&at, format!("{} is the device of Home Assistant's, and it doesn't use {name}: name it in homeassistant.listeners, or leave the entry out", entry.written))),
                 Scheme::Http if !of_web => problems.push(Problem::at(&at, format!("{} is HTTP, which only the web server serves, and it doesn't use {name}: name it in web.listeners, or leave the entry out", entry.written))),
                 _ => {}
             }

@@ -261,7 +261,7 @@ web:
     );
     let expected = [
         "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
-        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, certificates, tasks, web, state_dir",
+        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, certificates, tasks, web, homeassistant, state_dir",
         "log.level: \"loud\" is none of: debug, info, warn, error",
         "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl",
         "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
@@ -512,8 +512,8 @@ tasks:
     assert_eq!(
         problems,
         [
-            "sources.a.type: it is missing: write the source's type, one of static, http, dns, command, push",
-            "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, command, push",
+            "sources.a.type: it is missing: write the source's type, one of static, http, dns, command, push, homeassistant",
+            "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, command, push, homeassistant",
             "sources.g,h: the name of a push source is the hostname its router sends: it has no comma, no slash and no space around it",
             "sources.c.addresses: there is no such key here: the keys are family, urls, every, lifetime",
             "sources.d.family: 5 is no family of addresses: write 4 or 6",
@@ -677,8 +677,8 @@ tasks:
         "zones.home.records: \"printer.example.com. A 192.168.1.20\": printer.example.com. is not of the zone lan.example.com.: a zone's records are of its names, relative to it or in full within it",
         "resolvers.three.records: tv.lan.example.com. is of the zone lan.example.com, of zones.home: write it in that zone's records",
         "zones.again: it is the zone lan.example.com of the resolver three, as zones.home is: a zone of a resolver is written once",
-        "listeners.a: no server uses it: name it in a resolver's listeners or in web.listeners, or leave it out",
-        "listeners.unused: no server uses it: name it in a resolver's listeners or in web.listeners, or leave it out",
+        "listeners.a: no server uses it: name it in a resolver's listeners, in web.listeners or in homeassistant.listeners, or leave it out",
+        "listeners.unused: no server uses it: name it in a resolver's listeners, in web.listeners or in homeassistant.listeners, or leave it out",
         "listeners.b.listen[0]: http://8053 is HTTP, which only the web server serves, and it doesn't use b: name it in web.listeners, or leave the entry out",
         "listeners.b.listen: a resolver uses the listener, and it has no entry of DNS: write one, as - dns://192.168.1.2",
         "zones.again.records: nas.lan.example.com is a name of the task nas, which gives its addresses: records are of other names",
