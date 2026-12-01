@@ -1,10 +1,10 @@
 # The Rust rewrite
 
-ipv6ddns and ipv6disc, rewritten in Rust as one Cargo workspace. The work is on the `rust` branch. The Go code stays in the tree until the cutover, to read, and Go keeps releasing from `dev` and `main` meanwhile.
+ipv6ddns, rewritten in Rust as one Cargo workspace, with the discovery that ipv6disc does today inside it. The work is on the `rust` branch. The Go code stays in the tree until the cutover, to read, and Go keeps releasing from `dev` and `main` meanwhile.
 
 ## Decided
 
-- **One workspace for both.** Discovery is a crate of the workspace, not a library of another repository. The ipv6disc repository stays as it is until the cutover.
+- **One program.** ipv6disc is not needed any more: not as a command, not as a library, not as a repository. Discovery is a part of ipv6ddns, and ipv6ddns with no tasks does what the ipv6disc command does: it discovers, and its report and `--live` show the hosts. At the cutover the ipv6disc command, its packages and its image are retired, and its repository is archived.
 - **A clean break.** The configuration, the flags, `/status.json` and `/metrics` may change where a better shape is possible. A migration page tells users what to change.
 - **The targets with a prebuilt Rust standard library only.** Against the Go release, that loses every MIPS, OpenBSD, and the BSDs on ARM: FreeBSD and NetBSD have a prebuilt standard library on x86 alone. ARMv5, v6 and v7 stay.
 - **The name stays ipv6ddns.** The repository, the binary, the packages, the image, the tap and the app keep it.
@@ -43,7 +43,7 @@ Three lessons of the Go, each held by a test: nothing is removed for a name that
 ### The configuration
 
 12. **The types are the schema.** The configuration is Rust types: serde reads them, and schemars makes the JSON schema from them. The reference pages are generated from the same types and their doc comments. No hand-written `schema.json` sits beside the code, and no test has to hold the two together.
-13. **Each crate owns the types of its part.** The discovery's are in `ipv6disc`, each provider's settings beside the provider, the resolver's in `resolver`. A credential is an enum by its `provider`, so a setting of the wrong provider doesn't compile into a value. The `config` crate composes them, and loads.
+13. **Each crate owns the types of its part.** The discovery's are in `discovery`, each provider's settings beside the provider, the resolver's in `resolver`. A credential is an enum by its `provider`, so a setting of the wrong provider doesn't compile into a value. The `config` crate composes them, and loads.
 14. **A value that was read is valid.** A MAC, a prefix, a name in full, a duration, a listener's address are types that only a valid text makes. What a later check would refuse can't be built. The checks across keys, as a task naming a credential that isn't there, run once after reading, and give every error they find, not the first.
 15. **A secret is a type.** It doesn't print, in the log or in a debug dump. In the report a setting is hidden unless its type says it may be shown, as now: forgetting to mark one hides it.
 16. **The errors keep their style.** Where the problem is first, then what is wrong and what to write instead, as CONTRIBUTING's writing style says. serde's own messages aren't in that style: the loader tracks the path of each value and the line it is at, and words the errors itself.
@@ -61,8 +61,9 @@ Three lessons of the Go, each held by a test: nothing is removed for a name that
 ```
 Cargo.toml        the workspace: members, shared dependencies, lints, profiles
 crates/
-  ipv6disc/       the discovery library, published: the host table, the protocols, the sockets
-                  of each system, the plugins
+  discovery/      the host table, the protocols, the sockets of each system, the plugins
+  routers/        the clients of the routers that a plugin and a provider both speak with:
+                  the RouterOS API, UniFi's API, SSH with its pinned host key
   config/         the configuration: loading, secrets, the checks across keys, the schema
   providers/      the DNS providers: the trait, and a module for each provider
   resolver/       the DNS server: zones, forwarding, the cache, blocking, DDR, updates
@@ -75,19 +76,9 @@ crates/
 
 A crate is added in the phase that gives it code, not before. More may be split off when a part earns it, as `acme`.
 
-The other crates are named by what they do, without the product's name: they are parts of the command, not products of their own, and aren't published.
+The crates are named by what they do, without the product's name: they are parts of the command, not products of their own. None is published and none has an API to keep, so a boundary between two of them moves whenever the design is better for it.
 
 What `go test -update` regenerates today, `cargo xtask` does: CI fails when a generated file is out of date.
-
-### ipv6disc
-
-The discovery is a library for other programs too, as ipv6disc is in Go. It is the crate `ipv6disc`, published on crates.io from this repository: no repository or package of its own. Its first version is published at the cutover.
-
-- **One crate.** The host table is a module of it, with no I/O, not a crate apart: every program that discovers needs it, and two crates would be two versions to publish.
-- **Features for what not every program wants.** `serde` and `schemars`, for its configuration's types to be read and described: reading a file is the program's, and the library has no YAML. `mikrotik`, `unifi` and `ssh`, for the plugins and the clients they speak with, so that a program without them doesn't build an HTTP client or SSH.
-- **The routers' clients are its own.** The RouterOS API, UniFi's API and the SSH connection with its pinned host key are used by the plugins and by the providers of the same routers, as in Go. A published crate can't depend on one that isn't, so they are modules of `ipv6disc`, behind those features.
-- **Its API is public.** It follows semver and is documented on docs.rs. The other crates have no API to keep.
-- **No command of its own.** ipv6ddns with no tasks and no credentials runs the discovery alone, and its report and `--live` show the hosts, as the ipv6disc command does. The ipv6disc command, its packages and its image are retired at the cutover, and the Go repository is archived.
 
 ## Libraries
 
@@ -136,7 +127,7 @@ If it fails one, the YAML is read into a tree by another parser, and the types a
 
 ## What each system gets
 
-Packet sockets, for ARP and for hearing DHCP and LLDP, are on Linux alone. macOS and the BSDs have ICMPv6, the UDP protocols and their neighbor table. Windows and Solaris find less. Each system's sockets are in `ipv6disc::sys`, the only module where `unsafe` is allowed.
+Packet sockets, for ARP and for hearing DHCP and LLDP, are on Linux alone. macOS and the BSDs have ICMPv6, the UDP protocols and their neighbor table. Windows and Solaris find less. Each system's sockets are in `discovery::sys`, the only module where `unsafe` is allowed.
 
 A control message of each packet tells the interface it came by and its hop limit, which tokio's sockets don't give: `sys` reads them with `recvmsg`, on a socket tokio watches. The neighbor table of macOS and the BSDs is read from the system, not from the output of `arp`, where that needs no more than a `sysctl`.
 
@@ -180,7 +171,7 @@ Go changes while the rewrite goes on. `dev` is merged into `rust` often, so the 
 Each phase starts with the design of its part, shown for review, and ends with its tests passing, committed on `rust`. The lists below are what the Go does today, as the scope: what each becomes is the phase's design.
 
 0. **The skeleton.** The workspace, the toolchain, the lints, CI.
-1. **The host table.** The `ipv6disc` crate's host table: the events, the snapshots, the timer queue, the records, the names, the moves, and what is held of an address until its MAC is known. 
+1. **The host table.** The `discovery` crate's host table: the events, the snapshots, the timer queue, the records, the names, the moves, and what is held of an address until its MAC is known. 
 2. **Discovery on Linux, the least of it.** The netlink subscription, this machine's own addresses, NDP and ICMPv6 ping. The harness of the live tests. The job that builds every target, and how each is linked.
 3. **The first slice.** The YAML check above, the loader and its errors, the types of a name, a MAC, a prefix, a duration and a secret; the filters, the templates, the desired records and the reconciler; the listeners' part, with `/status.json`; the flags, the log, the exit codes and the stop. Two providers, Technitium and Cloudflare, and a fake one that learns its zone late, as Route 53 does, to prove point 7. The first binary that keeps a name up to date.
 4. **The rest of discovery.** IPv4 by ARP; the names, by mDNS, LLMNR, NetBIOS, DHCP, LLDP, SSDP, WSD and reverse DNS; solicitation; macOS, the BSDs and Windows; the plugins: the kernel's tables over SSH, MikroTik and UniFi.
