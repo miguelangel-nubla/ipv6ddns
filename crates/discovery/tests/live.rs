@@ -506,3 +506,186 @@ async fn it_finds_a_host_over_ipv4_by_arp_and_keeps_it_while_it_answers() {
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
+
+/// Runs `f` in a thread that is in the other host's namespace: the sockets it opens are that
+/// host's, wherever they are used after.
+fn as_the_peer<T: Send + 'static>(lan: &Lan, f: impl FnOnce() -> T + Send + 'static) -> T {
+    let path = format!("/var/run/netns/{}", lan.namespace);
+    std::thread::spawn(move || {
+        let namespace = std::fs::File::open(path).unwrap();
+        nix::sched::setns(namespace, nix::sched::CloneFlags::CLONE_NEWNET).unwrap();
+        f()
+    })
+    .join()
+    .unwrap()
+}
+
+/// A socket of the other host at a port, which takes what is sent to a group too.
+fn peer_socket(lan: &Lan, port: u16, group: Option<&str>) -> tokio::net::UdpSocket {
+    let theirs = lan.theirs.clone();
+    let group: Option<std::net::Ipv6Addr> = group.map(|g| g.parse().unwrap());
+    let socket = as_the_peer(lan, move || {
+        let socket = std::net::UdpSocket::bind(("::", port)).unwrap();
+        if let Some(group) = group {
+            let index = nix::net::if_::if_nametoindex(theirs.as_str()).unwrap();
+            socket.join_multicast_v6(&group, index).unwrap();
+        }
+        socket.set_nonblocking(true).unwrap();
+        socket
+    });
+    tokio::net::UdpSocket::from_std(socket).unwrap()
+}
+
+/// A name as DNS writes it.
+fn dns_name(name: &str) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for label in name.split('.') {
+        bytes.push(label.len() as u8);
+        bytes.extend_from_slice(label.as_bytes());
+    }
+    bytes.push(0);
+    bytes
+}
+
+/// Answers every pointer question the socket gets with `name`, as a responder would.
+fn answer_with(socket: tokio::net::UdpSocket, name: &'static str) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut buffer = [0u8; 1500];
+        loop {
+            let Ok((length, from)) = socket.recv_from(&mut buffer).await else {
+                return;
+            };
+            let question = &buffer[..length];
+            // A question for one name, of the pointer type: not the one for the services.
+            if length < 17
+                || question[2] & 0x80 != 0
+                || !question.ends_with(&[4, b'a', b'r', b'p', b'a', 0, 0, 12, 0, 1])
+            {
+                continue;
+            }
+            let mut answer = question.to_vec();
+            answer[2] = 0x84;
+            answer[3] = 0;
+            answer[7] = 1;
+            let target = dns_name(name);
+            answer.extend_from_slice(&[0xc0, 12, 0, 12, 0, 1, 0, 0, 0, 120, 0, target.len() as u8]);
+            answer.extend_from_slice(&target);
+            let _ = socket.send_to(&answer, from).await;
+        }
+    })
+}
+
+fn names_of(snapshot: &Snapshot, mac: Mac) -> Vec<String> {
+    snapshot
+        .hosts
+        .get(&mac)
+        .map(|host| {
+            host.names
+                .values()
+                .flat_map(|name| {
+                    name.said
+                        .iter()
+                        .map(move |said| format!("{} by {}", name.name, said.origin))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn quick(lan: &Lan) -> Settings {
+    Settings {
+        rediscover: Duration::from_secs(2),
+        ..lan.settings()
+    }
+}
+
+#[tokio::test]
+async fn it_asks_a_host_its_name_over_mdns() {
+    let lan = Lan::new();
+    let responder = answer_with(peer_socket(&lan, 5353, None), "nas.local");
+    let stop = CancellationToken::new();
+    let mut discovery = Discovery::start(quick(&lan), stop.clone()).unwrap();
+    let wanted = format!("nas by mdns on {}", lan.ours);
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the name the host answers with",
+        |s| names_of(s, lan.their_mac()).contains(&wanted),
+    )
+    .await;
+    responder.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
+
+#[tokio::test]
+async fn it_asks_by_llmnr_a_host_that_mdns_does_not_name_and_hears_what_it_says() {
+    let lan = Lan::new();
+    let responder = answer_with(peer_socket(&lan, 5355, Some("ff02::1:3")), "NAS");
+    let stop = CancellationToken::new();
+    let mut discovery = Discovery::start(quick(&lan), stop.clone()).unwrap();
+    let wanted = format!("nas by llmnr on {}", lan.ours);
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the name the host answers with",
+        |s| names_of(s, lan.their_mac()).contains(&wanted),
+    )
+    .await;
+
+    // It says another name of its address to mDNS's group, unasked.
+    let announcer = peer_socket(&lan, 5353, None);
+    let IpAddr::V6(address) = lan.address(2) else {
+        unreachable!()
+    };
+    let mut packet = vec![0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    packet.extend_from_slice(&dns_name("tv.local"));
+    packet.extend_from_slice(&[0, 28, 0x80, 1, 0, 0, 0, 120, 0, 16]);
+    packet.extend_from_slice(&address.octets());
+    let index = {
+        let theirs = lan.theirs.clone();
+        as_the_peer(&lan, move || {
+            nix::net::if_::if_nametoindex(theirs.as_str()).unwrap()
+        })
+    };
+    let group = std::net::SocketAddrV6::new("ff02::fb".parse().unwrap(), 5353, 0, index);
+    let wanted = format!("tv by mdns on {}", lan.ours);
+    let announcements = tokio::spawn(async move {
+        loop {
+            announcer.send_to(&packet, group).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+    until(&mut discovery.hosts, SOON, "the name the host says", |s| {
+        names_of(s, lan.their_mac()).contains(&wanted)
+    })
+    .await;
+    announcements.abort();
+    responder.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
+
+#[tokio::test]
+async fn it_asks_a_dns_server_for_the_name_of_an_address() {
+    let lan = Lan::new();
+    let server = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let at = server.local_addr().unwrap();
+    let responder = answer_with(server, "nas.lan");
+    let stop = CancellationToken::new();
+    let settings = Settings {
+        name_servers: vec![at],
+        ..quick(&lan)
+    };
+    let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the name the server knows",
+        |s| names_of(s, lan.their_mac()).contains(&"nas by dns".to_string()),
+    )
+    .await;
+    responder.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}

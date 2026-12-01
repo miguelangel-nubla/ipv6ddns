@@ -139,6 +139,10 @@ struct DiscoverySection {
     /// Whether the IPv4 addresses of the hosts are found too: not without it.
     #[serde(default)]
     ipv4: bool,
+    /// The DNS servers asked for the name of an address: each an address, with a port or
+    /// without, as `192.168.1.1` or `[fd00::1]:5353`.
+    #[serde(default)]
+    name_servers: Vec<String>,
 }
 
 impl DiscoverySection {
@@ -161,6 +165,18 @@ impl DiscoverySection {
                 problems.push(Problem::at("discovery.rediscover", "less than a second floods the network with questions: write a second at the least, as rediscover: 20m"));
             }
             settings.rediscover = rediscover.0;
+        }
+        for (at, server) in self.name_servers.iter().enumerate() {
+            let address = server
+                .parse::<SocketAddr>()
+                .or_else(|_| server.parse().map(|ip| SocketAddr::new(ip, 53)));
+            match address {
+                Ok(address) => settings.name_servers.push(address),
+                Err(_) => problems.push(Problem::at(
+                    &format!("discovery.name_servers[{at}]"),
+                    format!("{server} is not the address of a server: write an IP address, with a port or without, as 192.168.1.1 or [fd00::1]:5353"),
+                )),
+            }
         }
         for name in self
             .interfaces

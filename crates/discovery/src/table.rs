@@ -770,6 +770,17 @@ impl Table {
                 }
                 sender
             }
+            Whose::Address(ip) => {
+                let owners = self.by_ip.get(&canonical(*ip)).map(|macs| {
+                    macs.iter()
+                        .filter(|mac| self.hosts.contains_key(mac))
+                        .collect::<Vec<_>>()
+                });
+                match owners.as_deref() {
+                    Some([one]) => **one,
+                    _ => return Some(claim),
+                }
+            }
         };
         let (Some(name), Some(lifetime)) = (HostName::clean(&claim.name), self.config.names) else {
             return None;

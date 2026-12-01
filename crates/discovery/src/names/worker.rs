@@ -1,0 +1,321 @@
+//! The sockets of the names' protocols, and the task that asks and listens on them.
+
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::net::UdpSocket;
+use tokio::sync::{mpsc, watch};
+use tokio::task::{AbortHandle, JoinSet};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, warn};
+
+use super::ask::{Asked, Send, Socket};
+use super::{Plan, mdns};
+use crate::links::Link;
+use crate::run::{Hosts, Reports};
+use crate::sys::LinkUdp;
+
+/// What the names' protocols are told to do.
+#[derive(Clone, Debug)]
+pub(crate) struct Settings {
+    pub rediscover: Duration,
+    /// Whether IPv4 addresses are asked about, and asked over.
+    pub ipv4: bool,
+    /// The DNS servers asked for the name of an address.
+    pub servers: Vec<SocketAddr>,
+}
+
+/// How often the hosts are looked at for one to ask, when nothing is due before.
+const LOOK: Duration = Duration::from_secs(1);
+
+/// A datagram that came by a socket.
+struct Heard {
+    socket: Socket,
+    data: Vec<u8>,
+    from: SocketAddr,
+    index: Option<u32>,
+}
+
+/// The sockets the questions are asked from, each of one family: none of a family the system
+/// doesn't have, or that is left out.
+struct Sockets {
+    mdns: [Option<Arc<LinkUdp>>; 2],
+    llmnr: [Option<Arc<LinkUdp>>; 2],
+    netbios: Option<Arc<LinkUdp>>,
+    dns: [Option<Arc<UdpSocket>>; 2],
+    /// Where what is said to mDNS's group over IPv4 is heard, on every interface.
+    group_v4: Option<Arc<LinkUdp>>,
+}
+
+fn any(v6: bool) -> SocketAddr {
+    if v6 {
+        SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
+    } else {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+    }
+}
+
+/// Opens a socket to ask from, which stays on the link by its hop limit.
+fn asker(v6: bool, hops: u32, what: &str) -> Option<Arc<LinkUdp>> {
+    let open = || {
+        let socket = LinkUdp::open(any(v6), false)?;
+        socket.hops(hops)?;
+        Ok::<_, io::Error>(socket)
+    };
+    match open() {
+        Ok(socket) => Some(Arc::new(socket)),
+        Err(error) => {
+            debug!(%error, "discovery: no socket for {what}: names are not asked by it");
+            None
+        }
+    }
+}
+
+/// Reads a socket for as long as the worker lives.
+async fn pump(socket: Arc<LinkUdp>, kind: Socket, heard: mpsc::Sender<Heard>) {
+    let mut wait = Duration::from_millis(5);
+    loop {
+        match socket.receive().await {
+            Ok(datagram) => {
+                wait = Duration::from_millis(5);
+                let heard = heard.send(Heard {
+                    socket: kind,
+                    data: datagram.data,
+                    from: datagram.from,
+                    index: Some(datagram.index),
+                });
+                if heard.await.is_err() {
+                    return;
+                }
+            }
+            Err(error) => {
+                debug!(%error, ?kind, "discovery: reading a socket of the names failed");
+                sleep(wait).await;
+                wait = (wait * 2).min(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
+async fn pump_dns(socket: Arc<UdpSocket>, heard: mpsc::Sender<Heard>) {
+    let mut buffer = vec![0u8; 4096];
+    loop {
+        match socket.recv_from(&mut buffer).await {
+            Ok((length, from)) => {
+                let heard = heard.send(Heard {
+                    socket: Socket::Dns,
+                    data: buffer[..length].to_vec(),
+                    from,
+                    index: None,
+                });
+                if heard.await.is_err() {
+                    return;
+                }
+            }
+            // As a server that is not there, which the system tells at the next read.
+            Err(_) => sleep(Duration::from_millis(100)).await,
+        }
+    }
+}
+
+/// Asks the hosts for their names and listens to those they say, until `stop`.
+pub(crate) async fn run(
+    settings: Settings,
+    mut links: watch::Receiver<Arc<Vec<Link>>>,
+    hosts: Hosts,
+    reports: Reports,
+    stop: CancellationToken,
+) {
+    let (heard_tx, mut heard) = mpsc::channel::<Heard>(256);
+    let mut readers = JoinSet::new();
+    let families: &[bool] = if settings.ipv4 {
+        &[false, true]
+    } else {
+        &[true]
+    };
+    let mut sockets = Sockets {
+        mdns: [None, None],
+        llmnr: [None, None],
+        netbios: None,
+        dns: [None, None],
+        group_v4: None,
+    };
+    for &v6 in families {
+        let at = usize::from(v6);
+        // 255 shows a host that the question passed no router: mDNS answers no other.
+        sockets.mdns[at] = asker(v6, 255, "mDNS");
+        sockets.llmnr[at] = asker(v6, 1, "LLMNR");
+    }
+    // A server is asked over the family of its own address, whatever the discovery finds.
+    for v6 in [false, true] {
+        if settings.servers.iter().any(|server| server.is_ipv6() == v6) {
+            sockets.dns[usize::from(v6)] = UdpSocket::bind(any(v6)).await.ok().map(Arc::new);
+        }
+    }
+    if settings.ipv4 {
+        sockets.netbios = asker(false, 64, "NetBIOS");
+        let group = SocketAddr::new(IpAddr::V4(mdns::GROUP_V4), mdns::PORT);
+        match LinkUdp::open(group, true) {
+            Ok(socket) => sockets.group_v4 = Some(Arc::new(socket)),
+            Err(error) => {
+                warn!(%error, "discovery: mDNS's port can't be opened over IPv4: the names said there are not heard");
+            }
+        }
+    }
+    for (kind, list) in [
+        (Socket::Mdns, &sockets.mdns),
+        (Socket::Llmnr, &sockets.llmnr),
+    ] {
+        for socket in list.iter().flatten() {
+            readers.spawn(pump(Arc::clone(socket), kind, heard_tx.clone()));
+        }
+    }
+    for (kind, socket) in [
+        (Socket::Netbios, &sockets.netbios),
+        (Socket::MdnsGroup, &sockets.group_v4),
+    ] {
+        if let Some(socket) = socket {
+            readers.spawn(pump(Arc::clone(socket), kind, heard_tx.clone()));
+        }
+    }
+    for socket in sockets.dns.iter().flatten() {
+        readers.spawn(pump_dns(Arc::clone(socket), heard_tx.clone()));
+    }
+
+    let mut asked = Asked::new(settings.servers.clone());
+    let mut plan = Plan::new(
+        settings.rediscover,
+        !settings.servers.is_empty(),
+        settings.ipv4,
+        Instant::now(),
+    );
+    // Where mDNS's group is heard over IPv6: a socket for each interface, as the group's
+    // address is of one link.
+    let mut groups_v6: HashMap<u32, AbortHandle> = HashMap::new();
+    let mut joined_v4: HashSet<u32> = HashSet::new();
+    // The interfaces whose hosts with a service were asked, over each family, since they are up.
+    let mut browsed: HashSet<(u32, bool)> = HashSet::new();
+    let mut again = interval(settings.rediscover);
+    again.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut look = Instant::now();
+    loop {
+        let current = Arc::clone(&links.borrow());
+        tokio::select! {
+            () = stop.cancelled() => return,
+            Some(datagram) = heard.recv() => {
+                let events = asked.heard(datagram.socket, &datagram.data, datagram.from, datagram.index, &current, Instant::now());
+                for event in events {
+                    reports.tell(event).await;
+                }
+            }
+            changed = links.changed() => {
+                if changed.is_err() {
+                    return;
+                }
+                let current = Arc::clone(&links.borrow_and_update());
+                groups_v6.retain(|index, reader| {
+                    let stays = current.iter().any(|link| link.index == *index && has(link, true));
+                    if !stays {
+                        reader.abort();
+                    }
+                    stays
+                });
+                joined_v4.retain(|index| current.iter().any(|link| link.index == *index));
+                browsed.retain(|(index, v6)| current.iter().any(|link| link.index == *index && has(link, *v6)));
+                for link in current.iter() {
+                    if has(link, true) && !groups_v6.contains_key(&link.index) {
+                        match group_v6(link.index) {
+                            Ok(socket) => {
+                                let reader = readers.spawn(pump(Arc::new(socket), Socket::MdnsGroup, heard_tx.clone()));
+                                groups_v6.insert(link.index, reader);
+                            }
+                            Err(error) => debug!(%error, on = %link.interface, "discovery: mDNS's group can't be heard over IPv6"),
+                        }
+                    }
+                    if let Some(group) = &sockets.group_v4
+                        && has(link, false)
+                        && !joined_v4.contains(&link.index)
+                    {
+                        match group.join(IpAddr::V4(mdns::GROUP_V4), link.index) {
+                            Ok(()) => { joined_v4.insert(link.index); }
+                            Err(error) => debug!(%error, on = %link.interface, "discovery: mDNS's group can't be heard over IPv4"),
+                        }
+                    }
+                    for &v6 in families {
+                        if has(link, v6) && browsed.insert((link.index, v6)) {
+                            let browse = asked.browse(link, v6, Instant::now());
+                            send(&sockets, browse).await;
+                        }
+                    }
+                }
+            }
+            _ = again.tick() => {
+                for link in current.iter() {
+                    for &v6 in families {
+                        if has(link, v6) {
+                            let browse = asked.browse(link, v6, Instant::now());
+                            send(&sockets, browse).await;
+                        }
+                    }
+                }
+            }
+            () = sleep_until(look) => {
+                let now = Instant::now();
+                for question in plan.questions(&hosts.now(), now) {
+                    for datagram in asked.ask(&question, &current, now) {
+                        send(&sockets, Some(datagram)).await;
+                    }
+                }
+                look = plan.next().map_or(now + LOOK, |next| next.clamp(now + Duration::from_millis(100), now + LOOK));
+            }
+        }
+    }
+}
+
+/// Whether the link has an address of the family to ask from.
+fn has(link: &Link, v6: bool) -> bool {
+    link.addresses.iter().any(|(ip, _)| ip.is_ipv6() == v6)
+}
+
+/// A socket at mDNS's group and port on one interface: at the group's address, and not at
+/// every address, so that what is sent to this machine alone stays with its own responder.
+fn group_v6(index: u32) -> io::Result<LinkUdp> {
+    let at = SocketAddrV6::new(mdns::GROUP_V6, mdns::PORT, 0, index);
+    let socket = LinkUdp::open(SocketAddr::V6(at), true)?;
+    socket.join(IpAddr::V6(mdns::GROUP_V6), index)?;
+    Ok(socket)
+}
+
+async fn send(sockets: &Sockets, datagram: Option<Send>) {
+    let Some(datagram) = datagram else { return };
+    let at = usize::from(datagram.to.is_ipv6());
+    let sent = match (datagram.socket, datagram.index) {
+        (Socket::Dns, _) => match &sockets.dns[at] {
+            Some(socket) => socket
+                .send_to(&datagram.data, datagram.to)
+                .await
+                .map(|_| ()),
+            None => return,
+        },
+        (kind, Some(index)) => {
+            let socket = match kind {
+                Socket::Mdns => &sockets.mdns[at],
+                Socket::Llmnr => &sockets.llmnr[at],
+                Socket::Netbios => &sockets.netbios,
+                Socket::MdnsGroup | Socket::Dns => return,
+            };
+            match socket {
+                Some(socket) => socket.send(&datagram.data, datagram.to, index).await,
+                None => return,
+            }
+        }
+        (_, None) => return,
+    };
+    if let Err(error) = sent {
+        debug!(%error, to = %datagram.to, "discovery: a question for a name was not sent");
+    }
+}

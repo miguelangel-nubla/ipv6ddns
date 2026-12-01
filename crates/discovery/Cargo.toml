@@ -27,6 +27,10 @@ rtnetlink = { workspace = true }
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The live tests open sockets in the namespace of the other host.
+nix = { workspace = true, features = ["net", "sched"] }
+
 [lints]
 workspace = true
 

@@ -939,3 +939,19 @@ fn many_sightings_leave_one_entry_in_the_queue() {
     }
     assert_eq!(t.deadlines.len(), 1);
 }
+
+#[test]
+fn a_name_said_of_an_address_is_its_only_hosts() {
+    let (mut t, now) = table();
+    let dns = NameOrigin::Protocol {
+        protocol: Protocol::Dns,
+        on: None,
+    };
+    t.apply(
+        named("nas.lan", dns.clone(), Whose::Address(ip("2001:db8::1"))),
+        now,
+    );
+    assert_eq!(t.claims.len(), 1, "it waits for the address");
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    assert_eq!(names(&mut t, mac(1)), ["nas"]);
+}
