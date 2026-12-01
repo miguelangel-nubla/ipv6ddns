@@ -46,6 +46,7 @@ serde_path_to_error = "0.1"
 serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
 etherparse = "0.21"
 sha1 = "0.10"
+sources = { path = "crates/sources" }
 socket2 = { version = "0.6", features = ["all"] }
 tokio = "1.48"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

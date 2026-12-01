@@ -578,6 +578,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "serde_path_to_error",
+ "sources",
  "tokio",
  "values",
 ]
@@ -1548,6 +1549,7 @@ dependencies = [
  "plugins",
  "providers",
  "serde_json",
+ "sources",
  "tokio",
  "tokio-util",
  "tracing",
@@ -2872,6 +2874,23 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sources"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "hickory-proto",
+ "nix 0.32.0",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "values",
 ]
 
 [[package]]

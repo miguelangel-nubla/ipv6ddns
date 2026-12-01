@@ -29,6 +29,8 @@ pub struct Config {
     pub tasks: IndexMap<String, Task>,
     /// What asks a router for the hosts it knows, by the name the report calls each.
     pub plugins: IndexMap<String, Plugin>,
+    /// What gives addresses that are not found on the network, by the name the tasks call each.
+    pub sources: IndexMap<String, Source>,
     pub web: Option<Web>,
 }
 
@@ -37,6 +39,13 @@ pub struct Config {
 pub struct Plugin {
     pub settings: plugins::Settings,
     pub every: Duration,
+}
+
+/// A source of addresses, and the folder a command of it runs in: the configuration's.
+#[derive(Clone, Debug)]
+pub struct Source {
+    pub settings: sources::Settings,
+    pub folder: std::path::PathBuf,
 }
 
 /// A zone at a provider, with the access to it.
@@ -55,6 +64,8 @@ pub struct Zone {
 pub struct Task {
     /// The addresses it takes: those any of these filters matches.
     pub hosts: Vec<Filter>,
+    /// The sources whose addresses it takes too: they go to the names written as they are.
+    pub sources: Vec<String>,
     /// The names that get them, by zone.
     pub names: IndexMap<String, Vec<NameSpec>>,
 }

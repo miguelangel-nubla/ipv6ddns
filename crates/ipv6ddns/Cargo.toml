@@ -20,6 +20,7 @@ tracing-subscriber = { workspace = true }
 discovery = { workspace = true }
 plugins = { workspace = true }
 providers = { workspace = true }
+sources = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }

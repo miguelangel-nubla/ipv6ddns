@@ -14,7 +14,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::desired::{Desired, desired};
+use crate::desired::{Desired, Given, desired};
 use crate::zone::{Zone, ZoneStatus};
 
 /// How long the tasks are waited for at a stop.
@@ -28,6 +28,8 @@ pub struct State {
     pub zones: IndexMap<String, (&'static str, watch::Receiver<Arc<ZoneStatus>>)>,
     /// Each plugin by its name, with its type.
     pub plugins: IndexMap<String, (&'static str, watch::Receiver<plugins::Status>)>,
+    /// The sources, each with its type and how it is doing.
+    pub sources: IndexMap<String, (&'static str, watch::Receiver<sources::Status>)>,
     /// Told to write every name again now.
     pub update_now: Arc<Notify>,
 }
@@ -62,6 +64,15 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
         sources.push(source);
     }
     let mut sources = sources.into_iter();
+    let mut asked = Vec::new();
+    for (name, source) in &config.sources {
+        asked.push(
+            source
+                .settings
+                .source(&source.folder)
+                .map_err(|error| format!("sources.{name}: {error}"))?,
+        );
+    }
     let discovery = Discovery::start(config.discovery.clone(), stop.clone())
         .map_err(|error| error.to_string())?;
 
@@ -100,9 +111,25 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
             stop.clone(),
         ));
     }
+    let mut source_states = IndexMap::new();
+    let given_changed = Arc::new(Notify::new());
+    for ((name, source), asks) in config.sources.iter().zip(asked) {
+        let (status_tx, status_rx) = watch::channel(sources::Status::default());
+        source_states.insert(name.clone(), (source.settings.kind(), status_rx));
+        tasks.spawn(sources::run(
+            name.clone(),
+            asks,
+            source.settings.every(),
+            source.settings.lifetime(),
+            status_tx,
+            Arc::clone(&given_changed),
+            stop.clone(),
+        ));
+    }
     let state = State {
         hosts: discovery.hosts.clone(),
         plugins: plugin_states,
+        sources: source_states,
         zones,
         update_now,
     };
@@ -115,6 +142,8 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
     tasks.spawn(follow(
         config,
         discovery.hosts.clone(),
+        state.sources.clone(),
+        given_changed,
         desired_tx,
         stop.clone(),
     ));
@@ -133,17 +162,24 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
     Ok(())
 }
 
-/// Keeps the records every name should have as the hosts are: computed again when a host, an
-/// address, a record or a name comes or goes, and told when they differ.
+/// Keeps the records every name should have as the hosts are, and as the sources give:
+/// computed again when a host, an address, a record or a name comes or goes, or a source's
+/// addresses change, and told when they differ.
 async fn follow(
     config: Config,
     mut hosts: Hosts,
+    sources: IndexMap<String, (&'static str, watch::Receiver<sources::Status>)>,
+    given_changed: Arc<Notify>,
     desired_tx: watch::Sender<Arc<Desired>>,
     stop: CancellationToken,
 ) {
     let mut snapshot = hosts.now();
     loop {
-        let now = desired(&config, &snapshot);
+        let given: Given = sources
+            .iter()
+            .map(|(name, (_, status))| (name.clone(), status.borrow().addresses.clone()))
+            .collect();
+        let now = desired(&config, &snapshot, &given);
         desired_tx.send_if_modified(|current| {
             let changed = **current != now;
             if changed {
@@ -153,6 +189,7 @@ async fn follow(
         });
         tokio::select! {
             () = stop.cancelled() => return,
+            () = given_changed.notified() => {}
             next = hosts.changed_since(snapshot.generation) => match next {
                 Some(next) => snapshot = next,
                 None => return,
