@@ -10,6 +10,11 @@ publish.workspace = true
 
 [dependencies]
 hickory-proto = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+quick-xml = { workspace = true }
+url = { workspace = true }
 etherparse = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tokio-util = { workspace = true }

@@ -18,7 +18,7 @@ clap = { version = "4", features = ["derive"] }
 config = { path = "crates/config" }
 hickory-proto = { version = "0.26", default-features = false, features = ["mdns", "std"] }
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 indexmap = { version = "2", features = ["serde"] }
@@ -28,6 +28,7 @@ netlink-packet-core = "0.9"
 netlink-packet-route = "0.34"
 plugins = { path = "crates/plugins" }
 providers = { path = "crates/providers" }
+quick-xml = "0.42"
 reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "query", "rustls-no-provider"] }
 routers = { path = "crates/routers" }
 rtnetlink = "0.24"
@@ -46,6 +47,7 @@ tokio = "1.48"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 tokio-util = "0.7"
 tracing = "0.1"
+url = "2"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt", "json"] }
 values = { path = "crates/values" }
 

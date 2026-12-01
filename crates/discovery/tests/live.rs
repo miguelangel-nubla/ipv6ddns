@@ -768,3 +768,134 @@ async fn it_hears_the_names_hosts_tell_their_dhcp_server_and_the_link() {
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
+
+/// A device at the other host: it answers the searches sent to a group's port as `answers`
+/// says, from a link-local address the test gave it, and serves a document over HTTP at a
+/// port it returns, at any path.
+async fn device(
+    lan: &Lan,
+    port: u16,
+    document: &'static str,
+    answers: fn(&str, &str) -> Option<String>,
+) -> tokio::task::JoinHandle<()> {
+    use http_body_util::Full;
+    use hyper::body::{Bytes, Incoming};
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+
+    let local = format!("fe80::{:x}:2", lan.n);
+    lan.peer(&[
+        "addr",
+        "add",
+        &format!("{local}/64"),
+        "dev",
+        &lan.theirs,
+        "nodad",
+    ]);
+    let theirs = lan.theirs.clone();
+    let from = local.clone();
+    let (searches, answerer, listener) = as_the_peer(lan, move || {
+        let index = nix::net::if_::if_nametoindex(theirs.as_str()).unwrap();
+        let searches = std::net::UdpSocket::bind(("::", port)).unwrap();
+        searches
+            .join_multicast_v6(&"ff02::c".parse().unwrap(), index)
+            .unwrap();
+        searches.set_nonblocking(true).unwrap();
+        // Its answers leave from the address its document is at.
+        let at = std::net::SocketAddrV6::new(from.parse().unwrap(), 0, 0, index);
+        let answerer = std::net::UdpSocket::bind(at).unwrap();
+        answerer.set_nonblocking(true).unwrap();
+        let listener = std::net::TcpListener::bind(("::", 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        (searches, answerer, listener)
+    });
+    let searches = tokio::net::UdpSocket::from_std(searches).unwrap();
+    let answerer = tokio::net::UdpSocket::from_std(answerer).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    let url = format!(
+        "http://[{local}]:{}/doc",
+        listener.local_addr().unwrap().port()
+    );
+    tokio::spawn(async move {
+        let mut buffer = [0u8; 4096];
+        loop {
+            tokio::select! {
+                Ok((length, from)) = searches.recv_from(&mut buffer) => {
+                    let search = String::from_utf8_lossy(&buffer[..length]).into_owned();
+                    if let Some(answer) = answers(&search, &url) {
+                        let _ = answerer.send_to(answer.as_bytes(), from).await;
+                    }
+                }
+                Ok((stream, _)) = listener.accept() => {
+                    tokio::spawn(async move {
+                        let service = service_fn(|_: hyper::Request<Incoming>| async {
+                            Ok::<_, std::convert::Infallible>(hyper::Response::new(Full::new(Bytes::from(document))))
+                        });
+                        let _ = hyper::server::conn::http1::Builder::new()
+                            .serve_connection(TokioIo::new(stream), service)
+                            .await;
+                    });
+                }
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn it_asks_a_upnp_device_for_its_name() {
+    let lan = Lan::new();
+    let device = device(
+        &lan,
+        1900,
+        "<root><device><friendlyName>Living Room TV</friendlyName></device></root>",
+        |search, url| {
+            search.starts_with("M-SEARCH ").then(|| {
+                format!("HTTP/1.1 200 OK\r\nLOCATION: {url}\r\nST: upnp:rootdevice\r\n\r\n")
+            })
+        },
+    )
+    .await;
+    let stop = CancellationToken::new();
+    let mut discovery = Discovery::start(quick(&lan), stop.clone()).unwrap();
+    let wanted = format!("living-room-tv by ssdp on {}", lan.ours);
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the name of the device's description",
+        |s| names_of(s, lan.their_mac()).contains(&wanted),
+    )
+    .await;
+    device.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
+
+#[tokio::test]
+async fn it_asks_a_ws_discovery_device_for_its_name() {
+    let lan = Lan::new();
+    let device = device(
+        &lan,
+        3702,
+        r#"<s:Envelope xmlns:s="s" xmlns:pub="p"><s:Body><pub:Computer>NAS7/Workgroup:HOME</pub:Computer></s:Body></s:Envelope>"#,
+        |search, url| {
+            let id = search.split("MessageID>").nth(1)?.split('<').next()?;
+            Some(format!(
+                r#"<s:Envelope xmlns:s="s" xmlns:a="a" xmlns:d="d"><s:Header><a:RelatesTo>{id}</a:RelatesTo></s:Header><s:Body><d:ProbeMatches><d:ProbeMatch><a:EndpointReference><a:Address>urn:uuid:11111111-2222-3333-4444-555555555555</a:Address></a:EndpointReference><d:XAddrs>{url}</d:XAddrs></d:ProbeMatch></d:ProbeMatches></s:Body></s:Envelope>"#
+            ))
+        },
+    )
+    .await;
+    let stop = CancellationToken::new();
+    let mut discovery = Discovery::start(quick(&lan), stop.clone()).unwrap();
+    let wanted = format!("nas7 by wsd on {}", lan.ours);
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the name of the computer",
+        |s| names_of(s, lan.their_mac()).contains(&wanted),
+    )
+    .await;
+    device.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}

@@ -653,16 +653,21 @@ dependencies = [
  "etherparse",
  "futures",
  "hickory-proto",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "netlink-packet-core",
  "netlink-packet-route",
  "nix 0.32.0",
+ "quick-xml",
  "rtnetlink",
  "socket2",
  "tokio",
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "url",
 ]
 
 [[package]]
@@ -1989,6 +1994,15 @@ dependencies = [
  "serde_json",
  "tokio",
  "values",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.42.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41b1177fdf999d2321d3fb46ff47159d9c1fb9ad66a4879f8c50a0b504615e9b"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]
