@@ -1,0 +1,19 @@
+[package]
+name = "config"
+description = "The configuration of ipv6ddns: its types, and how a file is read into them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+indexmap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_path_to_error = { workspace = true }
+serde-saphyr = { workspace = true }
+
+[lints]
+workspace = true
