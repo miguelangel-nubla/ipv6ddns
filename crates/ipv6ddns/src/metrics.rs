@@ -1,0 +1,406 @@
+//! `/metrics`, for Prometheus: every value is read from the state when it is asked for, so
+//! nothing is counted apart, and the text is written here, as the format is a line a value.
+
+use std::fmt::Write as _;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use tokio::time::Instant;
+
+use crate::app::State;
+
+/// A value of a label, as the format takes it.
+fn escaped(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+fn labels(pairs: &[(&str, &str)]) -> String {
+    let all: Vec<String> = pairs
+        .iter()
+        .map(|(name, value)| format!("{name}=\"{}\"", escaped(value)))
+        .collect();
+    format!("{{{}}}", all.join(","))
+}
+
+/// The metrics of the state as it is now.
+pub fn metrics(state: &State) -> String {
+    let mut out = String::new();
+    let (now, wall) = (
+        Instant::now(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs()),
+    );
+    // The second of the wall's clock that a moment of this program's was.
+    let at = |moment: Instant| wall.saturating_sub(now.saturating_duration_since(moment).as_secs());
+    let metric =
+        |out: &mut String, name: &str, kind: &str, help: &str, values: Vec<(String, String)>| {
+            let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}");
+            for (of, value) in values {
+                let _ = writeln!(out, "{name}{of} {value}");
+            }
+        };
+
+    // Each name of a zone at a provider.
+    let mut names = Vec::new();
+    for (zone, (provider, status)) in &state.zones {
+        for name in &status.borrow().names {
+            names.push((
+                labels(&[
+                    ("provider", provider),
+                    ("zone", zone),
+                    ("hostname", name.name.as_str()),
+                ]),
+                (zone.clone(), *provider),
+                name.clone(),
+            ));
+        }
+    }
+    metric(
+        &mut out,
+        "ipv6ddns_hostname_addresses",
+        "gauge",
+        "The addresses a host name has.",
+        names
+            .iter()
+            .map(|(of, _, name)| (of.clone(), name.wanted.len().to_string()))
+            .collect(),
+    );
+    let mut by_result = Vec::new();
+    for (_, (zone, provider), name) in &names {
+        let of = |result: &str| {
+            labels(&[
+                ("provider", provider),
+                ("zone", zone),
+                ("hostname", name.name.as_str()),
+                ("result", result),
+            ])
+        };
+        by_result.push((of("success"), (name.updates - name.failures).to_string()));
+        by_result.push((of("failure"), name.failures.to_string()));
+    }
+    metric(
+        &mut out,
+        "ipv6ddns_hostname_updates_total",
+        "counter",
+        "The updates of a host name's records, by result.",
+        by_result,
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_hostname_last_update_failed",
+        "gauge",
+        "1 when the last update of a host name failed.",
+        names
+            .iter()
+            .map(|(of, _, name)| (of.clone(), u8::from(name.error.is_some()).to_string()))
+            .collect(),
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_hostname_last_success_timestamp_seconds",
+        "gauge",
+        "When a host name's records were last updated.",
+        names
+            .iter()
+            .filter_map(|(of, _, name)| Some((of.clone(), at(name.updated?).to_string())))
+            .collect(),
+    );
+
+    let sources: Vec<(String, sources::Status)> = state
+        .sources
+        .iter()
+        .map(|(name, (_, status))| (name.clone(), status.borrow().clone()))
+        .collect();
+    metric(
+        &mut out,
+        "ipv6ddns_source_addresses",
+        "gauge",
+        "The addresses a source gives.",
+        sources
+            .iter()
+            .map(|(name, status)| {
+                (
+                    labels(&[("source", name)]),
+                    status.addresses.len().to_string(),
+                )
+            })
+            .collect(),
+    );
+    let mut runs = Vec::new();
+    for (name, status) in &sources {
+        runs.push((
+            labels(&[("source", name), ("result", "success")]),
+            (status.asked - status.failed).to_string(),
+        ));
+        runs.push((
+            labels(&[("source", name), ("result", "failure")]),
+            status.failed.to_string(),
+        ));
+    }
+    metric(
+        &mut out,
+        "ipv6ddns_source_runs_total",
+        "counter",
+        "The runs of a source, by result.",
+        runs,
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_source_last_success_timestamp_seconds",
+        "gauge",
+        "When a source last ran without an error.",
+        sources
+            .iter()
+            .filter_map(|(name, status)| {
+                Some((
+                    labels(&[("source", name)]),
+                    status.last_success?.to_string(),
+                ))
+            })
+            .collect(),
+    );
+
+    let resolvers: Vec<(String, serde_json::Value, usize)> = state
+        .resolvers
+        .iter()
+        .map(|(name, runtime)| (name.clone(), runtime.status(), runtime.sockets()))
+        .collect();
+    metric(
+        &mut out,
+        "ipv6ddns_resolver_serving",
+        "gauge",
+        "1 while a resolver has a socket open.",
+        resolvers
+            .iter()
+            .map(|(name, _, sockets)| {
+                (
+                    labels(&[("resolver", name)]),
+                    u8::from(*sockets > 0).to_string(),
+                )
+            })
+            .collect(),
+    );
+    let mut queries = Vec::new();
+    let mut zone_names = Vec::new();
+    let mut zone_records = Vec::new();
+    let mut updates = Vec::new();
+    let mut upstream = Vec::new();
+    let mut forward = Vec::new();
+    for (name, status, _) in &resolvers {
+        for (kind, count) in status["queries"].as_object().into_iter().flatten() {
+            queries.push((
+                labels(&[("resolver", name), ("kind", kind)]),
+                count.to_string(),
+            ));
+        }
+        for zone in status["zones"].as_array().into_iter().flatten() {
+            let of = labels(&[
+                ("resolver", name),
+                ("zone", zone["zone"].as_str().unwrap_or_default()),
+            ]);
+            zone_names.push((of.clone(), zone["names"].to_string()));
+            zone_records.push((of, zone["records"].to_string()));
+        }
+        for (key, of) in status["keys"].as_object().into_iter().flatten() {
+            for result in ["applied", "refused"] {
+                updates.push((
+                    labels(&[("resolver", name), ("key", key), ("result", result)]),
+                    of[result].to_string(),
+                ));
+            }
+        }
+        for server in status["upstream"].as_array().into_iter().flatten() {
+            upstream.push((
+                labels(&[
+                    ("resolver", name),
+                    ("upstream", server["server"].as_str().unwrap_or_default()),
+                ]),
+                server["failures"].to_string(),
+            ));
+        }
+        for domain in status["forward"].as_array().into_iter().flatten() {
+            for server in domain["upstream"].as_array().into_iter().flatten() {
+                forward.push((
+                    labels(&[
+                        ("resolver", name),
+                        ("domain", domain["domain"].as_str().unwrap_or_default()),
+                        ("upstream", server["server"].as_str().unwrap_or_default()),
+                    ]),
+                    server["failures"].to_string(),
+                ));
+            }
+        }
+    }
+    metric(
+        &mut out,
+        "ipv6ddns_resolver_queries_total",
+        "counter",
+        "The queries a resolver answered, by kind: local, nodata, forwarded, cached, blocked, refused, servfail.",
+        queries,
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_resolver_cache_entries",
+        "gauge",
+        "The answers of the upstream servers a resolver keeps, in its cache.",
+        resolvers
+            .iter()
+            .map(|(name, status, _)| {
+                (
+                    labels(&[("resolver", name)]),
+                    status["cache_entries"].to_string(),
+                )
+            })
+            .collect(),
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_resolver_zone_names",
+        "gauge",
+        "The names of a resolver's zone that its tasks have addresses for.",
+        zone_names,
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_resolver_zone_records",
+        "gauge",
+        "The records written in a resolver's zone, in the configuration.",
+        zone_records,
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_resolver_updates_total",
+        "counter",
+        "The dynamic updates a key of a resolver sent, by result: applied, refused.",
+        updates,
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_resolver_upstream_failures_total",
+        "counter",
+        "The queries an upstream server of a resolver didn't answer in time.",
+        upstream,
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_resolver_forward_failures_total",
+        "counter",
+        "The queries a server of a domain a resolver forwards didn't answer in time.",
+        forward,
+    );
+
+    let lists: Vec<(String, crate::blocklists::Loaded)> = state
+        .blocklists
+        .iter()
+        .map(|(name, loaded)| (labels(&[("blocklist", name)]), loaded.borrow().clone()))
+        .collect();
+    metric(
+        &mut out,
+        "ipv6ddns_blocklist_names",
+        "gauge",
+        "The names a blocklist has now: 0 before its first download, without a copy.",
+        lists
+            .iter()
+            .map(|(of, loaded)| (of.clone(), loaded.list.len().to_string()))
+            .collect(),
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_blocklist_last_success_timestamp_seconds",
+        "gauge",
+        "When a blocklist was last downloaded, or found unchanged.",
+        lists
+            .iter()
+            .filter_map(|(of, loaded)| Some((of.clone(), loaded.last_success?.to_string())))
+            .collect(),
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_blocklist_last_refresh_failed",
+        "gauge",
+        "1 when the last download of a blocklist failed.",
+        lists
+            .iter()
+            .map(|(of, loaded)| {
+                (
+                    of.clone(),
+                    u8::from(loaded.last_error.is_some()).to_string(),
+                )
+            })
+            .collect(),
+    );
+
+    metric(
+        &mut out,
+        "ipv6ddns_certificate_expiry_timestamp_seconds",
+        "gauge",
+        "When a certificate ends.",
+        state
+            .certificates
+            .iter()
+            .map(|certificate| {
+                (
+                    labels(&[("certificate", &certificate.name)]),
+                    certificate.shown().not_after.to_string(),
+                )
+            })
+            .collect(),
+    );
+
+    let snapshot = state.hosts.now();
+    metric(
+        &mut out,
+        "ipv6ddns_discovered_hosts",
+        "gauge",
+        "The hosts the discovery has.",
+        vec![(String::new(), snapshot.hosts.len().to_string())],
+    );
+    let addresses: usize = snapshot
+        .hosts
+        .values()
+        .map(|host| host.addresses.len())
+        .sum();
+    metric(
+        &mut out,
+        "ipv6ddns_discovered_addresses",
+        "gauge",
+        "The addresses of the hosts the discovery has.",
+        vec![(String::new(), addresses.to_string())],
+    );
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_label_is_written_as_the_format_takes_it() {
+        assert_eq!(
+            labels(&[("source", "wan"), ("result", "a \"b\" \\ c\nd")]),
+            "{source=\"wan\",result=\"a \\\"b\\\" \\\\ c\\nd\"}"
+        );
+    }
+
+    #[tokio::test]
+    async fn every_metric_has_its_help_and_its_type_and_each_value_is_a_line() {
+        let text = metrics(&State::empty());
+        assert!(text.contains("# HELP ipv6ddns_hostname_addresses The addresses a host name has.\n# TYPE ipv6ddns_hostname_addresses gauge\n"));
+        assert!(text.contains("ipv6ddns_discovered_hosts 0\n"));
+        let (helps, types) = (
+            text.matches("# HELP ").count(),
+            text.matches("# TYPE ").count(),
+        );
+        assert_eq!((helps, types), (21, 21));
+        for line in text.lines().filter(|line| !line.starts_with('#')) {
+            assert!(
+                line.rsplit_once(' ')
+                    .is_some_and(|(_, value)| value.parse::<f64>().is_ok()),
+                "{line}"
+            );
+        }
+    }
+}

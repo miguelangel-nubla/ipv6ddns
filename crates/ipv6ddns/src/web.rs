@@ -201,6 +201,11 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
                 )
             }
         }
+        "/metrics" => reply(
+            StatusCode::OK,
+            "text/plain; version=0.0.4; charset=utf-8",
+            crate::metrics::metrics(state),
+        ),
         "/status.txt" => reply(
             StatusCode::OK,
             "text/plain; charset=utf-8",
@@ -231,7 +236,7 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
         _ => reply(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
-            "there is /, /status.txt, /status.json and /healthz\n".into(),
+            "there is /, /status.txt, /status.json, /metrics and /healthz\n".into(),
         ),
     }
 }
