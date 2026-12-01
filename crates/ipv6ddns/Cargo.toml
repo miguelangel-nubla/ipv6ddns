@@ -1,0 +1,12 @@
+[package]
+name = "ipv6ddns"
+description = "DNS names for every device on your network, wherever its addresses move"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

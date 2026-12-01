@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+# The version rust-toolchain.toml pins: one version to build and to support.
+rust-version = "1.97"
+license = "Apache-2.0"
+repository = "https://github.com/miguelangel-nubla/ipv6ddns"
+publish = false
+
+[workspace.lints.rust]
+# Allowed in discovery::sys alone, where the sockets of each system are.
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+# Outside the tests, which clippy.toml allows it in: a panic in a long-running service is an
+# outage, so say why it can't happen with expect, or handle the error.
+unwrap_used = "warn"
+
+[profile.release]
+# Smaller binaries, for routers and small machines, at the cost of a slower release build.
+lto = true
+codegen-units = 1
+strip = true

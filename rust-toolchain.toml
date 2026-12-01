@@ -1,0 +1,4 @@
+[toolchain]
+# Cargo.toml's rust-version is the same: moving to a newer Rust changes both.
+channel = "1.97"
+components = ["rustfmt", "clippy"]
