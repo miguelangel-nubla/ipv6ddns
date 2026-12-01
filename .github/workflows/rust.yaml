@@ -85,6 +85,12 @@ jobs:
             cargo zigbuild --locked --release -p ipv6ddns --target "$target"
             echo "::endgroup::"
           done
+      -
+        name: Each Linux binary starts, on its own processor
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-user
+          tools/qemu-check-rust.sh
     env:
       # Built as a release is, but faster: the binaries are not kept.
       CARGO_PROFILE_RELEASE_LTO: "false"
