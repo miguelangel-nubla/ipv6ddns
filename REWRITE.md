@@ -447,6 +447,47 @@ What differs from the Go's:
 3. **The announcement**, tested in network namespaces, with the check for another device.
 4. **The app's files**, and the whole of it in the Home Assistant VM: found by Home Assistant's own discovery, added, its entities read, and the button pressed.
 
+## Phase 9, the release and the cutover: its design, for review
+
+The scope is what a Go release gives: the archives of every system, the packages of Linux with their services, the images, the app's among them, the Nix flake and its NixOS module, and the Homebrew formula; the documentation; and then the release that replaces the Go.
+
+### How each target is built
+
+Settled before this design, as its first step: **every target is built whole by cargo-zigbuild, from one Linux machine**, in its image, with zig as each one's C compiler and linker. That is 18 targets: the Linux ones of musl (x86_64, i686, aarch64, ARMv5, ARMv6, ARMv7, riscv64, ppc64, ppc64le, loongarch64), macOS (aarch64, x86_64), Windows of the GNU ABI (x86_64, i686, aarch64), FreeBSD (x86_64, i686) and NetBSD (x86_64). CI's job  builds them all.
+
+- **Solaris is dropped**: cross's image of it has the system library of Solaris 10, and Rust's  crate links what Solaris 11's has. It compiles, and doesn't link. The release notes say so.
+- **Built is not run**: Linux and macOS are tested on their kernels; Windows and the BSDs are built alone, as the plan has it, with their discovery put off.
+- **Two things kept targets from building, now fixed**: counters of 64 bits, which ARMv5 has no atomics for, are portable-atomic's; and the device's announcement, whose sockets are of Linux and macOS, is not made elsewhere, where Home Assistant adds the device by its address.
+
+### What is built, and how
+
+- **goreleaser's Rust builder, with cargo-zigbuild**, from one Linux runner: the archives, the packages and the images, as the Go's are made now. The targets that need a machine of their own are built on it before, and their binaries given to goreleaser as prebuilt ones.
+- **The version is in the source**: the workspace's version, `0.0.0` now, is set in `Cargo.toml` by the commit that is tagged, so that `--version`, the report, the device and every User-Agent say it, also of a build from the source archive, as Homebrew's. The release job fails when the tag and `Cargo.toml` differ.
+- **The packages keep their files**: the systemd unit, the OpenRC script, the scripts of install and removal, `/etc/ipv6ddns/config.yaml` written once and never replaced. That configuration, and the example the archives have, are written again in the rewrite's keys. The manual page is made by `clap_mangen`, of the flags themselves, by `cargo xtask man`.
+- **The images are the Go's**: Alpine, with the tools a command source's script needs, and the app's image the same with its `run.sh` and its starting configuration. Their platforms are those that have a static binary.
+- **Nix**: `nix/package.nix` builds with `rustPlatform.buildRustPackage`, its `cargoHash` written in the file and kept by CI as the Go's `vendorHash` is: a pull request that changes the lock file fails its check, and the hash it should have is in the failure. The NixOS module and its VM test stay, with the configuration they write in the new keys.
+- **Homebrew**: the formula, in the tap's repository, builds from the source archive, as it does now with Go: with `depends_on "rust" => :build` and `cargo install`, and the starting configuration it writes in the new keys.
+- **`tools/package-test.sh` and `tools/live-providers.sh`** run against the Rust: the first installs the packages in their systems and checks the service starts, discovers and stops; the second is `tools/live-providers-rust.sh`, which takes its place.
+
+### The documentation
+
+- **The reference is made of the code**: `cargo xtask reference` writes `docs/reference/configuration.md` of the configuration's types and their comments, and `providers.md` of each provider's settings, as the Go's are made of its schema. CI fails when they differ from what is committed.
+- **The pages are written again** for the new keys and what changed. Each example is read by the program in a test, so that one that doesn't work fails CI.
+- **The migration page**: what is written again, key by key, from the Go's configuration; what is not kept, as a push source's addresses and the certificates; and that Home Assistant sees a new device.
+
+### The cutover
+
+The Go is removed on `rust`; `rust` is merged into `dev` and `dev` into `main`; and the tag is pushed. Each of those is pushed only when you say so. Then the app's repository is updated, by hand, as it is for every release.
+
+The version: the configuration doesn't read the Go's, so the release says so in its number. The recommendation is **1.0.0**: a number after 0.31 would read as one more of the same.
+
+### The order of the work
+
+1. **The packages and the images**: the version, the manual page, the packages' configuration, goreleaser's configuration, run with `--snapshot` in a container, and `tools/package-test.sh` on what it makes.
+2. **Nix**: the package, the module and its test.
+3. **The documentation**: the reference made of the code, the pages, the migration page.
+4. **The cutover**, with your word at each push.
+
 ## Testing
 
 - **The tests are written for this design**, not translated. A test says what the part must do, in the part's own terms.
