@@ -31,6 +31,12 @@ ignore = true
 [bans]
 wildcards = "deny"
 multiple-versions = "warn"
+# One TLS library, ring's, which every target of the release builds. Several dependencies bring
+# another by a default feature: taken without it, or the cross builds need cmake or OpenSSL.
+deny = [
+    { crate = "aws-lc-sys", reason = "rustls is used with ring: take the dependency that brings this without its default TLS feature" },
+    { crate = "openssl-sys", reason = "TLS is rustls: take the dependency that brings this with its rustls feature" },
+]
 
 [sources]
 unknown-registry = "deny"
