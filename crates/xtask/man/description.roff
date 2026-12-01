@@ -1,0 +1,6 @@
+.SH DESCRIPTION
+ipv6ddns discovers the hosts of the network, with their addresses and names, and keeps the addresses of those its configuration chooses, IPv6 and IPv4, in the records of a DNS provider, or answers them from its own DNS server. It updates a name when its addresses change.
+.PP
+It runs until it is stopped. On SIGINT or SIGTERM the updates in progress get up to 30 seconds to finish, and a second signal stops it at once.
+.PP
+The discovery asks the hosts themselves with raw sockets: as root, or with the CAP_NET_RAW capability. Without them it asks the kernel's tables, and finds less.
