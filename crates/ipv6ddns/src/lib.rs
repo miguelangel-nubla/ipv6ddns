@@ -2,8 +2,10 @@
 
 pub mod app;
 pub mod blocklists;
+pub mod certs;
 pub mod desired;
 pub mod dns;
+pub mod encrypted;
 pub mod forward;
 pub mod listen;
 pub mod push;

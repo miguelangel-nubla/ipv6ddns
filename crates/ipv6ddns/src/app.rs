@@ -40,6 +40,22 @@ pub struct State {
     pub blocklists: IndexMap<String, watch::Receiver<crate::blocklists::Loaded>>,
 }
 
+impl State {
+    /// A state with nothing in it: for the servers that are tested alone.
+    pub fn empty() -> Self {
+        Self {
+            hosts: Hosts::none(),
+            zones: IndexMap::new(),
+            plugins: IndexMap::new(),
+            sources: IndexMap::new(),
+            pushes: IndexMap::new(),
+            update_now: Arc::new(Notify::new()),
+            resolvers: IndexMap::new(),
+            blocklists: IndexMap::new(),
+        }
+    }
+}
+
 /// Runs the configuration until `stop` is cancelled. It fails at once when something it needs
 /// can't be had, as a socket: nothing runs then.
 pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> {

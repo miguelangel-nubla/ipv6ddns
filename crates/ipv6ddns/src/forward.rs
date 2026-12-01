@@ -350,6 +350,7 @@ pub(crate) mod testing {
         Upstream {
             host: UpstreamHost::Address(at.ip()),
             port: at.port(),
+            transport: config::Transport::Plain,
             written: at.to_string(),
         }
     }
@@ -443,6 +444,7 @@ mod tests {
         let by_name = Upstream {
             host: UpstreamHost::Name("dns.example.net".into()),
             port: server.port(),
+            transport: config::Transport::Plain,
             written: "dns.example.net".into(),
         };
         let forwarder = Forwarder::new(std::slice::from_ref(&by_name), &[bootstrap]);

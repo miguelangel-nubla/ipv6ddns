@@ -20,9 +20,12 @@ indexmap = { workspace = true }
 serde_json = { workspace = true }
 tracing-subscriber = { workspace = true }
 url = { workspace = true }
+x509-parser = { workspace = true }
+tokio-rustls = { workspace = true }
 discovery = { workspace = true }
 plugins = { workspace = true }
 providers = { workspace = true }
+quinn = { workspace = true }
 reqwest = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
@@ -37,6 +40,7 @@ values = { workspace = true }
 nix = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
+rcgen = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 

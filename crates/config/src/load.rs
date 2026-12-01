@@ -71,6 +71,7 @@ const TOP: &[&str] = &[
     "listeners",
     "resolvers",
     "blocklists",
+    "certificates",
     "tasks",
     "web",
     "state_dir",
@@ -188,10 +189,18 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         &mut problems,
     );
     let web = web.and_then(|web| listen(web, &listeners, &mut problems));
+    let written_certificates: Vec<String> = match top.get("certificates") {
+        Some(Value::Object(map)) => map.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    let certificates =
+        crate::dns::certificates(top.remove("certificates"), &sources.folder, &mut problems);
     crate::dns::check(
         &listeners,
         &resolvers,
         web.as_ref().map(|web| web.listeners.as_slice()),
+        &certificates,
+        &written_certificates,
         &mut problems,
     );
     // A zone's records are of the names no task publishes.
@@ -229,6 +238,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         listeners,
         resolvers,
         blocklists,
+        certificates,
         tasks,
         plugins,
         sources: given,

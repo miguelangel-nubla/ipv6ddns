@@ -261,7 +261,7 @@ web:
     );
     let expected = [
         "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
-        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, tasks, web, state_dir",
+        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, certificates, tasks, web, state_dir",
         "log.level: \"loud\" is none of: debug, info, warn, error",
         "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl",
         "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
@@ -663,11 +663,9 @@ tasks:
         .map(ToString::to_string)
         .collect();
     let expected = [
-        "listeners.a.listen[0]: \"192.168.1.2\" has no scheme: write it as dns:// or http://, as dns://192.168.1.2",
-        "listeners.a.listen[1]: \"tls://192.168.1.2\" is encrypted, which this version does not serve yet: write dns:// for a resolver, and http:// for the web server",
+        "listeners.a.listen[0]: \"192.168.1.2\" has no scheme: write it as dns://, tls://, quic://, https:// or http://, as dns://192.168.1.2",
         "listeners.a.allow: it is empty: write the clients, as - 192.168.1.0/24, or leave allow out for the default",
         "resolvers.one.listeners[1]: there is no listener nowhere: the listeners are a, unused, b, c",
-        "resolvers.one.upstream[1]: \"tls://1.1.1.1\" is encrypted, which this version does not ask yet: write a server of plain DNS, as 1.1.1.1",
         "resolvers.one.upstream: \"dns.example.net\" is a host name, and there is no bootstrap to look it up: write bootstrap, the servers asked for that alone, as bootstrap: 9.9.9.9. The system's resolver is not asked, as it may be this one",
         "resolvers.one.records: \"www.example.com CNAME nas.lan.example.com.\": the name www.example.com must be in full, with a dot at its end, as www.example.com.: these records are of no zone",
         "resolvers.two.listeners: it is missing: write the listeners where the resolver answers, each one of listeners:, whose entries are as dns://192.168.1.2",
@@ -833,6 +831,138 @@ resolvers:
         "resolvers.other.listeners: the listener lan is the resolver lan's already: a listener has one resolver, so give this one a listener of its own",
         "blocklists.pro: no resolver uses it: name it in a resolver's block.lists, or leave it out",
         "blocklists.unused: no resolver uses it: name it in a resolver's block.lists, or leave it out",
+    ];
+    assert_eq!(problems, expected, "{problems:#?}");
+}
+
+#[test]
+fn the_encrypted_entries_show_a_certificate_of_files() {
+    let text = r#"
+listeners:
+  lan:
+    listen:
+      - dns://192.168.1.2
+      - tls://192.168.1.2
+      - https://192.168.1.2
+      - quic://192.168.1.2
+    tls: home
+    server_name: dns.lan.example.com
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream:
+      - https://dns.quad9.net/dns-query
+      - tls://1.1.1.1
+    bootstrap: 9.9.9.9
+certificates:
+  home:
+    certificate: tls/fullchain.pem
+    key: /etc/ssl/privkey.pem
+web:
+  listeners:
+    - lan
+"#;
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let home = &config.certificates["home"];
+    assert!(
+        home.certificate.ends_with("tls/fullchain.pem")
+            && home.key == std::path::Path::new("/etc/ssl/privkey.pem")
+    );
+    let listener = &config.listeners["lan"];
+    assert_eq!(listener.tls.as_deref(), Some("home"));
+    assert_eq!(
+        listener.server_name.as_ref().map(|name| name.as_str()),
+        Some("dns.lan.example.com")
+    );
+    let ports: Vec<u16> = listener.listen.iter().map(|entry| entry.port).collect();
+    assert_eq!(ports, [53, 853, 443, 853]);
+    let transports: Vec<String> = config.resolvers["lan"]
+        .upstream
+        .iter()
+        .map(|u| format!("{:?}", u.transport))
+        .collect();
+    assert_eq!(transports, ["Https(\"/dns-query\")", "Tls"]);
+
+    let wrong = r#"
+listeners:
+  a:
+    listen:
+      - tls://192.168.1.2
+  b:
+    listen:
+      - dns://192.168.1.3
+    tls: home
+    server_name: dns.example.com
+  c:
+    listen:
+      - https://192.168.1.4
+    tls: hom
+  d:
+    listen:
+      - quic://192.168.1.5
+    tls: home
+    server_name: dns.example.com
+  e:
+    listen:
+      - tls://192.168.1.6
+    tls: home
+    server_name: dns.example.com
+resolvers:
+  one:
+    listeners:
+      - a
+    upstream: 192.168.1.1
+  two:
+    listeners:
+      - b
+    upstream: 192.168.1.1
+  three:
+    listeners:
+      - e
+    upstream: 192.168.1.1
+certificates:
+  home:
+    certificate: fullchain.pem
+    key: privkey.pem
+  again:
+    certificate: other.pem
+    key: privkey.pem
+  none: {}
+  one:
+    certificate: one.pem
+    key: one.pem
+  later:
+    acme:
+      names:
+        - dns
+  spare:
+    certificate: spare.pem
+    key: spare.key
+web:
+  listeners:
+    - c
+    - d
+"#;
+    let problems: Vec<String> = load(wrong, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let expected = [
+        "certificates.again: it has a file of certificates.home: two certificates can't share a file, so name the one certificate in both listeners",
+        "certificates.none: it has no files: write certificate, the file of the certificate with its chain, and key, that of its private key, as certificate: fullchain.pem and key: privkey.pem",
+        "certificates.one: its certificate and its key are one file: write the two files",
+        "certificates.later.acme: a certificate that ipv6ddns gets by itself is not in this version yet: write certificate and key, the files of one you got",
+        "listeners.a.tls: it is missing: an entry of listen is encrypted, tls://, quic:// or https://, and its clients must be shown a certificate: write the name of one of certificates:, as tls: home",
+        "listeners.b.tls: it is of the encrypted entries of listen, and there is none: write one, as - https://192.168.1.2, or leave tls out",
+        "listeners.b.server_name: it is the name the clients of the encrypted entries ask, and there is none: leave it out",
+        "listeners.c.tls: there is no certificate hom: the certificates are home, again, none, one, later, spare",
+        "listeners.d.listen[0]: quic://192.168.1.5 is DNS, which only a resolver serves, and none uses d: name it in a resolver's listeners, or leave the entry out",
+        "listeners.d.listen: the web server uses the listener, and it has no entry of HTTP: write one, as - http://8053",
+        "certificates.spare: no listener shows it: name it in a listener's tls, or leave it out",
+        "listeners.d.server_name: dns.example.com is the listener b's already: each listener has a name of its own",
+        "listeners.e.server_name: dns.example.com is the listener b's already: each listener has a name of its own",
     ];
     assert_eq!(problems, expected, "{problems:#?}");
 }

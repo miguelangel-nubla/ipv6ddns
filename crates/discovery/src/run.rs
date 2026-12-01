@@ -34,6 +34,11 @@ impl Reports {
 pub struct Hosts(watch::Receiver<Arc<Snapshot>>);
 
 impl Hosts {
+    /// No hosts, and never any: for what needs the hosts where there is no discovery.
+    pub fn none() -> Self {
+        Self(watch::channel(Arc::new(Snapshot::default())).1)
+    }
+
     /// The hosts as they are now.
     pub fn now(&self) -> Arc<Snapshot> {
         Arc::clone(&self.0.borrow())

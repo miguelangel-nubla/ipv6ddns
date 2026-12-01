@@ -19,6 +19,13 @@ pub enum Scheme {
     Dns,
     /// HTTP, for the web server.
     Http,
+    /// DNS over TLS, for a resolver.
+    Tls,
+    /// HTTPS: DNS over HTTPS at `/dns-query`, for a resolver, and every other path for the web
+    /// server.
+    Https,
+    /// DNS over QUIC, over UDP, for a resolver.
+    Quic,
 }
 
 impl Scheme {
@@ -26,6 +33,9 @@ impl Scheme {
         match self {
             Self::Dns => "dns",
             Self::Http => "http",
+            Self::Tls => "tls",
+            Self::Https => "https",
+            Self::Quic => "quic",
         }
     }
 
@@ -33,7 +43,23 @@ impl Scheme {
         match self {
             Self::Dns => 53,
             Self::Http => 8053,
+            Self::Tls | Self::Quic => 853,
+            Self::Https => 443,
         }
+    }
+
+    /// Whether its clients are shown a certificate.
+    pub fn encrypted(self) -> bool {
+        matches!(self, Self::Tls | Self::Https | Self::Quic)
+    }
+
+    /// Whether a resolver serves it, and whether the web server does.
+    pub fn of_resolver(self) -> bool {
+        !matches!(self, Self::Http)
+    }
+
+    pub fn of_web(self) -> bool {
+        matches!(self, Self::Http | Self::Https)
     }
 }
 
@@ -65,6 +91,29 @@ pub struct Listener {
     pub listen: Vec<Entry>,
     /// The clients its servers answer: a server's own replaces it.
     pub allow: Option<Vec<Prefix>>,
+    /// The certificate of its encrypted entries, one of `certificates`.
+    pub tls: Option<String>,
+    /// The name its clients ask in the TLS handshake, which tells it from the other listeners
+    /// of the same address and port.
+    pub server_name: Option<Fqdn>,
+}
+
+/// A certificate, of files: with its chain, and its private key, in PEM.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Certificate {
+    pub certificate: std::path::PathBuf,
+    pub key: std::path::PathBuf,
+}
+
+/// How an upstream server is asked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Transport {
+    /// Plain DNS: UDP, and TCP for what doesn't fit.
+    Plain,
+    /// DNS over TLS.
+    Tls,
+    /// DNS over HTTPS, at that path.
+    Https(String),
 }
 
 /// A server a resolver asks.
@@ -73,6 +122,7 @@ pub struct Upstream {
     /// An address, or a host name that `bootstrap` looks up.
     pub host: UpstreamHost,
     pub port: u16,
+    pub transport: Transport,
     pub written: String,
 }
 
@@ -167,6 +217,21 @@ struct ListenerSection {
     listen: OneOrMany,
     #[serde(default)]
     allow: Option<OneOrMany>,
+    #[serde(default)]
+    tls: Option<String>,
+    #[serde(default)]
+    server_name: Option<Fqdn>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CertificateSection {
+    #[serde(default)]
+    certificate: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+    #[serde(default)]
+    acme: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -281,20 +346,18 @@ fn is_host_name(text: &str) -> bool {
 fn entry(text: &str) -> Result<Entry, String> {
     let Some((scheme, rest)) = text.split_once("://") else {
         return Err(format!(
-            "{text:?} has no scheme: write it as dns:// or http://, as dns://{text}"
+            "{text:?} has no scheme: write it as dns://, tls://, quic://, https:// or http://, as dns://{text}"
         ));
     };
     let scheme = match scheme {
         "dns" => Scheme::Dns,
         "http" => Scheme::Http,
-        "tls" | "https" | "quic" => {
-            return Err(format!(
-                "{text:?} is encrypted, which this version does not serve yet: write dns:// for a resolver, and http:// for the web server"
-            ));
-        }
+        "tls" => Scheme::Tls,
+        "https" => Scheme::Https,
+        "quic" => Scheme::Quic,
         other => {
             return Err(format!(
-                "{text:?} has the scheme {other}, which is none: write dns:// or http://"
+                "{text:?} has the scheme {other}, which is none: write dns://, tls://, quic://, https:// or http://"
             ));
         }
     };
@@ -406,28 +469,61 @@ pub(crate) fn listeners(
             }
         }
         let allow = allow(section.allow, &format!("{path}.allow"), problems);
-        listeners.insert(name, Listener { listen, allow });
+        listeners.insert(
+            name,
+            Listener {
+                listen,
+                allow,
+                tls: section.tls,
+                server_name: section.server_name,
+            },
+        );
     }
     listeners
 }
 
 fn upstream(text: &str) -> Result<Upstream, String> {
-    if let Some((scheme, _)) = text.split_once("://") {
-        return Err(match scheme {
-            "tls" | "https" => format!(
-                "{text:?} is encrypted, which this version does not ask yet: write a server of plain DNS, as 1.1.1.1"
-            ),
-            other => format!(
-                "{text:?} has the scheme {other}, which is none: write a server of plain DNS, as 1.1.1.1 or dns.example.net"
-            ),
-        });
-    }
-    let wrong = || {
-        format!(
-            "{text:?} is not a server: write an address or a host name, with a port or without, as 192.168.1.1, 1.1.1.1:53 or [2606:4700:4700::1111]"
-        )
+    let (transport, rest, port) = match text.split_once("://") {
+        None => (Transport::Plain, text, 53),
+        Some(("tls", rest)) => {
+            if rest.contains('/') {
+                return Err(format!(
+                    "{text:?}: DNS over TLS takes a host, with a port or without, and no path: a path is of https://"
+                ));
+            }
+            (Transport::Tls, rest, 853)
+        }
+        Some(("https", rest)) => {
+            let (host, path) = match rest.split_once('/') {
+                Some((host, path)) if !path.is_empty() => (host, format!("/{path}")),
+                _ => {
+                    return Err(format!(
+                        "{text:?}: DNS over HTTPS needs a path, as https://dns.example.net/dns-query"
+                    ));
+                }
+            };
+            (Transport::Https(path), host, 443)
+        }
+        Some((other, _)) => {
+            return Err(format!(
+                "{text:?} has the scheme {other}, which is none: write plain DNS, as 1.1.1.1 or dns.example.net; tls:// for DNS over TLS, as tls://1.1.1.1; or https:// for DNS over HTTPS, as https://dns.example.net/dns-query"
+            ));
+        }
     };
-    let (host, port) = host_and_port(text, 53).ok_or_else(wrong)?;
+    if transport != Transport::Plain && text.contains(['?', '#', '@']) {
+        return Err(format!(
+            "{text:?}: an encrypted server is a host, with a port or without, and for https:// a path: no user, query or fragment"
+        ));
+    }
+    let wrong = || match transport {
+        Transport::Plain => format!(
+            "{text:?} is not a server: write an address or a host name, with a port or without, as 192.168.1.1, 1.1.1.1:53 or [2606:4700:4700::1111]"
+        ),
+        _ => format!(
+            "{text:?}: the host must be an address or a host name, with a port from 1 to 65535 or without, as tls://1.1.1.1, tls://[2606:4700:4700::1111]:853 or tls://dns.example.net"
+        ),
+    };
+    let (host, port) = host_and_port(rest, port).ok_or_else(wrong)?;
     let host = match host.parse::<IpAddr>() {
         Ok(ip) => UpstreamHost::Address(ip),
         Err(_) if is_host_name(&host) => UpstreamHost::Name(host),
@@ -436,8 +532,60 @@ fn upstream(text: &str) -> Result<Upstream, String> {
     Ok(Upstream {
         host,
         port,
+        transport,
         written: text.to_string(),
     })
+}
+
+/// The certificates, of `certificates:`. The files of each are from the configuration's
+/// folder, when they don't start at the root.
+pub(crate) fn certificates(
+    value: Option<Value>,
+    folder: &std::path::Path,
+    problems: &mut Vec<Problem>,
+) -> IndexMap<String, Certificate> {
+    let mut certificates: IndexMap<String, Certificate> = IndexMap::new();
+    let Some(map) = named(value, "certificates", "a certificate", problems) else {
+        return certificates;
+    };
+    for (name, value) in map {
+        let path = format!("certificates.{name}");
+        let Some(section) = typed::<CertificateSection>(value, &path, problems) else {
+            continue;
+        };
+        if section.acme.is_some() {
+            problems.push(Problem::at(&format!("{path}.acme"), "a certificate that ipv6ddns gets by itself is not in this version yet: write certificate and key, the files of one you got"));
+            continue;
+        }
+        let (Some(certificate), Some(key)) = (
+            section.certificate.filter(|text| !text.trim().is_empty()),
+            section.key.filter(|text| !text.trim().is_empty()),
+        ) else {
+            problems.push(Problem::at(&path, "it has no files: write certificate, the file of the certificate with its chain, and key, that of its private key, as certificate: fullchain.pem and key: privkey.pem"));
+            continue;
+        };
+        let new = Certificate {
+            certificate: folder.join(certificate),
+            key: folder.join(key),
+        };
+        let files = |one: &Certificate| [one.certificate.clone(), one.key.clone()];
+        if let Some((other, _)) = certificates
+            .iter()
+            .find(|(_, other)| files(other).iter().any(|file| files(&new).contains(file)))
+        {
+            problems.push(Problem::at(&path, format!("it has a file of certificates.{other}: two certificates can't share a file, so name the one certificate in both listeners")));
+            continue;
+        }
+        if new.certificate == new.key {
+            problems.push(Problem::at(
+                &path,
+                "its certificate and its key are one file: write the two files",
+            ));
+            continue;
+        }
+        certificates.insert(name, new);
+    }
+    certificates
 }
 
 /// A name of DNS written alone: with no scheme, port, path or wildcard.
@@ -837,6 +985,9 @@ pub(crate) fn check(
     listeners: &IndexMap<String, Listener>,
     resolvers: &IndexMap<String, Resolver>,
     web: Option<&[String]>,
+    certificates: &IndexMap<String, Certificate>,
+    // The certificates written, also those whose settings are wrong.
+    written: &[String],
     problems: &mut Vec<Problem>,
 ) {
     for (name, listener) in listeners {
@@ -851,7 +1002,7 @@ pub(crate) fn check(
         for (i, entry) in listener.listen.iter().enumerate() {
             let at = format!("listeners.{name}.listen[{i}]");
             match entry.scheme {
-                Scheme::Dns if !of_resolver => problems.push(Problem::at(&at, format!("{} is DNS, which only a resolver serves, and none uses {name}: name it in a resolver's listeners, or leave the entry out", entry.written))),
+                Scheme::Dns | Scheme::Tls | Scheme::Quic if !of_resolver => problems.push(Problem::at(&at, format!("{} is DNS, which only a resolver serves, and none uses {name}: name it in a resolver's listeners, or leave the entry out", entry.written))),
                 Scheme::Http if !of_web => problems.push(Problem::at(&at, format!("{} is HTTP, which only the web server serves, and it doesn't use {name}: name it in web.listeners, or leave the entry out", entry.written))),
                 _ => {}
             }
@@ -860,19 +1011,54 @@ pub(crate) fn check(
             && !listener
                 .listen
                 .iter()
-                .any(|entry| entry.scheme == Scheme::Dns)
+                .any(|entry| entry.scheme.of_resolver())
             && !listener.listen.is_empty()
         {
             problems.push(Problem::at(&format!("listeners.{name}.listen"), "a resolver uses the listener, and it has no entry of DNS: write one, as - dns://192.168.1.2"));
         }
         if of_web
-            && !listener
-                .listen
-                .iter()
-                .any(|entry| entry.scheme == Scheme::Http)
+            && !listener.listen.iter().any(|entry| entry.scheme.of_web())
             && !listener.listen.is_empty()
         {
             problems.push(Problem::at(&format!("listeners.{name}.listen"), "the web server uses the listener, and it has no entry of HTTP: write one, as - http://8053"));
+        }
+        let encrypted = listener.listen.iter().any(|entry| entry.scheme.encrypted());
+        match (&listener.tls, encrypted) {
+            (None, true) => problems.push(Problem::at(&format!("listeners.{name}.tls"), "it is missing: an entry of listen is encrypted, tls://, quic:// or https://, and its clients must be shown a certificate: write the name of one of certificates:, as tls: home")),
+            (Some(_), false) => problems.push(Problem::at(&format!("listeners.{name}.tls"), "it is of the encrypted entries of listen, and there is none: write one, as - https://192.168.1.2, or leave tls out")),
+            (Some(certificate), true) if !written.contains(certificate) => {
+                let which = if written.is_empty() { "there are no certificates: write one under certificates:".to_string() } else { format!("the certificates are {}", written.join(", ")) };
+                problems.push(Problem::at(&format!("listeners.{name}.tls"), format!("there is no certificate {certificate}: {which}")));
+            }
+            _ => {}
+        }
+        if listener.server_name.is_some() && !encrypted {
+            problems.push(Problem::at(&format!("listeners.{name}.server_name"), "it is the name the clients of the encrypted entries ask, and there is none: leave it out"));
+        }
+    }
+    // A certificate no server shows is a name written wrong somewhere.
+    for name in certificates.keys() {
+        if !listeners
+            .values()
+            .any(|listener| listener.tls.as_ref() == Some(name))
+        {
+            problems.push(Problem::at(
+                &format!("certificates.{name}"),
+                "no listener shows it: name it in a listener's tls, or leave it out",
+            ));
+        }
+    }
+    // The names that tell the listeners of one address and port apart are each one's own.
+    for (i, (name, listener)) in listeners.iter().enumerate() {
+        let Some(server_name) = &listener.server_name else {
+            continue;
+        };
+        if let Some((other, _)) = listeners
+            .iter()
+            .take(i)
+            .find(|(_, other)| other.server_name.as_ref() == Some(server_name))
+        {
+            problems.push(Problem::at(&format!("listeners.{name}.server_name"), format!("{server_name} is the listener {other}'s already: each listener has a name of its own")));
         }
     }
 }
@@ -918,12 +1104,20 @@ mod tests {
         assert!(
             told("192.168.1.2")
                 .unwrap_err()
-                .contains("has no scheme: write it as dns:// or http://, as dns://192.168.1.2")
+                .contains("has no scheme: write it as dns://, tls://, quic://, https:// or http://, as dns://192.168.1.2")
         );
-        assert!(
-            told("tls://192.168.1.2")
-                .unwrap_err()
-                .contains("does not serve yet")
+        assert_eq!(
+            told("tls://192.168.1.2").unwrap(),
+            "tls Address(192.168.1.2) 853"
+        );
+        assert_eq!(
+            told("quic://192.168.1.0/24").unwrap(),
+            "quic Network(192.168.1.0/24) 853"
+        );
+        assert_eq!(told("https://8443").unwrap(), "https Every 8443");
+        assert_eq!(
+            told("https://192.168.1.2").unwrap(),
+            "https Address(192.168.1.2) 443"
         );
         assert!(
             told("ftp://192.168.1.2")
@@ -962,10 +1156,61 @@ mod tests {
             told("dns.example.net").unwrap(),
             "Name(\"dns.example.net\") 53"
         );
+        let told = |text: &str| {
+            upstream(text).map(|u| format!("{:?} {} {:?}", u.host, u.port, u.transport))
+        };
+        assert_eq!(told("tls://1.1.1.1").unwrap(), "Address(1.1.1.1) 853 Tls");
+        assert_eq!(
+            told("tls://[2606:4700:4700::1111]:8853").unwrap(),
+            "Address(2606:4700:4700::1111) 8853 Tls"
+        );
+        assert_eq!(
+            told("https://dns.example.net/dns-query").unwrap(),
+            "Name(\"dns.example.net\") 443 Https(\"/dns-query\")"
+        );
+        assert_eq!(
+            told("https://1.1.1.1:8443/q").unwrap(),
+            "Address(1.1.1.1) 8443 Https(\"/q\")"
+        );
         assert!(
-            told("tls://1.1.1.1")
+            told("quic://dns.example.net")
                 .unwrap_err()
-                .contains("does not ask yet")
+                .contains("has the scheme quic, which is none")
+        );
+        assert!(
+            told("https://dns.example.net")
+                .unwrap_err()
+                .contains("DNS over HTTPS needs a path")
+        );
+        assert!(
+            told("https://dns.example.net/")
+                .unwrap_err()
+                .contains("DNS over HTTPS needs a path")
+        );
+        assert!(
+            told("https://dns.example.net/dns-query?dns=x")
+                .unwrap_err()
+                .contains("no user, query or fragment")
+        );
+        assert!(
+            told("tls://1.1.1.1/dns-query")
+                .unwrap_err()
+                .contains("and no path")
+        );
+        assert!(
+            told("tls://1.1.1.1?x=1")
+                .unwrap_err()
+                .contains("no user, query or fragment")
+        );
+        assert!(
+            told("tls://1.1.1.1:0")
+                .unwrap_err()
+                .contains("the host must be an address or a host name")
+        );
+        assert!(
+            told("tls://:853")
+                .unwrap_err()
+                .contains("the host must be an address or a host name")
         );
         assert!(told("1.1.1.1:0").unwrap_err().contains("is not a server"));
         assert!(told("1.2.3").unwrap_err().contains("is not a server"));
