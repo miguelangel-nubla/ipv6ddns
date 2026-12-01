@@ -3,3 +3,4 @@
 pub mod routeros;
 pub mod ssh;
 pub mod tls;
+pub mod unifi;

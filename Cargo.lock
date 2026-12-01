@@ -2174,10 +2174,12 @@ name = "routers"
 version = "0.0.0"
 dependencies = [
  "rcgen",
+ "reqwest",
  "ring",
  "russh",
  "rustls",
  "rustls-platform-verifier",
+ "serde_json",
  "tokio",
  "tokio-rustls",
  "values",

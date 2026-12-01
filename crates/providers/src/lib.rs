@@ -14,7 +14,9 @@ pub mod gandi;
 pub mod gravity;
 pub mod hetzner;
 mod http;
+pub mod opnsense;
 pub mod ovh;
+pub mod pfsense;
 pub mod pihole;
 pub mod porkbun;
 mod records;
@@ -22,6 +24,7 @@ pub mod rfc2136;
 pub mod technitium;
 #[cfg(test)]
 mod testing;
+pub mod unifi;
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -104,7 +107,10 @@ pub enum Settings {
     Cloudflare(cloudflare::Settings),
     Gravity(gravity::Settings),
     PiHole(pihole::Settings),
+    Opnsense(opnsense::Settings),
+    Pfsense(pfsense::Settings),
     Rfc2136(rfc2136::Settings),
+    Unifi(unifi::Settings),
     Desec(desec::Settings),
     DigitalOcean(digitalocean::Settings),
     DuckDns(duckdns::Settings),
@@ -125,11 +131,14 @@ pub const PROVIDERS: &[&str] = &[
     "gandi",
     "gravity",
     "hetzner",
+    "opnsense",
     "ovh",
+    "pfsense",
     "pihole",
     "rfc2136",
     "porkbun",
     "technitium",
+    "unifi",
 ];
 
 impl Settings {
@@ -144,7 +153,10 @@ impl Settings {
             "adguardhome" => adguardhome::Settings::deserialize(settings).map(Self::AdGuardHome),
             "gravity" => gravity::Settings::deserialize(settings).map(Self::Gravity),
             "pihole" => pihole::Settings::deserialize(settings).map(Self::PiHole),
+            "opnsense" => opnsense::Settings::deserialize(settings).map(Self::Opnsense),
+            "pfsense" => pfsense::Settings::deserialize(settings).map(Self::Pfsense),
             "rfc2136" => rfc2136::Settings::deserialize(settings).map(Self::Rfc2136),
+            "unifi" => unifi::Settings::deserialize(settings).map(Self::Unifi),
             "desec" => desec::Settings::deserialize(settings).map(Self::Desec),
             "digitalocean" => digitalocean::Settings::deserialize(settings).map(Self::DigitalOcean),
             "duckdns" => duckdns::Settings::deserialize(settings).map(Self::DuckDns),
@@ -177,7 +189,14 @@ impl Settings {
             Self::PiHole(settings) => {
                 Arc::new(pihole::PiHole::new(settings.clone(), http.clone())?)
             }
+            Self::Opnsense(settings) => {
+                Arc::new(opnsense::Opnsense::new(settings.clone(), http.clone())?)
+            }
+            Self::Pfsense(settings) => {
+                Arc::new(pfsense::Pfsense::new(settings.clone(), http.clone())?)
+            }
             Self::Rfc2136(settings) => Arc::new(rfc2136::Rfc2136::new(settings.clone())?),
+            Self::Unifi(settings) => Arc::new(unifi::Unifi::new(settings.clone())?),
             Self::Desec(settings) => Arc::new(desec::Desec::new(settings.clone(), http.clone())?),
             Self::DigitalOcean(settings) => Arc::new(digitalocean::DigitalOcean::new(
                 settings.clone(),
@@ -206,7 +225,10 @@ impl Settings {
             Self::AdGuardHome(settings) => Some(&settings.zone),
             Self::Gravity(settings) => Some(&settings.zone),
             Self::PiHole(settings) => Some(&settings.zone),
+            Self::Opnsense(settings) => Some(&settings.zone),
+            Self::Pfsense(settings) => Some(&settings.zone),
             Self::Rfc2136(settings) => Some(&settings.zone),
+            Self::Unifi(settings) => Some(&settings.zone),
             Self::Desec(settings) => Some(&settings.zone),
             Self::DigitalOcean(settings) => Some(&settings.zone),
             Self::Gandi(settings) => Some(&settings.zone),
@@ -226,7 +248,10 @@ impl Settings {
             Self::AdGuardHome(_) => "adguardhome",
             Self::Gravity(_) => "gravity",
             Self::PiHole(_) => "pihole",
+            Self::Opnsense(_) => "opnsense",
+            Self::Pfsense(_) => "pfsense",
             Self::Rfc2136(_) => "rfc2136",
+            Self::Unifi(_) => "unifi",
             Self::Desec(_) => "desec",
             Self::DigitalOcean(_) => "digitalocean",
             Self::DuckDns(_) => "duckdns",
