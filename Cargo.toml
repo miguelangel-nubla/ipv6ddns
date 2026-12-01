@@ -11,6 +11,12 @@ license = "Apache-2.0"
 repository = "https://github.com/miguelangel-nubla/ipv6ddns"
 publish = false
 
+[workspace.dependencies]
+discovery = { path = "crates/discovery" }
+tokio = "1.48"
+tokio-util = "0.7"
+tracing = "0.1"
+
 [workspace.lints.rust]
 # Allowed in discovery::sys alone, where the sockets of each system are.
 unsafe_code = "deny"
