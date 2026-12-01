@@ -2,6 +2,7 @@
 
 pub mod app;
 pub mod desired;
+pub mod push;
 pub mod reconcile;
 pub mod web;
 pub mod zone;

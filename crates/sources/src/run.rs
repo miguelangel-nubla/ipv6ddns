@@ -17,6 +17,8 @@ use crate::{Kept, Source};
 pub struct Status {
     /// The addresses it gives now: what it last told, and has not expired.
     pub addresses: BTreeSet<IpAddr>,
+    /// The IPv6 prefix of its router's LAN, of a push source whose router sends it.
+    pub prefix: Option<values::Prefix>,
     /// How many times it was asked, and how many of them something went wrong.
     pub asked: u64,
     pub failed: u64,

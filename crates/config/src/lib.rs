@@ -32,6 +32,9 @@ pub struct Config {
     /// What gives addresses that are not found on the network, by the name the tasks call each.
     pub sources: IndexMap<String, Source>,
     pub web: Option<Web>,
+    /// The folder of the files ipv6ddns writes and reads back at its start: the
+    /// configuration's, without `state_dir`.
+    pub state_dir: std::path::PathBuf,
 }
 
 /// A plugin: a router, and how often it is read.

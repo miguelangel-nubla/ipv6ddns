@@ -1,0 +1,429 @@
+//! What a router sends to `/nic/update`, as to a DynDNS service of the dyndns2 protocol: the
+//! addresses of a push source.
+//!
+//! - `hostname` names the source, or several, with commas between.
+//! - `myip` has the addresses, with commas between, and `myipv6` IPv6 ones, as some routers
+//!   send them apart. Without either, the address the request came from, when it is public.
+//! - `ip6lanprefix` is the IPv6 prefix of the router's LAN, as a Fritz!Box sends it.
+//! - The password is the HTTP basic one, or `password` in the URL, for the routers that
+//!   write it there. The username is not checked.
+//!
+//! Each source answers with a line, `good` or `nochg` and its addresses. A failure answers
+//! with dyndns2's word and an HTTP status that is not 200, for the routers that read the
+//! status alone.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
+
+use indexmap::IndexMap;
+use sources::Push;
+use tracing::{info, warn};
+use values::Prefix;
+
+pub const PATH: &str = "/nic/update";
+/// The most the body of an update has: it is a line, of a few names and addresses.
+pub const LONGEST: usize = 64 << 10;
+
+/// What an update is answered.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Reply {
+    pub status: u16,
+    pub body: String,
+}
+
+/// The ranges no one reaches from the Internet, beside those told below: the carrier's NAT,
+/// which a tunnel's addresses are of too, the protocols' own, the benchmarks', those of the
+/// documentation and the reserved ones.
+const NOT_PUBLIC_V4: &[(Ipv4Addr, u8)] = &[
+    (Ipv4Addr::new(0, 0, 0, 0), 8),
+    (Ipv4Addr::new(100, 64, 0, 0), 10),
+    (Ipv4Addr::new(192, 0, 0, 0), 24),
+    (Ipv4Addr::new(192, 0, 2, 0), 24),
+    (Ipv4Addr::new(198, 18, 0, 0), 15),
+    (Ipv4Addr::new(198, 51, 100, 0), 24),
+    (Ipv4Addr::new(203, 0, 113, 0), 24),
+    (Ipv4Addr::new(240, 0, 0, 0), 4),
+];
+const NOT_PUBLIC_V6: &[(Ipv6Addr, u8)] = &[
+    (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32),
+    (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20),
+];
+
+/// Whether the Internet reaches the address: what a request without `myip` comes from is taken
+/// only then.
+pub fn is_public(ip: IpAddr) -> bool {
+    let within = |list: &[(IpAddr, u8)]| {
+        list.iter().any(|(net, length)| {
+            Prefix::new(*net, *length).is_some_and(|prefix| prefix.contains(ip))
+        })
+    };
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => {
+            let listed: Vec<(IpAddr, u8)> = NOT_PUBLIC_V4
+                .iter()
+                .map(|(net, length)| (IpAddr::V4(*net), *length))
+                .collect();
+            !(v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                || v4.is_unspecified()
+                || within(&listed))
+        }
+        IpAddr::V6(v6) => {
+            let listed: Vec<(IpAddr, u8)> = NOT_PUBLIC_V6
+                .iter()
+                .map(|(net, length)| (IpAddr::V6(*net), *length))
+                .collect();
+            // The addresses of the Internet are of 2000::/3.
+            v6.segments()[0] & 0xe000 == 0x2000 && !within(&listed)
+        }
+    }
+}
+
+/// Takes an update. `params` are those of the URL and then those of the body, `basic` the
+/// password of HTTP's basic authentication, and `from` where the request came from.
+pub fn update(
+    pushes: &IndexMap<String, Arc<Push>>,
+    params: &[(String, String)],
+    basic: Option<&str>,
+    from: IpAddr,
+) -> Reply {
+    let param = |key: &str| {
+        params
+            .iter()
+            .find(|(name, _)| name == key)
+            .map_or("", |(_, value)| value.as_str())
+    };
+    let fail = |status: u16, word: &str, why: String| {
+        warn!(%from, "{PATH}: {why}");
+        Reply {
+            status,
+            body: format!("{word}\n"),
+        }
+    };
+    let password = basic.unwrap_or_else(|| param("password"));
+    let hosts: Vec<&str> = param("hostname")
+        .split(',')
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .collect();
+    if hosts.is_empty() {
+        return fail(400, "notfqdn", "an update has no hostname: the router must send the name of the push source as its hostname".into());
+    }
+    let mut addresses: Vec<IpAddr> = Vec::new();
+    for key in ["myip", "myipv6"] {
+        // An empty value is no address: as a router sends without IPv6.
+        for value in param(key)
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            match value.parse::<IpAddr>() {
+                Ok(ip) => addresses.push(ip.to_canonical()),
+                Err(_) => {
+                    return fail(
+                        400,
+                        "911",
+                        format!("an update has {key}={value:?}, which is not an address"),
+                    );
+                }
+            }
+        }
+    }
+    // With its length, or a /64 without one.
+    let mut prefix = None;
+    let sent = param("ip6lanprefix").trim();
+    if !sent.is_empty() {
+        let whole = if sent.contains('/') {
+            sent.to_string()
+        } else {
+            format!("{sent}/64")
+        };
+        match whole.parse::<Prefix>() {
+            Ok(parsed) if parsed.address().is_ipv6() => prefix = Some(parsed),
+            _ => {
+                return fail(
+                    400,
+                    "911",
+                    format!("an update has ip6lanprefix={sent:?}, which is not an IPv6 prefix"),
+                );
+            }
+        }
+    }
+    if addresses.is_empty() && prefix.is_none() {
+        let from = from.to_canonical();
+        if !is_public(from) {
+            return fail(
+                400,
+                "911",
+                format!(
+                    "an update has no myip, and comes from {from}, which is no public address: the router must send its address as myip"
+                ),
+            );
+        }
+        addresses.push(from);
+    }
+    // Every source, and its password, before any takes the addresses: an update refused
+    // changes nothing.
+    let mut taking = Vec::new();
+    for host in &hosts {
+        let Some(push) = pushes.get(*host) else {
+            return fail(
+                404,
+                "nohost",
+                format!(
+                    "an update has the hostname {host:?}, which is no push source: the router must send the name of one of sources: as its hostname"
+                ),
+            );
+        };
+        if !push.accepts(password) {
+            return fail(
+                401,
+                "badauth",
+                format!("an update of the source {host} has another password than the source's"),
+            );
+        }
+        taking.push((host, push));
+    }
+    let mut lines = Vec::new();
+    for (host, push) in taking {
+        let changed = push.update(&addresses, prefix);
+        let now: Vec<String> = push.addresses().iter().map(ToString::to_string).collect();
+        if changed {
+            let prefix = prefix
+                .map(|prefix| format!(", and the prefix {prefix}"))
+                .unwrap_or_default();
+            info!(source = %host, %from, "source {host}: its router sent {}{prefix}", now.join(", "));
+        }
+        lines.push(format!(
+            "{} {}",
+            if changed { "good" } else { "nochg" },
+            now.join(",")
+        ));
+    }
+    Reply {
+        status: 200,
+        body: format!("{}\n", lines.join("\n")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::sync::{Notify, watch};
+
+    use super::*;
+
+    fn pushes() -> IndexMap<String, Arc<Push>> {
+        let mut pushes = IndexMap::new();
+        for (name, password) in [("wan", "s3cret"), ("other", "s3cret"), ("third", "another")] {
+            let settings =
+                serde_json::from_value(serde_json::json!({"password": password})).unwrap();
+            let (tx, _) = watch::channel(sources::Status::default());
+            let folder = std::env::temp_dir().join(format!(
+                "ipv6ddns-dyndns2-{}-{:?}",
+                std::process::id(),
+                std::thread::current().id()
+            ));
+            std::fs::create_dir_all(&folder).unwrap();
+            let _ = std::fs::remove_file(folder.join(format!("push-{name}.json")));
+            pushes.insert(
+                name.to_string(),
+                Push::new(name, &settings, &folder, tx, Arc::new(Notify::new())).unwrap(),
+            );
+        }
+        pushes
+    }
+
+    fn send(
+        pushes: &IndexMap<String, Arc<Push>>,
+        query: &str,
+        basic: Option<&str>,
+        from: &str,
+    ) -> (u16, String) {
+        let params: Vec<(String, String)> = query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let reply = update(pushes, &params, basic, from.parse().unwrap());
+        (reply.status, reply.body)
+    }
+
+    #[test]
+    fn an_update_is_taken_as_dyndns2_has_it() {
+        let pushes = pushes();
+        let lan = "192.168.1.1";
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan&myip=198.51.100.5",
+                Some("s3cret"),
+                lan
+            ),
+            (200, "good 198.51.100.5\n".into())
+        );
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan&myip=198.51.100.5",
+                Some("s3cret"),
+                lan
+            ),
+            (200, "nochg 198.51.100.5\n".into())
+        );
+        // Each family apart, and the two in one, as ddclient sends; an empty one is none.
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan&myipv6=2001:db8::1&password=s3cret",
+                None,
+                lan
+            ),
+            (200, "good 198.51.100.5,2001:db8::1\n".into())
+        );
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan&myip=198.51.100.6,2001:db8::2&myipv6=",
+                Some("s3cret"),
+                lan
+            ),
+            (200, "good 198.51.100.6,2001:db8::2\n".into())
+        );
+        // Two sources of one password, and a prefix without its length.
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan,other&myip=198.51.100.6&ip6lanprefix=2001:db8:1:2::",
+                Some("s3cret"),
+                lan
+            ),
+            (
+                200,
+                "good 198.51.100.6,2001:db8::2\ngood 198.51.100.6\n".into()
+            )
+        );
+        // A prefix alone is an update.
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=other&ip6lanprefix=2001:db8:1:3::/56",
+                Some("s3cret"),
+                lan
+            ),
+            (200, "good 198.51.100.6\n".into())
+        );
+    }
+
+    #[test]
+    fn what_is_refused_changes_nothing_and_never_answers_200() {
+        let pushes = pushes();
+        let lan = "192.168.1.1";
+        assert_eq!(
+            send(&pushes, "myip=198.51.100.5", Some("s3cret"), lan),
+            (400, "notfqdn\n".into())
+        );
+        assert_eq!(
+            send(&pushes, "hostname=wan&myip=home", Some("s3cret"), lan),
+            (400, "911\n".into())
+        );
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan&ip6lanprefix=192.168.1.0/24",
+                Some("s3cret"),
+                lan
+            ),
+            (400, "911\n".into())
+        );
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=nas&myip=198.51.100.5",
+                Some("s3cret"),
+                lan
+            ),
+            (404, "nohost\n".into())
+        );
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan&myip=198.51.100.5",
+                Some("guess"),
+                lan
+            ),
+            (401, "badauth\n".into())
+        );
+        assert_eq!(
+            send(&pushes, "hostname=wan&myip=198.51.100.5", None, lan),
+            (401, "badauth\n".into())
+        );
+        // The basic one is the password, where both are sent.
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan&myip=198.51.100.5&password=s3cret",
+                Some("guess"),
+                lan
+            )
+            .0,
+            401
+        );
+        // The second source refuses: the first took nothing.
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan,third&myip=198.51.100.5",
+                Some("s3cret"),
+                lan
+            ),
+            (401, "badauth\n".into())
+        );
+        assert!(pushes["wan"].addresses().is_empty());
+
+        // Without myip: where it came from, when the Internet reaches that.
+        assert_eq!(
+            send(&pushes, "hostname=wan", Some("s3cret"), lan),
+            (400, "911\n".into())
+        );
+        assert_eq!(
+            send(&pushes, "hostname=wan", Some("s3cret"), "100.64.1.1"),
+            (400, "911\n".into())
+        );
+        assert_eq!(
+            send(&pushes, "hostname=wan", Some("s3cret"), "::ffff:8.8.4.4"),
+            (200, "good 8.8.4.4\n".into())
+        );
+    }
+
+    #[test]
+    fn an_address_is_public_when_the_internet_reaches_it() {
+        for public in ["8.8.8.8", "1.1.1.1", "2606:4700::1111", "2a00:1450::1"] {
+            assert!(is_public(public.parse().unwrap()), "{public}");
+        }
+        for not in [
+            "10.0.0.1",
+            "192.168.1.1",
+            "172.16.0.1",
+            "127.0.0.1",
+            "169.254.1.1",
+            "100.64.0.1",
+            "203.0.113.5",
+            "224.0.0.1",
+            "255.255.255.255",
+            "0.0.0.0",
+            "::1",
+            "fe80::1",
+            "fd00::1",
+            "2001:db8::1",
+            "ff02::1",
+            "::",
+            "::ffff:192.168.1.1",
+        ] {
+            assert!(!is_public(not.parse().unwrap()), "{not}");
+        }
+    }
+}

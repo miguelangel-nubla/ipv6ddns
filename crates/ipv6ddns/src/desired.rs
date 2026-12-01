@@ -6,8 +6,13 @@ use std::net::IpAddr;
 use config::{Config, Task};
 use discovery::{Host, Mac, Snapshot};
 
-/// What each source gives now, by its name.
-pub type Given = BTreeMap<String, BTreeSet<IpAddr>>;
+/// What the sources give now, each by its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Given {
+    pub addresses: BTreeMap<String, BTreeSet<IpAddr>>,
+    /// The IPv6 prefix of the LAN, of a push source whose router sent one.
+    pub prefixes: BTreeMap<String, values::Prefix>,
+}
 
 /// What every zone should have.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -47,7 +52,7 @@ pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
         let taken: Vec<(&Host, BTreeSet<IpAddr>)> = hosts
             .hosts
             .values()
-            .map(|host| (&**host, matched(task, host)))
+            .map(|host| (&**host, matched(task, host, given)))
             .filter(|(_, addresses)| !addresses.is_empty())
             .collect();
         for (zone, specs) in &task.names {
@@ -68,7 +73,7 @@ pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
                         .chain(
                             task.sources
                                 .iter()
-                                .filter_map(|source| given.get(source))
+                                .filter_map(|source| given.addresses.get(source))
                                 .flatten(),
                         )
                         .copied()
@@ -102,13 +107,23 @@ pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
 }
 
 /// The addresses of the host that any filter of the task matches.
-fn matched(task: &Task, host: &Host) -> BTreeSet<IpAddr> {
+fn matched(task: &Task, host: &Host, given: &Given) -> BTreeSet<IpAddr> {
+    // A filter with prefix_source takes only the IPv6 addresses in the prefix that source's
+    // router sent last: an IPv4 address passes, and every address until a prefix is sent.
+    let in_the_prefix = |filter: &config::Filter, ip: IpAddr| {
+        let sent = filter
+            .address
+            .prefix_source
+            .as_ref()
+            .and_then(|source| given.prefixes.get(source));
+        ip.is_ipv4() || sent.is_none_or(|prefix| prefix.contains(ip))
+    };
     host.addresses
         .values()
         .filter(|address| {
             task.hosts
                 .iter()
-                .any(|filter| filter.matches(host, address))
+                .any(|filter| filter.matches(host, address) && in_the_prefix(filter, address.ip))
         })
         .map(|address| address.ip)
         .collect()
@@ -241,7 +256,7 @@ tasks:
 
     #[test]
     fn a_name_written_is_there_with_no_address_when_no_host_matches() {
-        let desired = desired(&config(), &hosts(&[], &[]), &Given::new());
+        let desired = desired(&config(), &hosts(&[], &[]), &Given::default());
         assert_eq!(of(&desired, "lan"), ["*.nas = ", "nas = "]);
         assert_eq!(of(&desired, "public"), ["nas.example.com = "]);
     }
@@ -256,7 +271,7 @@ tasks:
             (0x77, "2001:db8::77"),
             (0x88, "2001:db8::88"),
         ];
-        let desired = desired(&config(), &hosts(&seen, &[]), &Given::new());
+        let desired = desired(&config(), &hosts(&seen, &[]), &Given::default());
         // Of the first host its global address alone, of the second all that work past the
         // link, and the third's from another task that names it too, spelled another way.
         assert_eq!(
@@ -293,7 +308,7 @@ tasks:
             (0x03, "camera"),
             (0x04, "tv"),
         ];
-        let desired = desired(&config(), &hosts(&seen, &named), &Given::new());
+        let desired = desired(&config(), &hosts(&seen, &named), &Given::default());
         assert_eq!(
             of(&desired, "lan"),
             [
@@ -310,7 +325,11 @@ tasks:
             "two hosts of one name are told apart by their number, and a host the task takes no address of has no name"
         );
         // The host gone, its names are gone: not left with no address.
-        let fewer = super::desired(&config(), &hosts(&seen[..1], &named[..1]), &Given::new());
+        let fewer = super::desired(
+            &config(),
+            &hosts(&seen[..1], &named[..1]),
+            &Given::default(),
+        );
         assert_eq!(
             of(&fewer, "lan"),
             [
@@ -326,8 +345,8 @@ tasks:
     fn the_same_hosts_give_the_same_records() {
         let seen = [(0x55, "2001:db8::55"), (0x01, "fd00::1")];
         assert_eq!(
-            desired(&config(), &hosts(&seen, &[(0x01, "a")]), &Given::new()),
-            desired(&config(), &hosts(&seen, &[(0x01, "a")]), &Given::new())
+            desired(&config(), &hosts(&seen, &[(0x01, "a")]), &Given::default()),
+            desired(&config(), &hosts(&seen, &[(0x01, "a")]), &Given::default())
         );
     }
 
@@ -339,7 +358,7 @@ tasks:
         };
         let seen = hosts(&[(0x55, "2001:db8::55")], &[(0x55, "nas")]);
         // Before the source told anything, and one that tells nothing yet.
-        let none = desired(&config, &seen, &Given::new());
+        let none = desired(&config, &seen, &Given::default());
         assert_eq!(
             of(&none, "public"),
             [
@@ -349,9 +368,11 @@ tasks:
             ]
         );
 
-        let mut given = Given::new();
-        given.insert("wan".into(), set(&["203.0.113.5"]));
-        given.insert("fixed".into(), set(&["198.51.100.7"]));
+        let mut given = Given::default();
+        given.addresses.insert("wan".into(), set(&["203.0.113.5"]));
+        given
+            .addresses
+            .insert("fixed".into(), set(&["198.51.100.7"]));
         let with = desired(&config, &seen, &given);
         assert_eq!(
             of(&with, "public"),
@@ -361,6 +382,36 @@ tasks:
                 "www = 203.0.113.5 2001:db8::55"
             ]
         );
+        // A filter that takes the prefix a router sent: the address of the prefix before goes.
+        let text = WITH_SOURCES.replace("      - mac: 00:11:22:33:44:55\n    sources: [wan]", "      - mac: 00:11:22:33:44:55\n        address:\n          family: [4, 6]\n          prefix_source: wan\n    sources: [wan]");
+        let config_with_rule = config::load(
+            &text.replace("type: dns", "type: push\n    password: x"),
+            &Sources::none(),
+        )
+        .unwrap();
+        let both = hosts(
+            &[
+                (0x55, "2001:db8:1::55"),
+                (0x55, "2001:db8:2::55"),
+                (0x55, "192.168.1.5"),
+            ],
+            &[],
+        );
+        let www = |given: &Given| {
+            of(&desired(&config_with_rule, &both, given), "public")
+                .pop()
+                .unwrap()
+        };
+        assert_eq!(
+            www(&Given::default()),
+            "www = 2001:db8:1::55 2001:db8:2::55",
+            "until a prefix is sent"
+        );
+        let mut sent = Given::default();
+        sent.prefixes
+            .insert("wan".into(), "2001:db8:2::/64".parse().unwrap());
+        assert_eq!(www(&sent), "www = 2001:db8:2::55");
+
         // The host goes: the name keeps the source's address.
         let alone = desired(&config, &hosts(&[], &[]), &given);
         assert_eq!(

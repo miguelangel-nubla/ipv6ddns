@@ -44,6 +44,10 @@ pub struct AddressFilter {
     /// It is in this network.
     #[serde(default)]
     pub prefix: Option<Prefix>,
+    /// It is in the IPv6 prefix that the router of this push source sent last: an IPv4 address
+    /// passes, and every address until the router sends one.
+    #[serde(default)]
+    pub prefix_source: Option<String>,
     /// Its bits are those of one of these, where the mask has a one: as
     /// `::1/::ffff:ffff:ffff:ffff`, for the addresses that end in `::1` in any network.
     #[serde(default)]

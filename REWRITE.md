@@ -190,11 +190,14 @@ plugins:                     # what asks a router for the hosts it knows
     every: 1m
 sources:                     # addresses that are not found on the network
   wan:
-    type: dns                # or http, command, static: each with its own keys
+    type: dns                # or http, command, static, push: each with its own keys
     family:                  # IPv4 alone, without it
       - 4
     every: 5m                # was interval
     lifetime: 15m            # how long what it told stays while it fails: three times every
+  router:
+    type: push               # what a router sends to /nic/update of web.listen, as to a
+    password: ${PUSH}        # DynDNS service: its hostname is the source's name
 zones:                       # was credentials: a zone at a provider, with the access to it
   lan:
     provider: technitium     # the provider's settings beside it, with no settings: under it
@@ -222,6 +225,8 @@ tasks:
 web:
   listen:
     - 8053
+state_dir: /var/lib/ipv6ddns # where what a push source was sent is kept: the
+                             # configuration's folder, without it
 ```
 
 What differs from the Go's, and why:
@@ -234,7 +239,7 @@ What differs from the Go's, and why:
 - **A link-local address is in no record unless a filter asks for it** with `link_local` among its `type`. The discovery always has them now.
 - **`web.listen` is a list of addresses.** The listeners that several servers share come with the resolver, in phase 6.
 
-Not there yet, each with its phase: `discovery` has no names' protocols and no plugins until the rest of phase 4. The `push` and `homeassistant` sources come with what each needs: the web server's dyndns2 and the resolver's updates, and Home Assistant's connection. An international zone's name at Cloudflare must be written in its ASCII form.
+Not there yet, each with its phase: `discovery` has no names' protocols and no plugins until the rest of phase 4. A push source takes a router's updates at the web server; a key's dynamic updates come with the resolver, in phase 6, and until then its `password` is not optional. A push source's file is always `push-<name>.json` in `state_dir`: there is no `state_file`. The `homeassistant` source comes with Home Assistant's connection, in phase 8. An international zone's name at Cloudflare must be written in its ASCII form.
 
 ## Testing
 
@@ -267,7 +272,7 @@ Each phase starts with the design of its part, shown for review, and ends with i
 
 **Where it is.** Phases 0 to 4 are done, on Linux and on macOS. The discovery finds the hosts over IPv6 and, when asked, over IPv4; it asks them their names by mDNS, reverse DNS, NetBIOS and LLMNR, hears those they tell a DHCP server and the link, and asks the devices of SSDP and WS-Discovery for the document that names them. The plugins read a Linux and a FreeBSD router over SSH, a MikroTik one and a UniFi controller by their APIs. Each part has a live test against a real kernel or a real server, but for MikroTik, which is tested against a fake of its API: `tools/live-test-rust.sh` for Linux, `tools/live-test-macos.sh` for macOS, which needs root, and `tools/live-plugins-rust.sh` and `tools/live-providers-rust.sh` for the servers.
 
-**Phase 5, so far.** Every provider but the built-in resolver, which is phase 6. Eight are tested against their real servers (`tools/live-providers-rust.sh`): Technitium, AdGuard Home, Pi-hole, Gravity, dynamic updates (RFC 2136, at BIND), OpenWrt, and with `ROUTEROS=1` MikroTik, by asking each server's own DNS what it answers after an update; and with `UNIFI=1` UniFi, whose records are read back by its API. Cloudflare, deSEC, DigitalOcean, Duck DNS, Gandi, Hetzner, OVH, Porkbun, Route 53, OPNsense and pfSense are tested against a fake of each API alone, as each needs an account or has no container. The Windows provider's scripts and what it reads of their output are tested, and it was never run against a Windows server. The sources `static`, `dns`, `http` and `command` are there, in a crate of their own: the last three were run against the real services and a real program, beside their tests. A source's addresses go to the names its tasks write as they are, and to no template. Still to do: the TXT records through the reconcilers, which need what asks for them, the certificates of phase 7; and the `push` and `homeassistant` sources.
+**Phase 5.** Every provider but the built-in resolver, which is phase 6. Eight are tested against their real servers (`tools/live-providers-rust.sh`): Technitium, AdGuard Home, Pi-hole, Gravity, dynamic updates (RFC 2136, at BIND), OpenWrt, and with `ROUTEROS=1` MikroTik, by asking each server's own DNS what it answers after an update; and with `UNIFI=1` UniFi, whose records are read back by its API. Cloudflare, deSEC, DigitalOcean, Duck DNS, Gandi, Hetzner, OVH, Porkbun, Route 53, OPNsense and pfSense are tested against a fake of each API alone, as each needs an account or has no container. The Windows provider's scripts and what it reads of their output are tested, and it was never run against a Windows server. The sources `static`, `dns`, `http` and `command` are there, in a crate of their own: the last three were run against the real services and a real program, beside their tests. A source's addresses go to the names its tasks write as they are, and to no template. The `push` source takes dyndns2 updates at `/nic/update`, keeps them in a file across a restart, and gives the prefix of the router's LAN to the filters with `address.prefix_source`: it was run with curl against the program, beside its tests. Phase 5 ends here. Two parts of it wait for what they need: the TXT records through the reconcilers, for what asks for them, the certificates of phase 7; and the `homeassistant` source, for Home Assistant's connection, of phase 8.
 
 **Put off, by decision:** the discovery on FreeBSD, NetBSD, Windows and Solaris. It runs nothing of its own there yet, and the plugins work: each of the four needs code of its own and a real kernel to test it against, which is a virtual machine for three of them and a runner of CI for Windows. FreeBSD comes first when it is taken up, as it shares most of macOS's.
 

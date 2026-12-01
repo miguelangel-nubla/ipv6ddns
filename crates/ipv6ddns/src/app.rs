@@ -30,6 +30,8 @@ pub struct State {
     pub plugins: IndexMap<String, (&'static str, watch::Receiver<plugins::Status>)>,
     /// The sources, each with its type and how it is doing.
     pub sources: IndexMap<String, (&'static str, watch::Receiver<sources::Status>)>,
+    /// The push sources, which the web server gives their updates to.
+    pub pushes: IndexMap<String, Arc<sources::Push>>,
     /// Told to write every name again now.
     pub update_now: Arc<Notify>,
 }
@@ -66,12 +68,15 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
     let mut sources = sources.into_iter();
     let mut asked = Vec::new();
     for (name, source) in &config.sources {
-        asked.push(
-            source
-                .settings
-                .source(&source.folder)
-                .map_err(|error| format!("sources.{name}: {error}"))?,
-        );
+        // A push source is not asked: it is given its addresses.
+        asked.push(match &source.settings {
+            sources::Settings::Push(_) => None,
+            settings => Some(
+                settings
+                    .source(&source.folder)
+                    .map_err(|error| format!("sources.{name}: {error}"))?,
+            ),
+        });
     }
     let discovery = Discovery::start(config.discovery.clone(), stop.clone())
         .map_err(|error| error.to_string())?;
@@ -112,10 +117,26 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
         ));
     }
     let mut source_states = IndexMap::new();
+    let mut pushes = IndexMap::new();
     let given_changed = Arc::new(Notify::new());
     for ((name, source), asks) in config.sources.iter().zip(asked) {
         let (status_tx, status_rx) = watch::channel(sources::Status::default());
         source_states.insert(name.clone(), (source.settings.kind(), status_rx));
+        let Some(asks) = asks else {
+            if let sources::Settings::Push(settings) = &source.settings {
+                let push = sources::Push::new(
+                    name,
+                    settings,
+                    &config.state_dir,
+                    status_tx,
+                    Arc::clone(&given_changed),
+                )
+                .map_err(|error| format!("sources.{name}: {error}"))?;
+                tasks.spawn(Arc::clone(&push).run(stop.clone()));
+                pushes.insert(name.clone(), push);
+            }
+            continue;
+        };
         tasks.spawn(sources::run(
             name.clone(),
             asks,
@@ -126,10 +147,14 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
             stop.clone(),
         ));
     }
+    if !pushes.is_empty() && listeners.is_empty() {
+        warn!("there is a push source, and no web.listen: nothing takes its router's updates");
+    }
     let state = State {
         hosts: discovery.hosts.clone(),
         plugins: plugin_states,
         sources: source_states,
+        pushes,
         zones,
         update_now,
     };
@@ -175,10 +200,16 @@ async fn follow(
 ) {
     let mut snapshot = hosts.now();
     loop {
-        let given: Given = sources
-            .iter()
-            .map(|(name, (_, status))| (name.clone(), status.borrow().addresses.clone()))
-            .collect();
+        let mut given = Given::default();
+        for (name, (_, status)) in &sources {
+            let status = status.borrow();
+            given
+                .addresses
+                .insert(name.clone(), status.addresses.clone());
+            if let Some(prefix) = status.prefix {
+                given.prefixes.insert(name.clone(), prefix);
+            }
+        }
         let now = desired(&config, &snapshot, &given);
         desired_tx.send_if_modified(|current| {
             let changed = **current != now;

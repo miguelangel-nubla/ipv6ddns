@@ -258,7 +258,7 @@ web:
     );
     let expected = [
         "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
-        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, tasks, web",
+        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, tasks, web, state_dir",
         "log.level: \"loud\" is none of: debug, info, warn, error",
         "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl",
         "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
@@ -389,6 +389,10 @@ sources:
     type: static
     addresses:
       - 203.0.113.5
+  router:
+    type: push
+    password: ${TECHNITIUM_TOKEN}
+    lifetime: 30d
 zones:
   public:
     provider: cloudflare
@@ -396,6 +400,9 @@ zones:
     zone: example.com
 tasks:
   web:
+    hosts:
+      - address:
+          prefix_source: router
     sources:
       - wan
       - fixed
@@ -405,7 +412,7 @@ tasks:
 "#;
     let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
     let kinds: Vec<&str> = config.sources.values().map(|s| s.settings.kind()).collect();
-    assert_eq!(kinds, ["dns", "http", "command", "static"]);
+    assert_eq!(kinds, ["dns", "http", "command", "static", "push"]);
     let times = |name: &str| {
         let settings = &config.sources[name].settings;
         (settings.every().as_secs(), settings.lifetime().as_secs())
@@ -414,7 +421,13 @@ tasks:
     assert_eq!(times("both"), (60, 180));
     assert_eq!(times("script"), (300, 3600));
     assert_eq!(config.tasks["web"].sources, ["wan", "fixed"]);
-    assert!(config.tasks["web"].hosts.is_empty());
+    assert_eq!(
+        config.tasks["web"].hosts[0]
+            .address
+            .prefix_source
+            .as_deref(),
+        Some("router")
+    );
 }
 
 #[test]
@@ -425,6 +438,11 @@ sources:
     family:
       - 4
   b:
+    type: ping
+  "g,h":
+    type: push
+    password: x
+  i:
     type: push
   c:
     type: http
@@ -443,6 +461,8 @@ sources:
     command: ./wan.sh
     every: 10m
     lifetime: 1m
+  j:
+    type: dns
 zones:
   public:
     provider: cloudflare
@@ -456,6 +476,15 @@ tasks:
   other:
     sources:
       - wan
+    names:
+      public:
+        - www
+  rule:
+    hosts:
+      - address:
+          prefix_source: j
+      - address:
+          prefix_source: lan
     names:
       public:
         - www
@@ -476,14 +505,18 @@ tasks:
     assert_eq!(
         problems,
         [
-            "sources.a.type: it is missing: write the source's type, one of static, http, dns, command",
-            "sources.b.type: \"push\" is no type of source: write one of static, http, dns, command",
+            "sources.a.type: it is missing: write the source's type, one of static, http, dns, command, push",
+            "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, command, push",
+            "sources.g,h: the name of a push source is the hostname its router sends: it has no comma, no slash and no space around it",
+            "sources.i.password: it is missing",
             "sources.c.addresses: there is no such key here: the keys are family, urls, every, lifetime",
             "sources.d.family: 5 is no family of addresses: write 4 or 6",
             "sources.e.addresses: \"home\" is not an address: write it as 203.0.113.5 or 2001:db8::1",
             "sources.f.lifetime: it is shorter than every, so an address would expire before it is asked again: write one at least as long",
             "tasks.none.hosts: it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:",
-            "tasks.other.sources[0]: there is no source wan: the sources are a, b, c, d, e, f",
+            "tasks.other.sources[0]: there is no source wan: the sources are a, b, g,h, i, c, d, e, f, j",
+            "tasks.rule.hosts[0].address.prefix_source: the source j is of type dns, which has no prefix: only a push source has one, sent by its router",
+            "tasks.rule.hosts[1].address.prefix_source: there is no source lan: write the name of a push source of sources:",
             "tasks.template.sources: the task's names are all templates, which a host fills in, and a source has no host: so its addresses would go to no name. Write a name as it is, as - www",
         ]
     );
