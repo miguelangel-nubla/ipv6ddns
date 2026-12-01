@@ -2296,6 +2296,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "resolver"
+version = "0.0.0"
+dependencies = [
+ "hickory-proto",
+]
+
+[[package]]
 name = "rfc6979"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

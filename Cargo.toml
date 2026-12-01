@@ -32,6 +32,7 @@ netlink-packet-route = "0.34"
 plugins = { path = "crates/plugins" }
 providers = { path = "crates/providers" }
 quick-xml = "0.42"
+resolver = { path = "crates/resolver" }
 reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "query", "rustls-no-provider"] }
 routers = { path = "crates/routers" }
 rtnetlink = "0.24"
