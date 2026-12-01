@@ -6,7 +6,7 @@ ipv6ddns, rewritten in Rust as one Cargo workspace, with the discovery that ipv6
 
 - **One program.** ipv6disc is not needed any more: not as a command, not as a library, not as a repository. Discovery is a part of ipv6ddns, and ipv6ddns with no tasks does what the ipv6disc command does: it discovers, and its report and `--live` show the hosts. At the cutover the ipv6disc command, its packages and its image are retired, and its repository is archived.
 - **A clean break.** The configuration, the flags, `/status.json` and `/metrics` may change where a better shape is possible. A migration page tells users what to change.
-- **The targets with a prebuilt Rust standard library only.** Against the Go release, that loses every MIPS, OpenBSD, and the BSDs on ARM: FreeBSD and NetBSD have a prebuilt standard library on x86 alone. ARMv5, v6 and v7 stay.
+- **The targets with a prebuilt Rust standard library only.** Against the Go release, that loses every MIPS, s390x, OpenBSD, and the BSDs on ARM: s390x has none with musl, and the Linux binaries are static; FreeBSD and NetBSD have a prebuilt standard library on x86 alone. ARMv5, v6 and v7 stay.
 - **The name stays ipv6ddns.** The repository, the binary, the packages, the image, the tap and the app keep it.
 - **A long-lived `rust` branch.** At the cutover, the Rust replaces the Go in one release, under the same repository, packages, image, tap and app.
 
@@ -134,7 +134,6 @@ A control message of each packet tells the interface it came by and its hop limi
 The release targets:
 
 - **Linux, static, with musl:** x86_64, i686, aarch64, ARMv5, ARMv6, ARMv7, riscv64, ppc64, ppc64le, loongarch64.
-- **Linux, with glibc:** s390x. Rust has no prebuilt standard library for it with musl, so its binary needs the system's glibc, of a version the build pins.
 - **macOS:** aarch64, x86_64.
 - **Windows:** x86_64, i686, aarch64.
 - **FreeBSD:** x86_64, i686. **NetBSD:** x86_64.
@@ -142,15 +141,16 @@ The release targets:
 
 From phase 2, the first with code that differs by system, a CI job builds every target, and how each is linked from the release's machine, with zig or with cross's images or on a runner of its own system, is settled then. It is checked again in phase 3, the first with ring. A target that can't be built is dropped then, and the release notes say so.
 
-## What is kept of an installed version
+## The upgrade
 
-The clean break is of what a user writes and reads. Of the files the program keeps in its state folder:
+Nothing of an installed version is read: not its configuration, and not the files of its state folder. The migration page says so, and what follows from it:
 
-- **Home Assistant's identity and key are read as they are.** Without them the device is a new one to Home Assistant, with new entities.
-- **ACME's account and certificates are read as they are.** Without them every certificate is asked again at the upgrade.
-- **The others start empty:** a push source's addresses, the challenges, the names of a DHCP server and the blocklists' copies. Each is written again within its lifetime.
+- **The configuration is written again**, before the upgrade. `ipv6ddns --check` reads one and tells its errors without starting, so it can be tried while the old version runs.
+- **Home Assistant sees a new device.** The old one, and its entities, are removed there by hand.
+- **Every ACME certificate is asked again**, with a new account.
+- **The rest fills again by itself:** a push source's addresses, the challenges, the names of a DHCP server and the blocklists' copies.
 
-The packages keep what their tests hold: the exit code 78 for a configuration that can't be used, the capabilities, and that an upgrade keeps the configuration. The migration page says that the configuration must be rewritten before the upgrade, and `ipv6ddns --check` reads one and tells its errors without starting.
+The packages keep what their tests hold: the exit code 78 for a configuration that can't be used, the capabilities, and that a package's upgrade leaves the configuration file alone.
 
 ## Testing
 
