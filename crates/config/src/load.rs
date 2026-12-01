@@ -68,6 +68,8 @@ const TOP: &[&str] = &[
     "plugins",
     "sources",
     "zones",
+    "listeners",
+    "resolvers",
     "tasks",
     "web",
     "state_dir",
@@ -133,7 +135,22 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         _ => Vec::new(),
     };
     let given = given(top.remove("sources"), &sources.folder, &mut problems);
-    let zones = zones(top.remove("zones"), &mut problems);
+    let listeners = crate::dns::listeners(top.remove("listeners"), &mut problems);
+    let resolvers = crate::dns::resolvers(top.remove("resolvers"), &listeners, &mut problems);
+    let mut local = Vec::new();
+    let zones = zones(top.remove("zones"), &mut local, &mut problems);
+    let local_zones = crate::dns::zones(local, &resolvers, &mut problems);
+    crate::dns::loops(&resolvers, &local_zones, &mut problems);
+    // Each zone a task may name, with the name of the zone where it is known already.
+    let mut origins: IndexMap<String, Option<values::Fqdn>> = zones
+        .iter()
+        .map(|(name, zone)| (name.clone(), zone.settings.zone().cloned()))
+        .collect();
+    origins.extend(
+        local_zones
+            .iter()
+            .map(|(name, zone)| (name.clone(), Some(zone.zone.clone()))),
+    );
     let kinds: Vec<(String, Option<&'static str>)> = written
         .iter()
         .map(|name| {
@@ -143,8 +160,39 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
             )
         })
         .collect();
-    let tasks = tasks(top.remove("tasks"), &zones, &written, &kinds, &mut problems);
-    let web = web.and_then(|web| listen(web, &mut problems));
+    let tasks = tasks(
+        top.remove("tasks"),
+        &origins,
+        &written,
+        &kinds,
+        &mut problems,
+    );
+    let web = web.and_then(|web| listen(web, &listeners, &mut problems));
+    crate::dns::check(
+        &listeners,
+        &resolvers,
+        web.as_ref().map(|web| web.listeners.as_slice()),
+        &mut problems,
+    );
+    // A zone's records are of the names no task publishes.
+    for (name, zone) in &local_zones {
+        for (task_name, task) in &tasks {
+            for spec in task
+                .names
+                .get(name)
+                .into_iter()
+                .flatten()
+                .filter(|spec| !spec.is_template())
+            {
+                let Ok(full) = in_zone(spec.as_str(), &zone.zone) else {
+                    continue;
+                };
+                if zone.records.contains_key(&crate::dns::name_of(&full)) {
+                    problems.push(Problem::at(&format!("zones.{name}.records"), format!("{full} is a name of the task {task_name}, which gives its addresses: records are of other names")));
+                }
+            }
+        }
+    }
     let discovery = discovery.settings(&mut problems);
 
     if !problems.is_empty() {
@@ -157,6 +205,9 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         },
         discovery,
         zones,
+        local_zones,
+        listeners,
+        resolvers,
         tasks,
         plugins,
         sources: given,
@@ -254,32 +305,36 @@ impl DiscoverySection {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WebSection {
-    /// Where the web server listens: each an address and a port, as `[::1]:8053`, or a port
-    /// alone, for every address of the machine.
-    listen: Vec<Value>,
+    /// The listeners the web server answers on: their entries of `http://`.
+    #[serde(default)]
+    listeners: Vec<String>,
 }
 
-fn listen(web: WebSection, problems: &mut Vec<Problem>) -> Option<Web> {
-    let mut addresses = Vec::new();
-    for (i, entry) in web.listen.iter().enumerate() {
-        let path = format!("web.listen[{i}]");
-        let text = match entry {
-            Value::String(text) => text.clone(),
-            Value::Number(number) => number.to_string().trim_end_matches(".0").to_string(),
-            _ => {
-                problems.push(Problem::at(&path, "not an address and a port: write both, as [::1]:8053, or a port alone, as 8053"));
-                continue;
-            }
-        };
-        match text.parse::<u16>().map(|port| SocketAddr::from(([0u16; 8], port))).or_else(|_| text.parse::<SocketAddr>()) {
-            Ok(address) if address.port() != 0 => addresses.push(address),
-            _ => problems.push(Problem::at(&path, format!("{text:?} is not an address and a port: write both, as [::1]:8053 or 192.168.1.5:8053, or a port alone, as 8053"))),
+fn listen(
+    web: WebSection,
+    listeners: &IndexMap<String, crate::Listener>,
+    problems: &mut Vec<Problem>,
+) -> Option<Web> {
+    if web.listeners.is_empty() {
+        problems.push(Problem::at("web.listeners", "it is empty: write the listeners where the web server answers, each one of listeners:, whose entries are as http://8053, or leave web: out for no web server"));
+    }
+    for (i, listener) in web.listeners.iter().enumerate() {
+        if !listeners.contains_key(listener) {
+            let all: Vec<&str> = listeners.keys().map(String::as_str).collect();
+            let which = if all.is_empty() {
+                "there are no listeners: write one under listeners:".to_string()
+            } else {
+                format!("the listeners are {}", all.join(", "))
+            };
+            problems.push(Problem::at(
+                &format!("web.listeners[{i}]"),
+                format!("there is no listener {listener}: {which}"),
+            ));
         }
     }
-    if web.listen.is_empty() {
-        problems.push(Problem::at("web.listen", "it is empty: write where the web server listens, as - 8053, or leave web: out for no web server"));
-    }
-    Some(Web { listen: addresses })
+    Some(Web {
+        listeners: web.listeners,
+    })
 }
 
 #[derive(Deserialize)]
@@ -452,7 +507,11 @@ fn given(
     sources
 }
 
-fn zones(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, Zone> {
+fn zones(
+    value: Option<Value>,
+    local: &mut Vec<(String, Map<String, Value>)>,
+    problems: &mut Vec<Problem>,
+) -> IndexMap<String, Zone> {
     let mut zones = IndexMap::new();
     let Some(map) = named(value, "zones", "a zone", problems) else {
         return zones;
@@ -463,6 +522,12 @@ fn zones(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
             problems.push(Problem::at(&path, "not the settings of a zone: write its provider and what the provider needs, as provider: cloudflare"));
             continue;
         };
+        // A zone the resolvers answer is read with them.
+        if settings.get("provider").and_then(Value::as_str) == Some("resolver") {
+            settings.remove("provider");
+            local.push((name, settings));
+            continue;
+        }
         // What every zone has, taken out of what its provider reads.
         let common = Value::Object(
             settings
@@ -477,7 +542,7 @@ fn zones(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
             problems.push(Problem::at(
                 &format!("{path}.provider"),
                 format!(
-                    "it is missing: write the zone's provider, one of {}",
+                    "it is missing: write the zone's provider, one of {}, or resolver",
                     providers::PROVIDERS.join(", ")
                 ),
             ));
@@ -503,7 +568,7 @@ fn zones(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
                 problems.push(Problem::at(
                     &format!("{path}.provider"),
                     format!(
-                        "{named:?} is no provider: write one of {}",
+                        "{named:?} is no provider: write one of {}, or resolver",
                         providers::PROVIDERS.join(", ")
                     ),
                 ));
@@ -553,7 +618,7 @@ struct TaskSection {
 
 fn tasks(
     value: Option<Value>,
-    zones: &IndexMap<String, Zone>,
+    zones: &IndexMap<String, Option<values::Fqdn>>,
     sources: &[String],
     // Each source written, with its type where its settings are right.
     kinds: &[(String, Option<&'static str>)],
@@ -626,7 +691,7 @@ fn tasks(
             }
             for (i, spec) in names.iter().enumerate() {
                 // A name written as it is is tried in its zone now, where the zone is known.
-                if let (false, Some(origin)) = (spec.is_template(), known.settings.zone())
+                if let (false, Some(origin)) = (spec.is_template(), known.as_ref())
                     && let Err(message) = in_zone(spec.as_str(), origin)
                 {
                     problems.push(Problem::at(&format!("{path}[{i}]"), message));
@@ -646,7 +711,7 @@ fn tasks(
 }
 
 /// The value of a key that is a map of names, as `zones:` is.
-fn named(
+pub(crate) fn named(
     value: Option<Value>,
     key: &str,
     one: &str,
@@ -678,7 +743,11 @@ fn section<T: DeserializeOwned>(
 }
 
 /// Reads a value as a type: what is wrong is a problem at its key, under `path`.
-fn typed<T: DeserializeOwned>(value: Value, path: &str, problems: &mut Vec<Problem>) -> Option<T> {
+pub(crate) fn typed<T: DeserializeOwned>(
+    value: Value,
+    path: &str,
+    problems: &mut Vec<Problem>,
+) -> Option<T> {
     match serde_path_to_error::deserialize::<_, T>(value) {
         Ok(read) => Some(read),
         Err(error) => {

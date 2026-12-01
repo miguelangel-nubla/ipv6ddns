@@ -59,10 +59,14 @@ tasks:
     names:
       lan:
         - "{hostname}"
+listeners:
+  web:
+    listen:
+      - http://8053
+      - http://[::1]:9000
 web:
-  listen:
-    - 8053
-    - "[::1]:9000"
+  listeners:
+    - web
 "#;
 
 fn sources() -> Sources {
@@ -148,14 +152,13 @@ fn a_configuration_is_read_into_its_types() {
     );
     assert!(config.tasks["everything"].names["lan"][0].is_template());
 
-    let listen: Vec<String> = config
-        .web
-        .unwrap()
+    assert_eq!(config.web.unwrap().listeners, ["web"]);
+    let listen: Vec<String> = config.listeners["web"]
         .listen
         .iter()
-        .map(ToString::to_string)
+        .map(|entry| format!("{:?} {}", entry.at, entry.port))
         .collect();
-    assert_eq!(listen, ["[::]:8053", "[::1]:9000"]);
+    assert_eq!(listen, ["Every 8053", "Address(::1) 9000"]);
 }
 
 #[test]
@@ -252,13 +255,13 @@ tasks:
     name:
       d: [x]
 web:
-  listen:
-    - localhost
+  listeners:
+    - nowhere
 "#,
     );
     let expected = [
         "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
-        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, tasks, web, state_dir",
+        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, tasks, web, state_dir",
         "log.level: \"loud\" is none of: debug, info, warn, error",
         "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl",
         "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
@@ -269,15 +272,19 @@ web:
         "tasks.one.names.d[0]: nas.example.org. is not of the zone example.com: write a name of the zone, as nas or nas.example.com",
         "tasks.two.hosts[0].mac: \"00:11:22:33:44\" is not a MAC address: write six pairs of hexadecimal digits, as 00:11:22:33:44:55, or a MAC and a mask, as 00:11:22:00:00:00/ff:ff:ff:00:00:00",
         "tasks.three.hosts[0].address.type[0]: \"public\" is no kind of address: write one of global, private, ula, cgnat, link_local, eui64, random, temporary, with a ! before it for all but that kind",
-        "web.listen[0]: \"localhost\" is not an address and a port: write both, as [::1]:8053 or 192.168.1.5:8053, or a port alone, as 8053",
+        "web.listeners[0]: there is no listener nowhere: there are no listeners: write one under listeners:",
         "discovery.lifetime: less than 30 seconds is too short a time to ask a host again in before it expires: write 30s at the least, as lifetime: 1h",
         "discovery.exclude_interfaces: eth0 is in interfaces too: write it in one of the two",
     ];
     // Each says the providers there are, whichever they are.
     let providers = providers::PROVIDERS.join(", ");
     let of_a_provider = [
-        format!("zones.b.provider: \"route66\" is no provider: write one of {providers}"),
-        format!("zones.c.provider: it is missing: write the zone's provider, one of {providers}"),
+        format!(
+            "zones.b.provider: \"route66\" is no provider: write one of {providers}, or resolver"
+        ),
+        format!(
+            "zones.c.provider: it is missing: write the zone's provider, one of {providers}, or resolver"
+        ),
     ];
     for wanted in expected
         .iter()
@@ -518,6 +525,202 @@ tasks:
             "tasks.rule.hosts[0].address.prefix_source: the source j is of type dns, which has no prefix: only a push source has one, sent by its router",
             "tasks.rule.hosts[1].address.prefix_source: there is no source lan: write the name of a push source of sources:",
             "tasks.template.sources: the task's names are all templates, which a host fills in, and a source has no host: so its addresses would go to no name. Write a name as it is, as - www",
+        ]
+    );
+}
+
+#[test]
+fn a_resolver_is_read_with_its_listeners_and_its_zones() {
+    let text = r#"
+listeners:
+  lan:
+    listen:
+      - dns://192.168.1.0/24
+      - http://8053
+    allow:
+      - 192.168.1.0/24
+      - fd00::1
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream:
+      - dns.example.net
+      - 192.168.1.1
+    bootstrap: 9.9.9.9
+    records:
+      - www.example.com. CNAME nas.lan.example.com.
+    private_reverse: forward
+zones:
+  home:
+    provider: resolver
+    zone: lan.example.com
+    ttl: 5m
+    records:
+      - printer A 192.168.1.20
+      - files CNAME nas
+  public:
+    provider: cloudflare
+    token: abc
+    zone: example.com
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      home:
+        - nas
+      public:
+        - nas
+web:
+  listeners:
+    - lan
+"#;
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let resolver = &config.resolvers["lan"];
+    assert_eq!(resolver.upstream.len(), 2);
+    assert_eq!(resolver.bootstrap, ["9.9.9.9:53".parse().unwrap()]);
+    assert_eq!((resolver.cache_size, resolver.records.len()), (10000, 1));
+    assert_eq!(resolver.private_reverse, resolver::PrivateReverse::Forward);
+    assert_eq!(config.listeners["lan"].allow.as_ref().unwrap().len(), 2);
+    let home = &config.local_zones["home"];
+    assert_eq!(
+        (home.zone.as_str(), home.ttl, home.records.len()),
+        ("lan.example.com", Duration::from_secs(300), 2)
+    );
+    assert_eq!(home.resolvers, ["lan"], "every resolver, without resolvers");
+    assert_eq!(config.zones.keys().collect::<Vec<_>>(), ["public"]);
+}
+
+#[test]
+fn what_is_wrong_in_a_resolver_is_said_at_its_key() {
+    let text = r#"
+listeners:
+  a:
+    listen:
+      - 192.168.1.2
+      - tls://192.168.1.2
+    allow: []
+  unused:
+    listen:
+      - dns://5353
+  b:
+    listen:
+      - http://8053
+  c:
+    listen:
+      - dns://192.168.1.3
+resolvers:
+  one:
+    listeners:
+      - b
+      - nowhere
+    upstream:
+      - dns.example.net
+      - tls://1.1.1.1
+    records:
+      - www.example.com CNAME nas.lan.example.com.
+  two: {}
+  three:
+    listeners:
+      - c
+    upstream: 192.168.1.1
+    bootstrap: 9.9.9.9
+    records:
+      - tv.lan.example.com. A 192.168.1.30
+  four:
+    listeners:
+      - c
+    upstream: 192.168.1.1
+zones:
+  home:
+    provider: resolver
+    zone: lan.example.com
+    debounce: 1s
+    resolvers:
+      - three
+      - five
+    records:
+      - printer.example.com. A 192.168.1.20
+  again:
+    provider: resolver
+    zone: lan.example.com
+    resolvers:
+      - three
+    records:
+      - nas TXT x
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      again:
+        - nas
+"#;
+    let problems: Vec<String> = load(text, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let expected = [
+        "listeners.a.listen[0]: \"192.168.1.2\" has no scheme: write it as dns:// or http://, as dns://192.168.1.2",
+        "listeners.a.listen[1]: \"tls://192.168.1.2\" is encrypted, which this version does not serve yet: write dns:// for a resolver, and http:// for the web server",
+        "listeners.a.allow: it is empty: write the clients, as - 192.168.1.0/24, or leave allow out for the default",
+        "resolvers.one.listeners[1]: there is no listener nowhere: the listeners are a, unused, b, c",
+        "resolvers.one.upstream[1]: \"tls://1.1.1.1\" is encrypted, which this version does not ask yet: write a server of plain DNS, as 1.1.1.1",
+        "resolvers.one.upstream: \"dns.example.net\" is a host name, and there is no bootstrap to look it up: write bootstrap, the servers asked for that alone, as bootstrap: 9.9.9.9. The system's resolver is not asked, as it may be this one",
+        "resolvers.one.records: \"www.example.com CNAME nas.lan.example.com.\": the name www.example.com must be in full, with a dot at its end, as www.example.com.: these records are of no zone",
+        "resolvers.two.listeners: it is missing: write the listeners where the resolver answers, each one of listeners:, whose entries are as dns://192.168.1.2",
+        "resolvers.two.upstream: it is missing: write one or more servers to ask about the names that are not the resolver's own, as - 192.168.1.1 or - 1.1.1.1:53. Without them it answers no other name",
+        "resolvers.three.bootstrap: it only looks up the upstream servers given by host name, and every one here is an address: leave it out",
+        "resolvers.four.listeners: the listener c is the resolver three's already: a listener has one resolver, so give this one a listener of its own",
+        "zones.home.debounce: a zone of a resolver has none: a change is answered at once, and nothing can fail. Leave it out",
+        "zones.home.resolvers[1]: there is no resolver five: the resolvers are one, two, three, four",
+        "zones.home.records: \"printer.example.com. A 192.168.1.20\": printer.example.com. is not of the zone lan.example.com.: a zone's records are of its names, relative to it or in full within it",
+        "resolvers.three.records: tv.lan.example.com. is of the zone lan.example.com, of zones.home: write it in that zone's records",
+        "zones.again: it is the zone lan.example.com of the resolver three, as zones.home is: a zone of a resolver is written once",
+        "listeners.a: no server uses it: name it in a resolver's listeners or in web.listeners, or leave it out",
+        "listeners.unused: no server uses it: name it in a resolver's listeners or in web.listeners, or leave it out",
+        "listeners.b.listen[0]: http://8053 is HTTP, which only the web server serves, and it doesn't use b: name it in web.listeners, or leave the entry out",
+        "listeners.b.listen: a resolver uses the listener, and it has no entry of DNS: write one, as - dns://192.168.1.2",
+        "zones.again.records: nas.lan.example.com is a name of the task nas, which gives its addresses: records are of other names",
+    ];
+    assert_eq!(problems, expected, "{problems:#?}");
+}
+
+#[test]
+fn cnames_in_a_loop_are_said_once() {
+    let text = r#"
+listeners:
+  lan:
+    listen: dns://192.168.1.2
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+    records:
+      - www.example.com. CNAME b.home.arpa.
+zones:
+  home:
+    provider: resolver
+    zone: home.arpa
+    records:
+      - a CNAME b
+      - b CNAME C
+      - c CNAME a
+      - fine CNAME printer
+      - printer A 192.168.1.20
+"#;
+    let problems: Vec<String> = load(text, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            "resolvers.lan: the CNAMEs a.home.arpa. -> b.home.arpa. -> c.home.arpa. -> a.home.arpa. are a loop: a name of it has no answer"
         ]
     );
 }

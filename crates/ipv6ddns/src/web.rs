@@ -22,7 +22,12 @@ use crate::app::State;
 const HIDDEN: &str = "it failed: the log says why";
 
 /// Serves the connections of a socket, until `stop`.
-pub async fn serve(listener: TcpListener, state: State, stop: CancellationToken) {
+pub async fn serve(
+    listener: TcpListener,
+    state: State,
+    allow: Option<std::sync::Arc<Vec<values::Prefix>>>,
+    stop: CancellationToken,
+) {
     loop {
         let stream = tokio::select! {
             () = stop.cancelled() => return,
@@ -35,12 +40,23 @@ pub async fn serve(listener: TcpListener, state: State, stop: CancellationToken)
             },
         };
         let (stream, from) = stream;
+        // The clients outside those written are refused.
+        let refused = allow
+            .as_ref()
+            .is_some_and(|allow| !crate::dns::allows(allow, from.ip()));
         let state = state.clone();
         let stop = stop.clone();
         tokio::spawn(async move {
             let service = service_fn(move |request: Request<Incoming>| {
                 let state = state.clone();
                 async move {
+                    if refused {
+                        let mut response = Response::new(Full::new(Bytes::from(
+                            "this address is none the web server answers\n",
+                        )));
+                        *response.status_mut() = StatusCode::FORBIDDEN;
+                        return Ok(response);
+                    }
                     if request.uri().path() == crate::push::PATH {
                         return Ok(update(request, &state, from.ip()).await);
                     }
@@ -229,6 +245,11 @@ pub fn status(state: &State) -> Value {
             (name.clone(), value)
         })
         .collect();
+    let resolvers: serde_json::Map<String, Value> = state
+        .resolvers
+        .iter()
+        .map(|(name, runtime)| (name.clone(), runtime.status()))
+        .collect();
     let snapshot = state.hosts.now();
     let hosts: Vec<Value> = snapshot
         .hosts
@@ -261,6 +282,7 @@ pub fn status(state: &State) -> Value {
         "zones": zones,
         "plugins": plugins,
         "sources": sources,
+        "resolvers": resolvers,
         "hosts": hosts,
     })
 }

@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 base64 = { workspace = true }
 clap = { workspace = true }
+hickory-proto = { workspace = true }
 config = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true }
@@ -22,11 +23,15 @@ url = { workspace = true }
 discovery = { workspace = true }
 plugins = { workspace = true }
 providers = { workspace = true }
+resolver = { workspace = true }
 sources = { workspace = true }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 values = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 async-trait = { workspace = true }

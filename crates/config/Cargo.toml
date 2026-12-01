@@ -12,6 +12,7 @@ publish.workspace = true
 discovery = { workspace = true }
 plugins = { workspace = true }
 providers = { workspace = true }
+resolver = { workspace = true }
 sources = { workspace = true }
 values = { workspace = true }
 indexmap = { workspace = true }

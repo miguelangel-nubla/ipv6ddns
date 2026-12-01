@@ -1,0 +1,774 @@
+//! The listeners, the resolvers and the zones they answer: their types, and how they are read.
+
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+
+use indexmap::IndexMap;
+use resolver::{Name, PrivateReverse, Record};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use values::{Fqdn, Prefix, Span};
+
+use crate::load::{Problem, named, typed};
+
+/// What an entry of a listener serves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Scheme {
+    /// Plain DNS, over UDP and TCP, for a resolver.
+    Dns,
+    /// HTTP, for the web server.
+    Http,
+}
+
+impl Scheme {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dns => "dns",
+            Self::Http => "http",
+        }
+    }
+
+    fn port(self) -> u16 {
+        match self {
+            Self::Dns => 53,
+            Self::Http => 8053,
+        }
+    }
+}
+
+/// Where an entry listens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum At {
+    /// Every address of the machine.
+    Every,
+    Address(IpAddr),
+    /// Each of the machine's addresses in this network.
+    Network(Prefix),
+    /// Each address a host name resolves to at the start.
+    Host(String),
+}
+
+/// An entry of a listener, as `dns://192.168.1.0/24`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub scheme: Scheme,
+    pub at: At,
+    pub port: u16,
+    /// As it is written, for what is said of it.
+    pub written: String,
+}
+
+/// Where servers listen, and the clients they answer there.
+#[derive(Clone, Debug)]
+pub struct Listener {
+    pub listen: Vec<Entry>,
+    /// The clients its servers answer: a server's own replaces it.
+    pub allow: Option<Vec<Prefix>>,
+}
+
+/// A server a resolver asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upstream {
+    /// An address, or a host name that `bootstrap` looks up.
+    pub host: UpstreamHost,
+    pub port: u16,
+    pub written: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpstreamHost {
+    Address(IpAddr),
+    Name(String),
+}
+
+/// A resolver: where it answers, whom, and whom it asks.
+#[derive(Clone, Debug)]
+pub struct Resolver {
+    pub listeners: Vec<String>,
+    /// The clients it answers, on all its listeners: without it, each listener's.
+    pub allow: Option<Vec<Prefix>>,
+    pub upstream: Vec<Upstream>,
+    /// The servers that look up an upstream given by host name, and nothing else.
+    pub bootstrap: Vec<SocketAddr>,
+    pub cache_size: usize,
+    /// Its own records, of names outside its zones.
+    pub records: BTreeMap<Name, Vec<Record>>,
+    pub private_reverse: PrivateReverse,
+}
+
+/// A zone that resolvers answer, from memory.
+#[derive(Clone, Debug)]
+pub struct LocalZone {
+    pub zone: Fqdn,
+    pub ttl: Duration,
+    /// The resolvers that answer it.
+    pub resolvers: Vec<String>,
+    pub records: BTreeMap<Name, Vec<Record>>,
+}
+
+/// One, or a list: a key with one value needs no dash.
+struct OneOrMany(Vec<Value>);
+
+impl<'de> Deserialize<'de> for OneOrMany {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match Value::deserialize(deserializer)? {
+            Value::Array(many) => Self(many),
+            Value::Null => Self(Vec::new()),
+            one => Self(vec![one]),
+        })
+    }
+}
+
+impl OneOrMany {
+    fn texts(self) -> Vec<String> {
+        self.0
+            .into_iter()
+            .map(|value| match value {
+                Value::String(text) => text,
+                Value::Number(number) => number.to_string().trim_end_matches(".0").to_string(),
+                other => other.to_string(),
+            })
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListenerSection {
+    listen: OneOrMany,
+    #[serde(default)]
+    allow: Option<OneOrMany>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ResolverSection {
+    #[serde(default)]
+    listeners: Vec<String>,
+    #[serde(default)]
+    allow: Option<OneOrMany>,
+    #[serde(default)]
+    upstream: Option<OneOrMany>,
+    #[serde(default)]
+    bootstrap: Option<OneOrMany>,
+    #[serde(default)]
+    cache_size: Option<usize>,
+    #[serde(default)]
+    records: Vec<String>,
+    #[serde(default)]
+    private_reverse: Option<PrivateReverseSetting>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum PrivateReverseSetting {
+    Answer,
+    Forward,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoneSection {
+    zone: Fqdn,
+    #[serde(default)]
+    ttl: Option<Span>,
+    #[serde(default)]
+    resolvers: Option<Vec<String>>,
+    #[serde(default)]
+    records: Vec<String>,
+}
+
+/// A host and a port as they are written, with the port of the scheme without one: `host`,
+/// `host:port`, `[v6]`, `[v6]:port` or a bare IPv6 address.
+fn host_and_port(text: &str, port: u16) -> Option<(String, u16)> {
+    if let Ok(ip) = text.parse::<IpAddr>() {
+        return Some((ip.to_string(), port));
+    }
+    if let Some(rest) = text.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(port) => port.parse().ok().filter(|port| *port != 0)?,
+            None if after.is_empty() => port,
+            None => return None,
+        };
+        return host.parse::<IpAddr>().ok().map(|ip| (ip.to_string(), port));
+    }
+    match text.rsplit_once(':') {
+        Some((host, port)) => Some((
+            host.to_string(),
+            port.parse().ok().filter(|port| *port != 0)?,
+        )),
+        None => Some((text.to_string(), port)),
+    }
+}
+
+/// Whether a text can be the name of a host.
+fn is_host_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.parse::<Fqdn>().is_ok()
+        && text.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+fn entry(text: &str) -> Result<Entry, String> {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return Err(format!(
+            "{text:?} has no scheme: write it as dns:// or http://, as dns://{text}"
+        ));
+    };
+    let scheme = match scheme {
+        "dns" => Scheme::Dns,
+        "http" => Scheme::Http,
+        "tls" | "https" | "quic" => {
+            return Err(format!(
+                "{text:?} is encrypted, which this version does not serve yet: write dns:// for a resolver, and http:// for the web server"
+            ));
+        }
+        other => {
+            return Err(format!(
+                "{text:?} has the scheme {other}, which is none: write dns:// or http://"
+            ));
+        }
+    };
+    let wrong = || {
+        format!(
+            "{text:?} is not where to listen: write a network, as {0}://192.168.1.0/24, an address, as {0}://192.168.1.2 or {0}://[fd00::2]:5353, a host name, or a port alone, as {0}://{1}",
+            scheme.name(),
+            scheme.port()
+        )
+    };
+    let written = text.to_string();
+    if let Ok(port) = rest.parse::<u16>() {
+        if port == 0 {
+            return Err(wrong());
+        }
+        return Ok(Entry {
+            scheme,
+            at: At::Every,
+            port,
+            written,
+        });
+    }
+    // A network, with a port after it or without.
+    if rest.contains('/') {
+        let (network, port) = match rest.rsplit_once(':') {
+            Some((network, port)) if !port.contains(['/', ']']) && network.contains('/') => (
+                network,
+                port.parse::<u16>()
+                    .ok()
+                    .filter(|port| *port != 0)
+                    .ok_or_else(wrong)?,
+            ),
+            _ => (rest, scheme.port()),
+        };
+        let network = network.trim_start_matches('[').replace("]/", "/");
+        let prefix: Prefix = network.parse().map_err(|_| wrong())?;
+        return Ok(Entry {
+            scheme,
+            at: At::Network(prefix),
+            port,
+            written,
+        });
+    }
+    let (host, port) = host_and_port(rest, scheme.port()).ok_or_else(wrong)?;
+    let at = match host.parse::<IpAddr>() {
+        Ok(ip) => At::Address(ip),
+        Err(_) if is_host_name(&host) => At::Host(host),
+        Err(_) => return Err(wrong()),
+    };
+    Ok(Entry {
+        scheme,
+        at,
+        port,
+        written,
+    })
+}
+
+/// The clients of an `allow`: networks, or addresses. One given empty is an error, and not
+/// the default: as `allow: ${ALLOWED}` of a variable that is empty.
+fn allow(given: Option<OneOrMany>, path: &str, problems: &mut Vec<Problem>) -> Option<Vec<Prefix>> {
+    let texts: Vec<String> = given?
+        .texts()
+        .into_iter()
+        .filter(|text| !text.trim().is_empty())
+        .collect();
+    if texts.is_empty() {
+        problems.push(Problem::at(path, "it is empty: write the clients, as - 192.168.1.0/24, or leave allow out for the default"));
+        return None;
+    }
+    let mut networks = Vec::new();
+    for (i, text) in texts.iter().enumerate() {
+        let parsed = text.parse::<Prefix>().ok().or_else(|| {
+            let ip: IpAddr = text.parse().ok()?;
+            Prefix::new(ip, if ip.is_ipv4() { 32 } else { 128 })
+        });
+        match parsed {
+            Some(prefix) => networks.push(prefix),
+            None => problems.push(Problem::at(&format!("{path}[{i}]"), format!("{text:?} is not a network or an address: write it as 192.168.1.0/24, fd00::/64 or 192.168.1.9"))),
+        }
+    }
+    Some(networks)
+}
+
+pub(crate) fn listeners(
+    value: Option<Value>,
+    problems: &mut Vec<Problem>,
+) -> IndexMap<String, Listener> {
+    let mut listeners = IndexMap::new();
+    let Some(map) = named(value, "listeners", "a listener", problems) else {
+        return listeners;
+    };
+    for (name, value) in map {
+        let path = format!("listeners.{name}");
+        let Some(section) = typed::<ListenerSection>(value, &path, problems) else {
+            continue;
+        };
+        let mut listen = Vec::new();
+        let texts = section.listen.texts();
+        if texts.is_empty() {
+            problems.push(Problem::at(
+                &format!("{path}.listen"),
+                "it is empty: write where to listen, as - dns://192.168.1.0/24",
+            ));
+        }
+        for (i, text) in texts.iter().enumerate() {
+            match entry(text.trim()) {
+                Ok(entry) => listen.push(entry),
+                Err(message) => problems.push(Problem::at(&format!("{path}.listen[{i}]"), message)),
+            }
+        }
+        let allow = allow(section.allow, &format!("{path}.allow"), problems);
+        listeners.insert(name, Listener { listen, allow });
+    }
+    listeners
+}
+
+fn upstream(text: &str) -> Result<Upstream, String> {
+    if let Some((scheme, _)) = text.split_once("://") {
+        return Err(match scheme {
+            "tls" | "https" => format!(
+                "{text:?} is encrypted, which this version does not ask yet: write a server of plain DNS, as 1.1.1.1"
+            ),
+            other => format!(
+                "{text:?} has the scheme {other}, which is none: write a server of plain DNS, as 1.1.1.1 or dns.example.net"
+            ),
+        });
+    }
+    let wrong = || {
+        format!(
+            "{text:?} is not a server: write an address or a host name, with a port or without, as 192.168.1.1, 1.1.1.1:53 or [2606:4700:4700::1111]"
+        )
+    };
+    let (host, port) = host_and_port(text, 53).ok_or_else(wrong)?;
+    let host = match host.parse::<IpAddr>() {
+        Ok(ip) => UpstreamHost::Address(ip),
+        Err(_) if is_host_name(&host) => UpstreamHost::Name(host),
+        Err(_) => return Err(wrong()),
+    };
+    Ok(Upstream {
+        host,
+        port,
+        written: text.to_string(),
+    })
+}
+
+pub(crate) fn resolvers(
+    value: Option<Value>,
+    listeners: &IndexMap<String, Listener>,
+    problems: &mut Vec<Problem>,
+) -> IndexMap<String, Resolver> {
+    let mut resolvers = IndexMap::new();
+    let Some(map) = named(value, "resolvers", "a resolver", problems) else {
+        return resolvers;
+    };
+    for (name, value) in map {
+        let path = format!("resolvers.{name}");
+        let Some(section) = typed::<ResolverSection>(value, &path, problems) else {
+            continue;
+        };
+        if section.listeners.is_empty() {
+            problems.push(Problem::at(&format!("{path}.listeners"), "it is missing: write the listeners where the resolver answers, each one of listeners:, whose entries are as dns://192.168.1.2"));
+        }
+        for (i, listener) in section.listeners.iter().enumerate() {
+            if !listeners.contains_key(listener) {
+                let all: Vec<&str> = listeners.keys().map(String::as_str).collect();
+                let which = if all.is_empty() {
+                    "there are no listeners: write one under listeners:".to_string()
+                } else {
+                    format!("the listeners are {}", all.join(", "))
+                };
+                problems.push(Problem::at(
+                    &format!("{path}.listeners[{i}]"),
+                    format!("there is no listener {listener}: {which}"),
+                ));
+            }
+        }
+        let mut servers = Vec::new();
+        let texts = section.upstream.map(OneOrMany::texts).unwrap_or_default();
+        if texts.is_empty() {
+            problems.push(Problem::at(&format!("{path}.upstream"), "it is missing: write one or more servers to ask about the names that are not the resolver's own, as - 192.168.1.1 or - 1.1.1.1:53. Without them it answers no other name"));
+        }
+        for (i, text) in texts.iter().enumerate() {
+            match upstream(text.trim()) {
+                Ok(server) => servers.push(server),
+                Err(message) => {
+                    problems.push(Problem::at(&format!("{path}.upstream[{i}]"), message))
+                }
+            }
+        }
+        let mut bootstrap = Vec::new();
+        let given = section.bootstrap.map(OneOrMany::texts);
+        for (i, text) in given.iter().flatten().enumerate() {
+            let parsed = host_and_port(text.trim(), 53)
+                .and_then(|(host, port)| Some(SocketAddr::new(host.parse().ok()?, port)));
+            match parsed {
+                Some(address) => bootstrap.push(address),
+                None => problems.push(Problem::at(&format!("{path}.bootstrap[{i}]"), format!("{text:?} is not an address, with a port or without, as 192.168.1.1, 1.1.1.1:53 or [2001:db8::1]:53: the servers of bootstrap are not looked up"))),
+            }
+        }
+        let by_name: Vec<&Upstream> = servers
+            .iter()
+            .filter(|server| matches!(server.host, UpstreamHost::Name(_)))
+            .collect();
+        match (by_name.first(), given.is_some()) {
+            (Some(server), false) => problems.push(Problem::at(
+                &format!("{path}.upstream"),
+                format!("{:?} is a host name, and there is no bootstrap to look it up: write bootstrap, the servers asked for that alone, as bootstrap: 9.9.9.9. The system's resolver is not asked, as it may be this one", server.written),
+            )),
+            (None, true) if !servers.is_empty() => problems.push(Problem::at(&format!("{path}.bootstrap"), "it only looks up the upstream servers given by host name, and every one here is an address: leave it out")),
+            _ => {}
+        }
+        let records = match resolver::parse_records(&section.records, None, 60) {
+            Ok(records) => records,
+            Err(message) => {
+                problems.push(Problem::at(&format!("{path}.records"), message));
+                BTreeMap::new()
+            }
+        };
+        let allow = allow(section.allow, &format!("{path}.allow"), problems);
+        resolvers.insert(
+            name,
+            Resolver {
+                listeners: section.listeners,
+                allow,
+                upstream: servers,
+                bootstrap,
+                cache_size: section.cache_size.unwrap_or(10000),
+                records,
+                private_reverse: match section.private_reverse {
+                    Some(PrivateReverseSetting::Forward) => PrivateReverse::Forward,
+                    _ => PrivateReverse::Answer,
+                },
+            },
+        );
+    }
+    // A listener has one resolver at the most.
+    let mut of: BTreeMap<&str, &str> = BTreeMap::new();
+    for (name, resolver) in &resolvers {
+        for listener in &resolver.listeners {
+            if let Some(other) = of.insert(listener, name)
+                && other != name
+            {
+                problems.push(Problem::at(&format!("resolvers.{name}.listeners"), format!("the listener {listener} is the resolver {other}'s already: a listener has one resolver, so give this one a listener of its own")));
+            }
+        }
+    }
+    resolvers
+}
+
+/// The DNS name of a zone, as the resolver's crate has names.
+pub fn name_of(zone: &Fqdn) -> Name {
+    Name::from_ascii(zone.with_dot()).unwrap_or_else(|_| Name::root())
+}
+
+/// The zones of the provider `resolver`: each with the settings left once its provider was
+/// taken out, and whether it had a debounce or a retry, which mean nothing there.
+pub(crate) fn zones(
+    raw: Vec<(String, Map<String, Value>)>,
+    resolvers: &IndexMap<String, Resolver>,
+    problems: &mut Vec<Problem>,
+) -> IndexMap<String, LocalZone> {
+    let mut zones: IndexMap<String, LocalZone> = IndexMap::new();
+    for (name, mut settings) in raw {
+        let path = format!("zones.{name}");
+        for key in ["debounce", "retry"] {
+            if settings.remove(key).is_some() {
+                problems.push(Problem::at(&format!("{path}.{key}"), "a zone of a resolver has none: a change is answered at once, and nothing can fail. Leave it out"));
+            }
+        }
+        if resolvers.is_empty() {
+            problems.push(Problem::at(&path, "the provider resolver is a zone that the resolvers answer, and there are none: write one under resolvers:, with its listeners and its upstream"));
+            continue;
+        }
+        let Some(section) = typed::<ZoneSection>(Value::Object(settings), &path, problems) else {
+            continue;
+        };
+        let all: Vec<&str> = resolvers.keys().map(String::as_str).collect();
+        let answering = match section.resolvers {
+            None => resolvers.keys().cloned().collect(),
+            Some(given) => {
+                if given.is_empty() {
+                    problems.push(Problem::at(&format!("{path}.resolvers"), format!("it is empty: write the resolvers that answer the zone, of {}, or leave it out for all of them", all.join(", "))));
+                }
+                for (i, resolver) in given.iter().enumerate() {
+                    if !resolvers.contains_key(resolver) {
+                        problems.push(Problem::at(
+                            &format!("{path}.resolvers[{i}]"),
+                            format!(
+                                "there is no resolver {resolver}: the resolvers are {}",
+                                all.join(", ")
+                            ),
+                        ));
+                    } else if given[..i].contains(resolver) {
+                        problems.push(Problem::at(
+                            &format!("{path}.resolvers[{i}]"),
+                            format!("{resolver} is written twice: write each resolver once"),
+                        ));
+                    }
+                }
+                given
+            }
+        };
+        let ttl = section.ttl.map_or(Duration::from_secs(60), |span| span.0);
+        if ttl < Duration::from_secs(1) || ttl > Duration::from_secs(86400 * 7) {
+            problems.push(Problem::at(
+                &format!("{path}.ttl"),
+                "a TTL is from a second to a week: write it as ttl: 1m",
+            ));
+        }
+        let origin = name_of(&section.zone);
+        let records = match resolver::parse_records(
+            &section.records,
+            Some(&origin),
+            u32::try_from(ttl.as_secs()).unwrap_or(60),
+        ) {
+            Ok(records) => records,
+            Err(message) => {
+                problems.push(Problem::at(&format!("{path}.records"), message));
+                BTreeMap::new()
+            }
+        };
+        let mut twice = false;
+        for (other_name, other) in &zones {
+            if other.zone == section.zone
+                && let Some(both) = answering
+                    .iter()
+                    .find(|resolver| other.resolvers.contains(resolver))
+            {
+                problems.push(Problem::at(&path, format!("it is the zone {} of the resolver {both}, as zones.{other_name} is: a zone of a resolver is written once", section.zone)));
+                twice = true;
+            }
+        }
+        // A resolver's own records are of names outside its zones.
+        for resolver_name in answering.iter().filter(|_| !twice) {
+            let own = resolvers
+                .get(resolver_name)
+                .into_iter()
+                .flat_map(|resolver| resolver.records.keys());
+            if let Some(inside) = own.into_iter().find(|record| origin.zone_of(record)) {
+                problems.push(Problem::at(&format!("resolvers.{resolver_name}.records"), format!("{inside} is of the zone {}, of zones.{name}: write it in that zone's records", section.zone)));
+            }
+        }
+        zones.insert(
+            name,
+            LocalZone {
+                zone: section.zone,
+                ttl,
+                resolvers: answering,
+                records,
+            },
+        );
+    }
+    zones
+}
+
+/// CNAMEs that lead back to where they began, among the records one resolver answers: its own
+/// and those of its zones.
+pub(crate) fn loops(
+    resolvers: &IndexMap<String, Resolver>,
+    zones: &IndexMap<String, LocalZone>,
+    problems: &mut Vec<Problem>,
+) {
+    for (name, resolver) in resolvers {
+        let all = zones
+            .values()
+            .filter(|zone| zone.resolvers.contains(name))
+            .flat_map(|zone| zone.records.iter())
+            .chain(resolver.records.iter());
+        let targets: BTreeMap<Name, Name> = all
+            .filter_map(|(owner, records)| {
+                records.iter().find_map(|record| match &record.data {
+                    resolver::RData::CNAME(target) => {
+                        Some((owner.clone(), target.0.to_lowercase()))
+                    }
+                    _ => None,
+                })
+            })
+            .collect();
+        for start in targets.keys() {
+            let mut path = vec![start.clone()];
+            let mut at = start;
+            while let Some(next) = targets.get(at) {
+                path.push(next.clone());
+                if next == start {
+                    // Said once, at the first name of the loop in their order.
+                    if path.iter().min() == Some(start) {
+                        let told: Vec<String> = path.iter().map(ToString::to_string).collect();
+                        problems.push(Problem::at(
+                            &format!("resolvers.{name}"),
+                            format!(
+                                "the CNAMEs {} are a loop: a name of it has no answer",
+                                told.join(" -> ")
+                            ),
+                        ));
+                    }
+                    break;
+                }
+                if path.len() > targets.len() + 1 {
+                    break;
+                }
+                at = next;
+            }
+        }
+    }
+}
+
+/// What the listeners, the servers and each other say that the parts alone can't.
+pub(crate) fn check(
+    listeners: &IndexMap<String, Listener>,
+    resolvers: &IndexMap<String, Resolver>,
+    web: Option<&[String]>,
+    problems: &mut Vec<Problem>,
+) {
+    for (name, listener) in listeners {
+        let of_resolver = resolvers
+            .values()
+            .any(|resolver| resolver.listeners.contains(name));
+        let of_web = web.is_some_and(|web| web.contains(name));
+        if !of_resolver && !of_web {
+            problems.push(Problem::at(&format!("listeners.{name}"), "no server uses it: name it in a resolver's listeners or in web.listeners, or leave it out"));
+            continue;
+        }
+        for (i, entry) in listener.listen.iter().enumerate() {
+            let at = format!("listeners.{name}.listen[{i}]");
+            match entry.scheme {
+                Scheme::Dns if !of_resolver => problems.push(Problem::at(&at, format!("{} is DNS, which only a resolver serves, and none uses {name}: name it in a resolver's listeners, or leave the entry out", entry.written))),
+                Scheme::Http if !of_web => problems.push(Problem::at(&at, format!("{} is HTTP, which only the web server serves, and it doesn't use {name}: name it in web.listeners, or leave the entry out", entry.written))),
+                _ => {}
+            }
+        }
+        if of_resolver
+            && !listener
+                .listen
+                .iter()
+                .any(|entry| entry.scheme == Scheme::Dns)
+            && !listener.listen.is_empty()
+        {
+            problems.push(Problem::at(&format!("listeners.{name}.listen"), "a resolver uses the listener, and it has no entry of DNS: write one, as - dns://192.168.1.2"));
+        }
+        if of_web
+            && !listener
+                .listen
+                .iter()
+                .any(|entry| entry.scheme == Scheme::Http)
+            && !listener.listen.is_empty()
+        {
+            problems.push(Problem::at(&format!("listeners.{name}.listen"), "the web server uses the listener, and it has no entry of HTTP: write one, as - http://8053"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entry_is_a_scheme_and_where_to_listen() {
+        let told =
+            |text: &str| entry(text).map(|e| format!("{} {:?} {}", e.scheme.name(), e.at, e.port));
+        assert_eq!(
+            told("dns://192.168.1.0/24").unwrap(),
+            "dns Network(192.168.1.0/24) 53"
+        );
+        assert_eq!(
+            told("dns://192.168.1.0/24:5353").unwrap(),
+            "dns Network(192.168.1.0/24) 5353"
+        );
+        assert_eq!(
+            told("dns://fd00::/64").unwrap(),
+            "dns Network(fd00::/64) 53"
+        );
+        assert_eq!(
+            told("dns://192.168.1.2").unwrap(),
+            "dns Address(192.168.1.2) 53"
+        );
+        assert_eq!(
+            told("dns://[fd00::2]:5353").unwrap(),
+            "dns Address(fd00::2) 5353"
+        );
+        assert_eq!(told("dns://fd00::2").unwrap(), "dns Address(fd00::2) 53");
+        assert_eq!(told("http://8053").unwrap(), "http Every 8053");
+        assert_eq!(
+            told("http://router.lan:80").unwrap(),
+            "http Host(\"router.lan\") 80"
+        );
+        assert_eq!(
+            told("http://192.168.1.2").unwrap(),
+            "http Address(192.168.1.2) 8053"
+        );
+        assert!(
+            told("192.168.1.2")
+                .unwrap_err()
+                .contains("has no scheme: write it as dns:// or http://, as dns://192.168.1.2")
+        );
+        assert!(
+            told("tls://192.168.1.2")
+                .unwrap_err()
+                .contains("does not serve yet")
+        );
+        assert!(
+            told("ftp://192.168.1.2")
+                .unwrap_err()
+                .contains("has the scheme ftp")
+        );
+        for wrong in [
+            "dns://",
+            "dns://0",
+            "dns://192.168.1.2:0",
+            "dns://192.168.1.0/33",
+            "dns://a b",
+            "dns://192.168.1.2:x",
+        ] {
+            assert!(
+                told(wrong).unwrap_err().contains("is not where to listen"),
+                "{wrong}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_upstream_is_an_address_or_a_host_name() {
+        let told = |text: &str| upstream(text).map(|u| format!("{:?} {}", u.host, u.port));
+        assert_eq!(told("192.168.1.1").unwrap(), "Address(192.168.1.1) 53");
+        assert_eq!(told("1.1.1.1:5353").unwrap(), "Address(1.1.1.1) 5353");
+        assert_eq!(
+            told("[2606:4700:4700::1111]").unwrap(),
+            "Address(2606:4700:4700::1111) 53"
+        );
+        assert_eq!(
+            told("2606:4700:4700::1111").unwrap(),
+            "Address(2606:4700:4700::1111) 53"
+        );
+        assert_eq!(
+            told("dns.example.net").unwrap(),
+            "Name(\"dns.example.net\") 53"
+        );
+        assert!(
+            told("tls://1.1.1.1")
+                .unwrap_err()
+                .contains("does not ask yet")
+        );
+        assert!(told("1.1.1.1:0").unwrap_err().contains("is not a server"));
+        assert!(told("1.2.3").unwrap_err().contains("is not a server"));
+    }
+}
