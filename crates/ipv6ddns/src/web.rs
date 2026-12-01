@@ -345,13 +345,16 @@ pub fn status(state: &State) -> Value {
         .certificates
         .iter()
         .map(|certificate| {
-            let shown = certificate.shown();
             let failed = certificate.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
+            let getting = certificate.getting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            let shown = certificate.shown();
             let value = json!({
-                "names": shown.names,
-                "not_after": crate::report::date(shown.not_after),
-                "expires_in_seconds": shown.not_after - i64::try_from(seconds_now()).unwrap_or(i64::MAX),
-                "error": failed.then_some(HIDDEN),
+                "names": certificate.names(),
+                "not_after": shown.as_ref().map(|shown| crate::report::date(shown.not_after)),
+                "expires_in_seconds": shown.as_ref().map(|shown| shown.not_after - i64::try_from(seconds_now()).unwrap_or(i64::MAX)),
+                "error": (failed || getting.error.is_some()).then_some(HIDDEN),
+                "acme": certificate.is_got(),
+                "next_attempt_in_seconds": getting.next_attempt.map(|at| at.saturating_sub(seconds_now())),
             });
             (certificate.name.clone(), value)
         })

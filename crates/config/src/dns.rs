@@ -103,6 +103,34 @@ pub struct Listener {
 pub struct Certificate {
     pub certificate: std::path::PathBuf,
     pub key: std::path::PathBuf,
+    /// How ipv6ddns gets it by itself, and renews it: none, of files that are given.
+    pub acme: Option<Acme>,
+}
+
+/// A certificate got from an authority that speaks ACME, as Let's Encrypt, by the DNS
+/// challenge.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Acme {
+    /// The names it is for, relative to the zone: a wildcard is one too.
+    pub names: Vec<String>,
+    /// The zone that writes the challenge's record, one of `zones`, of a provider that
+    /// writes TXT records.
+    pub zone: String,
+    /// An address the authority may write to about the account.
+    #[serde(default)]
+    pub email: Option<String>,
+    /// The authority: Let's Encrypt, without it.
+    #[serde(default = "lets_encrypt")]
+    pub directory: String,
+    /// The certificate that signs the directory's own, of an authority of your own: as the
+    /// system trusts certificates, without it.
+    #[serde(default)]
+    pub root: Option<std::path::PathBuf>,
+}
+
+fn lets_encrypt() -> String {
+    "https://acme-v02.api.letsencrypt.org/directory".to_string()
 }
 
 /// How an upstream server is asked.
@@ -232,7 +260,7 @@ struct CertificateSection {
     #[serde(default)]
     key: Option<String>,
     #[serde(default)]
-    acme: Option<Value>,
+    acme: Option<Acme>,
 }
 
 #[derive(Deserialize)]
@@ -610,6 +638,7 @@ fn upstream(text: &str) -> Result<Upstream, String> {
 pub(crate) fn certificates(
     value: Option<Value>,
     folder: &std::path::Path,
+    state_dir: &std::path::Path,
     problems: &mut Vec<Problem>,
 ) -> IndexMap<String, Certificate> {
     let mut certificates: IndexMap<String, Certificate> = IndexMap::new();
@@ -621,21 +650,47 @@ pub(crate) fn certificates(
         let Some(section) = typed::<CertificateSection>(value, &path, problems) else {
             continue;
         };
-        if section.acme.is_some() {
-            problems.push(Problem::at(&format!("{path}.acme"), "a certificate that ipv6ddns gets by itself is not in this version yet: write certificate and key, the files of one you got"));
-            continue;
-        }
-        let (Some(certificate), Some(key)) = (
+        let new = match (
             section.certificate.filter(|text| !text.trim().is_empty()),
             section.key.filter(|text| !text.trim().is_empty()),
-        ) else {
-            problems.push(Problem::at(&path, "it has no files: write certificate, the file of the certificate with its chain, and key, that of its private key, as certificate: fullchain.pem and key: privkey.pem"));
-            continue;
+            section.acme,
+        ) {
+            (Some(certificate), Some(key), acme) => Certificate {
+                certificate: if acme.is_some() {
+                    state_dir.join(certificate)
+                } else {
+                    folder.join(certificate)
+                },
+                key: if acme.is_some() {
+                    state_dir.join(key)
+                } else {
+                    folder.join(key)
+                },
+                acme,
+            },
+            // What is got is kept in the state folder, without files written.
+            (None, None, Some(acme)) => Certificate {
+                certificate: state_dir.join("tls").join(&name).join("fullchain.pem"),
+                key: state_dir.join("tls").join(&name).join("privkey.pem"),
+                acme: Some(acme),
+            },
+            (None, None, None) => {
+                problems.push(Problem::at(&path, "it has no files: write certificate, the file of the certificate with its chain, and key, that of its private key, as certificate: fullchain.pem and key: privkey.pem, or acme, for ipv6ddns to get one"));
+                continue;
+            }
+            _ => {
+                problems.push(Problem::at(&path, "it has one of certificate and key, and not the other: write the two files, or neither with acme"));
+                continue;
+            }
         };
-        let new = Certificate {
-            certificate: folder.join(certificate),
-            key: folder.join(key),
-        };
+        if let Some(acme) = &new.acme {
+            if acme.names.is_empty() {
+                problems.push(Problem::at(&format!("{path}.acme.names"), "it is empty: write the names the certificate is for, relative to the zone, as - dns.lan"));
+            }
+            if !reqwest_url(&acme.directory) || !acme.directory.starts_with("https://") {
+                problems.push(Problem::at(&format!("{path}.acme.directory"), format!("{:?} is not the URL of an authority's directory, of https://: write it as https://acme-staging-v02.api.letsencrypt.org/directory, or leave it out for Let's Encrypt", acme.directory)));
+            }
+        }
         let files = |one: &Certificate| [one.certificate.clone(), one.key.clone()];
         if let Some((other, _)) = certificates
             .iter()
@@ -1097,11 +1152,39 @@ pub(crate) fn permissions(
     resolvers: &IndexMap<String, Resolver>,
     zones: &IndexMap<String, (Option<Fqdn>, bool)>,
     pushes: &IndexMap<String, bool>,
+    certificates: &IndexMap<String, Certificate>,
     problems: &mut Vec<Problem>,
 ) {
     // Each name a key may change, with where it is written: one key alone may change it.
     let mut taken: BTreeMap<String, String> = BTreeMap::new();
     let mut fed: Vec<&str> = Vec::new();
+    // The challenges of ipv6ddns's own certificates first: no key may change those.
+    for (name, certificate) in certificates {
+        let Some(acme) = &certificate.acme else {
+            continue;
+        };
+        let at = format!("certificates.{name}.acme");
+        match zones.get(&acme.zone) {
+            None => {
+                let all: Vec<&str> = zones.keys().map(String::as_str).collect();
+                problems.push(Problem::at(&format!("{at}.zone"), format!("there is no zone {} of a provider: the zones are {}", acme.zone, all.join(", "))));
+            }
+            Some((_, false)) => problems.push(Problem::at(&format!("{at}.zone"), format!("the provider of the zone {} writes no TXT records, which a challenge is: write a zone of a provider that does", acme.zone))),
+            Some((origin, true)) => {
+                for (j, spelled) in acme.names.iter().enumerate() {
+                    match origin.as_ref().map(|origin| crate::names::in_zone(spelled, origin)) {
+                        Some(Err(message)) => problems.push(Problem::at(&format!("{at}.names[{j}]"), message)),
+                        Some(Ok(full)) => {
+                            // A wildcard's challenge is that of the name it is under.
+                            let of = full.as_str().trim_start_matches("*.").to_ascii_lowercase();
+                            taken.insert(format!("_acme-challenge.{of}"), at.clone());
+                        }
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
     for (resolver_name, resolver) in resolvers {
         for (key_name, key) in &resolver.updates.keys {
             for (i, permission) in key.permissions.iter().enumerate() {

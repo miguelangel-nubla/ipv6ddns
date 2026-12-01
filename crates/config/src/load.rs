@@ -161,6 +161,16 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let mut local = Vec::new();
     let zones = zones(top.remove("zones"), &mut local, &mut problems);
     let local_zones = crate::dns::zones(local, &resolvers, &mut problems);
+    let written_certificates: Vec<String> = match top.get("certificates") {
+        Some(Value::Object(map)) => map.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    let certificates = crate::dns::certificates(
+        top.remove("certificates"),
+        &sources.folder,
+        &state_dir,
+        &mut problems,
+    );
     crate::dns::loops(&resolvers, &local_zones, &mut problems);
     {
         // Each zone of a provider, with whether it writes TXT records; and each push source,
@@ -183,7 +193,13 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
                 _ => None,
             })
             .collect();
-        crate::dns::permissions(&resolvers, &of_providers, &pushes, &mut problems);
+        crate::dns::permissions(
+            &resolvers,
+            &of_providers,
+            &pushes,
+            &certificates,
+            &mut problems,
+        );
     }
     // Each zone a task may name, with the name of the zone where it is known already.
     let mut origins: IndexMap<String, Option<values::Fqdn>> = zones
@@ -212,12 +228,6 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         &mut problems,
     );
     let web = web.and_then(|web| listen(web, &listeners, &mut problems));
-    let written_certificates: Vec<String> = match top.get("certificates") {
-        Some(Value::Object(map)) => map.keys().cloned().collect(),
-        _ => Vec::new(),
-    };
-    let certificates =
-        crate::dns::certificates(top.remove("certificates"), &sources.folder, &mut problems);
     crate::dns::check(
         &listeners,
         &resolvers,

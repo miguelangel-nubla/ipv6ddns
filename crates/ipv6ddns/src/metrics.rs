@@ -341,15 +341,48 @@ pub fn metrics(state: &State) -> String {
         state
             .certificates
             .iter()
-            .map(|certificate| {
-                (
+            .filter_map(|certificate| {
+                Some((
                     labels(&[("certificate", &certificate.name)]),
-                    certificate.shown().not_after.to_string(),
-                )
+                    certificate.shown()?.not_after.to_string(),
+                ))
             })
             .collect(),
     );
 
+    let got: Vec<(String, crate::certs::Getting)> = state
+        .certificates
+        .iter()
+        .filter(|certificate| certificate.is_got())
+        .map(|certificate| {
+            (
+                labels(&[("certificate", &certificate.name)]),
+                certificate
+                    .getting
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone(),
+            )
+        })
+        .collect();
+    metric(
+        &mut out,
+        "ipv6ddns_certificate_last_renewal_failed",
+        "gauge",
+        "1 when the last attempt to get a certificate failed.",
+        got.iter()
+            .map(|(of, getting)| (of.clone(), u8::from(getting.error.is_some()).to_string()))
+            .collect(),
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_certificate_next_attempt_timestamp_seconds",
+        "gauge",
+        "When a certificate is asked for next, after an attempt that failed.",
+        got.iter()
+            .filter_map(|(of, getting)| Some((of.clone(), getting.next_attempt?.to_string())))
+            .collect(),
+    );
     let snapshot = state.hosts.now();
     metric(
         &mut out,
@@ -394,7 +427,7 @@ mod tests {
             text.matches("# HELP ").count(),
             text.matches("# TYPE ").count(),
         );
-        assert_eq!((helps, types), (21, 21));
+        assert_eq!((helps, types), (23, 23));
         for line in text.lines().filter(|line| !line.starts_with('#')) {
             assert!(
                 line.rsplit_once(' ')

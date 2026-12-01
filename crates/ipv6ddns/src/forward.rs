@@ -179,7 +179,7 @@ async fn ask_at(server: SocketAddr, question: &Message) -> Result<Message, Strin
 
 /// Asks a server, within its time. An answer with an extended code, as of a version of EDNS
 /// it doesn't know, is about this resolver's own question and not the client's: it is none.
-async fn ask(server: SocketAddr, question: &Message) -> Result<Message, String> {
+pub(crate) async fn ask(server: SocketAddr, question: &Message) -> Result<Message, String> {
     match timeout(EACH, ask_at(server, question)).await {
         Ok(Ok(answer)) if u16::from(answer.metadata.response_code) > 15 => {
             Err(format!("it answered {}", answer.metadata.response_code))
@@ -738,7 +738,9 @@ mod tests {
             ));
         }
         let mut roots = rustls::RootCertStore::empty();
-        roots.add(certificate.shown().key.cert[0].clone()).unwrap();
+        roots
+            .add(certificate.shown().unwrap().key.cert[0].clone())
+            .unwrap();
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let believed = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()

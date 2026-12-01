@@ -1,5 +1,6 @@
 //! ipv6ddns: DNS names for every device on your network, wherever its addresses move.
 
+pub mod acme;
 pub mod app;
 pub mod blocklists;
 pub mod certs;

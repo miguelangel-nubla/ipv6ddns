@@ -195,7 +195,10 @@ impl Runtime {
             .iter()
             .filter(|entry| allows(&entry.allow, who.client))
         {
-            let shown = entry.certificate.shown();
+            // One that is not got yet can't be used.
+            let Some(shown) = entry.certificate.shown() else {
+                continue;
+            };
             // The listener's own name, or else the first of the certificate that is no
             // wildcard: one of wildcards alone is not told.
             let Some(name) = entry

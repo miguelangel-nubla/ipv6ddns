@@ -20,7 +20,8 @@ pub struct Shown {
     pub key: Arc<CertifiedKey>,
     /// The names it is for, in lower case: of DNS, and addresses as they are written.
     pub names: Vec<String>,
-    /// The second it ends, of the clock of the wall.
+    /// The seconds it starts and ends, of the clock of the wall.
+    pub not_before: i64,
     pub not_after: i64,
 }
 
@@ -28,11 +29,26 @@ pub struct Shown {
 pub struct Cert {
     pub name: String,
     files: config::Certificate,
-    shown: RwLock<Arc<Shown>>,
+    /// None, of one that ipv6ddns gets by itself and has not got yet: its encrypted entries
+    /// refuse their connections meanwhile.
+    shown: RwLock<Option<Arc<Shown>>>,
+    /// The names it will be for, of one that is not there yet: as they are written.
+    declared: Vec<String>,
+    /// How getting it goes, of one that ipv6ddns gets by itself.
+    pub getting: Mutex<Getting>,
     /// When its files were last changed, as they were read.
     stamps: Mutex<[Option<SystemTime>; 2]>,
     /// Why files written since don't read: the certificate before is shown meanwhile.
     pub error: Mutex<Option<String>>,
+}
+
+/// How getting a certificate goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Getting {
+    /// Why the last attempt failed: none, when it did not.
+    pub error: Option<String>,
+    /// The second, of the clock of the wall, of the next attempt.
+    pub next_attempt: Option<u64>,
 }
 
 /// Whether a name of a certificate is for a name asked: itself, or a wildcard of one label.
@@ -91,7 +107,10 @@ fn read(files: &config::Certificate) -> Result<Shown, String> {
             }
         }
     }
-    let not_after = parsed.validity().not_after.timestamp();
+    let (not_before, not_after) = (
+        parsed.validity().not_before.timestamp(),
+        parsed.validity().not_after.timestamp(),
+    );
     let provider = rustls::crypto::ring::default_provider();
     // The two as a pair: a key of another certificate is said now, and not at a handshake.
     let key = CertifiedKey::from_der(chain, key, &provider).map_err(|error| {
@@ -104,6 +123,7 @@ fn read(files: &config::Certificate) -> Result<Shown, String> {
     Ok(Shown {
         key: Arc::new(key),
         names,
+        not_before,
         not_after,
     })
 }
@@ -118,22 +138,53 @@ fn stamps(files: &config::Certificate) -> [Option<SystemTime>; 2] {
 }
 
 impl Cert {
-    /// Reads a certificate: one whose files don't read as a pair stops the start.
+    /// Reads a certificate: one whose files don't read as a pair stops the start, unless
+    /// ipv6ddns gets it by itself, which it then does.
     pub fn new(name: &str, files: &config::Certificate) -> Result<Arc<Self>, String> {
         let stamps = stamps(files);
-        let shown = read(files)?;
+        let shown = match (read(files), &files.acme) {
+            (Ok(shown), _) => Some(Arc::new(shown)),
+            (Err(_), Some(_)) => None,
+            (Err(error), None) => return Err(error),
+        };
         Ok(Arc::new(Self {
             name: name.to_string(),
             files: files.clone(),
-            shown: RwLock::new(Arc::new(shown)),
+            shown: RwLock::new(shown),
+            declared: files
+                .acme
+                .as_ref()
+                .map(|acme| acme.names.clone())
+                .unwrap_or_default(),
             stamps: Mutex::new(stamps),
             error: Mutex::new(None),
+            getting: Mutex::default(),
         }))
     }
 
-    /// The certificate as it is shown now.
-    pub fn shown(&self) -> Arc<Shown> {
-        Arc::clone(&self.shown.read().unwrap_or_else(PoisonError::into_inner))
+    /// The certificate as it is shown now: none, of one that is not got yet.
+    pub fn shown(&self) -> Option<Arc<Shown>> {
+        self.shown
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The names it is for: of one that is not got yet, those it will be for, as written.
+    pub fn names(&self) -> Vec<String> {
+        match self.shown() {
+            Some(shown) => shown.names.clone(),
+            None => self
+                .declared
+                .iter()
+                .map(|name| name.to_ascii_lowercase())
+                .collect(),
+        }
+    }
+
+    /// Whether ipv6ddns gets it by itself.
+    pub fn is_got(&self) -> bool {
+        self.files.acme.is_some()
     }
 
     /// Reads the files again when they changed. Ones that don't read keep the certificate
@@ -151,9 +202,11 @@ impl Cert {
         match read(&self.files) {
             Ok(shown) => {
                 info!(certificate = %self.name, "certificate {}: its files changed, and it is shown from now on: for {}", self.name, shown.names.join(", "));
-                *self.shown.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(shown);
+                *self.shown.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(shown));
                 *error = None;
             }
+            // One that is not got yet has no files that read: nothing is wrong.
+            Err(_) if self.shown().is_none() => {}
             Err(why) => {
                 if error.as_ref() != Some(&why) {
                     warn!(certificate = %self.name, "certificate {}: its files changed, and don't read: {why}. The one before is shown meanwhile", self.name);
@@ -191,6 +244,7 @@ pub(crate) mod testing {
         let files = config::Certificate {
             certificate: folder.join(format!("{file}.pem")),
             key: folder.join(format!("{file}.key")),
+            acme: None,
         };
         std::fs::write(&files.certificate, made.cert.pem()).unwrap();
         std::fs::write(&files.key, made.signing_key.serialize_pem()).unwrap();
@@ -233,7 +287,7 @@ mod tests {
             ],
         );
         let certificate = Cert::new("home", &files).unwrap();
-        let shown = certificate.shown();
+        let shown = certificate.shown().unwrap();
         assert_eq!(
             shown.names,
             [
@@ -263,7 +317,7 @@ mod tests {
                 .unwrap()
                 .contains("has no certificate")
         );
-        assert_eq!(certificate.shown().names.len(), 3);
+        assert_eq!(certificate.shown().unwrap().names.len(), 3);
 
         // A renewal, for another name.
         let renewed = write(&folder, "home", &["other.example.com"]);
@@ -274,7 +328,7 @@ mod tests {
             .set_modified(later + Duration::from_secs(10))
             .unwrap();
         certificate.renew();
-        assert_eq!(certificate.shown().names, ["other.example.com"]);
+        assert_eq!(certificate.shown().unwrap().names, ["other.example.com"]);
         assert!(certificate.error.lock().unwrap().is_none());
 
         // What is no pair stops the start.
@@ -282,6 +336,7 @@ mod tests {
         let mixed = config::Certificate {
             certificate: files.certificate.clone(),
             key: other.key,
+            acme: None,
         };
         assert!(
             Cert::new("mixed", &mixed)
@@ -292,6 +347,7 @@ mod tests {
         let missing = config::Certificate {
             certificate: folder.join("none.pem"),
             key: files.key.clone(),
+            acme: None,
         };
         assert!(
             Cert::new("missing", &missing)
