@@ -14,7 +14,9 @@ reqwest = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha1 = { workspace = true }
 tokio = { workspace = true, features = ["sync", "time"] }
+tracing = { workspace = true }
 values = { workspace = true }
 
 [dev-dependencies]

@@ -261,8 +261,6 @@ web:
         "zone: there is no such key: the keys of a configuration are log, discovery, plugins, zones, tasks, web",
         "log.level: \"loud\" is none of: debug, info, warn, error",
         "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl",
-        "zones.b.provider: \"route66\" is no provider: write one of cloudflare, technitium",
-        "zones.c.provider: it is missing: write the zone's provider, one of cloudflare, technitium",
         "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
         "zones.e.zone: the character ' ' can't be in a DNS name: a name has letters, digits, hyphens and underscores, with dots between its parts",
         "zones.d.ttl: 10s is a TTL Cloudflare refuses: write a minute at the least, as ttl: 5m, or leave it out for Cloudflare's automatic one",
@@ -275,7 +273,17 @@ web:
         "discovery.lifetime: less than 30 seconds is too short a time to ask a host again in before it expires: write 30s at the least, as lifetime: 1h",
         "discovery.exclude_interfaces: eth0 is in interfaces too: write it in one of the two",
     ];
-    for wanted in expected {
+    // Each says the providers there are, whichever they are.
+    let providers = providers::PROVIDERS.join(", ");
+    let of_a_provider = [
+        format!("zones.b.provider: \"route66\" is no provider: write one of {providers}"),
+        format!("zones.c.provider: it is missing: write the zone's provider, one of {providers}"),
+    ];
+    for wanted in expected
+        .iter()
+        .copied()
+        .chain(of_a_provider.iter().map(String::as_str))
+    {
         assert!(
             said.iter().any(|problem| problem == wanted),
             "missing: {wanted}\nsaid: {said:#?}"
