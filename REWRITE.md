@@ -398,6 +398,54 @@ Nothing else is new: the report, the metrics and the terminal view have no setti
 3. **ACME**, tested against Pebble, Let's Encrypt's own test server, in a container, with BIND beside it as the zone's provider, by dynamic updates, and as the server Pebble asks: so the whole of it runs with no account anywhere.
 4. **The terminal view.**
 
+## Phase 8, Home Assistant: its design, for review
+
+The scope is the Go's: ipv6ddns is a device of Home Assistant's ESPHome integration, found by mDNS, with each name's addresses, last update and problem, the hosts discovered and a button to update now; and a `homeassistant` source reads an entity's state. The app is the same program in Home Assistant's own packaging.
+
+### The configuration
+
+```yaml
+listeners:
+  lan:
+    listen:
+      - esphome://192.168.1.0/24   # the device, port 6053: was homeassistant.listen
+homeassistant:
+  listeners:                 # where Home Assistant connects
+    - lan
+  name: ipv6ddns             # its name on the network, which each instance needs its own of
+  friendly_name: ipv6ddns
+  key: ${file:homeassistant.key}   # or key_provisioning: true
+  announce: true
+sources:
+  router-wan:
+    type: homeassistant
+    entity: sensor.router_wan_ip
+    attribute: wan_ip        # optional
+    lifetime: 15m
+```
+
+What differs from the Go's:
+
+- **The device listens on listeners**, as every server does now: `esphome://` is a scheme of an entry, with the port 6053, and `homeassistant.listeners` names them. So `homeassistant.listen` and `homeassistant.port` are gone, and the device follows the machine's addresses as they change: the Go listened on those of the start alone.
+- **The state file has no key of its own**: it is `homeassistant.state` in `state_dir`, as a push source's file is there. Two instances in one folder give each its own `state_dir`.
+- **An entity is named by its zone and its name as written**, `<zone>_<name>_addresses`, where the Go had the endpoint: the same thing under the rewrite's word. Home Assistant sees a new device after the upgrade in any case, as the migration page says.
+
+### How it is built
+
+- **`esphome` is a crate without knowledge of ipv6ddns**: the frames of ESPHome's native API, plain and over Noise (`Noise_NNpsk0_25519_ChaChaPoly_SHA256`, by snow), its messages (prost, with the messages written as Rust types, so that no build needs `protoc`), and a server that is given the device's entities and tells what a client asks: a button pressed, a state of Home Assistant's, a key to keep.
+- **The device's entities are made from the state** the report is made from, and sent again when it changes.
+- **Before it has its key**, with `key_provisioning`, a connection sees the entities and can do nothing: its button presses and the states it sends are not taken, and it doesn't count as Home Assistant being connected.
+- **The announcement is ours**, over hickory-proto's messages, as the plan has it: `_esphomelib._tcp`, on the interfaces of the addresses it listens on, after a second and a half of looking for another device of its name or its MAC, which stops the announcement and nothing else.
+- **A `homeassistant` source is not asked**: it is given its entity's state when Home Assistant sends it, as a push source is given its router's. While Home Assistant is away, or the entity has no value, it waits, and what it had stays for its lifetime.
+- **The lock of the state file** is the standard library's, which has file locks now.
+
+### The order of the work
+
+1. **The crate**: frames, Noise, messages, and the server, tested against `aioesphomeapi`, the library Home Assistant itself speaks with, in a container.
+2. **The device**: its entities, the button, the key and its state file, and the `homeassistant` source.
+3. **The announcement**, tested in network namespaces, with the check for another device.
+4. **The app's files**, and the whole of it in the Home Assistant VM: found by Home Assistant's own discovery, added, its entities read, and the button pressed.
+
 ## Testing
 
 - **The tests are written for this design**, not translated. A test says what the part must do, in the part's own terms.
