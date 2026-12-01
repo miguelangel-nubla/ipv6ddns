@@ -139,7 +139,7 @@ The release targets:
 - **FreeBSD:** x86_64, i686. **NetBSD:** x86_64.
 - **Solaris:** x86_64.
 
-From phase 2, the first with code that differs by system, a CI job builds every target, and how each is linked from the release's machine, with zig or with cross's images or on a runner of its own system, is settled then. It is checked again in phase 3, the first with ring. A target that can't be built is dropped then, and the release notes say so.
+From phase 2, the first with code that differs by system, a CI job compiles every target, with the lints. How each is linked from the release's machine, with zig or with cross's images or on a runner of its own system, is settled in phase 3, the first with ring, which needs a C compiler for each. A target that can't be built is dropped then, and the release notes say so.
 
 ## The upgrade
 
@@ -160,7 +160,7 @@ The packages keep what their tests hold: the exit code 78 for a configuration th
 - **The providers** are tested against a fake of each API, and live against the real servers, in the containers of `tools/live-providers.sh`. What the Go's fakes learned of each API, as an answer that pages or a record that is disabled, is in the Rust fakes too.
 - **Every parser of what comes from the network or from a file has a fuzz target**, run each night.
 - **The live tests** run in a Rust harness of network namespaces. They need Linux and root, and run with `cargo test --features live`. The scripts in Python that play the other side, as Home Assistant's client, are used as they are.
-- **CI** checks the formatting, runs clippy with warnings as errors, runs the tests on Linux, macOS and Windows, and from phase 2 on FreeBSD too. It checks licenses and advisories with cargo-deny, and from phase 2 builds every target of the release.
+- **CI** checks the formatting, runs clippy with warnings as errors, runs the tests on Linux, macOS and Windows, and from phase 2 on FreeBSD too. It checks licenses and advisories with cargo-deny, and from phase 2 compiles every target of the release and runs the live tests.
 
 ## While Go goes on
 
@@ -172,7 +172,7 @@ Each phase starts with the design of its part, shown for review, and ends with i
 
 0. **The skeleton.** The workspace, the toolchain, the lints, CI.
 1. **The host table.** The `discovery` crate's host table: the events, the snapshots, the timer queue, the records, the names, the moves, and what is held of an address until its MAC is known. 
-2. **Discovery on Linux, the least of it.** The netlink subscription, this machine's own addresses, NDP and ICMPv6 ping. The harness of the live tests. The job that builds every target, and how each is linked.
+2. **Discovery on Linux, the least of it.** The netlink subscription, this machine's own addresses and the kernel's neighbors, NDP and ICMPv6 ping. The live tests, in network namespaces: `tools/live-test-rust.sh`. The job that compiles every target.
 3. **The first slice.** The YAML check above, the loader and its errors, the types of a name, a MAC, a prefix, a duration and a secret; the filters, the templates, the desired records and the reconciler; the listeners' part, with `/status.json`; the flags, the log, the exit codes and the stop. Two providers, Technitium and Cloudflare, and a fake one that learns its zone late, as Route 53 does, to prove point 7. The first binary that keeps a name up to date.
 4. **The rest of discovery.** IPv4 by ARP; the names, by mDNS, LLMNR, NetBIOS, DHCP, LLDP, SSDP, WSD and reverse DNS; solicitation; macOS, the BSDs and Windows; the plugins: the kernel's tables over SSH, MikroTik and UniFi.
 5. **The providers and the sources.** The other providers, with SSH and the RouterOS API; TXT records; and the sources: static, dns, http, command, push with its file, and Home Assistant's entities.

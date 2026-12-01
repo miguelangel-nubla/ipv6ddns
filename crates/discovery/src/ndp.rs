@@ -1,0 +1,428 @@
+//! The hosts of each link over IPv6: found by a ping to all of them at once, told from each
+//! other by neighbor discovery, and asked for again before they expire.
+
+use std::net::{IpAddr, Ipv6Addr};
+
+use crate::links::Link;
+use crate::model::{Event, Hint, Origin, Protocol, Sighting, Way};
+use crate::wire::icmp6::{Message, NEIGHBOR_HOP_LIMIT};
+
+/// What an ICMPv6 message that came by `link`, from `from`, tells the table of hosts.
+///
+/// - **An advertisement** says its sender has the target, and at which MAC. Without the MAC,
+///   which an answer sent to one host may leave out, it is a hint for the table to match.
+/// - **A solicitation** shows its sender using the address it asks from. One from no address is
+///   a host that checks whether an address is free, which is not its own yet.
+/// - **A reply to this discovery's ping** is a hint: a raw socket doesn't tell the MAC it came
+///   from, so the table asks for it. One from outside the networks of the link is not a
+///   neighbor's, and anyone can send one: it is passed over, so that it makes nothing be sent.
+///
+/// A neighbor discovery message whose hop limit is not 255 passed a router, and is nobody's.
+pub fn interpret(
+    data: &[u8],
+    from: Ipv6Addr,
+    hop_limit: u8,
+    link: &Link,
+    echo_id: u16,
+) -> Option<Event> {
+    let on = link.interface.clone();
+    match Message::parse(data)? {
+        Message::Advertisement {
+            target,
+            target_mac,
+            solicited,
+        } => {
+            if hop_limit != NEIGHBOR_HOP_LIMIT || target.is_unspecified() || target.is_loopback() {
+                return None;
+            }
+            let way = if solicited {
+                Way::Answered
+            } else {
+                Way::Announced
+            };
+            Some(match target_mac {
+                Some(mac) => Event::Seen(Sighting::now(
+                    mac,
+                    IpAddr::V6(target),
+                    Origin::Protocol {
+                        protocol: Protocol::Ndp,
+                        way,
+                        on,
+                    },
+                )),
+                None => Event::Hint(Hint {
+                    on,
+                    ip: IpAddr::V6(target),
+                    protocol: Protocol::Ndp,
+                    way,
+                    mac: None,
+                }),
+            })
+        }
+        Message::Solicitation { source_mac, .. } => {
+            if hop_limit != NEIGHBOR_HOP_LIMIT
+                || from.is_unspecified()
+                || from.is_multicast()
+                || from.is_loopback()
+            {
+                return None;
+            }
+            Some(match source_mac {
+                Some(mac) => Event::Seen(Sighting::now(
+                    mac,
+                    IpAddr::V6(from),
+                    Origin::Protocol {
+                        protocol: Protocol::Ndp,
+                        way: Way::Heard,
+                        on,
+                    },
+                )),
+                None => Event::Hint(Hint {
+                    on,
+                    ip: IpAddr::V6(from),
+                    protocol: Protocol::Ndp,
+                    way: Way::Heard,
+                    mac: None,
+                }),
+            })
+        }
+        Message::EchoReply { id, .. } => {
+            if id != echo_id || from.is_multicast() || !link.on_link(IpAddr::V6(from)) {
+                return None;
+            }
+            Some(Event::Hint(Hint {
+                on,
+                ip: IpAddr::V6(from),
+                protocol: Protocol::Ping,
+                way: Way::Answered,
+                mac: None,
+            }))
+        }
+    }
+}
+
+/// The address of the link to ask about `target` from: one of the same network, so that the
+/// answer comes to it, or else the link's own link-local address, which every neighbor reaches.
+pub fn source_for(link: &Link, target: Ipv6Addr) -> Option<Ipv6Addr> {
+    let own = || {
+        link.addresses
+            .iter()
+            .filter_map(|(ip, prefix_len)| match ip {
+                IpAddr::V6(v6) => Some((*v6, *prefix_len)),
+                IpAddr::V4(_) => None,
+            })
+    };
+    let alone = |ip: Ipv6Addr, prefix_len| Link {
+        addresses: vec![(IpAddr::V6(ip), prefix_len)],
+        ..link.clone()
+    };
+    if !target.is_unicast_link_local()
+        && let Some((ip, _)) = own().find(|(ip, prefix_len)| {
+            !ip.is_unicast_link_local() && alone(*ip, *prefix_len).on_link(IpAddr::V6(target))
+        })
+    {
+        return Some(ip);
+    }
+    own()
+        .map(|(ip, _)| ip)
+        .find(Ipv6Addr::is_unicast_link_local)
+        .or_else(|| own().map(|(ip, _)| ip).next())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use worker::run;
+
+#[cfg(target_os = "linux")]
+mod worker {
+    use std::collections::HashSet;
+    use std::net::{IpAddr, Ipv6Addr};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::{mpsc, watch};
+    use tokio::time::{MissedTickBehavior, interval, sleep};
+    use tokio_util::sync::CancellationToken;
+    use tracing::{debug, warn};
+
+    use super::{interpret, source_for};
+    use crate::links::Link;
+    use crate::model::Request;
+    use crate::run::Reports;
+    use crate::sys::Icmp6Socket;
+    use crate::wire::icmp6::{ALL_NODES, echo_request, solicitation, solicited_node};
+
+    /// Runs neighbor discovery and the pings on the interfaces `links` has, until `stop`.
+    pub(crate) async fn run(
+        socket: Icmp6Socket,
+        mut links: watch::Receiver<Arc<Vec<Link>>>,
+        reports: Reports,
+        mut requests: mpsc::Receiver<Request>,
+        rediscover: Duration,
+        stop: CancellationToken,
+    ) {
+        // Told from the pings of anything else on this machine by their identifier.
+        let echo_id = (std::process::id() as u16) ^ 0x6dd6;
+        let mut sequence = 0u16;
+        // The addresses a ping was sent from since the interface has them.
+        let mut swept: HashSet<(u32, Ipv6Addr)> = HashSet::new();
+        let mut again = interval(rediscover);
+        again.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            let current = Arc::clone(&links.borrow());
+            tokio::select! {
+                () = stop.cancelled() => return,
+                packet = socket.receive() => match packet {
+                    Ok(packet) => {
+                        let Some(link) = current.iter().find(|l| l.index == packet.index) else { continue };
+                        if let Some(event) = interpret(&packet.data, packet.from, packet.hop_limit, link, echo_id) {
+                            reports.tell(event).await;
+                        }
+                    }
+                    Err(error) => {
+                        warn!(%error, "discovery: reading ICMPv6 failed: it is tried again in a second");
+                        sleep(Duration::from_secs(1)).await;
+                    }
+                },
+                request = requests.recv() => match request {
+                    Some(request) => ask(&socket, &current, request).await,
+                    None => return,
+                },
+                changed = links.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let current = Arc::clone(&links.borrow_and_update());
+                    let now: HashSet<(u32, Ipv6Addr)> = sources(&current).map(|(link, from)| (link.index, from)).collect();
+                    swept.retain(|pair| now.contains(pair));
+                    for (link, from) in sources(&current) {
+                        if swept.insert((link.index, from)) {
+                            sequence = sequence.wrapping_add(1);
+                            ping(&socket, link, from, echo_id, sequence).await;
+                        }
+                    }
+                }
+                _ = again.tick() => {
+                    for (link, from) in sources(&current) {
+                        swept.insert((link.index, from));
+                        sequence = sequence.wrapping_add(1);
+                        ping(&socket, link, from, echo_id, sequence).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Each address of each link that a ping is sent from: the hosts answer from their address
+    /// of the same network, so one from each finds their addresses of each.
+    fn sources(links: &[Link]) -> impl Iterator<Item = (&Link, Ipv6Addr)> {
+        links.iter().flat_map(|link| {
+            link.addresses.iter().filter_map(move |(ip, _)| match ip {
+                IpAddr::V6(v6) => Some((link, *v6)),
+                IpAddr::V4(_) => None,
+            })
+        })
+    }
+
+    async fn ping(socket: &Icmp6Socket, link: &Link, from: Ipv6Addr, id: u16, sequence: u16) {
+        if let Err(error) = socket
+            .send(&echo_request(id, sequence), ALL_NODES, link.index, from)
+            .await
+        {
+            debug!(%error, on = %link.interface, %from, "discovery: the ping to all hosts was not sent");
+        }
+    }
+
+    /// Asks what the table wants to know: whether a host still has an address, of the host
+    /// itself, or which MAC has an address, of the group that address listens to.
+    async fn ask(socket: &Icmp6Socket, links: &[Link], request: Request) {
+        let (target, to_group, on) = match request {
+            Request::Probe {
+                ip: IpAddr::V6(ip),
+                on,
+                ..
+            } => (ip, false, on),
+            Request::Resolve {
+                ip: IpAddr::V6(ip),
+                on,
+            } => (ip, true, vec![on]),
+            Request::Probe { .. } | Request::Resolve { .. } => return,
+        };
+        for link in links.iter().filter(|l| on.contains(&l.interface)) {
+            let Some(from) = source_for(link, target) else {
+                continue;
+            };
+            let to = if to_group {
+                solicited_node(target)
+            } else {
+                target
+            };
+            if let Err(error) = socket
+                .send(&solicitation(target, link.mac), to, link.index, from)
+                .await
+            {
+                debug!(%error, on = %link.interface, %target, "discovery: the solicitation was not sent");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Mac;
+    use crate::model::Interface;
+    use crate::wire::icmp6::{echo_request, solicitation};
+
+    const ID: u16 = 0x1234;
+
+    fn link() -> Link {
+        Link {
+            index: 2,
+            interface: Interface::new("eth0"),
+            mac: Mac::new([2, 0, 0, 0, 0, 1]),
+            addresses: vec![
+                ("fe80::1".parse().unwrap(), 64),
+                ("2001:db8:1::1".parse().unwrap(), 64),
+                ("192.168.1.5".parse().unwrap(), 24),
+            ],
+        }
+    }
+
+    fn v6(text: &str) -> Ipv6Addr {
+        text.parse().unwrap()
+    }
+
+    fn peer() -> Mac {
+        Mac::new([2, 0, 0, 0, 0, 9])
+    }
+
+    fn told(data: &[u8], from: &str, hop_limit: u8) -> Option<String> {
+        interpret(data, v6(from), hop_limit, &link(), ID).map(|event| match event {
+            Event::Seen(s) => format!("seen {} at {} {}", s.ip, s.mac, s.origin),
+            Event::Hint(h) => format!("hint {} {}:{} on {}", h.ip, h.protocol, h.way, h.on),
+            other => format!("{other:?}"),
+        })
+    }
+
+    fn advertisement(target: &str, flags: u8, mac: Option<Mac>) -> Vec<u8> {
+        let mut packet = vec![136, 0, 0, 0, flags, 0, 0, 0];
+        packet.extend_from_slice(&v6(target).octets());
+        if let Some(mac) = mac {
+            packet.extend_from_slice(&[2, 1]);
+            packet.extend_from_slice(&mac.bytes());
+        }
+        packet
+    }
+
+    fn reply(id: u16) -> Vec<u8> {
+        let mut packet = echo_request(id, 1);
+        packet[0] = 129;
+        packet
+    }
+
+    #[test]
+    fn an_advertisement_is_a_host_at_its_mac() {
+        assert_eq!(
+            told(
+                &advertisement("2001:db8:1::9", 0x40, Some(peer())),
+                "2001:db8:1::9",
+                255
+            )
+            .as_deref(),
+            Some("seen 2001:db8:1::9 at 02:00:00:00:00:09 ndp:answered on eth0")
+        );
+        assert_eq!(
+            told(
+                &advertisement("2001:db8:1::9", 0x20, Some(peer())),
+                "fe80::9",
+                255
+            )
+            .as_deref(),
+            Some("seen 2001:db8:1::9 at 02:00:00:00:00:09 ndp:announced on eth0")
+        );
+        assert_eq!(
+            told(
+                &advertisement("2001:db8:1::9", 0x40, None),
+                "2001:db8:1::9",
+                255
+            )
+            .as_deref(),
+            Some("hint 2001:db8:1::9 ndp:answered on eth0")
+        );
+    }
+
+    #[test]
+    fn a_solicitation_shows_its_sender() {
+        let packet = solicitation(v6("2001:db8:1::1"), peer());
+        assert_eq!(
+            told(&packet, "fe80::9", 255).as_deref(),
+            Some("seen fe80::9 at 02:00:00:00:00:09 ndp:heard on eth0")
+        );
+        assert_eq!(
+            told(&packet, "::", 255),
+            None,
+            "a host that checks whether the address is free doesn't have it yet"
+        );
+        assert_eq!(
+            told(&packet[..24], "fe80::9", 255).as_deref(),
+            Some("hint fe80::9 ndp:heard on eth0")
+        );
+    }
+
+    #[test]
+    fn what_passed_a_router_is_nobodys() {
+        assert_eq!(
+            told(
+                &advertisement("2001:db8:1::9", 0x40, Some(peer())),
+                "2001:db8:1::9",
+                254
+            ),
+            None
+        );
+        assert_eq!(
+            told(&solicitation(v6("2001:db8:1::1"), peer()), "fe80::9", 64),
+            None
+        );
+    }
+
+    #[test]
+    fn a_reply_to_the_ping_is_a_hint_of_a_neighbor() {
+        assert_eq!(
+            told(&reply(ID), "2001:db8:1::9", 64).as_deref(),
+            Some("hint 2001:db8:1::9 ping:answered on eth0")
+        );
+        assert_eq!(
+            told(&reply(ID), "fe80::9", 64).as_deref(),
+            Some("hint fe80::9 ping:answered on eth0")
+        );
+        assert_eq!(
+            told(&reply(ID + 1), "2001:db8:1::9", 64),
+            None,
+            "to another program's ping"
+        );
+        assert_eq!(
+            told(&reply(ID), "2606:4700::1111", 64),
+            None,
+            "from outside the link's networks"
+        );
+    }
+
+    #[test]
+    fn a_question_is_asked_from_the_network_of_its_target() {
+        assert_eq!(
+            source_for(&link(), v6("2001:db8:1::9")),
+            Some(v6("2001:db8:1::1"))
+        );
+        assert_eq!(source_for(&link(), v6("fe80::9")), Some(v6("fe80::1")));
+        assert_eq!(
+            source_for(&link(), v6("2001:db8:2::9")),
+            Some(v6("fe80::1")),
+            "of no network of the link: from the link-local"
+        );
+        let only_v4 = Link {
+            addresses: vec![("192.168.1.5".parse().unwrap(), 24)],
+            ..link()
+        };
+        assert_eq!(source_for(&only_v4, v6("fe80::9")), None);
+    }
+}
