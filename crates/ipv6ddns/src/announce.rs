@@ -5,34 +5,19 @@
 //! or of its MAC under another name: one that is there already is left as it is, and this one
 //! is not announced.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
+use std::collections::BTreeSet;
+use std::net::IpAddr;
 
-use discovery::sys::LinkUdp;
 use hickory_proto::op::{Message, MessageType, OpCode, Query};
 use hickory_proto::rr::rdata::{A, AAAA, PTR, SRV, TXT};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
-use tokio::time::{Instant, sleep, sleep_until};
-use tokio_util::sync::CancellationToken;
-use tracing::{debug, error, info, warn};
 
-use crate::app::State;
-
-const PORT: u16 = 5353;
-const GROUP_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
-const GROUP_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
 /// What the device is, among the services of the network.
 const SERVICE: &str = "_esphomelib._tcp.local.";
 const SERVICES: &str = "_services._dns-sd._udp.local.";
 /// How long a client keeps the records of the host, and those of the service.
 const HOST_TTL: u32 = 120;
 const SERVICE_TTL: u32 = 4500;
-/// How long another device of the name is looked for.
-const LOOK: Duration = Duration::from_millis(1500);
-/// How often the interfaces are read again.
-const AGAIN: Duration = Duration::from_secs(10);
 const NOISE: &str = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
 
 /// What the device is announced as.
@@ -241,235 +226,275 @@ fn who() -> Message {
     message
 }
 
-/// The device's addresses of each interface: those of its sockets, but of the loopback and of
-/// a link alone, which no other machine can use.
-fn interfaces(state: &State) -> (BTreeMap<u32, Vec<IpAddr>>, Option<u16>) {
-    let machine = crate::listen::machine();
-    let mut by_index: BTreeMap<u32, Vec<IpAddr>> = BTreeMap::new();
-    let mut ports = BTreeSet::new();
-    for socket in state
-        .listening()
-        .into_iter()
-        .filter(|socket| socket.scheme == "esphome")
-    {
-        let ip = socket.at.ip();
-        ports.insert(socket.at.port());
-        let link = match ip {
-            IpAddr::V4(v4) => v4.is_link_local(),
-            IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
-        };
-        if ip.is_loopback() || link {
-            continue;
-        }
-        if let Some(local) = machine.iter().find(|local| local.ip == ip) {
-            by_index.entry(local.index).or_default().push(ip);
-        }
-    }
-    if ports.len() > 1 {
-        warn!(
-            "the device listens on several ports, and only one is announced: the first, {}",
-            ports.first().copied().unwrap_or_default()
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+pub use network::run;
+
+/// Where the discovery has no socket of a link's protocols, as on Windows and the BSDs, the
+/// device is not announced: Home Assistant adds it by its address.
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+pub async fn run(state: crate::app::State, _stop: tokio_util::sync::CancellationToken) {
+    if state.device.is_some() {
+        tracing::warn!(
+            "the device of Home Assistant is not announced on this system: add it in Home Assistant by its address, with the ESPHome integration"
         );
     }
-    (by_index, ports.first().copied())
 }
 
-/// The two sockets of mDNS, of each family.
-struct Sockets {
-    v4: LinkUdp,
-    v6: Option<LinkUdp>,
-}
+/// The announcement on the network: its sockets, and what it says and answers.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+mod network {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    use std::sync::Arc;
+    use std::time::Duration;
 
-impl Sockets {
-    fn open() -> std::io::Result<Self> {
-        let v4 = LinkUdp::open(SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT)), true)?;
-        v4.hops(255)?;
-        v4.loop_back(true)?;
-        let v6 = LinkUdp::open(SocketAddr::from((Ipv6Addr::UNSPECIFIED, PORT)), true).ok();
-        if let Some(v6) = &v6 {
-            v6.hops(255)?;
-            v6.loop_back(true)?;
-        }
-        Ok(Self { v4, v6 })
-    }
+    use discovery::sys::LinkUdp;
+    use hickory_proto::op::Message;
+    use tokio::time::{Instant, sleep, sleep_until};
+    use tokio_util::sync::CancellationToken;
+    use tracing::{debug, error, info, warn};
 
-    fn join(&self, index: u32) {
-        if let Err(error) = self.v4.join(IpAddr::V4(GROUP_V4), index) {
-            debug!(index, %error, "the group of mDNS is not joined on an interface, over IPv4");
-        }
-        if let Some(v6) = &self.v6
-            && let Err(error) = v6.join(IpAddr::V6(GROUP_V6), index)
+    use super::{Announced, SERVICE, who};
+    use crate::app::State;
+
+    const PORT: u16 = 5353;
+    const GROUP_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
+    const GROUP_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
+    /// How long another device of the name is looked for.
+    const LOOK: Duration = Duration::from_millis(1500);
+    /// How often the interfaces are read again.
+    const AGAIN: Duration = Duration::from_secs(10);
+
+    /// The device's addresses of each interface: those of its sockets, but of the loopback and of
+    /// a link alone, which no other machine can use.
+    fn interfaces(state: &State) -> (BTreeMap<u32, Vec<IpAddr>>, Option<u16>) {
+        let machine = crate::listen::machine();
+        let mut by_index: BTreeMap<u32, Vec<IpAddr>> = BTreeMap::new();
+        let mut ports = BTreeSet::new();
+        for socket in state
+            .listening()
+            .into_iter()
+            .filter(|socket| socket.scheme == "esphome")
         {
-            debug!(index, %error, "the group of mDNS is not joined on an interface, over IPv6");
+            let ip = socket.at.ip();
+            ports.insert(socket.at.port());
+            let link = match ip {
+                IpAddr::V4(v4) => v4.is_link_local(),
+                IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+            };
+            if ip.is_loopback() || link {
+                continue;
+            }
+            if let Some(local) = machine.iter().find(|local| local.ip == ip) {
+                by_index.entry(local.index).or_default().push(ip);
+            }
         }
-    }
-
-    /// Sends to the group, on an interface, by each family its addresses there have.
-    async fn send(&self, message: &Message, index: u32, addresses: &[IpAddr]) {
-        let Ok(bytes) = message.to_vec() else { return };
-        if addresses.iter().any(IpAddr::is_ipv4) || addresses.is_empty() {
-            let _ = self
-                .v4
-                .send(&bytes, SocketAddr::from((GROUP_V4, PORT)), index)
-                .await;
-        }
-        if let Some(v6) = &self.v6
-            && (addresses.iter().any(IpAddr::is_ipv6) || addresses.is_empty())
-        {
-            let _ = v6
-                .send(&bytes, SocketAddr::from((GROUP_V6, PORT)), index)
-                .await;
-        }
-    }
-
-    async fn receive(&self) -> std::io::Result<discovery::sys::Datagram> {
-        match &self.v6 {
-            Some(v6) => tokio::select! {
-                got = self.v4.receive() => got,
-                got = v6.receive() => got,
-            },
-            None => self.v4.receive().await,
-        }
-    }
-}
-
-/// Announces the device, and answers who asks for it, until `stop`: then it takes its
-/// announcement away.
-pub async fn run(state: State, stop: CancellationToken) {
-    let Some(server) = state.device.clone() else {
-        return;
-    };
-    let has_key = || {
-        server
-            .key
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
-    };
-    // Its sockets first: the port, and the interfaces of their addresses.
-    let (mut interfaces, port) = loop {
-        let (interfaces, port) = self::interfaces(&state);
-        if let Some(port) = port
-            && !interfaces.is_empty()
-        {
-            break (interfaces, port);
-        }
-        tokio::select! {
-            () = stop.cancelled() => return,
-            () = sleep(Duration::from_secs(1)) => {}
-        }
-    };
-    let sockets = match Sockets::open() {
-        Ok(sockets) => Arc::new(sockets),
-        Err(error) => {
-            return error!(
-                "the device can't be announced: mDNS's port can't be had: {error}. Add it in Home Assistant by its address"
+        if ports.len() > 1 {
+            warn!(
+                "the device listens on several ports, and only one is announced: the first, {}",
+                ports.first().copied().unwrap_or_default()
             );
         }
-    };
-    let mut device = Announced {
-        name: server.device.name.clone(),
-        friendly_name: server.device.friendly_name.clone(),
-        mac: server.device.mac.clone(),
-        version: server.device.version.clone(),
-        port,
-        has_key: has_key(),
-    };
-    for index in interfaces.keys() {
-        sockets.join(*index);
+        (by_index, ports.first().copied())
     }
-    // Another device of the name, or of the MAC under another, already there.
-    for (index, addresses) in &interfaces {
-        sockets.send(&who(), *index, addresses).await;
+
+    /// The two sockets of mDNS, of each family.
+    struct Sockets {
+        v4: LinkUdp,
+        v6: Option<LinkUdp>,
     }
-    let until = Instant::now() + LOOK;
-    loop {
-        let got = tokio::select! {
-            () = stop.cancelled() => return,
-            () = sleep_until(until) => break,
-            got = sockets.receive() => got,
-        };
-        let Ok(datagram) = got else { continue };
-        if Message::from_vec(&datagram.data).is_ok_and(|message| device.conflicts(&message)) {
-            return error!(
-                "a device named {} is announced already on the network by {}, or one of the MAC {} under another name: this one is not announced, and the other is left as it is. Give this one another homeassistant.name, or add it in Home Assistant by its address",
-                device.name, datagram.from, device.mac
-            );
+
+    impl Sockets {
+        fn open() -> std::io::Result<Self> {
+            let v4 = LinkUdp::open(SocketAddr::from((Ipv4Addr::UNSPECIFIED, PORT)), true)?;
+            v4.hops(255)?;
+            v4.loop_back(true)?;
+            let v6 = LinkUdp::open(SocketAddr::from((Ipv6Addr::UNSPECIFIED, PORT)), true).ok();
+            if let Some(v6) = &v6 {
+                v6.hops(255)?;
+                v6.loop_back(true)?;
+            }
+            Ok(Self { v4, v6 })
         }
-    }
-    let announce = |sockets: Arc<Sockets>,
-                    device: Announced,
-                    interfaces: Vec<(u32, Vec<IpAddr>)>| async move {
-        // Three times, a second apart and then two, as RFC 6762 has it.
-        for wait in [0, 1, 2] {
-            sleep(Duration::from_secs(wait)).await;
-            for (index, addresses) in &interfaces {
-                sockets
-                    .send(&device.announcement(addresses, false), *index, addresses)
+
+        fn join(&self, index: u32) {
+            if let Err(error) = self.v4.join(IpAddr::V4(GROUP_V4), index) {
+                debug!(index, %error, "the group of mDNS is not joined on an interface, over IPv4");
+            }
+            if let Some(v6) = &self.v6
+                && let Err(error) = v6.join(IpAddr::V6(GROUP_V6), index)
+            {
+                debug!(index, %error, "the group of mDNS is not joined on an interface, over IPv6");
+            }
+        }
+
+        /// Sends to the group, on an interface, by each family its addresses there have.
+        async fn send(&self, message: &Message, index: u32, addresses: &[IpAddr]) {
+            let Ok(bytes) = message.to_vec() else { return };
+            if addresses.iter().any(IpAddr::is_ipv4) || addresses.is_empty() {
+                let _ = self
+                    .v4
+                    .send(&bytes, SocketAddr::from((GROUP_V4, PORT)), index)
+                    .await;
+            }
+            if let Some(v6) = &self.v6
+                && (addresses.iter().any(IpAddr::is_ipv6) || addresses.is_empty())
+            {
+                let _ = v6
+                    .send(&bytes, SocketAddr::from((GROUP_V6, PORT)), index)
                     .await;
             }
         }
-    };
-    tokio::spawn(announce(
-        Arc::clone(&sockets),
-        device.clone(),
-        interfaces.clone().into_iter().collect(),
-    ));
-    info!(name = %device.name, port, "the device is announced, as {}.{SERVICE}", device.name);
-    let mut next = Instant::now() + AGAIN;
-    loop {
-        let got = tokio::select! {
-            () = stop.cancelled() => break,
-            () = sleep_until(next) => {
-                next = Instant::now() + AGAIN;
-                // Its addresses, and whether it has its key, as they are now.
-                let (now, _) = self::interfaces(&state);
-                let keyed = has_key();
-                if now != interfaces || keyed != device.has_key {
-                    device.has_key = keyed;
-                    for index in now.keys().filter(|index| !interfaces.contains_key(index)) {
-                        sockets.join(*index);
-                    }
-                    interfaces = now;
-                    tokio::spawn(announce(Arc::clone(&sockets), device.clone(), interfaces.clone().into_iter().collect()));
-                }
-                continue;
+
+        async fn receive(&self) -> std::io::Result<discovery::sys::Datagram> {
+            match &self.v6 {
+                Some(v6) => tokio::select! {
+                    got = self.v4.receive() => got,
+                    got = v6.receive() => got,
+                },
+                None => self.v4.receive().await,
             }
-            got = sockets.receive() => got,
-        };
-        let Ok(datagram) = got else { continue };
-        let Some(addresses) = interfaces.get(&datagram.index) else {
-            continue;
-        };
-        let Ok(query) = Message::from_vec(&datagram.data) else {
-            continue;
-        };
-        let legacy = datagram.from.port() != PORT;
-        let Some(answer) = device.answer(&query, addresses, legacy) else {
-            continue;
-        };
-        let Ok(bytes) = answer.to_vec() else { continue };
-        let socket = if datagram.from.is_ipv4() {
-            Some(&sockets.v4)
-        } else {
-            sockets.v6.as_ref()
-        };
-        let to = if legacy {
-            datagram.from
-        } else if datagram.from.is_ipv4() {
-            SocketAddr::from((GROUP_V4, PORT))
-        } else {
-            SocketAddr::from((GROUP_V6, PORT))
-        };
-        if let Some(socket) = socket {
-            let _ = socket.send(&bytes, to, datagram.index).await;
         }
     }
-    // Its announcement is taken away: Home Assistant knows it is gone.
-    for (index, addresses) in &interfaces {
-        sockets
-            .send(&device.announcement(addresses, true), *index, addresses)
-            .await;
+
+    /// Announces the device, and answers who asks for it, until `stop`: then it takes its
+    /// announcement away.
+    pub async fn run(state: State, stop: CancellationToken) {
+        let Some(server) = state.device.clone() else {
+            return;
+        };
+        let has_key = || {
+            server
+                .key
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_some()
+        };
+        // Its sockets first: the port, and the interfaces of their addresses.
+        let (mut interfaces, port) = loop {
+            let (interfaces, port) = self::interfaces(&state);
+            if let Some(port) = port
+                && !interfaces.is_empty()
+            {
+                break (interfaces, port);
+            }
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = sleep(Duration::from_secs(1)) => {}
+            }
+        };
+        let sockets = match Sockets::open() {
+            Ok(sockets) => Arc::new(sockets),
+            Err(error) => {
+                return error!(
+                    "the device can't be announced: mDNS's port can't be had: {error}. Add it in Home Assistant by its address"
+                );
+            }
+        };
+        let mut device = Announced {
+            name: server.device.name.clone(),
+            friendly_name: server.device.friendly_name.clone(),
+            mac: server.device.mac.clone(),
+            version: server.device.version.clone(),
+            port,
+            has_key: has_key(),
+        };
+        for index in interfaces.keys() {
+            sockets.join(*index);
+        }
+        // Another device of the name, or of the MAC under another, already there.
+        for (index, addresses) in &interfaces {
+            sockets.send(&who(), *index, addresses).await;
+        }
+        let until = Instant::now() + LOOK;
+        loop {
+            let got = tokio::select! {
+                () = stop.cancelled() => return,
+                () = sleep_until(until) => break,
+                got = sockets.receive() => got,
+            };
+            let Ok(datagram) = got else { continue };
+            if Message::from_vec(&datagram.data).is_ok_and(|message| device.conflicts(&message)) {
+                return error!(
+                    "a device named {} is announced already on the network by {}, or one of the MAC {} under another name: this one is not announced, and the other is left as it is. Give this one another homeassistant.name, or add it in Home Assistant by its address",
+                    device.name, datagram.from, device.mac
+                );
+            }
+        }
+        let announce = |sockets: Arc<Sockets>,
+                        device: Announced,
+                        interfaces: Vec<(u32, Vec<IpAddr>)>| async move {
+            // Three times, a second apart and then two, as RFC 6762 has it.
+            for wait in [0, 1, 2] {
+                sleep(Duration::from_secs(wait)).await;
+                for (index, addresses) in &interfaces {
+                    sockets
+                        .send(&device.announcement(addresses, false), *index, addresses)
+                        .await;
+                }
+            }
+        };
+        tokio::spawn(announce(
+            Arc::clone(&sockets),
+            device.clone(),
+            interfaces.clone().into_iter().collect(),
+        ));
+        info!(name = %device.name, port, "the device is announced, as {}.{SERVICE}", device.name);
+        let mut next = Instant::now() + AGAIN;
+        loop {
+            let got = tokio::select! {
+                () = stop.cancelled() => break,
+                () = sleep_until(next) => {
+                    next = Instant::now() + AGAIN;
+                    // Its addresses, and whether it has its key, as they are now.
+                    let (now, _) = self::interfaces(&state);
+                    let keyed = has_key();
+                    if now != interfaces || keyed != device.has_key {
+                        device.has_key = keyed;
+                        for index in now.keys().filter(|index| !interfaces.contains_key(index)) {
+                            sockets.join(*index);
+                        }
+                        interfaces = now;
+                        tokio::spawn(announce(Arc::clone(&sockets), device.clone(), interfaces.clone().into_iter().collect()));
+                    }
+                    continue;
+                }
+                got = sockets.receive() => got,
+            };
+            let Ok(datagram) = got else { continue };
+            let Some(addresses) = interfaces.get(&datagram.index) else {
+                continue;
+            };
+            let Ok(query) = Message::from_vec(&datagram.data) else {
+                continue;
+            };
+            let legacy = datagram.from.port() != PORT;
+            let Some(answer) = device.answer(&query, addresses, legacy) else {
+                continue;
+            };
+            let Ok(bytes) = answer.to_vec() else { continue };
+            let socket = if datagram.from.is_ipv4() {
+                Some(&sockets.v4)
+            } else {
+                sockets.v6.as_ref()
+            };
+            let to = if legacy {
+                datagram.from
+            } else if datagram.from.is_ipv4() {
+                SocketAddr::from((GROUP_V4, PORT))
+            } else {
+                SocketAddr::from((GROUP_V6, PORT))
+            };
+            if let Some(socket) = socket {
+                let _ = socket.send(&bytes, to, datagram.index).await;
+            }
+        }
+        // Its announcement is taken away: Home Assistant knows it is gone.
+        for (index, addresses) in &interfaces {
+            sockets
+                .send(&device.announcement(addresses, true), *index, addresses)
+                .await;
+        }
     }
 }
 

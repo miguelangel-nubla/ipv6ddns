@@ -34,6 +34,7 @@ netlink-packet-core = "0.9"
 netlink-packet-route = "0.34"
 plugins = { path = "crates/plugins" }
 providers = { path = "crates/providers" }
+portable-atomic = { version = "1", features = ["fallback"] }
 prost = "0.14"
 quick-xml = "0.42"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }

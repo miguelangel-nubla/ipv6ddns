@@ -1709,6 +1709,7 @@ dependencies = [
  "instant-acme",
  "nix 0.32.0",
  "plugins",
+ "portable-atomic",
  "providers",
  "quinn",
  "rcgen",
