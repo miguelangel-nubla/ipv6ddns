@@ -26,6 +26,10 @@ struct Flags {
     /// Read the configuration, tell what is wrong with it, and end without starting.
     #[arg(long)]
     check: bool,
+    /// Show the report in the terminal, as it changes, instead of the log: q, Esc or Ctrl-C
+    /// ends it. It needs a terminal.
+    #[arg(long)]
+    live: bool,
 }
 
 fn main() -> ExitCode {
@@ -47,6 +51,9 @@ fn main() -> ExitCode {
             config.tasks.len()
         );
         return ExitCode::SUCCESS;
+    }
+    if flags.live {
+        return live(config);
     }
     log(&config);
     info!(version = env!("CARGO_PKG_VERSION"), configuration = %path.display(), "ipv6ddns starts");
@@ -70,6 +77,54 @@ fn main() -> ExitCode {
         }
         Err(message) => {
             error!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the program with the report on the terminal, and no log: what stops the start is said
+/// once the terminal is given back.
+fn live(config: Config) -> ExitCode {
+    if !std::io::stdout().is_terminal() {
+        eprintln!(
+            "ipv6ddns: --live shows the report on a terminal, and the output is none: run it in one, or without --live"
+        );
+        return ExitCode::FAILURE;
+    }
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("ipv6ddns: the program can't start its tasks: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let stop = CancellationToken::new();
+    runtime.spawn(signals(stop.clone()));
+    let result = runtime.block_on(async {
+        let (started_tx, started) = tokio::sync::oneshot::channel();
+        let program = tokio::spawn(ipv6ddns::app::run_with(
+            config,
+            stop.clone(),
+            Some(started_tx),
+        ));
+        // The state comes once the start is over: one that fails tells none.
+        let shown = match started.await {
+            Ok(state) => ipv6ddns::live::show(state, stop.clone()).await,
+            Err(_) => Ok(()),
+        };
+        stop.cancel();
+        let ran = program
+            .await
+            .unwrap_or_else(|error| Err(format!("the program ended by itself: {error}")));
+        shown.and(ran)
+    });
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("ipv6ddns: {message}");
             ExitCode::FAILURE
         }
     }

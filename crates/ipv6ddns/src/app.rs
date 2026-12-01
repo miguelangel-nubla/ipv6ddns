@@ -90,6 +90,16 @@ impl State {
 /// Runs the configuration until `stop` is cancelled. It fails at once when something it needs
 /// can't be had, as a socket: nothing runs then.
 pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> {
+    run_with(config, stop, None).await
+}
+
+/// The same, and tells the state once everything it needs is had: for what shows it, as the
+/// terminal view.
+pub async fn run_with(
+    config: Config,
+    stop: CancellationToken,
+    started: Option<tokio::sync::oneshot::Sender<State>>,
+) -> Result<(), String> {
     // The sockets first: an address that can't be listened on stops the start, with nothing
     // started.
     let runtimes: IndexMap<String, Arc<Runtime>> = config
@@ -277,6 +287,9 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
                 allow: settings.updates.allow.clone().map(Arc::new),
             });
         }
+    }
+    if let Some(started) = started {
+        let _ = started.send(state.clone());
     }
     bound.run(&mut tasks, state.clone(), stop.clone());
     // The certificates ipv6ddns gets by itself, once the resolvers serve: the system's
