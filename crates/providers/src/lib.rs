@@ -6,7 +6,15 @@
 //! needs to remember nothing of what the server has.
 
 pub mod cloudflare;
+pub mod desec;
+pub mod digitalocean;
+pub mod duckdns;
+pub mod gandi;
+pub mod hetzner;
 mod http;
+pub mod ovh;
+pub mod porkbun;
+mod records;
 pub mod technitium;
 #[cfg(test)]
 mod testing;
@@ -89,11 +97,28 @@ pub trait Provider: Send + Sync {
 #[derive(Clone, Debug)]
 pub enum Settings {
     Cloudflare(cloudflare::Settings),
+    Desec(desec::Settings),
+    DigitalOcean(digitalocean::Settings),
+    DuckDns(duckdns::Settings),
+    Gandi(gandi::Settings),
+    Hetzner(hetzner::Settings),
+    Ovh(ovh::Settings),
+    Porkbun(porkbun::Settings),
     Technitium(technitium::Settings),
 }
 
 /// The names of the providers, as `provider:` takes them.
-pub const PROVIDERS: &[&str] = &["cloudflare", "technitium"];
+pub const PROVIDERS: &[&str] = &[
+    "cloudflare",
+    "desec",
+    "digitalocean",
+    "duckdns",
+    "gandi",
+    "hetzner",
+    "ovh",
+    "porkbun",
+    "technitium",
+];
 
 impl Settings {
     /// Reads the settings of the provider of that name: none, of a name that is no provider's.
@@ -104,6 +129,13 @@ impl Settings {
     ) -> Option<Result<Self, D::Error>> {
         Some(match provider {
             "cloudflare" => cloudflare::Settings::deserialize(settings).map(Self::Cloudflare),
+            "desec" => desec::Settings::deserialize(settings).map(Self::Desec),
+            "digitalocean" => digitalocean::Settings::deserialize(settings).map(Self::DigitalOcean),
+            "duckdns" => duckdns::Settings::deserialize(settings).map(Self::DuckDns),
+            "gandi" => gandi::Settings::deserialize(settings).map(Self::Gandi),
+            "hetzner" => hetzner::Settings::deserialize(settings).map(Self::Hetzner),
+            "ovh" => ovh::Settings::deserialize(settings).map(Self::Ovh),
+            "porkbun" => porkbun::Settings::deserialize(settings).map(Self::Porkbun),
             "technitium" => technitium::Settings::deserialize(settings).map(Self::Technitium),
             _ => return None,
         })
@@ -119,6 +151,22 @@ impl Settings {
             Self::Technitium(settings) => {
                 Arc::new(technitium::Technitium::new(settings.clone(), http.clone())?)
             }
+            Self::Desec(settings) => Arc::new(desec::Desec::new(settings.clone(), http.clone())?),
+            Self::DigitalOcean(settings) => Arc::new(digitalocean::DigitalOcean::new(
+                settings.clone(),
+                http.clone(),
+            )?),
+            Self::DuckDns(settings) => {
+                Arc::new(duckdns::DuckDns::new(settings.clone(), http.clone())?)
+            }
+            Self::Gandi(settings) => Arc::new(gandi::Gandi::new(settings.clone(), http.clone())?),
+            Self::Hetzner(settings) => {
+                Arc::new(hetzner::Hetzner::new(settings.clone(), http.clone())?)
+            }
+            Self::Ovh(settings) => Arc::new(ovh::Ovh::new(settings.clone(), http.clone())?),
+            Self::Porkbun(settings) => {
+                Arc::new(porkbun::Porkbun::new(settings.clone(), http.clone())?)
+            }
         })
     }
 
@@ -128,6 +176,14 @@ impl Settings {
         match self {
             Self::Cloudflare(settings) => Some(&settings.zone),
             Self::Technitium(settings) => Some(&settings.zone),
+            Self::Desec(settings) => Some(&settings.zone),
+            Self::DigitalOcean(settings) => Some(&settings.zone),
+            Self::Gandi(settings) => Some(&settings.zone),
+            Self::Hetzner(settings) => Some(&settings.zone),
+            Self::Ovh(settings) => Some(&settings.zone),
+            Self::Porkbun(settings) => Some(&settings.zone),
+            // Its names are all of Duck DNS's own zone, which the provider tells.
+            Self::DuckDns(_) => None,
         }
     }
 
@@ -136,6 +192,13 @@ impl Settings {
         match self {
             Self::Cloudflare(_) => "cloudflare",
             Self::Technitium(_) => "technitium",
+            Self::Desec(_) => "desec",
+            Self::DigitalOcean(_) => "digitalocean",
+            Self::DuckDns(_) => "duckdns",
+            Self::Gandi(_) => "gandi",
+            Self::Hetzner(_) => "hetzner",
+            Self::Ovh(_) => "ovh",
+            Self::Porkbun(_) => "porkbun",
         }
     }
 }

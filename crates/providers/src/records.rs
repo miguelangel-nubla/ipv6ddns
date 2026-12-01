@@ -1,0 +1,245 @@
+//! What the providers that keep one record for each value share: which records a set of
+//! values is, and what to do to the records a server has so that they are exactly those.
+
+use std::collections::BTreeSet;
+use std::net::IpAddr;
+
+use async_trait::async_trait;
+use values::Fqdn;
+
+use crate::{Error, Values, parse_address};
+
+/// The types of record a set of values is of, each with its values as a server writes them:
+/// both types of address, also when there is none of one, so that what is there of it goes.
+pub(crate) fn kinds(values: &Values) -> Vec<(&'static str, BTreeSet<String>)> {
+    match values {
+        Values::Addresses(addresses) => {
+            let of = |v4: bool| {
+                addresses
+                    .iter()
+                    .filter(|ip| ip.is_ipv4() == v4)
+                    .map(IpAddr::to_string)
+                    .collect()
+            };
+            vec![("A", of(true)), ("AAAA", of(false))]
+        }
+        Values::Text(texts) => vec![("TXT", texts.clone())],
+    }
+}
+
+/// A value a server has, in the one form it is compared in: an address however its zeros
+/// are written, and a text without the quotes a server may show it in. None, of an address
+/// record that has no address.
+pub(crate) fn canonical(kind: &str, value: &str) -> Option<String> {
+    match kind {
+        "A" | "AAAA" => parse_address(value).map(|ip| ip.to_string()),
+        _ => Some(unquoted(value)),
+    }
+}
+
+/// A text as a zone file writes it: in quotes, with those inside it and the backslashes
+/// escaped.
+pub(crate) fn quoted(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// A text without the quotes around it, if it has them, and what they escaped as it was.
+pub(crate) fn unquoted(text: &str) -> String {
+    let text = text.trim();
+    match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        Some(inner) => inner.replace("\\\"", "\"").replace("\\\\", "\\"),
+        None => text.to_string(),
+    }
+}
+
+/// The name as most providers take it: without its zone, and as `apex` for the zone itself.
+pub(crate) fn relative(name: &Fqdn, zone: &Fqdn, apex: &str) -> Result<String, Error> {
+    match name.relative_to(zone) {
+        Some("") => Ok(apex.to_string()),
+        Some(relative) => Ok(relative.to_string()),
+        None => Err(Error::new(format!("{name} is not of the zone {zone}"))),
+    }
+}
+
+/// A record a server has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Kept<Id> {
+    pub id: Id,
+    pub value: String,
+    /// None, of a server that tells none.
+    pub ttl: Option<u64>,
+}
+
+/// What to do to the records of one type so that they are exactly the wanted ones.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Changes<Id> {
+    /// The values to make a record of: first, so that the name is never without one.
+    pub create: Vec<String>,
+    /// The records to delete: those of other values, and all but one of those of one value.
+    pub delete: Vec<Id>,
+    /// The records that stay, and have another TTL than the wanted one.
+    pub retime: Vec<Kept<Id>>,
+}
+
+impl<Id> Changes<Id> {
+    pub fn is_empty(&self) -> bool {
+        self.create.is_empty() && self.delete.is_empty() && self.retime.is_empty()
+    }
+}
+
+/// What to do to `kept`, the records of one type that a server has of a name, so that they
+/// are exactly `wanted`, each with `ttl` when one is wanted.
+pub(crate) fn changes<Id: Clone>(
+    kind: &str,
+    kept: &[Kept<Id>],
+    wanted: &BTreeSet<String>,
+    ttl: Option<u64>,
+) -> Result<Changes<Id>, Error> {
+    let mut seen = BTreeSet::new();
+    let mut changes = Changes {
+        create: Vec::new(),
+        delete: Vec::new(),
+        retime: Vec::new(),
+    };
+    for record in kept {
+        let value = canonical(kind, &record.value).ok_or_else(|| {
+            Error::new(format!(
+                "a record of the type {kind} is {:?}, which is not of its type",
+                record.value
+            ))
+        })?;
+        if !wanted.contains(&value) || !seen.insert(value) {
+            changes.delete.push(record.id.clone());
+        } else if ttl.is_some() && record.ttl.is_some() && record.ttl != ttl {
+            changes.retime.push(record.clone());
+        }
+    }
+    changes.create = wanted.difference(&seen).cloned().collect();
+    Ok(changes)
+}
+
+/// The API of a provider that keeps one record for each value, each with an identifier.
+#[async_trait]
+pub(crate) trait PerRecord: Send + Sync {
+    type Id: Clone + Send + Sync;
+
+    /// The records of that type that the server has of the name, and of no other name.
+    async fn list(&self, name: &Fqdn, kind: &str) -> Result<Vec<Kept<Self::Id>>, Error>;
+    async fn create(&self, name: &Fqdn, kind: &str, value: &str, ttl: u64) -> Result<(), Error>;
+    async fn delete(&self, id: &Self::Id) -> Result<(), Error>;
+    /// Gives a record that stays the TTL.
+    async fn retime(
+        &self,
+        name: &Fqdn,
+        kind: &str,
+        record: &Kept<Self::Id>,
+        ttl: u64,
+    ) -> Result<(), Error>;
+}
+
+/// Makes the records of the name exactly the values, at such a provider: the missing ones
+/// first, then the others out, then the TTL of those that stay. It returns whether it
+/// changed anything.
+pub(crate) async fn apply<P: PerRecord>(
+    api: &P,
+    name: &Fqdn,
+    values: &Values,
+    ttl: u64,
+) -> Result<bool, Error> {
+    let mut changed = false;
+    for (kind, wanted) in kinds(values) {
+        let kept = api
+            .list(name, kind)
+            .await
+            .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?;
+        let changes = changes(kind, &kept, &wanted, Some(ttl))?;
+        changed |= !changes.is_empty();
+        for value in &changes.create {
+            api.create(name, kind, value, ttl).await.map_err(|e| {
+                e.while_doing(format_args!("making the {kind} record {value} of {name}"))
+            })?;
+        }
+        for id in &changes.delete {
+            api.delete(id)
+                .await
+                .map_err(|e| e.while_doing(format_args!("deleting a {kind} record of {name}")))?;
+        }
+        for record in &changes.retime {
+            api.retime(name, kind, record, ttl).await.map_err(|e| {
+                e.while_doing(format_args!(
+                    "setting the TTL of the {kind} record {} of {name}",
+                    record.value
+                ))
+            })?;
+        }
+    }
+    Ok(changed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kept(id: u32, value: &str, ttl: u64) -> Kept<u32> {
+        Kept {
+            id,
+            value: value.into(),
+            ttl: Some(ttl),
+        }
+    }
+
+    fn set(values: &[&str]) -> BTreeSet<String> {
+        values.iter().map(ToString::to_string).collect()
+    }
+
+    #[test]
+    fn the_missing_are_made_and_the_others_and_the_doubles_go() {
+        let has = [
+            kept(1, "2001:db8::1", 300),
+            kept(2, "2001:0db8:0:0:0:0:0:1", 300),
+            kept(3, "2001:db8::2", 300),
+            kept(4, "2001:db8::3", 60),
+        ];
+        let wanted = set(&["2001:db8::1", "2001:db8::3", "2001:db8::4"]);
+        let changes = changes("AAAA", &has, &wanted, Some(300)).unwrap();
+        assert_eq!(changes.create, ["2001:db8::4"]);
+        assert_eq!(
+            changes.delete,
+            [2, 3],
+            "the same address written another way, and another"
+        );
+        assert_eq!(changes.retime, [kept(4, "2001:db8::3", 60)]);
+
+        let same = super::changes("AAAA", &has[..1], &set(&["2001:db8::1"]), Some(300)).unwrap();
+        assert!(same.is_empty());
+        let none = super::changes("AAAA", &has, &set(&[]), None).unwrap();
+        assert_eq!(none.delete, [1, 2, 3, 4]);
+        assert!(super::changes("A", &[kept(1, "router", 300)], &set(&[]), None).is_err());
+    }
+
+    #[test]
+    fn a_text_is_compared_without_its_quotes() {
+        assert_eq!(quoted(r#"a "b" \c"#), r#""a \"b\" \\c""#);
+        assert_eq!(unquoted(&quoted(r#"a "b" \c"#)), r#"a "b" \c"#);
+        assert_eq!(unquoted("plain"), "plain");
+        let has = [kept(1, "\"token\"", 60)];
+        assert!(
+            changes("TXT", &has, &set(&["token"]), Some(60))
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_set_of_addresses_is_of_both_types() {
+        let values = Values::Addresses(["2001:db8::1".parse().unwrap()].into());
+        let kinds = kinds(&values);
+        assert_eq!(kinds[0], ("A", set(&[])));
+        assert_eq!(kinds[1], ("AAAA", set(&["2001:db8::1"])));
+        let zone: Fqdn = "example.com".parse().unwrap();
+        let name: Fqdn = "nas.example.com".parse().unwrap();
+        assert_eq!(relative(&name, &zone, "@").unwrap(), "nas");
+        assert_eq!(relative(&zone, &zone, "@").unwrap(), "@");
+        assert!(relative(&"nas.other.org".parse().unwrap(), &zone, "@").is_err());
+    }
+}

@@ -62,6 +62,33 @@ impl Answer {
     }
 }
 
+impl Answer {
+    /// The error of an answer that refuses: its status, and what the server said of it, cut
+    /// short. One that asks to slow down says how long to leave it alone, or a second.
+    pub fn refused(&self, said: &str) -> Error {
+        let said: String = said.trim().chars().take(300).collect();
+        let message = if said.is_empty() {
+            format!("HTTP {}", self.status.as_u16())
+        } else {
+            format!("HTTP {}: {said}", self.status.as_u16())
+        };
+        let slow = self.status == StatusCode::TOO_MANY_REQUESTS;
+        Error {
+            retry_after: self.retry_after.or(slow.then_some(Duration::from_secs(1))),
+            ..Error::new(message)
+        }
+    }
+
+    /// The text of a field of the body, when it is JSON with that field.
+    pub fn field(&self, path: &[&str]) -> String {
+        let mut value: serde_json::Value = serde_json::from_slice(&self.body).unwrap_or_default();
+        for key in path {
+            value = value.get(key).cloned().unwrap_or_default();
+        }
+        value.as_str().unwrap_or_default().to_string()
+    }
+}
+
 /// Sends the request and reads its answer, whatever its status.
 pub(crate) async fn send(request: RequestBuilder) -> Result<Answer, Error> {
     let response = request.send().await.map_err(describe)?;
