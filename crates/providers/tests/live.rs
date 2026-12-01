@@ -153,6 +153,11 @@ async fn pihole() {
 }
 
 #[tokio::test]
+async fn rfc2136() {
+    keeps_a_name("rfc2136").await;
+}
+
+#[tokio::test]
 async fn technitium() {
     keeps_a_name("technitium").await;
 }
