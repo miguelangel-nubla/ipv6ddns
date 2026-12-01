@@ -1,6 +1,7 @@
 #!/bin/sh
 # The live tests of the Rust rewrite: against a real Linux kernel, in network namespaces. They
-# need root, so they run in a privileged container, with the sources mounted.
+# need root, so they run in a privileged container, with the sources mounted. The lints run
+# there first, with the live tests' code, which only Linux compiles.
 #
 #   tools/live-test-rust.sh [the arguments of the test binary, as a test's name]
 #
@@ -24,4 +25,4 @@ exec docker run --rm --privileged \
     -e CARGO_TARGET_DIR=/target \
     -w /src \
     ipv6ddns-live-rust \
-    cargo test --locked -p discovery --features live --test live -- --test-threads=1 "$@"
+    sh -c 'cargo clippy --locked --workspace --all-targets --features live -- -D warnings || exit 1; for package in discovery ipv6ddns; do cargo test --locked -p "$package" --features live --test live -- --test-threads=1 "$@" || exit 1; done' live "$@"
