@@ -127,6 +127,20 @@ mod system {
             stop.clone(),
         ));
         if settings.table.names.is_some() {
+            // What is only heard is done without: a system may refuse a filter.
+            match crate::listen::Sockets::open() {
+                Ok(sockets) => {
+                    tasks.spawn(crate::listen::run(
+                        sockets,
+                        links_rx.clone(),
+                        reports.clone(),
+                        stop.clone(),
+                    ));
+                }
+                Err(error) => {
+                    warn!(%error, "discovery: DHCP and LLDP can't be heard: the names said there are not known");
+                }
+            }
             tasks.spawn(crate::names::worker::run(
                 crate::names::worker::Settings {
                     rediscover: settings.rediscover,
