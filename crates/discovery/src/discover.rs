@@ -19,6 +19,8 @@ pub struct Settings {
     pub interfaces: Selection,
     /// How often every host is asked for again, whether or not something is about to expire.
     pub rediscover: Duration,
+    /// The DNS servers asked for the name of an address: none, without any.
+    pub name_servers: Vec<std::net::SocketAddr>,
 }
 
 impl Default for Settings {
@@ -28,6 +30,7 @@ impl Default for Settings {
             table: Config::default(),
             interfaces: Selection::default(),
             rediscover: Duration::from_secs(1200),
+            name_servers: Vec::new(),
         }
     }
 }
@@ -50,7 +53,7 @@ impl Discovery {
         tasks.spawn(async move {
             let _ = table.await;
         });
-        system::start(&settings, &reports, requests, &stop, &mut tasks)?;
+        system::start(&settings, &reports, &hosts, requests, &stop, &mut tasks)?;
         Ok(Self {
             hosts,
             reports,
@@ -80,7 +83,7 @@ mod system {
     use super::Settings;
     use crate::links::{Change, Link, Links, Selection};
     use crate::model::Request;
-    use crate::run::Reports;
+    use crate::run::{Hosts, Reports};
     use crate::sys::{Icmp6Socket, PacketSocket, watch_links};
 
     const ETHERTYPE_ARP: u16 = 0x0806;
@@ -90,6 +93,7 @@ mod system {
     pub(super) fn start(
         settings: &Settings,
         reports: &Reports,
+        hosts: &Hosts,
         requests: mpsc::Receiver<Request>,
         stop: &CancellationToken,
         tasks: &mut JoinSet<()>,
@@ -122,6 +126,19 @@ mod system {
             settings.rediscover,
             stop.clone(),
         ));
+        if settings.table.names.is_some() {
+            tasks.spawn(crate::names::worker::run(
+                crate::names::worker::Settings {
+                    rediscover: settings.rediscover,
+                    ipv4: settings.table.ipv4.is_some(),
+                    servers: settings.name_servers.clone(),
+                },
+                links_rx.clone(),
+                hosts.clone(),
+                reports.clone(),
+                stop.clone(),
+            ));
+        }
         if let Some(arp) = arp {
             tasks.spawn(crate::arp::run(
                 arp,
@@ -219,12 +236,13 @@ mod system {
 
     use super::Settings;
     use crate::model::Request;
-    use crate::run::Reports;
+    use crate::run::{Hosts, Reports};
 
     /// Nothing of this system tells the table yet: it has what is reported to it.
     pub(super) fn start(
         _: &Settings,
         _: &Reports,
+        _: &Hosts,
         mut requests: mpsc::Receiver<Request>,
         stop: &CancellationToken,
         tasks: &mut JoinSet<()>,

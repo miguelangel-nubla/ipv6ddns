@@ -102,6 +102,28 @@ fn a_configuration_is_read_into_its_types() {
         Some(Duration::from_secs(600))
     );
 
+    let text = "discovery:\n  name_servers:\n    - 192.168.1.1\n    - \"[fd00::1]:5353\"\n";
+    let servers = load(text, &sources())
+        .unwrap_or_else(|problems| panic!("{problems:#?}"))
+        .discovery
+        .name_servers;
+    assert_eq!(
+        servers,
+        [
+            "192.168.1.1:53".parse().unwrap(),
+            "[fd00::1]:5353".parse().unwrap()
+        ]
+    );
+    let problems = load(
+        "discovery:\n  name_servers:\n    - router.lan\n",
+        &sources(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        problems[0].to_string(),
+        "discovery.name_servers[0]: router.lan is not the address of a server: write an IP address, with a port or without, as 192.168.1.1 or [fd00::1]:5353"
+    );
+
     assert_eq!(config.zones.keys().collect::<Vec<_>>(), ["lan", "public"]);
     let lan = &config.zones["lan"];
     assert_eq!(

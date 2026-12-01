@@ -101,7 +101,8 @@ What `go test -update` regenerates today, `cargo xtask` does: CI fails when a ge
 | The flags, the manual page | clap, clap_mangen |
 | ACME | instant-acme, rcgen |
 | Noise, protobuf | snow, prost |
-| mDNS, for the names and for Home Assistant's announcement | ours, over hickory-proto's messages, on one socket for both |
+| mDNS, LLMNR, NetBIOS and reverse DNS, for the names | ours: a question and the address and pointer records of an answer are all the discovery reads, with its own limits |
+| mDNS, for Home Assistant's announcement | ours, over hickory-proto's messages |
 | Linux's links, addresses and neighbor table | rtnetlink |
 | Raw sockets | socket2, libc |
 | Processes, file locks | std, rustix |
@@ -167,6 +168,8 @@ discovery:
     - eth0
   lifetime: 1h
   ipv4: true                 # the IPv4 addresses too, by ARP: not without it
+  name_servers:              # asked for the name of an address: none, without it
+    - 192.168.1.1
 zones:                       # was credentials: a zone at a provider, with the access to it
   lan:
     provider: technitium     # the provider's settings beside it, with no settings: under it

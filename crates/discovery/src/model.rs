@@ -357,6 +357,9 @@ pub enum Whose {
         /// `from` names nobody.
         via: Option<Mac>,
     },
+    /// The host that has the address, when one alone does: what a DNS server says of an
+    /// address, which no message of the host itself proves.
+    Address(IpAddr),
 }
 
 /// The lifetimes of what the table keeps. A family, or the names, without one is left out.
