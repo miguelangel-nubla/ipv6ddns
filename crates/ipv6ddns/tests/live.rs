@@ -86,6 +86,34 @@ impl Lan {
         lan
     }
 
+    /// What the host on the other side is answered by the resolver at this machine's address
+    /// of the network: the lines of dig, sorted.
+    fn asks(&self, arguments: &[&str]) -> Vec<String> {
+        let mut all = vec![
+            "netns",
+            "exec",
+            &self.namespace,
+            "dig",
+            "@2001:db8:e2e::1",
+            "-p",
+            "5353",
+            "+time=2",
+            "+tries=1",
+        ];
+        all.extend_from_slice(arguments);
+        let output = Command::new("ip")
+            .args(&all)
+            .output()
+            .expect("dig runs: dnsutils is installed");
+        let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_string)
+            .filter(|line| !line.is_empty())
+            .collect();
+        lines.sort();
+        lines
+    }
+
     fn peer(&self, arguments: &[&str]) {
         let mut all = vec!["-n", &self.namespace];
         all.extend_from_slice(arguments);
@@ -230,6 +258,22 @@ zones:
     token: t
     zone: lan
     debounce: 1s
+  home:
+    provider: resolver
+    zone: home.arpa
+    records:
+      - printer AAAA 2001:db8:e2e::20
+listeners:
+  lan:
+    listen:
+      - dns://2001:db8:e2e::/64:5353
+      - http://127.0.0.1:18054
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream:
+      - 2001:db8:e2e::2
 tasks:
   nas:
     hosts:
@@ -240,6 +284,8 @@ tasks:
       lan:
         - nas
         - "*.nas"
+      home:
+        - nas
   everyone:
     hosts:
       - self: true
@@ -249,8 +295,8 @@ tasks:
       lan:
         - "host-{{mac}}"
 web:
-  listen:
-    - 127.0.0.1:18054
+  listeners:
+    - lan
 "#,
         ours = lan.ours
     );
@@ -262,6 +308,27 @@ web:
     // The host is found, and its names have its address: not its link-local one.
     until_records(&records, "nas.lan", &["2001:db8:e2e::2"]).await;
     until_records(&records, "*.nas.lan", &["2001:db8:e2e::2"]).await;
+    // The resolver answers the host on the network, at this machine's address there, with
+    // the same name: it is asked from the other side, over UDP and over TCP.
+    assert_eq!(
+        lan.asks(&["nas.home.arpa", "AAAA", "+short"]),
+        ["2001:db8:e2e::2"]
+    );
+    assert_eq!(
+        lan.asks(&["nas.home.arpa", "AAAA", "+short", "+tcp"]),
+        ["2001:db8:e2e::2"]
+    );
+    assert_eq!(
+        lan.asks(&["-x", "2001:db8:e2e::2", "+short"]),
+        ["nas.home.arpa."]
+    );
+    assert_eq!(
+        lan.asks(&["printer.home.arpa", "AAAA", "+short"]),
+        ["2001:db8:e2e::20"]
+    );
+    // A name it doesn't have is asked upstream, where no one answers.
+    let failed = lan.asks(&["www.example.org", "A", "+time=6"]).join("\n");
+    assert!(failed.contains("status: SERVFAIL"), "{failed}");
     // This machine's own, by a template.
     let own = records
         .lock()
@@ -285,6 +352,37 @@ web:
         "nodad",
     ]);
     until_records(&records, "nas.lan", &["2001:db8:e2e::2", "2001:db8:e2e::3"]).await;
+
+    // The resolver has it at once: nothing is written, and nothing waits.
+    assert_eq!(
+        lan.asks(&["nas.home.arpa", "AAAA", "+short"]),
+        ["2001:db8:e2e::2", "2001:db8:e2e::3"]
+    );
+    // A client of another network is refused: the socket answers its own network's.
+    ip(&[
+        "addr",
+        "add",
+        "2001:db8:ffff::1/64",
+        "dev",
+        &lan.ours,
+        "nodad",
+    ]);
+    let other = Command::new("dig")
+        .args([
+            "@2001:db8:e2e::1",
+            "-b",
+            "2001:db8:ffff::1",
+            "-p",
+            "5353",
+            "+time=2",
+            "+tries=1",
+            "nas.home.arpa",
+            "AAAA",
+        ])
+        .output()
+        .unwrap();
+    let other = String::from_utf8_lossy(&other.stdout).into_owned();
+    assert!(other.contains("status: REFUSED"), "{other}");
 
     let status = get("127.0.0.1:18054", "/status.json").await;
     assert!(status.starts_with("HTTP/1.1 200"), "{status}");

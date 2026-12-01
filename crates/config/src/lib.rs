@@ -3,17 +3,18 @@
 //! [`load`] reads a file's text. What it returns is valid: every value is of a type that only
 //! a valid text makes, and what one key says of another was checked.
 
+pub mod dns;
 pub mod filter;
 mod load;
 pub mod names;
 mod secrets;
 pub mod yaml;
 
-use std::net::SocketAddr;
 use std::time::Duration;
 
 use indexmap::IndexMap;
 
+pub use dns::{At, Entry, Listener, LocalZone, Resolver, Scheme, Upstream, UpstreamHost};
 pub use filter::Filter;
 pub use load::{Problem, load};
 pub use names::NameSpec;
@@ -26,6 +27,12 @@ pub struct Config {
     pub discovery: discovery::Settings,
     /// The zones the names are written in, by the name the tasks call each.
     pub zones: IndexMap<String, Zone>,
+    /// The zones the resolvers answer, of the provider `resolver`, by the name the tasks call
+    /// each.
+    pub local_zones: IndexMap<String, LocalZone>,
+    /// Where the servers listen, by the name the servers call each.
+    pub listeners: IndexMap<String, Listener>,
+    pub resolvers: IndexMap<String, Resolver>,
     pub tasks: IndexMap<String, Task>,
     /// What asks a router for the hosts it knows, by the name the report calls each.
     pub plugins: IndexMap<String, Plugin>,
@@ -102,5 +109,6 @@ pub struct Log {
 /// The web server: the report, and `/status.json`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Web {
-    pub listen: Vec<SocketAddr>,
+    /// The listeners it answers on: their entries of `http://`.
+    pub listeners: Vec<String>,
 }

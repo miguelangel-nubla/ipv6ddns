@@ -6,6 +6,7 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::rr::rdata::opt::EdnsCode;
 use hickory_proto::rr::rdata::{A, AAAA, NS, PTR, SOA};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 
@@ -14,6 +15,8 @@ use crate::{PrivateReverse, View, Zone, reverse};
 /// The size of UDP the resolver says it takes, and the most it sends: what crosses any path
 /// without being cut in pieces.
 pub const UDP_SIZE: u16 = 1232;
+/// The option of EDNS that says why a query failed, of RFC 8914.
+const EXTENDED_ERROR: EdnsCode = EdnsCode::Unknown(15);
 /// How many CNAMEs are followed among the local names.
 const CNAMES: usize = 8;
 /// How long a client keeps "no data" of a zone: a host that shows up has its name a moment
@@ -28,6 +31,8 @@ pub enum Kind {
     /// A local name with nothing of the type asked, or no such name of a private network.
     NoData,
     Forwarded,
+    /// What upstream answered before, from the cache.
+    Cached,
     Refused,
     ServFail,
 }
@@ -56,8 +61,23 @@ pub struct Pending {
 }
 
 impl Pending {
-    /// The reply, with what upstream answered: with none, the servers did not answer.
-    pub fn complete(self, upstream: Option<&Message>) -> Reply {
+    /// What is sent upstream: the question, with the client's bits that change the answer, and
+    /// EDNS of the resolver's own when the client's query has EDNS. Nothing else of the
+    /// client's goes upstream: no cookie, and no subnet.
+    pub fn upstream(&self) -> Message {
+        let mut message = Message::new(0, MessageType::Query, OpCode::Query);
+        message.metadata.recursion_desired = self.reply.metadata.recursion_desired;
+        message.metadata.checking_disabled = self.reply.metadata.checking_disabled;
+        message.add_query(self.question.clone());
+        if let Some(edns) = &self.reply.edns {
+            message.set_edns(edns.clone());
+        }
+        message
+    }
+
+    /// The reply, with what upstream answered, or the cache in its place: with none, the
+    /// servers did not answer.
+    pub fn complete(self, upstream: Option<&Message>, cached: bool) -> Reply {
         let mut message = self.reply;
         let local = !message.answers.is_empty();
         let Some(upstream) = upstream else {
@@ -74,10 +94,18 @@ impl Pending {
         message.answers.extend(upstream.answers.iter().cloned());
         message.authorities = upstream.authorities.clone();
         message.additionals = upstream.additionals.clone();
-        Reply {
-            message,
-            kind: if local { Kind::Local } else { Kind::Forwarded },
+        // Of what upstream sent with its own EDNS, only why it failed is carried over.
+        if let (Some(own), Some(theirs)) = (&mut message.edns, &upstream.edns)
+            && let Some(error) = theirs.option(EXTENDED_ERROR)
+        {
+            own.options_mut().insert(error.clone());
         }
+        let kind = match (local, cached) {
+            (true, _) => Kind::Local,
+            (false, true) => Kind::Cached,
+            (false, false) => Kind::Forwarded,
+        };
+        Reply { message, kind }
     }
 }
 
@@ -741,7 +769,7 @@ mod tests {
             300,
             "203.0.113.9".parse().unwrap(),
         ));
-        let reply = pending.complete(Some(&upstream));
+        let reply = pending.complete(Some(&upstream), false);
         assert!(!reply.message.metadata.authentic_data && reply.message.metadata.id == 7);
         assert_eq!(
             told(Step::Reply(reply)),
@@ -752,7 +780,7 @@ mod tests {
             panic!()
         };
         assert_eq!(
-            told(Step::Reply(pending.complete(None))),
+            told(Step::Reply(pending.complete(None, false))),
             "ServFail ServFail [] []"
         );
         let Step::Ask(pending) = view(now).answer(&query("example.org.", RecordType::A), true, now)
@@ -762,7 +790,7 @@ mod tests {
         upstream.metadata.response_code = ResponseCode::NXDomain;
         upstream.answers.clear();
         assert_eq!(
-            told(Step::Reply(pending.complete(Some(&upstream)))),
+            told(Step::Reply(pending.complete(Some(&upstream), false))),
             "Forwarded NXDomain [] []"
         );
     }

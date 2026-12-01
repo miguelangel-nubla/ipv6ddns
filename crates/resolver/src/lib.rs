@@ -6,6 +6,7 @@
 //! one view from its start to its end.
 
 mod answer;
+mod cache;
 mod records;
 mod reverse;
 
@@ -14,8 +15,9 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 pub use answer::{Kind, Pending, Reply, Step, UDP_SIZE, udp_limit, wire};
+pub use cache::Cache;
 pub use hickory_proto::op::Message;
-pub use hickory_proto::rr::{Name, Record};
+pub use hickory_proto::rr::{Name, RData, Record};
 pub use records::parse as parse_records;
 
 /// An address of a name a task publishes, with when it expires: never, of none.

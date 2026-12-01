@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 
 docker build -q -t ipv6ddns-live-rust - <<'DOCKERFILE' >/dev/null
 FROM rust:1-slim
-RUN apt-get update && apt-get install -y --no-install-recommends iproute2 && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends iproute2 dnsutils && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
 
 # Each test makes its own interfaces, with IPv6, which Docker leaves off in a container.

@@ -7,7 +7,6 @@ use std::time::Duration;
 use config::Config;
 use discovery::{Discovery, Hosts};
 use indexmap::IndexMap;
-use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -15,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
 use crate::desired::{Desired, Given, desired};
+use crate::dns::Runtime;
 use crate::zone::{Zone, ZoneStatus};
 
 /// How long the tasks are waited for at a stop.
@@ -34,6 +34,8 @@ pub struct State {
     pub pushes: IndexMap<String, Arc<sources::Push>>,
     /// Told to write every name again now.
     pub update_now: Arc<Notify>,
+    /// The resolvers, each by its name.
+    pub resolvers: IndexMap<String, Arc<Runtime>>,
 }
 
 /// Runs the configuration until `stop` is cancelled. It fails at once when something it needs
@@ -41,13 +43,12 @@ pub struct State {
 pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> {
     // The sockets first: an address that can't be listened on stops the start, with nothing
     // started.
-    let mut listeners = Vec::new();
-    for address in config.web.iter().flat_map(|web| &web.listen) {
-        let listener = TcpListener::bind(address)
-            .await
-            .map_err(|error| format!("web.listen: {address} can't be listened on: {error}"))?;
-        listeners.push(listener);
-    }
+    let runtimes: IndexMap<String, Arc<Runtime>> = config
+        .resolvers
+        .iter()
+        .map(|(name, settings)| (name.clone(), Runtime::new(name, settings)))
+        .collect();
+    let bound = crate::listen::bind(&config, &runtimes).await?;
     let http = providers::Http::new()?;
     let mut providers = Vec::new();
     for (name, zone) in &config.zones {
@@ -147,8 +148,8 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
             stop.clone(),
         ));
     }
-    if !pushes.is_empty() && listeners.is_empty() {
-        warn!("there is a push source, and no web.listen: nothing takes its router's updates");
+    if !pushes.is_empty() && !bound.has_web() {
+        warn!("there is a push source, and no web server: nothing takes its router's updates");
     }
     let state = State {
         hosts: discovery.hosts.clone(),
@@ -157,22 +158,19 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
         pushes,
         zones,
         update_now,
+        resolvers: runtimes.clone(),
     };
-    for listener in listeners {
-        if let Ok(address) = listener.local_addr() {
-            info!(%address, "the web server listens");
-        }
-        tasks.spawn(crate::web::serve(listener, state.clone(), stop.clone()));
-    }
+    bound.run(&mut tasks, state.clone(), stop.clone());
     tasks.spawn(follow(
         config,
         discovery.hosts.clone(),
         state.sources.clone(),
         given_changed,
+        runtimes,
         desired_tx,
         stop.clone(),
     ));
-    if state.zones.is_empty() {
+    if state.zones.is_empty() && state.resolvers.is_empty() {
         info!("there are no zones: ipv6ddns discovers the hosts, and writes no name");
     }
 
@@ -195,6 +193,7 @@ async fn follow(
     mut hosts: Hosts,
     sources: IndexMap<String, (&'static str, watch::Receiver<sources::Status>)>,
     given_changed: Arc<Notify>,
+    resolvers: IndexMap<String, Arc<Runtime>>,
     desired_tx: watch::Sender<Arc<Desired>>,
     stop: CancellationToken,
 ) {
@@ -211,6 +210,33 @@ async fn follow(
             }
         }
         let now = desired(&config, &snapshot, &given);
+        // The resolvers read the same records, with when each address ends: nothing is
+        // written, so nothing waits and nothing fails.
+        if !resolvers.is_empty() {
+            let mut ends: std::collections::HashMap<std::net::IpAddr, Option<std::time::Instant>> =
+                std::collections::HashMap::new();
+            for address in snapshot
+                .hosts
+                .values()
+                .flat_map(|host| host.addresses.values())
+            {
+                let end = address.expires.map(tokio::time::Instant::into_std);
+                // Of an address two hosts have, the later end: none is never.
+                ends.entry(address.ip)
+                    .and_modify(|known| {
+                        *known = match (*known, end) {
+                            (Some(a), Some(b)) => Some(a.max(b)),
+                            _ => None,
+                        }
+                    })
+                    .or_insert(end);
+            }
+            for (name, runtime) in &resolvers {
+                runtime.set_view(crate::dns::view_of(&config, name, &now, &|ip| {
+                    ends.get(&ip).copied().flatten()
+                }));
+            }
+        }
         desired_tx.send_if_modified(|current| {
             let changed = **current != now;
             if changed {

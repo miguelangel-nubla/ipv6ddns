@@ -2,6 +2,9 @@
 
 pub mod app;
 pub mod desired;
+pub mod dns;
+pub mod forward;
+pub mod listen;
 pub mod push;
 pub mod reconcile;
 pub mod web;

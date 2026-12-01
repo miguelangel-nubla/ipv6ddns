@@ -44,7 +44,7 @@ pub struct Wanted {
 /// makes is there while a host has it.
 pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
     let mut desired = Desired::default();
-    for name in config.zones.keys() {
+    for name in config.zones.keys().chain(config.local_zones.keys()) {
         desired.zones.insert(name.clone(), BTreeMap::new());
     }
     for (task_name, task) in &config.tasks {
