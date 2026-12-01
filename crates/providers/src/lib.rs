@@ -14,6 +14,8 @@ pub mod gandi;
 pub mod gravity;
 pub mod hetzner;
 mod http;
+pub mod mikrotik;
+pub mod openwrt;
 pub mod opnsense;
 pub mod ovh;
 pub mod pfsense;
@@ -107,6 +109,8 @@ pub enum Settings {
     Cloudflare(cloudflare::Settings),
     Gravity(gravity::Settings),
     PiHole(pihole::Settings),
+    Mikrotik(mikrotik::Settings),
+    OpenWrt(openwrt::Settings),
     Opnsense(opnsense::Settings),
     Pfsense(pfsense::Settings),
     Rfc2136(rfc2136::Settings),
@@ -131,6 +135,8 @@ pub const PROVIDERS: &[&str] = &[
     "gandi",
     "gravity",
     "hetzner",
+    "mikrotik",
+    "openwrt",
     "opnsense",
     "ovh",
     "pfsense",
@@ -153,6 +159,8 @@ impl Settings {
             "adguardhome" => adguardhome::Settings::deserialize(settings).map(Self::AdGuardHome),
             "gravity" => gravity::Settings::deserialize(settings).map(Self::Gravity),
             "pihole" => pihole::Settings::deserialize(settings).map(Self::PiHole),
+            "mikrotik" => mikrotik::Settings::deserialize(settings).map(Self::Mikrotik),
+            "openwrt" => openwrt::Settings::deserialize(settings).map(Self::OpenWrt),
             "opnsense" => opnsense::Settings::deserialize(settings).map(Self::Opnsense),
             "pfsense" => pfsense::Settings::deserialize(settings).map(Self::Pfsense),
             "rfc2136" => rfc2136::Settings::deserialize(settings).map(Self::Rfc2136),
@@ -195,6 +203,8 @@ impl Settings {
             Self::Pfsense(settings) => {
                 Arc::new(pfsense::Pfsense::new(settings.clone(), http.clone())?)
             }
+            Self::Mikrotik(settings) => Arc::new(mikrotik::Mikrotik::new(settings.clone())?),
+            Self::OpenWrt(settings) => Arc::new(openwrt::OpenWrt::new(settings.clone())?),
             Self::Rfc2136(settings) => Arc::new(rfc2136::Rfc2136::new(settings.clone())?),
             Self::Unifi(settings) => Arc::new(unifi::Unifi::new(settings.clone())?),
             Self::Desec(settings) => Arc::new(desec::Desec::new(settings.clone(), http.clone())?),
@@ -225,6 +235,8 @@ impl Settings {
             Self::AdGuardHome(settings) => Some(&settings.zone),
             Self::Gravity(settings) => Some(&settings.zone),
             Self::PiHole(settings) => Some(&settings.zone),
+            Self::Mikrotik(settings) => Some(&settings.zone),
+            Self::OpenWrt(settings) => Some(&settings.zone),
             Self::Opnsense(settings) => Some(&settings.zone),
             Self::Pfsense(settings) => Some(&settings.zone),
             Self::Rfc2136(settings) => Some(&settings.zone),
@@ -248,6 +260,8 @@ impl Settings {
             Self::AdGuardHome(_) => "adguardhome",
             Self::Gravity(_) => "gravity",
             Self::PiHole(_) => "pihole",
+            Self::Mikrotik(_) => "mikrotik",
+            Self::OpenWrt(_) => "openwrt",
             Self::Opnsense(_) => "opnsense",
             Self::Pfsense(_) => "pfsense",
             Self::Rfc2136(_) => "rfc2136",

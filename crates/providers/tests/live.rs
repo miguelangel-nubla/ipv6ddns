@@ -18,8 +18,8 @@ use values::Fqdn;
 
 /// The settings of a provider, of `IPV6DDNS_LIVE_<NAME>`, and where its server answers DNS,
 /// of `IPV6DDNS_LIVE_<NAME>_DNS`.
-fn server(provider: &str) -> Option<(Value, SocketAddr)> {
-    let variable = format!("IPV6DDNS_LIVE_{}", provider.to_uppercase());
+fn server(variable: &str) -> Option<(Value, SocketAddr)> {
+    let variable = format!("IPV6DDNS_LIVE_{}", variable.to_uppercase());
     let Ok(text) = std::env::var(&variable) else {
         eprintln!(
             "{variable} is not set: there is no server to test against. tools/live-providers-rust.sh starts one"
@@ -89,7 +89,13 @@ fn addresses(list: &[&str]) -> Values {
 /// What every provider does: it makes a name's records exactly the addresses, and leaves
 /// what is another's.
 async fn keeps_a_name(provider: &str) {
-    let Some((settings, dns)) = server(provider) else {
+    keeps_a_name_of(provider, provider).await;
+}
+
+/// The same, of the server whose settings are in the variable of another name than the
+/// provider's: a second way of reaching one.
+async fn keeps_a_name_of(provider: &str, variable: &str) {
+    let Some((settings, dns)) = server(variable) else {
         return;
     };
     let settings = Settings::read(provider, settings.clone())
@@ -145,6 +151,16 @@ async fn adguardhome() {
 #[tokio::test]
 async fn gravity() {
     keeps_a_name("gravity").await;
+}
+
+#[tokio::test]
+async fn mikrotik() {
+    keeps_a_name("mikrotik").await;
+}
+
+#[tokio::test]
+async fn mikrotik_over_tls() {
+    keeps_a_name_of("mikrotik", "mikrotik_tls").await;
 }
 
 #[tokio::test]

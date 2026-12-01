@@ -127,35 +127,7 @@ impl Settings {
 
 pub use discovery::tables::{address, mac};
 
-/// The host of an address, and the address with a port: `port`, when it says none. An IPv6
-/// address alone has colons and no port, and is written in brackets with one.
-pub fn host_and_port(address: &str, port: u16) -> (String, String) {
-    let address = address.trim();
-    let split = match address.rsplit_once(':') {
-        Some((host, said))
-            if said.parse::<u16>().is_ok() && (!host.contains(':') || host.ends_with(']')) =>
-        {
-            Some(host)
-        }
-        _ => None,
-    };
-    let bare = |host: &str| {
-        host.trim_start_matches('[')
-            .trim_end_matches(']')
-            .to_string()
-    };
-    match split {
-        Some(host) => (bare(host), address.to_string()),
-        None => {
-            let host = bare(address);
-            if host.contains(':') {
-                (host.clone(), format!("[{host}]:{port}"))
-            } else {
-                (host.clone(), format!("{host}:{port}"))
-            }
-        }
-    }
-}
+pub use routers::host_and_port;
 
 /// What a report tells the table of hosts, as that reporter's.
 pub fn events(report: Report, by: &Reporter) -> Vec<Event> {
