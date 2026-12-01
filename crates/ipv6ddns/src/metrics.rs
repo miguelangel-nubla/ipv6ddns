@@ -383,6 +383,34 @@ pub fn metrics(state: &State) -> String {
             .filter_map(|(of, getting)| Some((of.clone(), getting.next_attempt?.to_string())))
             .collect(),
     );
+    // The program itself, where the system tells: both should stay level over days.
+    #[cfg(target_os = "linux")]
+    {
+        let memory = std::fs::read_to_string("/proc/self/statm")
+            .ok()
+            .and_then(|text| text.split_whitespace().nth(1)?.parse::<u64>().ok());
+        metric(
+            &mut out,
+            "process_resident_memory_bytes",
+            "gauge",
+            "The memory the program has in use.",
+            memory
+                .map(|pages| (String::new(), (pages * 4096).to_string()))
+                .into_iter()
+                .collect(),
+        );
+        let files = std::fs::read_dir("/proc/self/fd").ok().map(Iterator::count);
+        metric(
+            &mut out,
+            "process_open_fds",
+            "gauge",
+            "The files and sockets the program has open.",
+            files
+                .map(|open| (String::new(), open.to_string()))
+                .into_iter()
+                .collect(),
+        );
+    }
     let snapshot = state.hosts.now();
     metric(
         &mut out,
@@ -427,7 +455,8 @@ mod tests {
             text.matches("# HELP ").count(),
             text.matches("# TYPE ").count(),
         );
-        assert_eq!((helps, types), (23, 23));
+        let own = if cfg!(target_os = "linux") { 2 } else { 0 };
+        assert_eq!((helps, types), (23 + own, 23 + own));
         for line in text.lines().filter(|line| !line.starts_with('#')) {
             assert!(
                 line.rsplit_once(' ')

@@ -42,6 +42,8 @@ pub struct State {
     pub certificates: Vec<Arc<crate::certs::Cert>>,
     /// The sockets that are open now.
     pub sockets: Arc<std::sync::RwLock<Vec<Socket>>>,
+    /// The configuration as it was read: none, of a state made for a test.
+    pub config: Option<Arc<Config>>,
 }
 
 /// A socket that is open: whose it is, and where.
@@ -75,6 +77,7 @@ impl State {
             blocklists: IndexMap::new(),
             certificates: Vec::new(),
             sockets: Arc::default(),
+            config: None,
         }
     }
 
@@ -235,6 +238,7 @@ pub async fn run_with(
         blocklists: lists.clone(),
         certificates: bound.certificates.clone(),
         sockets: Arc::default(),
+        config: Some(Arc::new(config.clone())),
     };
     // The keys of dynamic updates, now that what they write to is there.
     for (name, settings) in &config.resolvers {

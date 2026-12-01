@@ -588,6 +588,61 @@ fn discovery(state: &State, now: Instant) -> Line {
     .with(under)
 }
 
+/// The configuration as it was read, with nothing of it that is a secret: what each task
+/// takes and names, and what each zone is.
+fn configuration(state: &State) -> Option<Line> {
+    let config = state.config.as_ref()?;
+    let mut under = vec![
+        Line::new(format!("State folder: {}", config.state_dir.display())),
+        Line::new(format!(
+            "Log level: {}",
+            format!("{:?}", config.log.level).to_lowercase()
+        )),
+    ];
+    let tasks = config
+        .tasks
+        .iter()
+        .map(|(name, task)| {
+            let mut lines = Vec::new();
+            if !task.hosts.is_empty() {
+                lines.push(Line::new(format!("hosts: {} filters", task.hosts.len())));
+            }
+            if !task.sources.is_empty() {
+                lines.push(Line::new(format!("sources: {}", task.sources.join(", "))));
+            }
+            for (zone, names) in &task.names {
+                let names: Vec<&str> = names.iter().map(config::NameSpec::as_str).collect();
+                lines.push(Line::new(format!("names in {zone}: {}", names.join(", "))));
+            }
+            Line::new(format!("{name}:")).with(lines)
+        })
+        .collect();
+    under.push(Line::new("Tasks:").with(tasks));
+    let mut zones: Vec<Line> = config
+        .zones
+        .iter()
+        .map(|(name, zone)| {
+            Line::new(format!(
+                "{name}: at {}, written {} after a change, tried again {} after a failure",
+                zone.settings.provider(),
+                lasting(zone.debounce),
+                lasting(zone.retry)
+            ))
+        })
+        .collect();
+    zones.extend(config.local_zones.iter().map(|(name, zone)| {
+        Line::new(format!(
+            "{name}: {}, answered by the resolvers {}; TTL {}, {} records written",
+            zone.zone,
+            zone.resolvers.join(", "),
+            lasting(zone.ttl),
+            zone.records.values().map(Vec::len).sum::<usize>()
+        ))
+    }));
+    under.push(Line::new("Zones:").with(zones));
+    Some(Line::new("Config:").with(under))
+}
+
 /// The report of the state as it is now: its sections, each with what is under it.
 pub fn report(state: &State) -> Vec<Line> {
     let now = Instant::now();
@@ -599,6 +654,7 @@ pub fn report(state: &State) -> Vec<Line> {
     sections.extend(plugins(state));
     sections.extend(blocklists(state));
     sections.push(discovery(state, now));
+    sections.extend(configuration(state));
     sections
 }
 
