@@ -14,7 +14,7 @@ use values::Span;
 use crate::filter::Filter;
 use crate::names::{NameSpec, in_zone};
 use crate::secrets::{Sources, expand};
-use crate::{Config, Log, LogFormat, LogLevel, Task, Web, Zone};
+use crate::{Config, Log, LogFormat, LogLevel, Plugin, Task, Web, Zone};
 
 /// Something wrong in a configuration: where, and what, with what to write instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +36,21 @@ impl Problem {
     }
 }
 
+impl Problem {
+    /// The problem a part says at a key of its own, as `key: what is wrong`: at that key
+    /// under this one.
+    fn with_inner(mut self, said: &str) -> Self {
+        match said.split_once(": ") {
+            Some((key, message)) if !key.contains(' ') => {
+                self.path = format!("{}.{key}", self.path);
+                self.message = message.to_string();
+            }
+            _ => self.message = said.to_string(),
+        }
+        self
+    }
+}
+
 /// Where the problem is first, then what is wrong.
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -47,7 +62,10 @@ impl fmt::Display for Problem {
     }
 }
 
-const TOP: &[&str] = &["log", "discovery", "zones", "tasks", "web"];
+const TOP: &[&str] = &["log", "discovery", "plugins", "zones", "tasks", "web"];
+
+/// How often a plugin reads its router, when it doesn't say.
+const EVERY: Duration = Duration::from_secs(60);
 
 const DEBOUNCE: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(60);
@@ -90,6 +108,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let discovery: DiscoverySection =
         section(&mut top, "discovery", &mut problems).unwrap_or_default();
     let web: Option<WebSection> = section(&mut top, "web", &mut problems);
+    let plugins = plugins(top.remove("plugins"), &mut problems);
     let zones = zones(top.remove("zones"), &mut problems);
     let tasks = tasks(top.remove("tasks"), &zones, &mut problems);
     let web = web.and_then(|web| listen(web, &mut problems));
@@ -106,6 +125,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         discovery,
         zones,
         tasks,
+        plugins,
         web,
     })
 }
@@ -233,6 +253,93 @@ struct ZoneCommon {
     debounce: Option<Span>,
     #[serde(default)]
     retry: Option<Span>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PluginCommon {
+    /// How often the router is read.
+    #[serde(default)]
+    every: Option<Span>,
+}
+
+fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, Plugin> {
+    let mut plugins = IndexMap::new();
+    let Some(map) = named(value, "plugins", "a plugin", problems) else {
+        return plugins;
+    };
+    for (name, value) in map {
+        let path = format!("plugins.{name}");
+        let Value::Object(mut settings) = value else {
+            problems.push(Problem::at(&path, "not the settings of a plugin: write its type and what the type needs, as type: linux"));
+            continue;
+        };
+        let common = Value::Object(
+            settings
+                .iter()
+                .filter(|(key, _)| key.as_str() == "every")
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+        );
+        settings.retain(|key, _| key.as_str() != "every");
+        let common: Option<PluginCommon> = typed(common, &path, problems);
+        let kind = match settings.remove("type") {
+            Some(Value::String(kind)) => kind,
+            Some(_) => String::new(),
+            None => {
+                problems.push(Problem::at(
+                    &format!("{path}.type"),
+                    format!(
+                        "it is missing: write the plugin's type, one of {}",
+                        plugins::TYPES.join(", ")
+                    ),
+                ));
+                continue;
+            }
+        };
+        let mut track = serde_path_to_error::Track::new();
+        let reader = serde_path_to_error::Deserializer::new(Value::Object(settings), &mut track);
+        let read = match plugins::Settings::read(&kind, reader) {
+            Some(Ok(read)) => Some(read),
+            Some(Err(error)) => {
+                problems.push(problem_at(
+                    &path,
+                    &track.path().to_string(),
+                    &error.to_string(),
+                ));
+                None
+            }
+            None => {
+                problems.push(Problem::at(
+                    &format!("{path}.type"),
+                    format!(
+                        "{kind:?} is no type of plugin: write one of {}",
+                        plugins::TYPES.join(", ")
+                    ),
+                ));
+                None
+            }
+        };
+        let (Some(common), Some(read)) = (common, read) else {
+            continue;
+        };
+        if let Err(error) = read.check() {
+            problems.push(Problem::at(&path, "").with_inner(&error));
+            continue;
+        }
+        let every = common.every.map_or(EVERY, |span| span.0);
+        if every < Duration::from_secs(5) {
+            problems.push(Problem::at(&format!("{path}.every"), "less than 5 seconds logs in to the router again and again without a pause: write 5s at the least, as every: 1m"));
+        }
+        plugins.insert(
+            name,
+            Plugin {
+                settings: read,
+                every,
+            },
+        );
+    }
+    plugins
 }
 
 fn zones(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, Zone> {

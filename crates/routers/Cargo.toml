@@ -1,0 +1,20 @@
+[package]
+name = "routers"
+description = "The clients of the routers that a plugin and a provider both speak with"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+russh = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "net", "sync", "time"] }
+values = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[lints]
+workspace = true

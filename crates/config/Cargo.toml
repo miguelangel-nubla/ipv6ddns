@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 discovery = { workspace = true }
+plugins = { workspace = true }
 providers = { workspace = true }
 values = { workspace = true }
 indexmap = { workspace = true }

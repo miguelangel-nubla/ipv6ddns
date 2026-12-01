@@ -258,7 +258,7 @@ web:
     );
     let expected = [
         "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
-        "zone: there is no such key: the keys of a configuration are log, discovery, zones, tasks, web",
+        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, zones, tasks, web",
         "log.level: \"loud\" is none of: debug, info, warn, error",
         "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl",
         "zones.b.provider: \"route66\" is no provider: write one of cloudflare, technitium",
@@ -286,5 +286,75 @@ web:
         said.iter().any(|p| p.starts_with("tasks.four.names.d[0]: ")
             && p.contains("write {hostname}, {mac} or {n}")),
         "{said:#?}"
+    );
+}
+
+#[test]
+fn a_plugin_is_read_by_its_type() {
+    let text = r#"
+plugins:
+  router:
+    type: linux
+    address: 192.168.1.1
+    username: root
+    password: ${TECHNITIUM_TOKEN}
+    host_key: SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8
+    every: 30s
+  firewall:
+    type: freebsd
+    address: fw.lan
+    username: admin
+    identity_file: /etc/ipv6ddns/id_ed25519
+"#;
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert_eq!(
+        config.plugins.keys().collect::<Vec<_>>(),
+        ["router", "firewall"]
+    );
+    assert_eq!(config.plugins["router"].every, Duration::from_secs(30));
+    assert_eq!(config.plugins["firewall"].every, Duration::from_secs(60));
+    assert_eq!(config.plugins["firewall"].settings.kind(), "freebsd");
+}
+
+#[test]
+fn what_is_wrong_in_a_plugin_is_said_at_its_key() {
+    let text = r#"
+plugins:
+  a:
+    address: 192.168.1.1
+  b:
+    type: cisco
+  c:
+    type: linux
+    address: 192.168.1.1
+    username: root
+  d:
+    type: linux
+    address: 192.168.1.1
+    username: root
+    password: x
+    host_key: aa:bb
+    every: 1s
+  e:
+    type: linux
+    address: 192.168.1.1
+    username: root
+    password: x
+    port: 22
+"#;
+    let problems: Vec<String> = load(text, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            "plugins.a.type: it is missing: write the plugin's type, one of linux, freebsd",
+            "plugins.b.type: \"cisco\" is no type of plugin: write one of linux, freebsd",
+            "plugins.c.password: it is missing, and so is identity_file: write one of the two, or both",
+            "plugins.d.host_key: \"aa:bb\" is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:...",
+            "plugins.e.port: there is no such key here: the keys are address, username, password, identity_file, host_key",
+        ]
     );
 }

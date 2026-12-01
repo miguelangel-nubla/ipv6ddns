@@ -27,7 +27,16 @@ pub struct Config {
     /// The zones the names are written in, by the name the tasks call each.
     pub zones: IndexMap<String, Zone>,
     pub tasks: IndexMap<String, Task>,
+    /// What asks a router for the hosts it knows, by the name the report calls each.
+    pub plugins: IndexMap<String, Plugin>,
     pub web: Option<Web>,
+}
+
+/// A plugin: a router, and how often it is read.
+#[derive(Clone, Debug)]
+pub struct Plugin {
+    pub settings: plugins::Settings,
+    pub every: Duration,
 }
 
 /// A zone at a provider, with the access to it.
