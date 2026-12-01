@@ -136,16 +136,23 @@ struct DiscoverySection {
     /// How often every host is asked for again: a third of the lifetime, without it.
     #[serde(default)]
     rediscover: Option<Span>,
+    /// Whether the IPv4 addresses of the hosts are found too: not without it.
+    #[serde(default)]
+    ipv4: bool,
 }
 
 impl DiscoverySection {
     fn settings(self, problems: &mut Vec<Problem>) -> discovery::Settings {
         let mut settings = discovery::Settings::default();
+        if self.ipv4 {
+            settings.table.ipv4 = settings.table.ipv6;
+        }
         if let Some(lifetime) = self.lifetime {
             if lifetime.0 < Duration::from_secs(30) {
                 problems.push(Problem::at("discovery.lifetime", "less than 30 seconds is too short a time to ask a host again in before it expires: write 30s at the least, as lifetime: 1h"));
             }
             settings.table.ipv6 = Some(lifetime.0);
+            settings.table.ipv4 = self.ipv4.then_some(lifetime.0);
             settings.table.names = Some(lifetime.0);
             settings.rediscover = lifetime.0 / 3;
         }
