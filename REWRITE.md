@@ -63,7 +63,9 @@ Three lessons of the Go, each held by a test: nothing is removed for a name that
 ```
 Cargo.toml        the workspace: members, shared dependencies, lints, profiles
 crates/
-  discovery/      the host table, the protocols, the sockets of each system, the plugins
+  discovery/      the host table, the protocols, the sockets of each system
+  plugins/        what asks a router for its neighbors and its leases, and tells the discovery:
+                  apart from it, so that the discovery needs no TLS and compiles for every target
   routers/        the clients of the routers that a plugin and a provider both speak with:
                   the RouterOS API, UniFi's API, SSH with its pinned host key
   config/         the configuration: loading, secrets, the checks across keys, the schema
@@ -237,6 +239,8 @@ Each phase starts with the design of its part, shown for review, and ends with i
 7. **ACME and the report.** ACME, the web report, `/healthz`, metrics, and the terminal view.
 8. **Home Assistant.** The device, its mDNS announcement, and the app.
 9. **The release and the cutover.** goreleaser's Rust builder, for the archives, the packages and the images, the app's among them; the Nix flake, with its hash kept by CI; the Homebrew formula, in the tap's repository; `tools/package-test.sh` and `tools/live-providers.sh` running the Rust; the documentation and the migration page. Then the release that replaces the Go.
+
+**Where it is.** Phases 0 to 3 are done. Of phase 4, on Linux: IPv4 by ARP, the names by mDNS, LLMNR, NetBIOS and reverse DNS, and what is heard of DHCP and LLDP, each with a live test. Still to do of phase 4: the plugins, the other systems, and SSDP and WSD, which come last: they name few hosts that nothing else names, and each needs an HTTP request to a device.
 
 The first slice comes before the rest on purpose. It runs the design end to end along one path, while changing that design is still cheap.
 
