@@ -13,14 +13,21 @@ publish = false
 
 [workspace.dependencies]
 discovery = { path = "crates/discovery" }
+async-trait = "0.1"
 config = { path = "crates/config" }
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 nix = { version = "0.32", default-features = false, features = ["net", "socket", "uio"] }
 netlink-packet-core = "0.9"
 netlink-packet-route = "0.34"
+providers = { path = "crates/providers" }
+reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "query", "rustls-no-provider"] }
 rtnetlink = "0.24"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_path_to_error = "0.1"
