@@ -172,6 +172,14 @@ discovery:
   ipv4: true                 # the IPv4 addresses too, by ARP: not without it
   name_servers:              # asked for the name of an address: none, without it
     - 192.168.1.1
+plugins:                     # what asks a router for the hosts it knows
+  router:
+    type: linux              # or freebsd: read by a command over SSH
+    address: 192.168.1.1
+    username: root
+    password: ${ROUTER_PASSWORD}
+    host_key: SHA256:...     # the router's key: without it, any host is believed
+    every: 1m
 zones:                       # was credentials: a zone at a provider, with the access to it
   lan:
     provider: technitium     # the provider's settings beside it, with no settings: under it
@@ -240,7 +248,7 @@ Each phase starts with the design of its part, shown for review, and ends with i
 8. **Home Assistant.** The device, its mDNS announcement, and the app.
 9. **The release and the cutover.** goreleaser's Rust builder, for the archives, the packages and the images, the app's among them; the Nix flake, with its hash kept by CI; the Homebrew formula, in the tap's repository; `tools/package-test.sh` and `tools/live-providers.sh` running the Rust; the documentation and the migration page. Then the release that replaces the Go.
 
-**Where it is.** Phases 0 to 3 are done. Of phase 4, on Linux: IPv4 by ARP, the names by mDNS, LLMNR, NetBIOS and reverse DNS, and what is heard of DHCP and LLDP, each with a live test. Still to do of phase 4: the plugins, the other systems, and SSDP and WSD, which come last: they name few hosts that nothing else names, and each needs an HTTP request to a device.
+**Where it is.** Phases 0 to 3 are done. Of phase 4, on Linux: IPv4 by ARP, the names by mDNS, LLMNR, NetBIOS and reverse DNS, and what is heard of DHCP and LLDP, each with a live test. The plugins of a Linux and of a FreeBSD router, over SSH with the host's key pinned, are tested against OpenSSH. Still to do of phase 4: the MikroTik and UniFi plugins, the other systems, and SSDP and WSD, which come last: they name few hosts that nothing else names, and each needs an HTTP request to a device.
 
 The first slice comes before the rest on purpose. It runs the design end to end along one path, while changing that design is still cheap.
 

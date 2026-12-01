@@ -25,9 +25,12 @@ libc = "0.2"
 nix = { version = "0.32", default-features = false, features = ["net", "socket", "uio"] }
 netlink-packet-core = "0.9"
 netlink-packet-route = "0.34"
+plugins = { path = "crates/plugins" }
 providers = { path = "crates/providers" }
 reqwest = { version = "0.13", default-features = false, features = ["http2", "json", "query", "rustls-no-provider"] }
+routers = { path = "crates/routers" }
 rtnetlink = "0.24"
+russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }

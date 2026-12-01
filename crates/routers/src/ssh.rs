@@ -1,0 +1,243 @@
+//! A command run on a router over SSH, at a host whose key can be pinned.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use russh::client::{self, AuthResult, Handle};
+use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::{ChannelMsg, Disconnect, Preferred};
+use tokio::time::timeout;
+use values::Secret;
+
+/// How long the connection and the exchange of keys may take.
+const CONNECT: Duration = Duration::from_secs(10);
+/// The most output read of a command: what a router prints of its hosts is far less.
+const LONGEST: usize = 4 << 20;
+
+/// Where a command is run, and as whom.
+#[derive(Debug)]
+pub struct Ssh {
+    /// The host and its port, as `192.168.1.1:22`.
+    pub address: String,
+    pub username: String,
+    pub password: Option<Secret>,
+    /// A private key, tried before the password.
+    pub identity_file: Option<PathBuf>,
+    /// The fingerprint of a key of the host, as `SHA256:...`: a host that shows none with
+    /// it is not spoken with. Without it, any host is.
+    pub host_key: Option<String>,
+    /// The kinds of key that showed the pinned one, to ask for them first the next time.
+    found: Mutex<usize>,
+}
+
+/// What a command printed, and the key its host showed.
+#[derive(Debug)]
+pub struct Output {
+    pub text: String,
+    /// The fingerprint of the host's key, to pin it.
+    pub fingerprint: String,
+}
+
+/// The kinds of key a host is asked for, in turn. A host shows one key, of the first kind
+/// asked that it has, and a fingerprint doesn't tell its kind: so each kind is asked alone
+/// when the one a host showed first is not the pinned one.
+fn kinds(at: usize) -> Option<Vec<Algorithm>> {
+    let ecdsa = |curve| Algorithm::Ecdsa { curve };
+    let rsa = |hash| Algorithm::Rsa { hash: Some(hash) };
+    match at {
+        1 => Some(vec![Algorithm::Ed25519]),
+        2 => Some(vec![
+            ecdsa(EcdsaCurve::NistP256),
+            ecdsa(EcdsaCurve::NistP384),
+            ecdsa(EcdsaCurve::NistP521),
+        ]),
+        3 => Some(vec![rsa(HashAlg::Sha512), rsa(HashAlg::Sha256)]),
+        _ => None,
+    }
+}
+const KINDS: usize = 4;
+
+/// Checks the key a host shows, and keeps its fingerprint.
+struct Check {
+    pinned: Option<String>,
+    shown: Arc<Mutex<Option<String>>>,
+}
+
+impl client::Handler for Check {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let fingerprint = key.public_key().fingerprint(HashAlg::Sha256).to_string();
+        let trusted = self
+            .pinned
+            .as_ref()
+            .is_none_or(|pinned| *pinned == fingerprint);
+        if let Ok(mut shown) = self.shown.lock() {
+            *shown = Some(fingerprint);
+        }
+        Ok(trusted)
+    }
+}
+
+impl Ssh {
+    pub fn new(
+        address: String,
+        username: String,
+        password: Option<Secret>,
+        identity_file: Option<PathBuf>,
+        host_key: Option<String>,
+    ) -> Self {
+        Self {
+            address,
+            username,
+            password,
+            identity_file,
+            host_key,
+            found: Mutex::new(0),
+        }
+    }
+
+    /// Runs a command, and returns what it printed. Nothing but the exchange of keys is sent
+    /// to a host whose key is not the pinned one: no password, and no command.
+    pub async fn run(&self, command: &str) -> Result<Output, String> {
+        let (mut session, fingerprint) = self.connect().await?;
+        let result = self.run_on(&mut session, command).await;
+        let _ = session.disconnect(Disconnect::ByApplication, "", "").await;
+        result.map(|text| Output { text, fingerprint })
+    }
+
+    async fn connect(&self) -> Result<(Handle<Check>, String), String> {
+        let first = self.found.lock().map(|found| *found).unwrap_or(0);
+        let mut seen: Vec<String> = Vec::new();
+        for turn in 0..KINDS {
+            let at = (first + turn) % KINDS;
+            let mut config = client::Config::default();
+            if let Some(kinds) = kinds(at) {
+                config.preferred = Preferred {
+                    key: kinds.into(),
+                    ..Preferred::default()
+                };
+            }
+            let shown = Arc::new(Mutex::new(None));
+            let check = Check {
+                pinned: self.host_key.clone(),
+                shown: Arc::clone(&shown),
+            };
+            let connected = timeout(
+                CONNECT,
+                client::connect(Arc::new(config), self.address.as_str(), check),
+            )
+            .await;
+            let shown = shown.lock().ok().and_then(|shown| shown.clone());
+            match (connected, shown) {
+                (Ok(Ok(session)), Some(fingerprint)) => {
+                    if let Ok(mut found) = self.found.lock() {
+                        *found = at;
+                    }
+                    return Ok((session, fingerprint));
+                }
+                // The host showed a key that is not the pinned one: it may have another kind.
+                (_, Some(fingerprint)) if self.host_key.is_some() => {
+                    if !seen.contains(&fingerprint) {
+                        seen.push(fingerprint);
+                    }
+                }
+                // A host without a key of the kinds asked for: the next kind.
+                (Ok(Err(russh::Error::NoCommonAlgo { .. })), _) if at != 0 => {}
+                (Ok(Err(error)), _) => {
+                    return Err(format!(
+                        "{} can't be spoken with over SSH: {error}",
+                        self.address
+                    ));
+                }
+                (Ok(Ok(_)), None) => {
+                    return Err(format!("{} showed no key", self.address));
+                }
+                (Err(_), _) => {
+                    return Err(format!(
+                        "{} did not answer within {} seconds",
+                        self.address,
+                        CONNECT.as_secs()
+                    ));
+                }
+            }
+        }
+        Err(match seen.as_slice() {
+            [] => format!("{} has no key of a kind that is known", self.address),
+            seen => format!(
+                "{} is not the host of host_key: its keys are {}. Write one of them as host_key if the host is the right one",
+                self.address,
+                seen.join(" and ")
+            ),
+        })
+    }
+
+    async fn run_on(&self, session: &mut Handle<Check>, command: &str) -> Result<String, String> {
+        let failed = |what: &str, error: russh::Error| format!("{}: {what}: {error}", self.address);
+        let mut accepted = false;
+        let mut tried = Vec::new();
+        if let Some(path) = &self.identity_file {
+            let key = russh::keys::load_secret_key(path, None).map_err(|error| {
+                format!(
+                    "the key of identity_file, {}, can't be read: {error}",
+                    path.display()
+                )
+            })?;
+            let hash = session
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+            let key = PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+            let result = session
+                .authenticate_publickey(&self.username, key)
+                .await
+                .map_err(|error| failed("the login failed", error))?;
+            accepted = matches!(result, AuthResult::Success);
+            tried.push("the key");
+        }
+        if !accepted && let Some(password) = &self.password {
+            let result = session
+                .authenticate_password(&self.username, password.expose())
+                .await
+                .map_err(|error| failed("the login failed", error))?;
+            accepted = matches!(result, AuthResult::Success);
+            tried.push("the password");
+        }
+        if !accepted {
+            return Err(format!(
+                "{} refused {} of {}",
+                self.address,
+                tried.join(" and "),
+                self.username
+            ));
+        }
+        let mut channel = session
+            .channel_open_session()
+            .await
+            .map_err(|error| failed("no command can be run", error))?;
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|error| failed("the command was not run", error))?;
+        let mut output = Vec::new();
+        while let Some(message) = channel.wait().await {
+            if let ChannelMsg::Data { data } = message {
+                if output.len() + data.len() > LONGEST {
+                    return Err(format!(
+                        "{} printed more than {} MiB: that is no list of hosts",
+                        self.address,
+                        LONGEST >> 20
+                    ));
+                }
+                output.extend_from_slice(&data);
+            }
+        }
+        Ok(String::from_utf8_lossy(&output).into_owned())
+    }
+}

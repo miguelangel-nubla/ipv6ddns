@@ -18,6 +18,7 @@ indexmap = { workspace = true }
 serde_json = { workspace = true }
 tracing-subscriber = { workspace = true }
 discovery = { workspace = true }
+plugins = { workspace = true }
 providers = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { workspace = true }

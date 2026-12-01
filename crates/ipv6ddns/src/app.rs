@@ -26,6 +26,8 @@ pub struct State {
     pub hosts: Hosts,
     /// Each zone by the name the configuration calls it, with its provider's name.
     pub zones: IndexMap<String, (&'static str, watch::Receiver<Arc<ZoneStatus>>)>,
+    /// Each plugin by its name, with its type.
+    pub plugins: IndexMap<String, (&'static str, watch::Receiver<plugins::Status>)>,
     /// Told to write every name again now.
     pub update_now: Arc<Notify>,
 }
@@ -72,8 +74,23 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
         };
         tasks.spawn(crate::zone::run(zone, stop.clone()));
     }
+    let mut plugin_states = IndexMap::new();
+    for (name, plugin) in &config.plugins {
+        let kind = plugin.settings.kind();
+        let (status_tx, status_rx) = watch::channel(plugins::Status::default());
+        plugin_states.insert(name.clone(), (kind, status_rx));
+        tasks.spawn(plugins::run(
+            plugin.settings.source(name),
+            discovery::Reporter::plugin(name, kind),
+            plugin.every,
+            discovery.reports.clone(),
+            status_tx,
+            stop.clone(),
+        ));
+    }
     let state = State {
         hosts: discovery.hosts.clone(),
+        plugins: plugin_states,
         zones,
         update_now,
     };

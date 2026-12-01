@@ -7,6 +7,7 @@
 
 pub mod parse;
 mod poll;
+pub mod ssh;
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -55,6 +56,60 @@ impl std::error::Error for Error {}
 pub trait Source: Send {
     /// Reads the router once. The plugin gives it a time to end in.
     async fn read(&mut self) -> Result<Report, Error>;
+}
+
+/// The settings of a plugin, by its type.
+#[derive(Clone, Debug)]
+pub enum Settings {
+    Linux(ssh::Settings),
+    Freebsd(ssh::Settings),
+}
+
+/// The types of plugin, as `type:` takes them.
+pub const TYPES: &[&str] = &["linux", "freebsd"];
+
+impl Settings {
+    /// Reads the settings of the plugin of that type: none, of a name that is no type's. The
+    /// type's own settings read them, so what is wrong is said at its key.
+    pub fn read<'de, D: serde::Deserializer<'de>>(
+        kind: &str,
+        settings: D,
+    ) -> Option<Result<Self, D::Error>> {
+        use serde::Deserialize;
+        Some(match kind {
+            "linux" => ssh::Settings::deserialize(settings).map(Self::Linux),
+            "freebsd" => ssh::Settings::deserialize(settings).map(Self::Freebsd),
+            _ => return None,
+        })
+    }
+
+    /// What the settings' types can't say, as two settings that don't go together: said at
+    /// its key.
+    pub fn check(&self) -> Result<(), String> {
+        match self {
+            Self::Linux(settings) | Self::Freebsd(settings) => settings.check(),
+        }
+    }
+
+    /// The type, as `type:` says it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Linux(_) => "linux",
+            Self::Freebsd(_) => "freebsd",
+        }
+    }
+
+    /// What reads the router of these settings, for the plugin of that name.
+    pub fn source(&self, name: &str) -> Box<dyn Source> {
+        match self {
+            Self::Linux(settings) => {
+                Box::new(ssh::OverSsh::new(name, ssh::System::Linux, settings))
+            }
+            Self::Freebsd(settings) => {
+                Box::new(ssh::OverSsh::new(name, ssh::System::Freebsd, settings))
+            }
+        }
+    }
 }
 
 /// The address a router lists, without the interface of the router it may name after a `%`:

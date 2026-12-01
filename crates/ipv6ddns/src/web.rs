@@ -122,6 +122,21 @@ pub fn status(state: &State) -> Value {
             (name.clone(), value)
         })
         .collect();
+    let plugins: serde_json::Map<String, Value> = state
+        .plugins
+        .iter()
+        .map(|(name, (kind, status))| {
+            let status = status.borrow().clone();
+            let value = json!({
+                "type": kind,
+                "readings": status.readings,
+                "neighbors": status.neighbors,
+                "leases": status.leases,
+                "error": status.error.as_ref().map(|_| HIDDEN),
+            });
+            (name.clone(), value)
+        })
+        .collect();
     let snapshot = state.hosts.now();
     let hosts: Vec<Value> = snapshot
         .hosts
@@ -152,6 +167,7 @@ pub fn status(state: &State) -> Value {
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "zones": zones,
+        "plugins": plugins,
         "hosts": hosts,
     })
 }
