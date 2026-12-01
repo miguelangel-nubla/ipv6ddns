@@ -1,0 +1,261 @@
+//! A configuration read whole: what a good one becomes, and what is said of a wrong one.
+
+use std::time::Duration;
+
+use config::{Config, LogLevel, Sources, load};
+
+const GOOD: &str = r#"
+log:
+  level: debug
+discovery:
+  interfaces:
+    - eth0
+  lifetime: 30m
+zones:
+  lan:
+    provider: technitium
+    url: http://192.168.1.2:5380
+    token: ${TECHNITIUM_TOKEN}
+    zone: lan.example.com
+    ttl: 5m
+    debounce: 2s
+  public:
+    provider: cloudflare
+    token: abc
+    zone: example.com
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+            - "!temporary"
+          prefix: 2000::/3
+      - mac:
+          - 00:11:22:00:00:00/ff:ff:ff:00:00:00
+        self: false
+        address:
+          family:
+            - 4
+          seen:
+            - protocol: arp
+              on: eth0
+            - reported:
+                by: router
+                from: neighbors
+    names:
+      lan:
+        - nas
+        - "*.nas"
+      public:
+        - nas.example.com
+        - "@"
+  everything:
+    hosts:
+      - address:
+          type:
+            - ula
+    names:
+      lan:
+        - "{hostname}"
+web:
+  listen:
+    - 8053
+    - "[::1]:9000"
+"#;
+
+fn sources() -> Sources {
+    Sources {
+        variable: Box::new(|name| (name == "TECHNITIUM_TOKEN").then(|| "t0ken".to_string())),
+        folder: std::env::temp_dir(),
+    }
+}
+
+fn problems(text: &str) -> Vec<String> {
+    match load(text, &sources()) {
+        Ok(config) => panic!("it loads: {config:#?}"),
+        Err(problems) => problems.iter().map(ToString::to_string).collect(),
+    }
+}
+
+fn good() -> Config {
+    load(GOOD, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"))
+}
+
+#[test]
+fn a_configuration_is_read_into_its_types() {
+    let config = good();
+    assert_eq!(config.log.level, LogLevel::Debug);
+    assert_eq!(config.discovery.interfaces.only, ["eth0"]);
+    assert_eq!(config.discovery.table.ipv6, Some(Duration::from_secs(1800)));
+    assert_eq!(
+        config.discovery.rediscover,
+        Duration::from_secs(600),
+        "a third of the lifetime"
+    );
+
+    assert_eq!(config.zones.keys().collect::<Vec<_>>(), ["lan", "public"]);
+    let lan = &config.zones["lan"];
+    assert_eq!(
+        (lan.debounce, lan.retry),
+        (Duration::from_secs(2), Duration::from_secs(60))
+    );
+    assert_eq!(lan.settings.provider(), "technitium");
+    assert_eq!(lan.settings.zone().unwrap().as_str(), "lan.example.com");
+    let providers::Settings::Technitium(technitium) = &lan.settings else {
+        panic!()
+    };
+    assert_eq!(technitium.token.expose(), "t0ken", "from the environment");
+
+    let nas = &config.tasks["nas"];
+    assert_eq!(nas.hosts.len(), 2);
+    assert_eq!(
+        nas.names["lan"]
+            .iter()
+            .map(|n| n.as_str())
+            .collect::<Vec<_>>(),
+        ["nas", "*.nas"]
+    );
+    assert!(config.tasks["everything"].names["lan"][0].is_template());
+
+    let listen: Vec<String> = config
+        .web
+        .unwrap()
+        .listen
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(listen, ["[::]:8053", "[::1]:9000"]);
+}
+
+#[test]
+fn a_secret_is_in_no_dump_of_the_configuration() {
+    let dump = format!("{:?}", good());
+    assert!(!dump.contains("t0ken") && !dump.contains("abc"), "{dump}");
+}
+
+#[test]
+fn an_empty_file_is_the_discovery_alone() {
+    for text in ["", "# nothing\n", "tasks:\nzones:\n"] {
+        let config = load(text, &sources()).unwrap();
+        assert!(config.zones.is_empty() && config.tasks.is_empty() && config.web.is_none());
+    }
+}
+
+#[test]
+fn what_is_not_yaml_is_said_with_its_line() {
+    let said = problems("zones:\n  lan:\n    provider: [technitium\n  x: 1\n");
+    assert_eq!(said.len(), 1);
+    assert!(
+        said[0].starts_with("line ") && said[0].contains("the file is not YAML"),
+        "{said:?}"
+    );
+    let twice =
+        problems("zones:\n  lan:\n    provider: technitium\n  lan:\n    provider: cloudflare\n");
+    assert!(
+        twice[0].starts_with("line 4: the file is not YAML"),
+        "{twice:?}"
+    );
+    assert_eq!(
+        problems("- a\n- b\n"),
+        ["the file is not a configuration: it has keys at its start, as zones: and tasks:"]
+    );
+}
+
+#[test]
+fn every_problem_is_said_at_once_each_at_its_key() {
+    let said = problems(
+        r#"
+zone: {}
+log:
+  level: loud
+discovery:
+  lifetime: 5s
+  interfaces: [eth0]
+  exclude_interfaces: [eth0]
+zones:
+  a:
+    provider: technitium
+    url: http://192.168.1.2:5380
+    token: ${MISSING}
+    zone: lan
+    adress: x
+  b:
+    provider: route66
+  c:
+    url: http://192.168.1.2
+  d:
+    provider: cloudflare
+    token: t
+    zone: example.com
+    ttl: 10s
+    retry: 0
+  e:
+    provider: cloudflare
+    token: t
+    zone: bad name
+    debounce: soon
+tasks:
+  one:
+    hosts: []
+    names:
+      nowhere:
+        - nas
+      d:
+        - nas.example.org.
+        - fine
+  two:
+    hosts:
+      - mac: 00:11:22:33:44
+    names:
+      d: [x]
+  four:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      d:
+        - "{host}"
+  three:
+    hosts:
+      - address:
+          type: [public]
+    name:
+      d: [x]
+web:
+  listen:
+    - localhost
+"#,
+    );
+    let expected = [
+        "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
+        "zone: there is no such key: the keys of a configuration are log, discovery, zones, tasks, web",
+        "log.level: \"loud\" is none of: debug, info, warn, error",
+        "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl",
+        "zones.b.provider: \"route66\" is no provider: write one of cloudflare, technitium",
+        "zones.c.provider: it is missing: write the zone's provider, one of cloudflare, technitium",
+        "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
+        "zones.e.zone: the character ' ' can't be in a DNS name: a name has letters, digits, hyphens and underscores, with dots between its parts",
+        "zones.d.ttl: 10s is a TTL Cloudflare refuses: write a minute at the least, as ttl: 5m, or leave it out for Cloudflare's automatic one",
+        "tasks.one.hosts: it is empty, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55",
+        "tasks.one.names.nowhere: there is no zone nowhere: the zones are d",
+        "tasks.one.names.d[0]: nas.example.org. is not of the zone example.com: write a name of the zone, as nas or nas.example.com",
+        "tasks.two.hosts[0].mac: \"00:11:22:33:44\" is not a MAC address: write six pairs of hexadecimal digits, as 00:11:22:33:44:55, or a MAC and a mask, as 00:11:22:00:00:00/ff:ff:ff:00:00:00",
+        "tasks.three.hosts[0].address.type[0]: \"public\" is no kind of address: write one of global, private, ula, cgnat, link_local, eui64, random, temporary, with a ! before it for all but that kind",
+        "web.listen[0]: \"localhost\" is not an address and a port: write both, as [::1]:8053 or 192.168.1.5:8053, or a port alone, as 8053",
+        "discovery.lifetime: less than 30 seconds is too short a time to ask a host again in before it expires: write 30s at the least, as lifetime: 1h",
+        "discovery.exclude_interfaces: eth0 is in interfaces too: write it in one of the two",
+    ];
+    for wanted in expected {
+        assert!(
+            said.iter().any(|problem| problem == wanted),
+            "missing: {wanted}\nsaid: {said:#?}"
+        );
+    }
+    // The name of a template that isn't one is said too, in the task's own words.
+    assert!(
+        said.iter().any(|p| p.starts_with("tasks.four.names.d[0]: ")
+            && p.contains("write {hostname}, {mac} or {n}")),
+        "{said:#?}"
+    );
+}

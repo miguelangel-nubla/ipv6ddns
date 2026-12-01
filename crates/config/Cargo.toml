@@ -9,11 +9,17 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+discovery = { workspace = true }
+providers = { workspace = true }
+values = { workspace = true }
 indexmap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_path_to_error = { workspace = true }
 serde-saphyr = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
 
 [lints]
 workspace = true
