@@ -1,0 +1,4 @@
+//! ipv6ddns: DNS names for every device on your network, wherever its addresses move.
+
+pub mod desired;
+pub mod reconcile;
