@@ -498,7 +498,7 @@ mod tests {
         let id = u16::from_be_bytes([sends[0].data[0], sends[0].data[1]]);
         let mut status = vec![1];
         status.extend_from_slice(b"NAS            \x00\x04\x00");
-        let packet = dns::testing::response(id, &[("x", 1, 0, Data::Other(status))]);
+        let packet = netbios::testing::status(id, &status);
         let hear = |asked: &mut Asked, from: &str| {
             told(asked.heard(
                 Socket::Netbios,

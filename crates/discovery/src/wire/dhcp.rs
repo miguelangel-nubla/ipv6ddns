@@ -1,8 +1,12 @@
 //! What a host tells its DHCP server of itself: its name, and over IPv4 the address it asks
 //! for. Read from the IP header on, as a packet socket gives a frame: no port is opened, so a
-//! DHCP server or client of this machine is left alone.
+//! DHCP server or client of this machine is left alone. The IP and UDP headers are read by
+//! etherparse, and the messages here: the library of DHCP that was tried loses the name a
+//! host sends as text in its option for the name in full, as Windows does.
 
 use std::net::{Ipv4Addr, Ipv6Addr};
+
+use etherparse::{IpNumber, Ipv4Slice, Ipv6Slice, UdpSlice};
 
 use crate::Mac;
 
@@ -59,21 +63,16 @@ pub struct Client4 {
 /// Reads an IPv4 packet, if it is a host's message to a DHCP server of its own link. One a
 /// relay passed on is a relay's word of a host of another link, and is not read.
 pub fn client4(packet: &[u8]) -> Option<Client4> {
-    let (&first, _) = packet.split_first()?;
-    let header = usize::from(first & 0xf) * 4;
-    if first >> 4 != 4 || header < 20 || *packet.get(9)? != UDP {
-        return None;
-    }
+    let ip = Ipv4Slice::from_slice(packet).ok()?;
     // A fragment is no whole message.
-    if u16::from_be_bytes([*packet.get(6)?, *packet.get(7)?]) & 0x3fff != 0 {
+    if ip.payload_ip_number() != IpNumber::UDP || ip.is_payload_fragmented() {
         return None;
     }
-    let total = usize::from(u16::from_be_bytes([packet[2], packet[3]]));
-    let udp = packet.get(header..total)?;
-    let (ports, message) = udp.split_first_chunk::<8>()?;
-    if u16::from_be_bytes([ports[2], ports[3]]) != SERVER_PORT_V4 {
+    let udp = UdpSlice::from_slice(ip.payload().payload).ok()?;
+    if udp.destination_port() != SERVER_PORT_V4 {
         return None;
     }
+    let message = udp.payload();
     let (fixed, options) = message.split_first_chunk::<236>()?;
     let options = options.strip_prefix(&COOKIE)?;
     // A request, of Ethernet, that no relay passed on.
@@ -167,19 +166,19 @@ pub struct Client6 {
 /// Reads an IPv6 packet, if it is a host's message to the DHCP servers of its link that says
 /// its name, in the option of RFC 4704.
 pub fn client6(packet: &[u8]) -> Option<Client6> {
-    let (header, udp) = packet.split_first_chunk::<40>()?;
-    if header[0] >> 4 != 6 || header[6] != UDP {
+    let ip = Ipv6Slice::from_slice(packet).ok()?;
+    if ip.payload().ip_number != IpNumber::UDP || ip.is_payload_fragmented() {
         return None;
     }
-    let from = Ipv6Addr::from(<[u8; 16]>::try_from(&header[8..24]).ok()?);
-    let to = Ipv6Addr::from(<[u8; 16]>::try_from(&header[24..40]).ok()?);
+    let (from, to) = (ip.header().source_addr(), ip.header().destination_addr());
     if !from.is_unicast_link_local() || to != SERVERS_V6 {
         return None;
     }
-    let (ports, message) = udp.split_first_chunk::<8>()?;
-    if u16::from_be_bytes([ports[2], ports[3]]) != SERVER_PORT_V6 {
+    let udp = UdpSlice::from_slice(ip.payload().payload).ok()?;
+    if udp.destination_port() != SERVER_PORT_V6 {
         return None;
     }
+    let message = udp.payload();
     let (head, mut rest) = message.split_first_chunk::<4>()?;
     // What a host sends: not a server's answer, nor a relay's.
     if ![1, 3, 4, 5, 6, 11].contains(&head[0]) {

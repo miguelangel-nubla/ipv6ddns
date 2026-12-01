@@ -79,7 +79,7 @@ pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Even
                 Some(ip) => (target, ip),
                 None => continue,
             },
-            Data::Other(_) => continue,
+            Data::Other => continue,
         };
         if about != from && link.on_link(about) && !matches!(record.data, Data::Ptr(_)) {
             events.push(hint(about, Way::Announced));

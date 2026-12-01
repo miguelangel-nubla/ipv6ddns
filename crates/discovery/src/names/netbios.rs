@@ -1,13 +1,43 @@
 //! NetBIOS's node status, of RFC 1002: a host is asked for the names it has, over IPv4, as
-//! `nmblookup -A` does.
-
-use crate::wire::dns::{self, Data, Message, TYPE_NBSTAT};
+//! `nmblookup -A` does. Its messages have the header of DNS and are not DNS: a library of
+//! DNS reads the record of a node status as another, so they are read here.
 
 pub const PORT: u16 = 137;
 
+/// The type of a node status, and the class of the Internet.
+const NBSTAT: u16 = 33;
+const CLASS_IN: u16 = 1;
+
 /// The name `*`, which stands for whatever names the host has, as NetBIOS writes a name: each
 /// half of each of its 16 bytes as a letter.
-const ANY: &str = "CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const ANY: &[u8; 32] = b"CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+
+/// The data of the record of a node status: after its name, which is written whole or as a
+/// pointer to it, its type, its class, a lifetime, and the length of the data.
+fn status(record: &[u8]) -> Option<&[u8]> {
+    let mut rest = record;
+    loop {
+        let (&length, after) = rest.split_first()?;
+        match length {
+            0 => {
+                rest = after;
+                break;
+            }
+            // A pointer ends the name: where it points is not read.
+            192..=255 => {
+                rest = after.get(1..)?;
+                break;
+            }
+            1..=63 => rest = after.get(usize::from(length)..)?,
+            _ => return None,
+        }
+    }
+    let (head, data) = rest.split_first_chunk::<10>()?;
+    if u16::from_be_bytes([head[0], head[1]]) != NBSTAT {
+        return None;
+    }
+    data.get(..usize::from(u16::from_be_bytes([head[8], head[9]])))
+}
 
 /// A name of the host's own: not one of a group.
 const GROUP: u16 = 0x8000;
@@ -17,8 +47,17 @@ const ACTIVE: u16 = 0x0400;
 /// The kind of a name that is the machine's: the others are of its services.
 const WORKSTATION: u8 = 0x00;
 
+/// The question for the status of a host: a header as DNS has it, with one question.
 pub fn question(id: u16) -> Option<Vec<u8>> {
-    dns::query(id, ANY, TYPE_NBSTAT, 0)
+    let mut packet = Vec::with_capacity(50);
+    packet.extend_from_slice(&id.to_be_bytes());
+    packet.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    packet.push(ANY.len() as u8);
+    packet.extend_from_slice(ANY);
+    packet.push(0);
+    packet.extend_from_slice(&NBSTAT.to_be_bytes());
+    packet.extend_from_slice(&CLASS_IN.to_be_bytes());
+    Some(packet)
 }
 
 /// What a message answers to the question of that identifier.
@@ -32,21 +71,21 @@ pub enum Answer {
 }
 
 pub fn read(packet: &[u8], id: u16) -> Answer {
-    let Some(message) = Message::parse(packet, 1) else {
+    let Some((head, rest)) = packet.split_first_chunk::<12>() else {
         return Answer::Other;
     };
-    if !message.response || message.id != id {
+    let word = |at: usize| u16::from_be_bytes([head[at], head[at + 1]]);
+    let flags = word(2);
+    if flags & 0x8000 == 0 || word(0) != id {
         return Answer::Other;
     }
-    let [record] = message.records.as_slice() else {
-        return Answer::Nothing;
-    };
-    let Data::Other(data) = &record.data else {
-        return Answer::Nothing;
-    };
-    if message.opcode != 0 || message.rcode != 0 || record.kind != TYPE_NBSTAT {
+    // An answer without an error, to no other operation, with its one record.
+    if flags & 0x780f != 0 || word(4) != 0 || word(6) != 1 {
         return Answer::Nothing;
     }
+    let Some(data) = status(rest) else {
+        return Answer::Nothing;
+    };
     let Some((&count, names)) = data.split_first() else {
         return Answer::Nothing;
     };
@@ -69,9 +108,29 @@ pub fn read(packet: &[u8], id: u16) -> Answer {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod testing {
     use super::*;
-    use crate::wire::dns::testing::response;
+
+    /// The answer of a host with that data in its record of a node status.
+    pub fn status(id: u16, data: &[u8]) -> Vec<u8> {
+        let mut packet = id.to_be_bytes().to_vec();
+        packet.extend_from_slice(&[0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0]);
+        packet.push(ANY.len() as u8);
+        packet.extend_from_slice(ANY);
+        packet.push(0);
+        packet.extend_from_slice(&NBSTAT.to_be_bytes());
+        packet.extend_from_slice(&CLASS_IN.to_be_bytes());
+        packet.extend_from_slice(&[0, 0, 0, 0]);
+        packet.extend_from_slice(&(data.len() as u16).to_be_bytes());
+        packet.extend_from_slice(data);
+        packet
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::status as status_of;
+    use super::*;
 
     fn entry(name: &str, kind: u8, flags: u16) -> Vec<u8> {
         let mut entry = format!("{name:<15}").into_bytes();
@@ -87,7 +146,7 @@ mod tests {
         }
         // What follows the names: the statistics, which nothing reads.
         data.extend_from_slice(&[0; 46]);
-        response(id, &[(ANY, 1, 0, Data::Other(data))])
+        status_of(id, &data)
     }
 
     #[test]
