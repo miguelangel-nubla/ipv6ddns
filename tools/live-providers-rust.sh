@@ -5,7 +5,10 @@
 #
 #   tools/live-providers-rust.sh [the arguments of the test binary, as a test's name]
 #
-# It needs Docker, curl and cargo. The images are those of tools/live-providers.sh, pinned.
+# With UNIFI=1 the UniFi Network Application is started too, with its MongoDB: it takes
+# minutes to come up, and has no DNS to ask, so its records are read back by its API.
+#
+# It needs Docker, curl, openssl and cargo. The images are those of tools/live-providers.sh, pinned.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -14,12 +17,14 @@ GRAVITY_IMAGE=${GRAVITY_IMAGE:-ghcr.io/beryju/gravity:v0.34.0@sha256:477047a127d
 ADGUARDHOME_IMAGE=${ADGUARDHOME_IMAGE:-adguard/adguardhome:v1.0.0@sha256:f00a586f0d1caa74f149340bfb225014960310488ffa838406b89256900a96c2}
 # ISC's image is of amd64 alone.
 BIND_IMAGE=${BIND_IMAGE:-internetsystemsconsortium/bind9:9.20@sha256:978201d91548ec63c3b1c1befd5e6a3c9fa127f79f9058fd82d8e3493fe90ce1}
+UNIFI_IMAGE=${UNIFI_IMAGE:-lscr.io/linuxserver/unifi-network-application:10.6.109-ls155@sha256:053a608b25f578bb92b7b4f59e3835f6cc6dd0c7500c30b24ac0e27e1742ab20}
+MONGO_IMAGE=${MONGO_IMAGE:-mongo@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1}
 PIHOLE_IMAGE=${PIHOLE_IMAGE:-pihole/pihole:2026.11.0@sha256:66c798d79a95c2691f280329c3611dba1746117c61c9f331907ca35a06a52778}
 
 prefix=ipv6ddns-live-rust-$$
 password=live-$$
 zone=live-rust.example
-servers="technitium gravity adguardhome pihole bind"
+servers="technitium gravity adguardhome pihole bind unifi unifi-mongo"
 work=$(mktemp -d)
 
 cleanup() {
@@ -67,6 +72,22 @@ docker run -d --name "$prefix-gravity" $publish -p 127.0.0.1::8008/tcp \
 docker run -d --name "$prefix-adguardhome" $publish -p 127.0.0.1::3000/tcp -p 127.0.0.1::80/tcp "$ADGUARDHOME_IMAGE" >/dev/null
 docker run -d --name "$prefix-pihole" $publish -p 127.0.0.1::80/tcp \
 	-e FTLCONF_webserver_api_password="$password" -e FTLCONF_dns_listeningMode=all "$PIHOLE_IMAGE" >/dev/null
+
+# UniFi first, as it takes the longest: in the network of its MongoDB, which has the port, with
+# a user of each of its databases, made at MongoDB's first start.
+if [ -n "${UNIFI:-}" ]; then
+	cat >"$work/unifi-mongo.js" <<MONGO
+for (const name of ["unifi", "unifi_stat", "unifi_audit"]) {
+	db.getSiblingDB(name).createUser({user: "unifi", pwd: "$password", roles: [{role: "dbOwner", db: name}]});
+}
+MONGO
+	docker run -d --name "$prefix-unifi-mongo" -p 127.0.0.1::8443/tcp \
+		-v "$work/unifi-mongo.js:/docker-entrypoint-initdb.d/unifi.js:ro" "$MONGO_IMAGE" >/dev/null
+	sleep 2
+	docker run -d --name "$prefix-unifi" --network "container:$prefix-unifi-mongo" \
+		-e MONGO_USER=unifi -e MONGO_PASS="$password" -e MONGO_HOST=127.0.0.1 -e MONGO_PORT=27017 \
+		-e MONGO_DBNAME=unifi -e MONGO_AUTHSOURCE=unifi "$UNIFI_IMAGE" >/dev/null
+fi
 
 # BIND: the primary of the zone, which takes the updates a TSIG key signs, with a record that
 # is none of an update's. Its zone file is copied where BIND can write its journal.
@@ -178,5 +199,29 @@ wait_for BIND docker exec "$prefix-bind" dig +short +tcp @127.0.0.1 "$zone" SOA
 export IPV6DDNS_LIVE_RFC2136="{\"server\":\"127.0.0.1:$(port bind 53/tcp)\",\"zone\":\"$zone\",\"ttl\":\"5m\",\"tsig_key\":\"live-key\",\"tsig_secret\":\"$bind_secret\"}"
 export IPV6DDNS_LIVE_RFC2136_DNS="127.0.0.1:$(port bind 53/udp)"
 
+# The UniFi Network Application: its first start, set up as its wizard would, with an admin.
+# Its certificate is its own: the test pins it.
+tests="--test live --test live_technitium"
+if [ -n "${UNIFI:-}" ]; then
+	unifi=https://127.0.0.1:$(port unifi-mongo 8443/tcp)
+	tries=0
+	until curl -fsk "$unifi/status" 2>/dev/null | grep -q '"up":true'; do
+		tries=$((tries + 1))
+		if [ "$tries" -gt 600 ]; then
+			echo "live-providers-rust: UniFi did not come up within 10 minutes" >&2
+			exit 1
+		fi
+		sleep 1
+	done
+	curl -fsk -H 'Content-Type: application/json' "$unifi/api/cmd/sitemgr" \
+		-d "{\"cmd\":\"add-default-admin\",\"name\":\"admin\",\"email\":\"admin@example.test\",\"x_password\":\"$password\"}" >/dev/null
+	curl -fsk -H 'Content-Type: application/json' "$unifi/api/cmd/system" -d '{"cmd":"set-installed"}' >/dev/null
+	fingerprint=$(openssl s_client -connect "${unifi#https://}" </dev/null 2>/dev/null | openssl x509 -outform der | openssl dgst -sha256 -r | cut -d' ' -f1)
+	export IPV6DDNS_LIVE_UNIFI="{\"url\":\"$unifi\",\"username\":\"admin\",\"password\":\"$password\",\"zone\":\"$zone\",\"ttl\":\"5m\",\"tls_fingerprint\":\"$fingerprint\"}"
+	tests="$tests --test live_unifi"
+	echo "live-providers-rust: UniFi Network ($UNIFI_IMAGE)"
+fi
+
 echo "live-providers-rust: BIND ($BIND_IMAGE), Technitium ($TECHNITIUM_IMAGE), Gravity ($GRAVITY_IMAGE), AdGuard Home ($ADGUARDHOME_IMAGE), Pi-hole ($PIHOLE_IMAGE)"
-cargo test --locked -p providers --test live --test live_technitium -- --nocapture --test-threads=1 "$@"
+# shellcheck disable=SC2086 # The tests are several arguments.
+cargo test --locked -p providers $tests -- --nocapture --test-threads=1 "$@"

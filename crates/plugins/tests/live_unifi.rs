@@ -22,7 +22,7 @@ async fn it_logs_in_to_a_real_controller_and_reads_its_clients() {
     let server: Value = serde_json::from_str(&text).unwrap();
     let field = |name: &str| server[name].as_str().unwrap().to_string();
     let settings = Settings {
-        address: field("address"),
+        url: field("address"),
         api_key: None,
         username: Some(field("username")),
         password: Some(Secret::new(field("password"))),
