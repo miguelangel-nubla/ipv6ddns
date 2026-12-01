@@ -7,12 +7,12 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::OpenOptionsExt;
 use std::sync::{Arc, Mutex};
 
 use tokio::io::Interest;
-use tokio::net::UdpSocket;
+use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
 
@@ -136,15 +136,19 @@ fn free_device() -> io::Result<File> {
 
 /// A device on one interface.
 struct Device {
-    socket: UdpSocket,
+    file: AsyncFd<File>,
     mac: Mac,
     /// How many bytes the kernel gives at once: a read must ask for as many.
     buffer: usize,
     reader: AbortHandle,
 }
 
-fn attach(name: &str, filter: &[Instruction]) -> io::Result<(UdpSocket, usize)> {
-    let device = free_device()?;
+fn attach(name: &str, filter: &[Instruction]) -> io::Result<(AsyncFd<File>, usize)> {
+    // Each step with its name, as the system says no more of a refusal than a number.
+    let step = |what: &'static str| {
+        move |error: io::Error| io::Error::new(error.kind(), format!("{what}: {error}"))
+    };
+    let device = free_device().map_err(step("opening a device"))?;
     let mut interface = [0u8; 32];
     let bytes = name.as_bytes();
     if bytes.len() >= 16 {
@@ -154,26 +158,28 @@ fn attach(name: &str, filter: &[Instruction]) -> io::Result<(UdpSocket, usize)> 
         ));
     }
     interface[..bytes.len()].copy_from_slice(bytes);
-    request(&device, BIOCSETIF, &mut interface)?;
+    let mut buffer: libc::c_uint = 0;
+    request(&device, BIOCGBLEN, &mut buffer).map_err(step("asking the buffer's length"))?;
+    request(&device, BIOCSETIF, &mut interface).map_err(step("choosing the interface"))?;
     let mut on: libc::c_uint = 1;
     // Each frame as it comes, and not when the buffer is full.
-    request(&device, BIOCIMMEDIATE, &mut on)?;
+    request(&device, BIOCIMMEDIATE, &mut on).map_err(step("asking each frame at once"))?;
     // The frames sent are written whole, with the MAC they leave from.
-    request(&device, BIOCSHDRCMPLT, &mut on)?;
+    request(&device, BIOCSHDRCMPLT, &mut on).map_err(step("writing whole headers"))?;
     let mut off: libc::c_uint = 0;
     // Not what this machine sent itself.
-    request(&device, BIOCSSEESENT, &mut off)?;
+    request(&device, BIOCSSEESENT, &mut off).map_err(step("leaving out what is sent"))?;
     let mut program = Program {
         length: filter.len() as u32,
         instructions: filter.as_ptr(),
     };
-    request(&device, BIOCSETF, &mut program)?;
-    let mut buffer: libc::c_uint = 0;
-    request(&device, BIOCGBLEN, &mut buffer)?;
-    // Held as tokio's UDP socket, which is how tokio watches a descriptor of any kind: it is
-    // read and written here with the system's calls, never with UDP's.
-    let socket = std::net::UdpSocket::from(OwnedFd::from(device));
-    Ok((UdpSocket::from_std(socket)?, buffer as usize))
+    request(&device, BIOCSETF, &mut program).map_err(step("setting the filter"))?;
+    // Watched for what there is to read alone: a device is never waited on to write.
+    // SAFETY: the file is open, and stays so, with the same descriptor, for as long as
+    // what watches it has it.
+    let watched = unsafe { AsyncFd::register_with_interest(device, Interest::READABLE) }
+        .map_err(|error| step("watching the device")(io::Error::from(error)))?;
+    Ok((watched, buffer as usize))
 }
 
 /// The frames of what a device gave at once: each after a header that tells its length, and
@@ -249,10 +255,12 @@ impl PacketSocket {
         })
     }
 
-    /// Takes the frames of these interfaces from now on, and of no other.
-    pub fn follow(&self, links: &[Link]) {
+    /// Takes the frames of these interfaces from now on, and of no other. It returns the
+    /// interfaces it can't take them of, each with why.
+    pub fn follow(&self, links: &[Link]) -> Vec<(String, io::Error)> {
+        let mut failed = Vec::new();
         let Ok(mut devices) = self.devices.lock() else {
-            return;
+            return failed;
         };
         devices.retain(|index, device| {
             let stays = links
@@ -267,10 +275,10 @@ impl PacketSocket {
             if devices.contains_key(&link.index) {
                 continue;
             }
-            let (socket, buffer) = match attach(link.interface.name(), &self.filter) {
+            let (file, buffer) = match attach(link.interface.name(), &self.filter) {
                 Ok(attached) => attached,
                 Err(error) => {
-                    tracing::debug!(%error, on = %link.interface, "discovery: no packet filter on the interface");
+                    failed.push((link.interface.name().to_string(), error));
                     continue;
                 }
             };
@@ -282,10 +290,9 @@ impl PacketSocket {
                 let mut bytes = vec![0u8; device.buffer.max(4096)];
                 loop {
                     let read = device
-                        .socket
-                        .async_io(Interest::READABLE, || {
-                            nix::unistd::read(device.socket.as_fd(), &mut bytes)
-                                .map_err(io::Error::from)
+                        .file
+                        .async_io(Interest::READABLE, |file| {
+                            nix::unistd::read(file.as_fd(), &mut bytes).map_err(io::Error::from)
                         })
                         .await;
                     let Ok(length) = read else { return };
@@ -297,7 +304,7 @@ impl PacketSocket {
                 }
             });
             let device = Arc::new(Device {
-                socket,
+                file,
                 mac,
                 buffer,
                 reader: reader.abort_handle(),
@@ -305,6 +312,7 @@ impl PacketSocket {
             let _ = ready.send(Arc::clone(&device));
             devices.insert(link.index, device);
         }
+        failed
     }
 
     /// Waits for the next frame of another host.
@@ -328,13 +336,10 @@ impl PacketSocket {
         frame.extend_from_slice(&device.mac.bytes());
         frame.extend_from_slice(&self.protocol.to_be_bytes());
         frame.extend_from_slice(data);
-        device
-            .socket
-            .async_io(Interest::WRITABLE, || {
-                nix::unistd::write(device.socket.as_fd(), &frame).map_err(io::Error::from)
-            })
-            .await
+        // A device takes a frame at once, or says it can't: there is no waiting for it.
+        nix::unistd::write(device.file.get_ref().as_fd(), &frame)
             .map(|_| ())
+            .map_err(io::Error::from)
     }
 }
 
