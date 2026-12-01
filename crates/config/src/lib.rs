@@ -15,7 +15,7 @@ use std::time::Duration;
 use indexmap::IndexMap;
 
 pub use dns::{
-    At, Certificate, Entry, Listener, LocalZone, Permission, Resolver, Scheme, Transport,
+    Acme, At, Certificate, Entry, Listener, LocalZone, Permission, Resolver, Scheme, Transport,
     UpdateKey, Updates, Upstream, UpstreamHost,
 };
 pub use filter::Filter;

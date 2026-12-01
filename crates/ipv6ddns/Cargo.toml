@@ -17,6 +17,7 @@ http-body-util = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 indexmap = { workspace = true }
+instant-acme = { workspace = true }
 serde_json = { workspace = true }
 tracing-subscriber = { workspace = true }
 url = { workspace = true }

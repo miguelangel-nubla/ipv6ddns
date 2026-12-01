@@ -355,7 +355,13 @@ fn certificates(state: &State) -> Option<Line> {
         .certificates
         .iter()
         .map(|certificate| {
-            let shown = certificate.shown();
+            let getting = certificate.getting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            let Some(shown) = certificate.shown() else {
+                // One that ipv6ddns gets by itself, and has not got yet.
+                let why = if getting.error.is_some() { format!(": getting it failed, and is tried again in {}: the log says why", lasting(Duration::from_secs(getting.next_attempt.unwrap_or(0).saturating_sub(u64::try_from(now).unwrap_or(0))))) } else { ": it is being got".to_string() };
+                let mood = if getting.error.is_some() { Mood::Fails } else { Mood::Waits };
+                return Line::new(format!("{}: for {}; none yet{why}", certificate.name, certificate.names().join(", "))).mood(mood);
+            };
             let left = shown.not_after - now;
             // Amber two weeks before it ends, and red once it has.
             let mood = if left <= 0 {
@@ -369,6 +375,9 @@ fn certificates(state: &State) -> Option<Line> {
             let mut line = Line::new(format!("{}: for {}; {ends}", certificate.name, shown.names.join(", "))).mood(mood);
             if certificate.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() {
                 line.under.push(Line::new("its files changed, and don't read: the one before is shown meanwhile, and the log says why").mood(Mood::Fails));
+            }
+            if getting.error.is_some() {
+                line.under.push(Line::new("its renewal failed, and is tried again: the one it has is shown meanwhile, and the log says why").mood(Mood::Waits));
             }
             line
         })

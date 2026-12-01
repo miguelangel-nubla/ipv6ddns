@@ -247,7 +247,7 @@ fn told_apart(want: &Want<'_>) -> Result<(), String> {
                 plan.listener, plan.entry.written
             ));
         };
-        let names = certificate.shown().names.clone();
+        let names = certificate.names();
         // The name its clients ask is one the certificate is for: they check it.
         if let Some(server_name) = &plan.server_name
             && !names
@@ -270,7 +270,7 @@ fn told_apart(want: &Want<'_>) -> Result<(), String> {
             let theirs = before
                 .certificate
                 .as_ref()
-                .map(|certificate| certificate.shown().names.clone())
+                .map(|certificate| certificate.names())
                 .unwrap_or_default();
             if let Some(both) = names
                 .iter()

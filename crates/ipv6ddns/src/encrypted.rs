@@ -70,8 +70,7 @@ pub fn choose(members: &[Member], asked: Option<&str>) -> usize {
             members.iter().position(|member| {
                 member
                     .certificate
-                    .shown()
-                    .names
+                    .names()
                     .iter()
                     .any(|name| is_for(name, &asked))
             })
@@ -102,7 +101,7 @@ impl std::fmt::Debug for ByName {
 impl ResolvesServerCert for ByName {
     fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
         let member = self.0.get(choose(&self.0, hello.server_name()))?;
-        Some(Arc::clone(&member.certificate.shown().key))
+        Some(Arc::clone(&member.certificate.shown()?.key))
     }
 }
 
@@ -242,7 +241,8 @@ pub async fn serve(
                 .ok()?;
                 let member = members[choose(&members, hello.client_hello().server_name())].clone();
                 let config =
-                    tls_config(Arc::clone(&member.certificate.shown().key), scheme).ok()?;
+                    // A certificate that is not got yet is shown to no one: the connection ends.
+                    tls_config(Arc::clone(&member.certificate.shown()?.key), scheme).ok()?;
                 let stream = timeout(HANDSHAKE, hello.into_stream(config))
                     .await
                     .ok()?
@@ -424,7 +424,7 @@ mod tests {
         let mut roots = rustls::RootCertStore::empty();
         for member in members {
             roots
-                .add(member.certificate.shown().key.cert[0].clone())
+                .add(member.certificate.shown().unwrap().key.cert[0].clone())
                 .unwrap();
         }
         let provider = Arc::new(rustls::crypto::ring::default_provider());

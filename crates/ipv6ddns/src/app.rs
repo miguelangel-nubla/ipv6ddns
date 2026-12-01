@@ -279,6 +279,34 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
         }
     }
     bound.run(&mut tasks, state.clone(), stop.clone());
+    // The certificates ipv6ddns gets by itself, once the resolvers serve: the system's
+    // resolver, which the authority's name is asked of, may be this program.
+    for certificate in &state.certificates {
+        let Some(files) = config
+            .certificates
+            .get(&certificate.name)
+            .filter(|files| files.acme.is_some())
+        else {
+            continue;
+        };
+        let zone = files
+            .acme
+            .as_ref()
+            .map(|acme| acme.zone.clone())
+            .unwrap_or_default();
+        let Some(provider) = of_zone.get(&zone).cloned() else {
+            return Err(format!(
+                "certificates.{}.acme.zone: there is no zone {zone}",
+                certificate.name
+            ));
+        };
+        tasks.spawn(crate::acme::run(
+            Arc::clone(certificate),
+            files.clone(),
+            provider,
+            stop.clone(),
+        ));
+    }
     // The lists once the resolvers serve: the name of a list's server may be asked of them.
     for ((name, settings), loaded) in config.blocklists.iter().zip(list_senders) {
         tasks.spawn(crate::blocklists::run(

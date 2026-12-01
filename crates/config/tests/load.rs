@@ -951,9 +951,9 @@ web:
         .collect();
     let expected = [
         "certificates.again: it has a file of certificates.home: two certificates can't share a file, so name the one certificate in both listeners",
-        "certificates.none: it has no files: write certificate, the file of the certificate with its chain, and key, that of its private key, as certificate: fullchain.pem and key: privkey.pem",
+        "certificates.none: it has no files: write certificate, the file of the certificate with its chain, and key, that of its private key, as certificate: fullchain.pem and key: privkey.pem, or acme, for ipv6ddns to get one",
         "certificates.one: its certificate and its key are one file: write the two files",
-        "certificates.later.acme: a certificate that ipv6ddns gets by itself is not in this version yet: write certificate and key, the files of one you got",
+        "certificates.later.acme.zone: it is missing",
         "listeners.a.tls: it is missing: an entry of listen is encrypted, tls://, quic:// or https://, and its clients must be shown a certificate: write the name of one of certificates:, as tls: home",
         "listeners.b.tls: it is of the encrypted entries of listen, and there is none: write one, as - https://192.168.1.2, or leave tls out",
         "listeners.b.server_name: it is the name the clients of the encrypted entries ask, and there is none: leave it out",
@@ -1109,4 +1109,103 @@ zones:
         "resolvers.home.updates.keys.two.permissions[0]: _acme-challenge.nas.example.com is what resolvers.home.updates.keys.one.permissions[2] may change already: a name is changed by one key alone",
     ];
     assert_eq!(problems, expected, "{problems:#?}");
+}
+
+#[test]
+fn a_certificate_is_got_by_acme_for_names_of_a_zone_that_writes_text() {
+    let text = r#"
+state_dir: /var/lib/ipv6ddns
+listeners:
+  lan:
+    listen:
+      - dns://192.168.1.2
+      - tls://192.168.1.2
+    tls: home
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+certificates:
+  home:
+    acme:
+      names:
+        - dns.lan
+        - "*.lan"
+      zone: public
+      email: me@example.com
+zones:
+  public:
+    provider: cloudflare
+    token: abc
+    zone: example.com
+"#;
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let home = &config.certificates["home"];
+    assert_eq!(
+        home.certificate,
+        std::path::Path::new("/var/lib/ipv6ddns/tls/home/fullchain.pem")
+    );
+    assert_eq!(
+        home.key,
+        std::path::Path::new("/var/lib/ipv6ddns/tls/home/privkey.pem")
+    );
+    let acme = home.acme.as_ref().unwrap();
+    assert_eq!(
+        (
+            acme.names.len(),
+            acme.zone.as_str(),
+            acme.directory.as_str()
+        ),
+        (
+            2,
+            "public",
+            "https://acme-v02.api.letsencrypt.org/directory"
+        )
+    );
+
+    let wrong =
+        text.replace(
+            "      zone: public\n",
+            "      zone: lan\n      directory: http://ca.lan/dir\n",
+        )
+        .replace(
+            "      names:\n        - dns.lan\n        - \"*.lan\"\n",
+            "      names: []\n",
+        ) + r#"  lan:
+    provider: gravity
+    url: http://192.168.1.2:8008
+    token: abc
+    zone: lan
+"#;
+    let problems: Vec<String> = load(&wrong, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            "certificates.home.acme.names: it is empty: write the names the certificate is for, relative to the zone, as - dns.lan",
+            "certificates.home.acme.directory: \"http://ca.lan/dir\" is not the URL of an authority's directory, of https://: write it as https://acme-staging-v02.api.letsencrypt.org/directory, or leave it out for Let's Encrypt",
+            "certificates.home.acme.zone: the provider of the zone lan writes no TXT records, which a challenge is: write a zone of a provider that does",
+        ]
+    );
+
+    // A key may not change the challenge of a certificate of ipv6ddns's own.
+    let both = text.replace(
+        "    upstream: 192.168.1.1\n",
+        "    upstream: 192.168.1.1\n    updates:\n      keys:\n        nas:\n          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\n          permissions:\n            - challenges:\n                zone: public\n                names:\n                  - lan\n",
+    );
+    let problems: Vec<String> = load(&both, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            "resolvers.lan.updates.keys.nas.permissions[0]: _acme-challenge.lan.example.com is what certificates.home.acme may change already: a name is changed by one key alone"
+        ]
+    );
 }
