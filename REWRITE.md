@@ -453,9 +453,9 @@ The scope is what a Go release gives: the archives of every system, the packages
 
 ### How each target is built
 
-Settled before this design, as its first step: **every target is built whole by cargo-zigbuild, from one Linux machine**, in its image, with zig as each one's C compiler and linker. That is 18 targets: the Linux ones of musl (x86_64, i686, aarch64, ARMv5, ARMv6, ARMv7, riscv64, ppc64, ppc64le, loongarch64), macOS (aarch64, x86_64), Windows of the GNU ABI (x86_64, i686, aarch64), FreeBSD (x86_64, i686) and NetBSD (x86_64). CI's job  builds them all.
+Settled before this design, as its first step: **every target is built whole by cargo-zigbuild, from one Linux machine**, in its image, with zig as each one's C compiler and linker. That is 18 targets: the Linux ones of musl (x86_64, i686, aarch64, ARMv5, ARMv6, ARMv7, riscv64, ppc64, ppc64le, loongarch64), macOS (aarch64, x86_64), Windows of the GNU ABI (x86_64, i686, aarch64), FreeBSD (x86_64, i686) and NetBSD (x86_64). CI's job `targets` builds them all.
 
-- **Solaris is dropped**: cross's image of it has the system library of Solaris 10, and Rust's  crate links what Solaris 11's has. It compiles, and doesn't link. The release notes say so.
+- **Solaris is dropped**: cross's image of it has the system library of Solaris 10, and Rust's `libc` crate links what Solaris 11's has. It compiles, and doesn't link. The release notes say so.
 - **Built is not run**: Linux and macOS are tested on their kernels; Windows and the BSDs are built alone, as the plan has it, with their discovery put off.
 - **Two things kept targets from building, now fixed**: counters of 64 bits, which ARMv5 has no atomics for, are portable-atomic's; and the device's announcement, whose sockets are of Linux and macOS, is not made elsewhere, where Home Assistant adds the device by its address.
 
