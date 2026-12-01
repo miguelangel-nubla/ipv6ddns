@@ -14,7 +14,7 @@ use values::Span;
 use crate::filter::Filter;
 use crate::names::{NameSpec, in_zone};
 use crate::secrets::{Sources, expand};
-use crate::{Config, Log, LogFormat, LogLevel, Plugin, Task, Web, Zone};
+use crate::{Config, Log, LogFormat, LogLevel, Plugin, Source, Task, Web, Zone};
 
 /// Something wrong in a configuration: where, and what, with what to write instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,7 +62,15 @@ impl fmt::Display for Problem {
     }
 }
 
-const TOP: &[&str] = &["log", "discovery", "plugins", "zones", "tasks", "web"];
+const TOP: &[&str] = &[
+    "log",
+    "discovery",
+    "plugins",
+    "sources",
+    "zones",
+    "tasks",
+    "web",
+];
 
 /// How often a plugin reads its router, when it doesn't say.
 const EVERY: Duration = Duration::from_secs(60);
@@ -109,8 +117,14 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         section(&mut top, "discovery", &mut problems).unwrap_or_default();
     let web: Option<WebSection> = section(&mut top, "web", &mut problems);
     let plugins = plugins(top.remove("plugins"), &mut problems);
+    // A task that names a source whose settings are wrong has no second problem for it.
+    let written: Vec<String> = match top.get("sources") {
+        Some(Value::Object(map)) => map.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    let given = given(top.remove("sources"), &sources.folder, &mut problems);
     let zones = zones(top.remove("zones"), &mut problems);
-    let tasks = tasks(top.remove("tasks"), &zones, &mut problems);
+    let tasks = tasks(top.remove("tasks"), &zones, &written, &mut problems);
     let web = web.and_then(|web| listen(web, &mut problems));
     let discovery = discovery.settings(&mut problems);
 
@@ -126,6 +140,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         zones,
         tasks,
         plugins,
+        sources: given,
         web,
     })
 }
@@ -342,6 +357,74 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
     plugins
 }
 
+/// The sources of addresses, of `sources:`.
+fn given(
+    value: Option<Value>,
+    folder: &std::path::Path,
+    problems: &mut Vec<Problem>,
+) -> IndexMap<String, Source> {
+    let mut sources = IndexMap::new();
+    let Some(map) = named(value, "sources", "a source", problems) else {
+        return sources;
+    };
+    for (name, value) in map {
+        let path = format!("sources.{name}");
+        let Value::Object(mut settings) = value else {
+            problems.push(Problem::at(&path, "not the settings of a source: write its type and what the type needs, as type: dns"));
+            continue;
+        };
+        let kind = match settings.remove("type") {
+            Some(Value::String(kind)) => kind,
+            Some(_) => String::new(),
+            None => {
+                problems.push(Problem::at(
+                    &format!("{path}.type"),
+                    format!(
+                        "it is missing: write the source's type, one of {}",
+                        sources::TYPES.join(", ")
+                    ),
+                ));
+                continue;
+            }
+        };
+        let mut track = serde_path_to_error::Track::new();
+        let reader = serde_path_to_error::Deserializer::new(Value::Object(settings), &mut track);
+        let read = match sources::Settings::read(&kind, reader) {
+            Some(Ok(read)) => read,
+            Some(Err(error)) => {
+                problems.push(problem_at(
+                    &path,
+                    &track.path().to_string(),
+                    &error.to_string(),
+                ));
+                continue;
+            }
+            None => {
+                problems.push(Problem::at(
+                    &format!("{path}.type"),
+                    format!(
+                        "{kind:?} is no type of source: write one of {}",
+                        sources::TYPES.join(", ")
+                    ),
+                ));
+                continue;
+            }
+        };
+        if let Err(error) = read.check() {
+            problems.push(Problem::at(&path, "").with_inner(&error));
+            continue;
+        }
+        sources.insert(
+            name,
+            Source {
+                settings: read,
+                folder: folder.to_path_buf(),
+            },
+        );
+    }
+    sources
+}
+
 fn zones(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, Zone> {
     let mut zones = IndexMap::new();
     let Some(map) = named(value, "zones", "a zone", problems) else {
@@ -432,7 +515,11 @@ fn zones(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
 #[serde(deny_unknown_fields)]
 struct TaskSection {
     /// The addresses the task takes: those any of these filters matches.
+    #[serde(default)]
     hosts: Vec<Filter>,
+    /// The sources whose addresses it takes too.
+    #[serde(default)]
+    sources: Vec<String>,
     /// The names that get them, by zone.
     names: IndexMap<String, Vec<NameSpec>>,
 }
@@ -440,6 +527,7 @@ struct TaskSection {
 fn tasks(
     value: Option<Value>,
     zones: &IndexMap<String, Zone>,
+    sources: &[String],
     problems: &mut Vec<Problem>,
 ) -> IndexMap<String, Task> {
     let mut tasks = IndexMap::new();
@@ -451,8 +539,29 @@ fn tasks(
         let Some(task) = typed::<TaskSection>(value, &path, problems) else {
             continue;
         };
-        if task.hosts.is_empty() {
-            problems.push(Problem::at(&format!("{path}.hosts"), "it is empty, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55"));
+        if task.hosts.is_empty() && task.sources.is_empty() {
+            problems.push(Problem::at(&format!("{path}.hosts"), "it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:"));
+        }
+        for (i, source) in task.sources.iter().enumerate() {
+            if !sources.contains(source) {
+                let all: Vec<&str> = sources.iter().map(String::as_str).collect();
+                let which = if all.is_empty() {
+                    "there are no sources: write one under sources:".to_string()
+                } else {
+                    format!("the sources are {}", all.join(", "))
+                };
+                problems.push(Problem::at(
+                    &format!("{path}.sources[{i}]"),
+                    format!("there is no source {source}: {which}"),
+                ));
+            }
+        }
+        // A source has no host, which a template takes its name of.
+        if !task.sources.is_empty()
+            && !task.names.is_empty()
+            && task.names.values().flatten().all(NameSpec::is_template)
+        {
+            problems.push(Problem::at(&format!("{path}.sources"), "the task's names are all templates, which a host fills in, and a source has no host: so its addresses would go to no name. Write a name as it is, as - www"));
         }
         if task.names.is_empty() {
             problems.push(Problem::at(&format!("{path}.names"), "it is empty, so the task writes no name: write a zone of zones:, and under it the names, each after a dash"));
@@ -488,6 +597,7 @@ fn tasks(
             name,
             Task {
                 hosts: task.hosts,
+                sources: task.sources,
                 names: task.names,
             },
         );

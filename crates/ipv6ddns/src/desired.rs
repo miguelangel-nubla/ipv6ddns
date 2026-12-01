@@ -6,6 +6,9 @@ use std::net::IpAddr;
 use config::{Config, Task};
 use discovery::{Host, Mac, Snapshot};
 
+/// What each source gives now, by its name.
+pub type Given = BTreeMap<String, BTreeSet<IpAddr>>;
+
 /// What every zone should have.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Desired {
@@ -26,12 +29,15 @@ pub struct Wanted {
     pub tasks: BTreeSet<String>,
 }
 
-/// The records every name should have, of these hosts.
+/// The records every name should have, of these hosts and of what the sources give.
+///
+/// A source's addresses go to the names its tasks write as they are: a template's name is a
+/// host's, and a source has none.
 ///
 /// A name written in a task is always there, with no address when no host matches: so that one
 /// that had addresses and lost them is told from one that never had any. A name a template
 /// makes is there while a host has it.
-pub fn desired(config: &Config, hosts: &Snapshot) -> Desired {
+pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
     let mut desired = Desired::default();
     for name in config.zones.keys() {
         desired.zones.insert(name.clone(), BTreeMap::new());
@@ -59,6 +65,12 @@ pub fn desired(config: &Config, hosts: &Snapshot) -> Desired {
                     let all: BTreeSet<IpAddr> = taken
                         .iter()
                         .flat_map(|(_, addresses)| addresses)
+                        .chain(
+                            task.sources
+                                .iter()
+                                .filter_map(|source| given.get(source))
+                                .flatten(),
+                        )
                         .copied()
                         .collect();
                     give(spec.as_str().to_string(), &all, true);
@@ -146,6 +158,32 @@ tasks:
       lan: ["{hostname}-{n}", "dev-{mac}"]
 "#;
 
+    /// The same, with two sources, and a task that takes one beside a host's addresses.
+    const WITH_SOURCES: &str = r#"
+sources:
+  wan:
+    type: dns
+  fixed:
+    type: static
+    addresses: [198.51.100.7]
+zones:
+  public:
+    provider: cloudflare
+    token: t
+    zone: example.com
+tasks:
+  web:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    sources: [wan]
+    names:
+      public: [www, "{hostname}"]
+  only:
+    sources: [wan, fixed]
+    names:
+      public: [vpn]
+"#;
+
     fn mac(last: u8) -> Mac {
         Mac::new([0x00, 0x11, 0x22, 0x33, 0x44, last])
     }
@@ -203,7 +241,7 @@ tasks:
 
     #[test]
     fn a_name_written_is_there_with_no_address_when_no_host_matches() {
-        let desired = desired(&config(), &hosts(&[], &[]));
+        let desired = desired(&config(), &hosts(&[], &[]), &Given::new());
         assert_eq!(of(&desired, "lan"), ["*.nas = ", "nas = "]);
         assert_eq!(of(&desired, "public"), ["nas.example.com = "]);
     }
@@ -218,7 +256,7 @@ tasks:
             (0x77, "2001:db8::77"),
             (0x88, "2001:db8::88"),
         ];
-        let desired = desired(&config(), &hosts(&seen, &[]));
+        let desired = desired(&config(), &hosts(&seen, &[]), &Given::new());
         // Of the first host its global address alone, of the second all that work past the
         // link, and the third's from another task that names it too, spelled another way.
         assert_eq!(
@@ -255,7 +293,7 @@ tasks:
             (0x03, "camera"),
             (0x04, "tv"),
         ];
-        let desired = desired(&config(), &hosts(&seen, &named));
+        let desired = desired(&config(), &hosts(&seen, &named), &Given::new());
         assert_eq!(
             of(&desired, "lan"),
             [
@@ -272,7 +310,7 @@ tasks:
             "two hosts of one name are told apart by their number, and a host the task takes no address of has no name"
         );
         // The host gone, its names are gone: not left with no address.
-        let fewer = super::desired(&config(), &hosts(&seen[..1], &named[..1]));
+        let fewer = super::desired(&config(), &hosts(&seen[..1], &named[..1]), &Given::new());
         assert_eq!(
             of(&fewer, "lan"),
             [
@@ -288,8 +326,46 @@ tasks:
     fn the_same_hosts_give_the_same_records() {
         let seen = [(0x55, "2001:db8::55"), (0x01, "fd00::1")];
         assert_eq!(
-            desired(&config(), &hosts(&seen, &[(0x01, "a")])),
-            desired(&config(), &hosts(&seen, &[(0x01, "a")]))
+            desired(&config(), &hosts(&seen, &[(0x01, "a")]), &Given::new()),
+            desired(&config(), &hosts(&seen, &[(0x01, "a")]), &Given::new())
+        );
+    }
+
+    #[test]
+    fn a_source_gives_its_addresses_to_the_names_written_and_to_no_template() {
+        let config = config::load(WITH_SOURCES, &Sources::none()).unwrap();
+        let set = |list: &[&str]| -> BTreeSet<IpAddr> {
+            list.iter().map(|a| a.parse().unwrap()).collect()
+        };
+        let seen = hosts(&[(0x55, "2001:db8::55")], &[(0x55, "nas")]);
+        // Before the source told anything, and one that tells nothing yet.
+        let none = desired(&config, &seen, &Given::new());
+        assert_eq!(
+            of(&none, "public"),
+            [
+                "nas (template) = 2001:db8::55",
+                "vpn = ",
+                "www = 2001:db8::55"
+            ]
+        );
+
+        let mut given = Given::new();
+        given.insert("wan".into(), set(&["203.0.113.5"]));
+        given.insert("fixed".into(), set(&["198.51.100.7"]));
+        let with = desired(&config, &seen, &given);
+        assert_eq!(
+            of(&with, "public"),
+            [
+                "nas (template) = 2001:db8::55",
+                "vpn = 198.51.100.7 203.0.113.5",
+                "www = 203.0.113.5 2001:db8::55"
+            ]
+        );
+        // The host goes: the name keeps the source's address.
+        let alone = desired(&config, &hosts(&[], &[]), &given);
+        assert_eq!(
+            of(&alone, "public"),
+            ["vpn = 198.51.100.7 203.0.113.5", "www = 203.0.113.5"]
         );
     }
 }

@@ -258,13 +258,13 @@ web:
     );
     let expected = [
         "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
-        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, zones, tasks, web",
+        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, tasks, web",
         "log.level: \"loud\" is none of: debug, info, warn, error",
         "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl",
         "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
         "zones.e.zone: the character ' ' can't be in a DNS name: a name has letters, digits, hyphens and underscores, with dots between its parts",
         "zones.d.ttl: 10s is a TTL Cloudflare refuses: write a minute at the least, as ttl: 5m, or leave it out for Cloudflare's automatic one",
-        "tasks.one.hosts: it is empty, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55",
+        "tasks.one.hosts: it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:",
         "tasks.one.names.nowhere: there is no zone nowhere: the zones are d",
         "tasks.one.names.d[0]: nas.example.org. is not of the zone example.com: write a name of the zone, as nas or nas.example.com",
         "tasks.two.hosts[0].mac: \"00:11:22:33:44\" is not a MAC address: write six pairs of hexadecimal digits, as 00:11:22:33:44:55, or a MAC and a mask, as 00:11:22:00:00:00/ff:ff:ff:00:00:00",
@@ -363,6 +363,128 @@ plugins:
             "plugins.c.password: it is missing, and so is identity_file: write one of the two, or both",
             "plugins.d.host_key: \"aa:bb\" is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:...",
             "plugins.e.port: there is no such key here: the keys are address, username, password, identity_file, host_key",
+        ]
+    );
+}
+
+#[test]
+fn a_source_is_read_by_its_type_and_a_task_names_it() {
+    let text = r#"
+sources:
+  wan:
+    type: dns
+  both:
+    type: http
+    family:
+      - 4
+      - 6
+    every: 1m
+  script:
+    type: command
+    command: ./wan.sh
+    args:
+      - --json
+    lifetime: 1h
+  fixed:
+    type: static
+    addresses:
+      - 203.0.113.5
+zones:
+  public:
+    provider: cloudflare
+    token: abc
+    zone: example.com
+tasks:
+  web:
+    sources:
+      - wan
+      - fixed
+    names:
+      public:
+        - www
+"#;
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let kinds: Vec<&str> = config.sources.values().map(|s| s.settings.kind()).collect();
+    assert_eq!(kinds, ["dns", "http", "command", "static"]);
+    let times = |name: &str| {
+        let settings = &config.sources[name].settings;
+        (settings.every().as_secs(), settings.lifetime().as_secs())
+    };
+    assert_eq!(times("wan"), (300, 900));
+    assert_eq!(times("both"), (60, 180));
+    assert_eq!(times("script"), (300, 3600));
+    assert_eq!(config.tasks["web"].sources, ["wan", "fixed"]);
+    assert!(config.tasks["web"].hosts.is_empty());
+}
+
+#[test]
+fn what_is_wrong_in_a_source_is_said_at_its_key() {
+    let text = r#"
+sources:
+  a:
+    family:
+      - 4
+  b:
+    type: push
+  c:
+    type: http
+    addresses:
+      - 203.0.113.5
+  d:
+    type: dns
+    family:
+      - 5
+  e:
+    type: static
+    addresses:
+      - home
+  f:
+    type: command
+    command: ./wan.sh
+    every: 10m
+    lifetime: 1m
+zones:
+  public:
+    provider: cloudflare
+    token: abc
+    zone: example.com
+tasks:
+  none:
+    names:
+      public:
+        - www
+  other:
+    sources:
+      - wan
+    names:
+      public:
+        - www
+  template:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    sources:
+      - f
+    names:
+      public:
+        - "{hostname}"
+"#;
+    let problems: Vec<String> = load(text, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            "sources.a.type: it is missing: write the source's type, one of static, http, dns, command",
+            "sources.b.type: \"push\" is no type of source: write one of static, http, dns, command",
+            "sources.c.addresses: there is no such key here: the keys are family, urls, every, lifetime",
+            "sources.d.family: 5 is no family of addresses: write 4 or 6",
+            "sources.e.addresses: \"home\" is not an address: write it as 203.0.113.5 or 2001:db8::1",
+            "sources.f.lifetime: it is shorter than every, so an address would expire before it is asked again: write one at least as long",
+            "tasks.none.hosts: it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:",
+            "tasks.other.sources[0]: there is no source wan: the sources are a, b, c, d, e, f",
+            "tasks.template.sources: the task's names are all templates, which a host fills in, and a source has no host: so its addresses would go to no name. Write a name as it is, as - www",
         ]
     );
 }
