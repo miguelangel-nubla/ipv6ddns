@@ -134,7 +134,7 @@ pub(crate) use worker::run;
 
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 mod worker {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::net::{IpAddr, Ipv6Addr};
     use std::sync::Arc;
     use std::time::Duration;
@@ -171,6 +171,12 @@ mod worker {
         let mut wanted: Vec<(Ipv6Addr, crate::model::Interface)> = Vec::new();
         let mut look = interval(Duration::from_secs(1));
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // The addresses whose ping the system refused, with how often: an address it still
+        // checks for a duplicate can't be sent from yet, and where the system doesn't tell
+        // that it checks, only trying again finds out when it can.
+        let mut unsent: HashMap<(u32, Ipv6Addr), u32> = HashMap::new();
+        let mut retry = interval(Duration::from_secs(1));
+        retry.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             let current = Arc::clone(&links.borrow());
             tokio::select! {
@@ -222,10 +228,13 @@ mod worker {
                     let current = Arc::clone(&links.borrow_and_update());
                     let now: HashSet<(u32, Ipv6Addr)> = sources(&current).map(|(link, from)| (link.index, from)).collect();
                     swept.retain(|pair| now.contains(pair));
+                    unsent.retain(|pair, _| now.contains(pair));
                     for (link, from) in sources(&current) {
                         if swept.insert((link.index, from)) {
                             sequence = sequence.wrapping_add(1);
-                            ping(&socket, link, from, echo_id, sequence).await;
+                            if !ping(&socket, link, from, echo_id, sequence).await {
+                                unsent.insert((link.index, from), 0);
+                            }
                         }
                     }
                 }
@@ -233,7 +242,19 @@ mod worker {
                     for (link, from) in sources(&current) {
                         swept.insert((link.index, from));
                         sequence = sequence.wrapping_add(1);
-                        ping(&socket, link, from, echo_id, sequence).await;
+                        if !ping(&socket, link, from, echo_id, sequence).await {
+                            unsent.insert((link.index, from), 0);
+                        }
+                    }
+                }
+                _ = retry.tick(), if !unsent.is_empty() => {
+                    for (link, from) in sources(&current) {
+                        let Some(tries) = unsent.get_mut(&(link.index, from)) else { continue };
+                        *tries += 1;
+                        sequence = sequence.wrapping_add(1);
+                        if ping(&socket, link, from, echo_id, sequence).await || *tries >= UNSENT_TRIES {
+                            unsent.remove(&(link.index, from));
+                        }
                     }
                 }
             }
@@ -288,12 +309,27 @@ mod worker {
         })
     }
 
-    async fn ping(socket: &Icmp6Socket, link: &Link, from: Ipv6Addr, id: u16, sequence: u16) {
-        if let Err(error) = socket
+    /// How many times a ping the system refused is tried again, a second apart: past the
+    /// time a system takes to check an address, it is refused for another reason.
+    const UNSENT_TRIES: u32 = 10;
+
+    /// Sends a ping to all hosts, and returns whether the system took it.
+    async fn ping(
+        socket: &Icmp6Socket,
+        link: &Link,
+        from: Ipv6Addr,
+        id: u16,
+        sequence: u16,
+    ) -> bool {
+        match socket
             .send(&echo_request(id, sequence), ALL_NODES, link.index, from)
             .await
         {
-            debug!(%error, on = %link.interface, %from, "discovery: the ping to all hosts was not sent");
+            Ok(()) => true,
+            Err(error) => {
+                debug!(%error, on = %link.interface, %from, "discovery: the ping to all hosts was not sent");
+                false
+            }
         }
     }
 

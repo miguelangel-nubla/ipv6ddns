@@ -26,6 +26,8 @@ rtnetlink = { workspace = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
+# The live tests show the log of a test that fails.
+tracing-subscriber = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The live tests open sockets in the namespace of the other host.
@@ -35,5 +37,6 @@ nix = { workspace = true, features = ["net", "sched"] }
 workspace = true
 
 [features]
-# The tests that need Linux, root and iproute2: they make network namespaces. See tools/live-test.sh.
+# The tests that need root and a real kernel: on Linux they make network namespaces, and on
+# macOS a pair of interfaces. See tools/live-test-rust.sh and tools/live-test-macos.sh.
 live = []

@@ -93,7 +93,7 @@ impl Icmp6Socket {
         let to = SockaddrIn6::from(SocketAddrV6::new(to, 0, 0, index));
         let info = libc::in6_pktinfo {
             ipi6_addr: libc::in6_addr {
-                s6_addr: from.octets(),
+                s6_addr: source(from, index),
             },
             ipi6_ifindex: index as _,
         };
@@ -110,6 +110,18 @@ impl Icmp6Socket {
             })
             .await
     }
+}
+
+/// The address a message leaves from, as the system takes it. macOS finds a link-local
+/// address of its own only with the interface's index written inside it, in the two bytes
+/// that are zero on the wire: without it a raw socket is told there is no route.
+fn source(from: Ipv6Addr, index: u32) -> [u8; 16] {
+    let mut bytes = from.octets();
+    if cfg!(target_vendor = "apple") && from.is_unicast_link_local() {
+        let inside = u16::try_from(index).unwrap_or(0).to_be_bytes();
+        bytes[2..4].copy_from_slice(&inside);
+    }
+    bytes
 }
 
 fn receive(socket: &UdpSocket) -> io::Result<Option<Packet>> {
