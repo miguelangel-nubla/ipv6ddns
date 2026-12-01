@@ -1,0 +1,941 @@
+use std::net::IpAddr;
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use super::*;
+use crate::model::{Listing, Reporter};
+
+const HOUR: Duration = Duration::from_secs(3600);
+
+fn secs(n: u64) -> Duration {
+    Duration::from_secs(n)
+}
+
+fn mac(last: u8) -> Mac {
+    Mac::new([0x00, 0x11, 0x22, 0x33, 0x44, last])
+}
+
+fn ip(text: &str) -> IpAddr {
+    text.parse().unwrap()
+}
+
+fn eth(n: u8) -> Interface {
+    Interface::new(&format!("eth{n}"))
+}
+
+fn ndp(on: u8) -> Origin {
+    Origin::Protocol {
+        protocol: Protocol::Ndp,
+        way: Way::Answered,
+        on: eth(on),
+    }
+}
+
+fn neighbors(by: &str) -> Origin {
+    Origin::Reported {
+        by: Reporter::plugin(by, "mikrotik"),
+        from: Listing::Neighbors,
+        on: None,
+    }
+}
+
+fn lease(by: &str) -> Origin {
+    Origin::Reported {
+        by: Reporter::plugin(by, "mikrotik"),
+        from: Listing::Leases,
+        on: None,
+    }
+}
+
+fn seen(m: Mac, address: &str, origin: Origin) -> Event {
+    Event::Seen(Sighting::now(m, ip(address), origin))
+}
+
+fn seen_ago(m: Mac, address: &str, origin: Origin, age: Duration) -> Event {
+    Event::Seen(Sighting {
+        mac: m,
+        ip: ip(address),
+        origin,
+        age,
+    })
+}
+
+fn both() -> Config {
+    Config {
+        ipv6: Some(HOUR),
+        ipv4: Some(HOUR),
+        names: Some(HOUR),
+    }
+}
+
+/// A table, and a time long enough after the clock's start for sightings of the past.
+fn table() -> (Table, Instant) {
+    (Table::new(both()), Instant::now() + HOUR * 24)
+}
+
+/// Lets the time pass until `until`, doing what comes due at its own time.
+fn run(table: &mut Table, until: Instant) -> Effects {
+    let mut all = Effects::default();
+    while let Some(at) = table.next_deadline().filter(|at| *at <= until) {
+        all.merge(table.expire(at));
+    }
+    all
+}
+
+fn probes(effects: &Effects) -> usize {
+    effects
+        .requests
+        .iter()
+        .filter(|r| matches!(r, Request::Probe { .. }))
+        .count()
+}
+
+fn origins(table: &mut Table, m: Mac, address: &str) -> Vec<String> {
+    table
+        .snapshot()
+        .hosts
+        .get(&m)
+        .and_then(|h| h.addresses.get(&ip(address)))
+        .map(|a| a.records.iter().map(|r| r.origin.to_string()).collect())
+        .unwrap_or_default()
+}
+
+fn has(table: &mut Table, m: Mac, address: &str) -> bool {
+    table
+        .snapshot()
+        .hosts
+        .get(&m)
+        .is_some_and(|h| h.addresses.contains_key(&ip(address)))
+}
+
+#[test]
+fn an_address_seen_is_a_host_until_its_lifetime_passes() {
+    let (mut t, now) = table();
+    let effects = t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    assert!(effects.changed);
+    assert_eq!(
+        effects.notices,
+        [Notice::Identified {
+            mac: mac(1),
+            ip: ip("2001:db8::1"),
+            origin: ndp(0)
+        }]
+    );
+    let snapshot = t.snapshot();
+    let address = &snapshot.hosts[&mac(1)].addresses[&ip("2001:db8::1")];
+    assert_eq!(address.expires, Some(now + HOUR));
+    assert!(!address.own);
+
+    let effects = run(&mut t, now + HOUR - secs(1));
+    assert!(!effects.changed);
+    assert!(has(&mut t, mac(1), "2001:db8::1"));
+
+    let effects = run(&mut t, now + HOUR);
+    assert!(effects.changed);
+    assert_eq!(
+        effects.notices,
+        [Notice::Expired {
+            mac: mac(1),
+            ip: ip("2001:db8::1")
+        }]
+    );
+    assert!(t.snapshot().hosts.is_empty());
+    assert_eq!(t.next_deadline(), None);
+}
+
+#[test]
+fn an_address_is_asked_for_three_times_before_it_expires() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    assert_eq!(probes(&run(&mut t, now + secs(2399))), 0);
+    let effects = run(&mut t, now + secs(2400));
+    assert_eq!(
+        effects.requests,
+        [Request::Probe {
+            mac: mac(1),
+            ip: ip("2001:db8::1"),
+            on: vec![eth(0)]
+        }]
+    );
+    assert_eq!(probes(&run(&mut t, now + secs(2699))), 0);
+    assert_eq!(probes(&run(&mut t, now + secs(2700))), 1);
+    assert_eq!(probes(&run(&mut t, now + secs(2880))), 1);
+    assert_eq!(probes(&run(&mut t, now + secs(3599))), 0);
+}
+
+#[test]
+fn an_address_seen_again_stays_and_is_not_asked_for() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    let again = t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(2000));
+    assert!(!again.changed, "the same record seen again is no change");
+    assert!(again.notices.is_empty());
+    // Past the first sighting's probes and its end: nothing, as the second moved them.
+    let effects = run(&mut t, now + secs(4399));
+    assert_eq!(probes(&effects), 0);
+    assert!(!effects.changed);
+    assert_eq!(probes(&run(&mut t, now + secs(4400))), 1);
+    assert_eq!(
+        t.snapshot().hosts[&mac(1)].addresses[&ip("2001:db8::1")].expires,
+        Some(now + secs(5600))
+    );
+}
+
+#[test]
+fn one_probe_for_a_machine_that_slept_through_several() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    let effects = t.expire(now + secs(3000));
+    assert_eq!(probes(&effects), 1);
+    assert_eq!(probes(&run(&mut t, now + secs(3599))), 0);
+}
+
+#[test]
+fn a_record_that_ends_leaves_the_others() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    t.apply(
+        seen(mac(1), "2001:db8::1", neighbors("router")),
+        now + secs(1800),
+    );
+    assert_eq!(
+        origins(&mut t, mac(1), "2001:db8::1"),
+        ["ndp:answered on eth0", "reported by router from neighbors"]
+    );
+    let effects = run(&mut t, now + HOUR);
+    assert!(effects.changed);
+    assert!(effects.notices.is_empty());
+    assert_eq!(
+        origins(&mut t, mac(1), "2001:db8::1"),
+        ["reported by router from neighbors"]
+    );
+    let effects = run(&mut t, now + secs(5400));
+    assert_eq!(
+        effects.notices,
+        [Notice::Expired {
+            mac: mac(1),
+            ip: ip("2001:db8::1")
+        }]
+    );
+}
+
+#[test]
+fn a_family_the_table_does_not_take_is_left_out() {
+    let mut t = Table::new(Config::default());
+    let now = Instant::now() + HOUR;
+    assert!(!t.apply(seen(mac(1), "192.168.1.10", ndp(0)), now).changed);
+    assert!(t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now).changed);
+    assert_eq!(t.snapshot().address_count(), 1);
+}
+
+#[test]
+fn an_ipv4_address_written_as_ipv6_is_the_ipv4_one() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "::ffff:192.168.1.10", ndp(0)), now);
+    assert!(has(&mut t, mac(1), "192.168.1.10"));
+}
+
+#[test]
+fn what_no_host_has_is_left_out() {
+    let (mut t, now) = table();
+    for address in [
+        "::",
+        "ff02::1",
+        "::1",
+        "0.0.0.0",
+        "224.0.0.251",
+        "127.0.0.1",
+    ] {
+        assert!(
+            !t.apply(seen(mac(1), address, ndp(0)), now).changed,
+            "{address}"
+        );
+    }
+    assert!(
+        !t.apply(seen(Mac::new([0; 6]), "2001:db8::1", ndp(0)), now)
+            .changed
+    );
+    assert!(
+        !t.apply(
+            seen(Mac::new([0x33, 0x33, 0, 0, 0, 1]), "2001:db8::1", ndp(0)),
+            now
+        )
+        .changed
+    );
+    assert!(
+        !t.apply(seen(mac(1), "2001:db8::1", Origin::Own { on: eth(0) }), now)
+            .changed
+    );
+}
+
+#[test]
+fn a_lease_finds_nobody_and_keeps_nothing() {
+    let (mut t, now) = table();
+    assert!(
+        !t.apply(seen(mac(1), "192.168.1.10", lease("router")), now)
+            .changed
+    );
+    assert!(t.snapshot().hosts.is_empty());
+
+    t.apply(seen(mac(1), "192.168.1.10", ndp(0)), now);
+    assert!(
+        t.apply(
+            seen(mac(1), "192.168.1.10", lease("router")),
+            now + secs(10)
+        )
+        .changed
+    );
+    assert_eq!(
+        origins(&mut t, mac(1), "192.168.1.10"),
+        ["ndp:answered on eth0", "reported by router from leases"]
+    );
+    // The lease is told again and again, and the address goes all the same.
+    t.apply(
+        seen(mac(1), "192.168.1.10", lease("router")),
+        now + secs(3500),
+    );
+    assert_eq!(
+        t.snapshot().hosts[&mac(1)].addresses[&ip("192.168.1.10")].expires,
+        Some(now + HOUR)
+    );
+    let effects = run(&mut t, now + HOUR);
+    assert_eq!(
+        effects.notices,
+        [Notice::Expired {
+            mac: mac(1),
+            ip: ip("192.168.1.10")
+        }]
+    );
+    assert!(t.snapshot().hosts.is_empty());
+}
+
+#[test]
+fn an_address_seen_in_the_past_stays_from_then() {
+    let (mut t, now) = table();
+    t.apply(
+        seen_ago(mac(1), "2001:db8::1", neighbors("router"), secs(600)),
+        now,
+    );
+    assert_eq!(
+        t.snapshot().hosts[&mac(1)].addresses[&ip("2001:db8::1")].expires,
+        Some(now + secs(3000))
+    );
+    assert!(
+        !t.apply(
+            seen_ago(mac(2), "2001:db8::2", neighbors("router"), HOUR),
+            now
+        )
+        .changed,
+        "seen too long ago to be there"
+    );
+    // An older sighting of one seen since shortens nothing.
+    t.apply(seen(mac(1), "2001:db8::1", neighbors("router")), now);
+    t.apply(
+        seen_ago(mac(1), "2001:db8::1", neighbors("router"), secs(900)),
+        now,
+    );
+    assert_eq!(
+        t.snapshot().hosts[&mac(1)].addresses[&ip("2001:db8::1")].expires,
+        Some(now + HOUR)
+    );
+}
+
+#[test]
+fn this_machines_own_address_stays_until_its_interface_loses_it() {
+    let (mut t, now) = table();
+    let own = |on: u8, temporary| Event::Own {
+        mac: mac(9),
+        ip: ip("2001:db8::9"),
+        on: eth(on),
+        temporary,
+    };
+    assert!(t.apply(own(0, true), now).changed);
+    t.apply(own(1, true), now);
+    t.apply(seen(mac(9), "2001:db8::9", ndp(0)), now);
+    let snapshot = t.snapshot();
+    let address = &snapshot.hosts[&mac(9)].addresses[&ip("2001:db8::9")];
+    assert!(address.own && address.temporary);
+    assert_eq!(address.expires, None);
+
+    let effects = run(&mut t, now + HOUR * 5);
+    assert_eq!(probes(&effects), 0);
+    assert_eq!(
+        origins(&mut t, mac(9), "2001:db8::9"),
+        ["own on eth0", "own on eth1"]
+    );
+
+    let effects = t.apply(
+        Event::OwnGone {
+            ip: ip("2001:db8::9"),
+            on: eth(0),
+        },
+        now + HOUR * 5,
+    );
+    assert!(effects.changed && effects.notices.is_empty());
+    assert!(
+        has(&mut t, mac(9), "2001:db8::9"),
+        "another interface has it too"
+    );
+    let effects = t.apply(
+        Event::OwnGone {
+            ip: ip("2001:db8::9"),
+            on: eth(1),
+        },
+        now + HOUR * 5,
+    );
+    assert_eq!(
+        effects.notices,
+        [Notice::Removed {
+            mac: mac(9),
+            ip: ip("2001:db8::9")
+        }]
+    );
+    assert!(t.snapshot().hosts.is_empty());
+    assert!(
+        !t.apply(
+            Event::OwnGone {
+                ip: ip("2001:db8::9"),
+                on: eth(1)
+            },
+            now + HOUR * 5
+        )
+        .changed
+    );
+}
+
+#[test]
+fn an_own_address_goes_with_its_interface_whatever_else_saw_it() {
+    let (mut t, now) = table();
+    t.apply(
+        Event::Own {
+            mac: mac(9),
+            ip: ip("2001:db8::9"),
+            on: eth(0),
+            temporary: false,
+        },
+        now,
+    );
+    t.apply(seen(mac(9), "2001:db8::9", ndp(0)), now);
+    t.apply(
+        Event::OwnGone {
+            ip: ip("2001:db8::9"),
+            on: eth(0),
+        },
+        now + secs(5),
+    );
+    assert!(t.snapshot().hosts.is_empty());
+}
+
+#[test]
+fn an_address_moves_to_the_mac_that_showed_it_last_on_a_link() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    t.apply(seen(mac(1), "2001:db8::2", ndp(0)), now);
+    t.apply(
+        Event::Name(Claim {
+            name: "old".into(),
+            origin: NameOrigin::Protocol {
+                protocol: Protocol::Mdns,
+                on: Some(eth(0)),
+            },
+            whose: Whose::Mac(mac(1)),
+        }),
+        now,
+    );
+
+    let effects = t.apply(seen(mac(2), "2001:db8::1", ndp(0)), now + secs(60));
+    assert!(effects.notices.contains(&Notice::Moved {
+        ip: ip("2001:db8::1"),
+        from: mac(1),
+        to: mac(2),
+        scope: Scope::Link(eth(0)),
+        back_and_forth: false
+    }));
+    assert!(!has(&mut t, mac(1), "2001:db8::1"));
+    assert!(
+        has(&mut t, mac(1), "2001:db8::2"),
+        "its other address stays"
+    );
+    assert!(has(&mut t, mac(2), "2001:db8::1"));
+
+    // Its last address moves too: the host is gone, and its names with it.
+    let effects = t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + secs(61));
+    assert!(
+        effects
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::NameRemoved { name, .. } if name.as_str() == "old"))
+    );
+    assert!(!t.snapshot().hosts.contains_key(&mac(1)));
+    // Nothing is left to do for the host that went.
+    assert!(run(&mut t, now + HOUR).notices.is_empty());
+}
+
+#[test]
+fn an_address_moves_only_where_it_was_seen() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    t.apply(seen(mac(1), "2001:db8::1", neighbors("router")), now);
+    // Another link says nothing of this one, nor of the router's table.
+    let effects = t.apply(seen(mac(2), "2001:db8::1", ndp(1)), now + secs(60));
+    assert!(
+        !effects
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::Moved { .. }))
+    );
+    assert_eq!(origins(&mut t, mac(1), "2001:db8::1").len(), 2);
+    // The router's table has it at one MAC: only that record goes.
+    let effects = t.apply(
+        seen(mac(2), "2001:db8::1", neighbors("router")),
+        now + secs(61),
+    );
+    assert!(effects.notices.iter().any(
+        |n| matches!(n, Notice::Moved { scope: Scope::Neighbors(by), .. } if &**by == "router")
+    ));
+    assert_eq!(
+        origins(&mut t, mac(1), "2001:db8::1"),
+        ["ndp:answered on eth0"]
+    );
+    // Another router's table is another scope.
+    let effects = t.apply(
+        seen(mac(3), "2001:db8::1", neighbors("other")),
+        now + secs(62),
+    );
+    assert!(
+        !effects
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::Moved { .. }))
+    );
+}
+
+#[test]
+fn a_lease_moves_nothing() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "192.168.1.10", ndp(0)), now);
+    t.apply(seen(mac(2), "192.168.1.10", ndp(1)), now);
+    t.apply(seen(mac(1), "192.168.1.10", lease("router")), now);
+    let effects = t.apply(
+        seen(mac(2), "192.168.1.10", lease("router")),
+        now + secs(60),
+    );
+    assert!(
+        !effects
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::Moved { .. }))
+    );
+    assert_eq!(origins(&mut t, mac(1), "192.168.1.10").len(), 2);
+}
+
+#[test]
+fn this_machines_own_address_never_moves() {
+    let (mut t, now) = table();
+    t.apply(
+        Event::Own {
+            mac: mac(9),
+            ip: ip("2001:db8::9"),
+            on: eth(0),
+            temporary: false,
+        },
+        now,
+    );
+    t.apply(seen(mac(9), "2001:db8::9", ndp(0)), now);
+    t.apply(seen(mac(2), "2001:db8::9", ndp(0)), now + secs(60));
+    assert_eq!(
+        origins(&mut t, mac(9), "2001:db8::9"),
+        ["own on eth0", "ndp:answered on eth0"]
+    );
+}
+
+#[test]
+fn a_sighting_older_than_the_move_is_left_out() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", neighbors("router")), now);
+    t.apply(
+        seen(mac(2), "2001:db8::1", neighbors("router")),
+        now + secs(100),
+    );
+    assert!(!has(&mut t, mac(1), "2001:db8::1"));
+    // The table read again lists the MAC the address left, as seen before it moved.
+    let effects = t.apply(
+        seen_ago(mac(1), "2001:db8::1", neighbors("router"), secs(50)),
+        now + secs(120),
+    );
+    assert!(!effects.changed);
+    assert!(has(&mut t, mac(2), "2001:db8::1") && !has(&mut t, mac(1), "2001:db8::1"));
+}
+
+#[test]
+fn a_host_that_showed_the_address_as_late_keeps_it_too() {
+    let (mut t, now) = table();
+    t.apply(
+        seen(mac(1), "2001:db8::1", neighbors("router")),
+        now + secs(100),
+    );
+    let effects = t.apply(
+        seen_ago(mac(2), "2001:db8::1", neighbors("router"), secs(0)),
+        now + secs(100),
+    );
+    assert!(
+        !effects
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::Moved { .. }))
+    );
+    assert!(has(&mut t, mac(1), "2001:db8::1") && has(&mut t, mac(2), "2001:db8::1"));
+    assert!(
+        t.snapshot().host_of(ip("2001:db8::1")).is_none(),
+        "it is nobody's until one shows it again"
+    );
+}
+
+#[test]
+fn an_address_that_goes_back_and_forth_is_told_once_in_a_while() {
+    let (mut t, now) = table();
+    let mut warned = Vec::new();
+    for i in 0..8u64 {
+        let m = if i % 2 == 0 { mac(1) } else { mac(2) };
+        let effects = t.apply(seen(m, "192.168.1.10", ndp(0)), now + secs(i * 30));
+        warned.extend(effects.notices.into_iter().filter_map(|n| match n {
+            Notice::Moved { back_and_forth, .. } => Some(back_and_forth),
+            _ => None,
+        }));
+    }
+    assert_eq!(warned, [false, true, false, false, false, false, false]);
+    // And again once that while passed.
+    let effects = t.apply(seen(mac(1), "192.168.1.10", ndp(0)), now + secs(700));
+    assert!(effects.notices.iter().any(|n| matches!(
+        n,
+        Notice::Moved {
+            back_and_forth: true,
+            ..
+        }
+    )));
+}
+
+fn hint(on: u8, address: &str, protocol: Protocol, way: Way, of: Option<Mac>) -> Event {
+    Event::Hint(Hint {
+        on: eth(on),
+        ip: ip(address),
+        protocol,
+        way,
+        mac: of,
+    })
+}
+
+#[test]
+fn a_hint_of_a_known_address_is_a_record_at_once() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    let effects = t.apply(
+        hint(0, "2001:db8::1", Protocol::Mdns, Way::Announced, None),
+        now + secs(5),
+    );
+    assert!(effects.changed && effects.requests.is_empty());
+    assert_eq!(
+        origins(&mut t, mac(1), "2001:db8::1"),
+        ["ndp:answered on eth0", "mdns:announced on eth0"]
+    );
+    // Of another MAC than the one that has it: nothing.
+    let effects = t.apply(
+        hint(0, "2001:db8::1", Protocol::Dhcp, Way::Heard, Some(mac(2))),
+        now + secs(6),
+    );
+    assert!(!effects.changed);
+    // It keeps the address, as any record of a protocol.
+    assert_eq!(
+        t.snapshot().hosts[&mac(1)].addresses[&ip("2001:db8::1")].expires,
+        Some(now + secs(5) + HOUR)
+    );
+}
+
+#[test]
+fn a_hint_waits_for_the_mac_and_asks_for_it_once() {
+    let (mut t, now) = table();
+    let effects = t.apply(
+        hint(0, "2001:db8::1", Protocol::Mdns, Way::Announced, None),
+        now,
+    );
+    assert!(!effects.changed);
+    assert_eq!(
+        effects.requests,
+        [Request::Resolve {
+            ip: ip("2001:db8::1"),
+            on: eth(0)
+        }]
+    );
+    let effects = t.apply(
+        hint(0, "2001:db8::1", Protocol::Ssdp, Way::Answered, None),
+        now + secs(1),
+    );
+    assert!(effects.requests.is_empty(), "asked already");
+    t.apply(
+        hint(0, "2001:db8::1", Protocol::Dhcp, Way::Heard, Some(mac(2))),
+        now + secs(1),
+    );
+    t.apply(
+        hint(1, "2001:db8::1", Protocol::Llmnr, Way::Answered, None),
+        now + secs(1),
+    );
+
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(2));
+    assert_eq!(
+        origins(&mut t, mac(1), "2001:db8::1"),
+        [
+            "ndp:answered on eth0",
+            "mdns:announced on eth0",
+            "ssdp:answered on eth0"
+        ]
+    );
+    // The one of another MAC waited on, for that MAC.
+    t.apply(seen(mac(2), "2001:db8::1", ndp(0)), now + secs(3));
+    assert_eq!(
+        origins(&mut t, mac(2), "2001:db8::1"),
+        ["ndp:answered on eth0", "dhcp:heard on eth0"]
+    );
+}
+
+#[test]
+fn a_hint_that_waited_too_long_is_forgotten() {
+    let (mut t, now) = table();
+    t.apply(
+        hint(0, "2001:db8::1", Protocol::Mdns, Way::Announced, None),
+        now,
+    );
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(11));
+    assert_eq!(
+        origins(&mut t, mac(1), "2001:db8::1"),
+        ["ndp:answered on eth0"]
+    );
+}
+
+#[test]
+fn hints_made_up_fill_no_more_than_their_share() {
+    let (mut t, now) = table();
+    for i in 0..2000u32 {
+        t.apply(
+            hint(
+                0,
+                &format!("2001:db8::{i:x}"),
+                Protocol::Mdns,
+                Way::Announced,
+                None,
+            ),
+            now,
+        );
+    }
+    assert_eq!(t.hints.len(), HINTS_MOST);
+    for i in 0..100u8 {
+        t.apply(
+            hint(0, "2001:db8::1", Protocol::Dhcp, Way::Heard, Some(mac(i))),
+            now,
+        );
+    }
+    assert_eq!(t.hints[&(eth(0), ip("2001:db8::1"))].len(), HINTS_EACH);
+    // Once they waited too long, others take their place.
+    let effects = t.apply(
+        hint(0, "2001:db8:1::1", Protocol::Mdns, Way::Announced, None),
+        now + secs(11),
+    );
+    assert_eq!(effects.requests.len(), 1);
+    assert_eq!(t.hints.len(), 1);
+}
+
+fn mdns(on: u8) -> NameOrigin {
+    NameOrigin::Protocol {
+        protocol: Protocol::Mdns,
+        on: Some(eth(on)),
+    }
+}
+
+fn named(name: &str, origin: NameOrigin, whose: Whose) -> Event {
+    Event::Name(Claim {
+        name: name.into(),
+        origin,
+        whose,
+    })
+}
+
+fn names(table: &mut Table, m: Mac) -> Vec<String> {
+    table
+        .snapshot()
+        .hosts
+        .get(&m)
+        .map(|h| h.names.keys().map(ToString::to_string).collect())
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_name_is_its_hosts_until_its_lifetime_passes() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    let effects = t.apply(named("NAS.local.", mdns(0), Whose::Mac(mac(1))), now);
+    assert!(effects.changed);
+    assert!(matches!(&effects.notices[..], [Notice::Named { name, .. }] if name.as_str() == "nas"));
+    assert!(
+        !t.apply(named("nas", mdns(0), Whose::Mac(mac(1))), now + secs(10))
+            .changed,
+        "said again by the same"
+    );
+    let lease = NameOrigin::Reported {
+        by: Reporter::plugin("router", "mikrotik"),
+        from: Some(Listing::Leases),
+    };
+    assert!(
+        t.apply(named("nas", lease, Whose::Mac(mac(1))), now + secs(1800))
+            .changed,
+        "said by another"
+    );
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(3000));
+
+    let effects = run(&mut t, now + secs(3610));
+    assert!(effects.changed && effects.notices.is_empty());
+    assert_eq!(
+        t.snapshot().hosts[&mac(1)]
+            .names
+            .values()
+            .next()
+            .unwrap()
+            .said
+            .len(),
+        1
+    );
+    let effects = run(&mut t, now + secs(5400));
+    assert!(
+        matches!(&effects.notices[..], [Notice::NameExpired { name, .. }] if name.as_str() == "nas")
+    );
+    assert!(names(&mut t, mac(1)).is_empty());
+}
+
+#[test]
+fn a_name_waits_for_its_host() {
+    let (mut t, now) = table();
+    assert!(
+        !t.apply(named("nas", mdns(0), Whose::Mac(mac(1))), now)
+            .changed
+    );
+    let whose = Whose::Sender {
+        on: eth(0),
+        from: ip("2001:db8::2"),
+        about: ip("2001:db8::2"),
+        via: None,
+    };
+    t.apply(named("printer", mdns(0), whose), now);
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(5));
+    assert_eq!(names(&mut t, mac(1)), ["nas"]);
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + secs(6));
+    assert_eq!(names(&mut t, mac(2)), ["printer"]);
+}
+
+#[test]
+fn a_name_that_waited_too_long_is_forgotten() {
+    let (mut t, now) = table();
+    t.apply(named("nas", mdns(0), Whose::Mac(mac(1))), now);
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(31));
+    assert!(names(&mut t, mac(1)).is_empty());
+    for i in 0..1000 {
+        t.apply(named(&format!("host{i}"), mdns(0), Whose::Mac(mac(3))), now);
+    }
+    assert_eq!(t.claims.len(), CLAIMS_MOST);
+}
+
+#[test]
+fn a_name_said_of_anothers_address_names_nobody() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    t.apply(seen(mac(1), "fe80::1", ndp(0)), now);
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
+    let sender = |from: &str, about: &str, via| Whose::Sender {
+        on: eth(0),
+        from: ip(from),
+        about: ip(about),
+        via,
+    };
+    // A proxy's record of another host.
+    t.apply(
+        named("other", mdns(0), sender("2001:db8::1", "2001:db8::2", None)),
+        now,
+    );
+    // Sent from another MAC than the one that has the address.
+    t.apply(
+        named(
+            "forged",
+            mdns(0),
+            sender("2001:db8::1", "2001:db8::1", Some(mac(2))),
+        ),
+        now,
+    );
+    assert!(names(&mut t, mac(1)).is_empty() && names(&mut t, mac(2)).is_empty());
+    assert!(
+        t.claims.is_empty(),
+        "neither waits: the table told whose they are"
+    );
+    // Its own, sent from its link-local address about its global one.
+    t.apply(
+        named(
+            "mine",
+            mdns(0),
+            sender("fe80::1", "2001:db8::1", Some(mac(1))),
+        ),
+        now,
+    );
+    assert_eq!(names(&mut t, mac(1)), ["mine"]);
+}
+
+#[test]
+fn what_is_no_name_is_left_out() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    for claimed in ["", "*", "_services._dns-sd._udp.local", "192.168.1.1"] {
+        assert!(
+            !t.apply(named(claimed, mdns(0), Whose::Mac(mac(1))), now)
+                .changed,
+            "{claimed}"
+        );
+    }
+    assert!(t.claims.is_empty());
+    let mut unnamed = Table::new(Config {
+        names: None,
+        ..both()
+    });
+    unnamed.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    assert!(
+        !unnamed
+            .apply(named("nas", mdns(0), Whose::Mac(mac(1))), now)
+            .changed
+    );
+}
+
+#[test]
+fn a_snapshot_tells_what_changed_by_its_number() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
+    let first = t.snapshot();
+    // Seen again: the same hosts, with a newer time.
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(10));
+    let second = t.snapshot();
+    assert_eq!(first.generation, second.generation);
+    assert_ne!(first.hosts[&mac(1)], second.hosts[&mac(1)]);
+    assert!(
+        Arc::ptr_eq(&first.hosts[&mac(2)], &second.hosts[&mac(2)]),
+        "a host nothing was seen of is the same one"
+    );
+    t.apply(seen(mac(1), "2001:db8::3", ndp(0)), now + secs(20));
+    assert_ne!(t.snapshot().generation, second.generation);
+}
+
+#[test]
+fn many_sightings_leave_one_entry_in_the_queue() {
+    let (mut t, now) = table();
+    for i in 0..10_000u64 {
+        t.apply(
+            seen(mac(1), "2001:db8::1", ndp(0)),
+            now + Duration::from_millis(i),
+        );
+    }
+    assert_eq!(t.deadlines.len(), 1);
+}

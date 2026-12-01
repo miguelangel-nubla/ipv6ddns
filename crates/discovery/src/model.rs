@@ -1,0 +1,557 @@
+//! What the discovery says of the network: how an address was seen, and what the table of hosts
+//! shows of it.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::time::Instant;
+
+use crate::{HostName, Mac};
+
+/// A network interface of this machine, by its name, as `eth0`.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Interface(Arc<str>);
+
+impl Interface {
+    pub fn new(name: &str) -> Self {
+        Self(name.into())
+    }
+
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Interface {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl fmt::Debug for Interface {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(&*self.0, f)
+    }
+}
+
+/// A protocol the discovery sees hosts by.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum Protocol {
+    Ndp,
+    Ping,
+    Arp,
+    Mdns,
+    Llmnr,
+    Netbios,
+    Dhcp,
+    Lldp,
+    Ssdp,
+    Wsd,
+    /// Reverse DNS: a name asked of a DNS server, by the address.
+    Dns,
+}
+
+impl Protocol {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Ndp => "ndp",
+            Self::Ping => "ping",
+            Self::Arp => "arp",
+            Self::Mdns => "mdns",
+            Self::Llmnr => "llmnr",
+            Self::Netbios => "netbios",
+            Self::Dhcp => "dhcp",
+            Self::Lldp => "lldp",
+            Self::Ssdp => "ssdp",
+            Self::Wsd => "wsd",
+            Self::Dns => "dns",
+        }
+    }
+}
+
+impl fmt::Display for Protocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// How a protocol saw an address: by what the host itself did.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum Way {
+    /// The host said the address is its own: unasked, as the advertisement of an address it
+    /// takes, or about itself, as the address records of its name over mDNS.
+    Announced,
+    /// The host replied to a probe of the discovery's, from or for the address: a ping, a
+    /// solicitation, an ARP request, a search.
+    Answered,
+    /// The host used the address, unprompted by the discovery: a solicitation or an ARP request
+    /// it sent from it.
+    Heard,
+}
+
+impl Way {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Announced => "announced",
+            Self::Answered => "answered",
+            Self::Heard => "heard",
+        }
+    }
+}
+
+impl fmt::Display for Way {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Something other than a protocol that tells of hosts: this machine's kernel, or a plugin that
+/// asks a router.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub struct Reporter {
+    /// Its name: the plugin's, as the configuration names it.
+    pub name: Arc<str>,
+    /// Its type: `kernel`, or the plugin's, as `mikrotik`.
+    pub kind: Arc<str>,
+}
+
+impl Reporter {
+    /// This machine's own kernel.
+    pub fn kernel() -> Self {
+        Self {
+            name: "kernel".into(),
+            kind: "kernel".into(),
+        }
+    }
+
+    pub fn plugin(name: &str, kind: &str) -> Self {
+        Self {
+            name: name.into(),
+            kind: kind.into(),
+        }
+    }
+}
+
+/// The table of a reporter that a report is of.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum Listing {
+    /// A neighbor or ARP table: the addresses in use on a link, and their MACs.
+    Neighbors,
+    /// DHCP leases: the addresses a server gave, and to which MACs. A lease lists an address
+    /// whether its host is there or not, so it finds nobody: it says more of an address that
+    /// something else found, and keeps it no longer.
+    Leases,
+}
+
+impl Listing {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Neighbors => "neighbors",
+            Self::Leases => "leases",
+        }
+    }
+}
+
+/// One way an address was seen. An address has a record for each, each with its own times.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum Origin {
+    /// By a protocol of the discovery, on an interface.
+    Protocol {
+        protocol: Protocol,
+        way: Way,
+        on: Interface,
+    },
+    /// Reported from a table: on the interface the table is of, if it is of one, as the kernel's
+    /// neighbors are.
+    Reported {
+        by: Reporter,
+        from: Listing,
+        on: Option<Interface>,
+    },
+    /// An address of this machine's own, on the interface that has it.
+    Own { on: Interface },
+}
+
+impl Origin {
+    /// The interface it was seen on, if on one.
+    pub fn on(&self) -> Option<&Interface> {
+        match self {
+            Self::Protocol { on, .. } | Self::Own { on } => Some(on),
+            Self::Reported { on, .. } => on.as_ref(),
+        }
+    }
+
+    /// Whether a record of it keeps its address in the table: all but a lease.
+    pub fn keeps(&self) -> bool {
+        !matches!(
+            self,
+            Self::Reported {
+                from: Listing::Leases,
+                ..
+            }
+        )
+    }
+
+    /// Where it shows its address to be at one MAC alone.
+    pub(crate) fn scope(&self) -> Option<Scope> {
+        match self {
+            Self::Own { .. }
+            | Self::Reported {
+                from: Listing::Leases,
+                ..
+            } => None,
+            Self::Protocol { on, .. } | Self::Reported { on: Some(on), .. } => {
+                Some(Scope::Link(on.clone()))
+            }
+            Self::Reported { by, on: None, .. } => Some(Scope::Neighbors(by.name.clone())),
+        }
+    }
+}
+
+/// As the log and the report say it: `ndp:answered on eth0`, or `reported by router from
+/// neighbors`.
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Protocol { protocol, way, on } => write!(f, "{protocol}:{way} on {on}"),
+            Self::Reported { by, from, on } => {
+                write!(f, "reported by {} from {}", by.name, from.name())?;
+                match on {
+                    Some(on) => write!(f, " on {on}"),
+                    None => Ok(()),
+                }
+            }
+            Self::Own { on } => write!(f, "own on {on}"),
+        }
+    }
+}
+
+/// Where an address is at one MAC at a time: the link of a local interface, or the neighbor
+/// table of one reporter, which has one MAC for each address. Elsewhere, as in DHCP leases, an
+/// address can be at two MACs, and nothing moves.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum Scope {
+    Link(Interface),
+    Neighbors(Arc<str>),
+}
+
+impl fmt::Display for Scope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Link(on) => write!(f, "{on}"),
+            Self::Neighbors(by) => write!(f, "{by} neighbors"),
+        }
+    }
+}
+
+/// What said a host's name.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum NameOrigin {
+    /// A protocol of the discovery: on an interface, or on none, as reverse DNS.
+    Protocol {
+        protocol: Protocol,
+        on: Option<Interface>,
+    },
+    /// A report: from a table, as the leases of a router, or from none, as a DHCP server that
+    /// tells ipv6ddns its clients' names.
+    Reported { by: Reporter, from: Option<Listing> },
+}
+
+impl fmt::Display for NameOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Protocol {
+                protocol,
+                on: Some(on),
+            } => write!(f, "{protocol} on {on}"),
+            Self::Protocol { protocol, on: None } => write!(f, "{protocol}"),
+            Self::Reported {
+                by,
+                from: Some(from),
+            } => write!(f, "reported by {} from {}", by.name, from.name()),
+            Self::Reported { by, from: None } => write!(f, "reported by {}", by.name),
+        }
+    }
+}
+
+/// What the discovery tells the table.
+#[derive(Clone, Debug)]
+pub enum Event {
+    /// A host has an address.
+    Seen(Sighting),
+    /// This machine has an address, on an interface. It stays until [`Event::OwnGone`].
+    Own {
+        mac: Mac,
+        ip: IpAddr,
+        on: Interface,
+        temporary: bool,
+    },
+    /// The interface no longer has the address.
+    OwnGone { ip: IpAddr, on: Interface },
+    /// A protocol saw something of an address without telling whose it is.
+    Hint(Hint),
+    /// Something said a host's name.
+    Name(Claim),
+}
+
+/// A host seen with an address.
+#[derive(Clone, Debug)]
+pub struct Sighting {
+    pub mac: Mac,
+    pub ip: IpAddr,
+    pub origin: Origin,
+    /// How long ago, of what a table lists with its age: zero, of what was just seen.
+    pub age: Duration,
+}
+
+impl Sighting {
+    /// A host seen now.
+    pub fn now(mac: Mac, ip: IpAddr, origin: Origin) -> Self {
+        Self {
+            mac,
+            ip,
+            origin,
+            age: Duration::ZERO,
+        }
+    }
+}
+
+/// What a protocol saw of an address whose MAC the message doesn't prove: the record it is once
+/// the table knows the MAC, as when the solicitation it leads to is answered.
+#[derive(Clone, Debug)]
+pub struct Hint {
+    pub on: Interface,
+    pub ip: IpAddr,
+    pub protocol: Protocol,
+    pub way: Way,
+    /// The MAC the message says the address is at, as a DHCP request's client: the hint is of
+    /// that MAC alone. None, of a message that says nothing of it.
+    pub mac: Option<Mac>,
+}
+
+/// A name said of a host.
+#[derive(Clone, Debug)]
+pub struct Claim {
+    /// The name as it was said: the table cleans it.
+    pub name: String,
+    pub origin: NameOrigin,
+    pub whose: Whose,
+}
+
+/// Whose name a claim is.
+#[derive(Clone, Debug)]
+pub enum Whose {
+    /// The host of that MAC.
+    Mac(Mac),
+    /// The host that sent a message from `from`, on `on`, which says the name is that of the
+    /// address `about`: the sender's, when the table has both addresses at one MAC. A record a
+    /// host sends of another's address, as a proxy does, names nobody.
+    Sender {
+        on: Interface,
+        from: IpAddr,
+        about: IpAddr,
+        /// The MAC the message came from, when the protocol tells: another than the one that has
+        /// `from` names nobody.
+        via: Option<Mac>,
+    },
+}
+
+/// The lifetimes of what the table keeps. A family, or the names, without one is left out.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    /// How long an IPv6 address stays after it was last seen.
+    pub ipv6: Option<Duration>,
+    pub ipv4: Option<Duration>,
+    /// How long a name stays after it was last said.
+    pub names: Option<Duration>,
+}
+
+impl Default for Config {
+    /// IPv6 addresses and the names for an hour, and no IPv4.
+    fn default() -> Self {
+        let hour = Duration::from_secs(3600);
+        Self {
+            ipv6: Some(hour),
+            ipv4: None,
+            names: Some(hour),
+        }
+    }
+}
+
+/// The hosts, at one moment. It never changes: the table publishes another.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    /// A number that grows when a host, an address, a record or a name comes or goes. Two
+    /// snapshots of one number differ only in their times.
+    pub generation: u64,
+    pub hosts: BTreeMap<Mac, Arc<Host>>,
+}
+
+impl Snapshot {
+    /// The host that has the address, if one alone does.
+    pub fn host_of(&self, ip: IpAddr) -> Option<&Host> {
+        let mut found = self
+            .hosts
+            .values()
+            .filter(|h| h.addresses.contains_key(&ip));
+        match (found.next(), found.next()) {
+            (Some(host), None) => Some(host),
+            _ => None,
+        }
+    }
+
+    pub fn address_count(&self) -> usize {
+        self.hosts.values().map(|h| h.addresses.len()).sum()
+    }
+}
+
+/// A host: a MAC, with the addresses it was seen with and the names it was given.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Host {
+    pub mac: Mac,
+    pub addresses: BTreeMap<IpAddr, Address>,
+    pub names: BTreeMap<HostName, Name>,
+}
+
+/// An address of a host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Address {
+    pub ip: IpAddr,
+    /// Every way it was seen, in the order each first was.
+    pub records: Vec<Record>,
+    /// When it leaves the table unless it is seen again. None, of an address of this machine,
+    /// which stays for as long as its interface has it.
+    pub expires: Option<Instant>,
+    /// Whether it is this machine's own.
+    pub own: bool,
+    /// Whether it is a temporary address of this machine: one of the privacy extensions, which
+    /// the system replaces after a while.
+    pub temporary: bool,
+}
+
+impl Address {
+    pub fn first_seen(&self) -> Instant {
+        self.records
+            .iter()
+            .map(|r| r.first_seen)
+            .min()
+            .unwrap_or_else(Instant::now)
+    }
+
+    /// The interfaces it was seen on, each once, in order.
+    pub fn interfaces(&self) -> Vec<Interface> {
+        let mut interfaces = Vec::new();
+        for on in self.records.iter().filter_map(|r| r.origin.on()) {
+            if !interfaces.contains(on) {
+                interfaces.push(on.clone());
+            }
+        }
+        interfaces
+    }
+}
+
+/// One way an address was seen, with its times.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub origin: Origin,
+    pub first_seen: Instant,
+    pub last_seen: Instant,
+    /// When it no longer counts. None, of this machine's own.
+    pub expires: Option<Instant>,
+}
+
+/// A name of a host, with what said it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Name {
+    pub name: HostName,
+    /// Each that said it, in the order they first did.
+    pub said: Vec<Said>,
+    pub first_seen: Instant,
+    /// When the last of them no longer says it.
+    pub expires: Instant,
+}
+
+/// One that said a name, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub origin: NameOrigin,
+    pub first_seen: Instant,
+    pub last_seen: Instant,
+    pub expires: Instant,
+}
+
+/// What the table asks of the discovery.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Ask the host whether it still has the address: nothing has seen it for most of its
+    /// lifetime, and it leaves the table unless it answers.
+    Probe {
+        mac: Mac,
+        ip: IpAddr,
+        on: Vec<Interface>,
+    },
+    /// Find the MAC of the address on the interface: a protocol saw something of it, which
+    /// waits for the MAC.
+    Resolve { ip: IpAddr, on: Interface },
+}
+
+/// What happened in the table, for the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    Identified {
+        mac: Mac,
+        ip: IpAddr,
+        origin: Origin,
+    },
+    Expired {
+        mac: Mac,
+        ip: IpAddr,
+    },
+    /// This machine's address left its interface.
+    Removed {
+        mac: Mac,
+        ip: IpAddr,
+    },
+    Moved {
+        ip: IpAddr,
+        from: Mac,
+        to: Mac,
+        scope: Scope,
+        /// It went back to where it came from, soon after: two devices with one address?
+        back_and_forth: bool,
+    },
+    Named {
+        mac: Mac,
+        name: HostName,
+        origin: NameOrigin,
+    },
+    NameExpired {
+        mac: Mac,
+        name: HostName,
+    },
+    /// The name went with its host.
+    NameRemoved {
+        mac: Mac,
+        name: HostName,
+    },
+}
+
+/// What applying an event, or the passing of time, did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Effects {
+    /// A host, an address, a record or a name came or went.
+    pub changed: bool,
+    pub requests: Vec<Request>,
+    pub notices: Vec<Notice>,
+}
+
+impl Effects {
+    pub(crate) fn merge(&mut self, other: Effects) {
+        self.changed |= other.changed;
+        self.requests.extend(other.requests);
+        self.notices.extend(other.notices);
+    }
+}
