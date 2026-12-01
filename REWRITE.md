@@ -358,6 +358,46 @@ Each step ends with its tests, and with a live test where it listens: a containe
 3. **The encrypted side**: certificates from files, read again when they change; `tls://`, `https://` and `quic://` for the clients, with the sharing of a socket by name; `tls://` and `https://` upstreams; DDR.
 4. **Dynamic updates**: TSIG, the three permissions, the signed SOA queries, and the TXT records through the reconcilers.
 
+## Phase 7, ACME and the report: its design, for review
+
+The scope is the Go's: a certificate from Let's Encrypt by the DNS challenge, the report as a page and as text, `/healthz`, `/metrics`, and the report in the terminal with `--live`.
+
+### The configuration
+
+```yaml
+certificates:
+  home:
+    acme:
+      names:
+        - dns.lan            # relative to the zone, as a task's names; a wildcard is one too
+      zone: public           # was credential: a zone of a provider that writes TXT records
+      email: me@example.com  # optional
+      directory: https://acme-v02.api.letsencrypt.org/directory   # Let's Encrypt's, without it
+    certificate: tls/home/fullchain.pem   # where it is written: these, in state_dir, without them
+    key: tls/home/privkey.pem
+```
+
+Nothing else is new: the report, the metrics and the terminal view have no settings. `--live` is a flag, as it is.
+
+### How it is built
+
+- **A certificate may be none yet.** With `acme`, the start doesn't wait for it: the plain entries serve at once, the encrypted ones refuse their connections until it is there, and the report says so. What is got is written to its files, and read from them by the same code that reads a certificate of files: there is one way a certificate comes to be shown.
+- **ACME is instant-acme's**, with rcgen for the request. The account's key is kept beside the certificate, `acme-account.key`. A certificate is asked again once two thirds of its life have passed, and an attempt that failed is tried again an hour later.
+- **A challenge is written as a key's is**: through the same part that phase 6 made for the updates, which holds the TXT records of each `_acme-challenge` name and writes the set at the zone's provider. A name of a certificate of ipv6ddns's own and a key's permission of the same name are an error when the configuration is read, as in the Go.
+- **Before the authority is told to look**, the record is asked of the zone's own name servers, found by the system's resolver, until each answers it: two minutes at the most, and then the authority is told anyway. The resolvers serve before any certificate is asked for, as the system's resolver may be this program.
+- **The report is one tree, drawn three ways.** A function makes it from the state: sections, lines, and for each line whether it works, waits or fails. The text of `/status.txt`, the page of `/`, and the terminal view draw that tree, so they can't differ. A browser gets the page and anything else the text, as now.
+- **`/status.json` stays its own shape**, made from the same state, and gains what the Go's has and this lacks: the listeners with their sockets, the certificates, the configuration with its secrets hidden, the warnings, and the process.
+- **`/healthz` fails with 503 while a resolver has no socket open**, and says which.
+- **Metrics are prometheus-client's.** The names are the Go's, but for the program's own: `go_goroutines` and `go_memstats_heap_inuse_bytes` have no meaning here, and `process_resident_memory_bytes` and `process_open_fds` take their place, on Linux.
+- **The terminal view is crossterm's**: the same tree, drawn again when the state changes, with the log kept off the screen as in the Go.
+
+### The order of the work
+
+1. **The report**: the tree, the text and the page, `/status.txt`, what `/status.json` lacks, and `/healthz`.
+2. **Metrics.**
+3. **ACME**, tested against Pebble, Let's Encrypt's own test server, in a container, with a zone served by this program's resolver as the challenge's provider: so the whole of it runs with no account anywhere.
+4. **The terminal view.**
+
 ## Testing
 
 - **The tests are written for this design**, not translated. A test says what the part must do, in the part's own terms.
