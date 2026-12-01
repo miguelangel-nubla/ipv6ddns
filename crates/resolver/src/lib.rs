@@ -11,6 +11,7 @@ mod cache;
 pub mod ddr;
 mod records;
 mod reverse;
+pub mod update;
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -23,6 +24,11 @@ pub use cache::Cache;
 pub use hickory_proto::op::Message;
 pub use hickory_proto::rr::{Name, RData, Record};
 pub use records::parse as parse_records;
+
+/// The SOA the resolver makes for a zone.
+pub fn soa_of(origin: &Name) -> Record {
+    answer::soa(origin, 10)
+}
 
 /// An address of a name a task publishes, with when it expires: never, of none.
 #[derive(Clone, Debug, PartialEq, Eq)]

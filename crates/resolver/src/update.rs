@@ -1,0 +1,564 @@
+//! Dynamic updates, of RFC 2136, signed with a key, of RFC 8945: who signed a message, and
+//! what an update changes in the records a key may change. Where each change goes is not
+//! decided here.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
+use hickory_proto::rr::rdata::tsig::{TsigAlgorithm, TsigError};
+use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType, TSigResponseContext, TSigner};
+
+/// How far the clocks of a client and of the resolver may be apart: five minutes.
+const FUDGE: u16 = 300;
+
+/// A key that signs updates.
+#[derive(Clone)]
+pub struct Key {
+    pub name: Name,
+    signer: TSigner,
+}
+
+impl Key {
+    /// A key of HMAC-SHA256, as `tsig-keygen -a hmac-sha256` makes one.
+    pub fn new(name: &str, secret: Vec<u8>) -> Result<Self, String> {
+        let name = Name::from_ascii(format!("{}.", name.trim_end_matches('.')))
+            .map_err(|error| format!("{name:?} is not the name of a key: {error}"))?
+            .to_lowercase();
+        let signer = TSigner::new(secret, TsigAlgorithm::HmacSha256, name.clone(), FUDGE)
+            .map_err(|error| error.to_string())?;
+        Ok(Self { name, signer })
+    }
+}
+
+/// Who signed a message.
+pub enum Signed {
+    /// No one: it has no signature.
+    No,
+    /// The key at that place, with the signature of the request, which the answer is signed
+    /// over too.
+    By(usize, Vec<u8>),
+    /// A signature that is not believed: the answer says why, and nothing else is done.
+    Refused(Vec<u8>),
+}
+
+fn reply_to(message: &Message, code: ResponseCode) -> Message {
+    let mut reply = Message::new(
+        message.metadata.id,
+        MessageType::Response,
+        message.metadata.op_code,
+    );
+    reply.metadata.response_code = code;
+    reply.queries = message.queries.clone();
+    reply
+}
+
+/// Checks the signature of a message, as it came: its bytes, and what they read as.
+///
+/// - A key that is not known, or of another algorithm, is `BADKEY`.
+/// - A signature that is wrong is `BADSIG`.
+/// - Clocks more than five minutes apart are `BADTIME`.
+pub fn signed(bytes: &[u8], message: &Message, keys: &[Key], now: u64) -> Signed {
+    let Some(signature) = &message.signature else {
+        return Signed::No;
+    };
+    let refused = |context: TSigResponseContext| {
+        let mut reply = reply_to(message, ResponseCode::NotAuth);
+        let unsigned = reply.to_vec().unwrap_or_default();
+        if let Ok(record) = context.sign(&unsigned) {
+            reply.set_signature(record);
+        }
+        Signed::Refused(reply.to_vec().unwrap_or(unsigned))
+    };
+    let id = message.metadata.id;
+    let found = keys.iter().position(|key| {
+        key.name == signature.name.to_lowercase()
+            && signature.data.algorithm == TsigAlgorithm::HmacSha256
+    });
+    let Some(at) = found else {
+        return refused(TSigResponseContext::unknown_key(
+            id,
+            now,
+            signature.name.clone(),
+        ));
+    };
+    let signer = keys[at].signer.clone();
+    match signer.verify_message_byte(bytes, None, true) {
+        Err(_) => refused(TSigResponseContext::bad_signature(id, now, signer)),
+        Ok((_, _, valid)) if !valid.contains(&now) => refused(TSigResponseContext::new(
+            id,
+            now,
+            signer,
+            signature.data.mac.clone(),
+            Some(TsigError::BadTime),
+        )),
+        Ok(_) => Signed::By(at, signature.data.mac.clone()),
+    }
+}
+
+/// A reply as bytes, signed with the key of its request. Over UDP it has a limit, as any.
+pub fn sign(
+    reply: &Message,
+    key: &Key,
+    request_mac: Vec<u8>,
+    now: u64,
+    limit: Option<usize>,
+) -> Vec<u8> {
+    let mut reply = reply.clone();
+    reply.signature = None;
+    // What doesn't fit goes without its records, before it is signed.
+    if let (Some(limit), Ok(whole)) = (limit, reply.to_vec())
+        && whole.len() + 100 > limit
+    {
+        reply.answers.clear();
+        reply.authorities.clear();
+        reply.additionals.clear();
+        reply.metadata.truncation = true;
+    }
+    let unsigned = reply.to_vec().unwrap_or_default();
+    let context = TSigResponseContext::new(
+        reply.metadata.id,
+        now,
+        key.signer.clone(),
+        request_mac,
+        None,
+    );
+    if let Ok(record) = context.sign(&unsigned) {
+        reply.set_signature(record);
+    }
+    reply.to_vec().unwrap_or(unsigned)
+}
+
+/// The reply to an update, with that code, and nothing else: unsigned.
+pub fn replied(message: &Message, code: ResponseCode) -> Message {
+    reply_to(message, code)
+}
+
+/// The records a key changed, by their name in lower case.
+pub type Store = BTreeMap<Name, Vec<Record>>;
+
+/// An update, read: its zone, what must hold before it, and what it changes.
+pub struct Update<'a> {
+    pub zone: Name,
+    pub prerequisites: &'a [Record],
+    pub changes: &'a [Record],
+}
+
+impl<'a> Update<'a> {
+    /// Reads an update: a message RFC 2136 doesn't allow is `FORMERR`, and a record of a
+    /// name outside the update's zone is `NOTZONE`.
+    pub fn read(message: &'a Message) -> Result<Self, ResponseCode> {
+        if message.metadata.op_code != OpCode::Update || message.queries.len() != 1 {
+            return Err(ResponseCode::FormErr);
+        }
+        let zone = &message.queries[0];
+        if zone.query_type() != RecordType::SOA || zone.query_class() != DNSClass::IN {
+            return Err(ResponseCode::FormErr);
+        }
+        let update = Self {
+            zone: zone.name().to_lowercase(),
+            prerequisites: &message.answers,
+            changes: &message.authorities,
+        };
+        for record in update.prerequisites.iter().chain(update.changes) {
+            if !update.zone.zone_of(&record.name.to_lowercase()) {
+                return Err(ResponseCode::NotZone);
+            }
+        }
+        for record in update.prerequisites {
+            let empty = matches!(record.data, RData::Update0(_));
+            let allowed = match record.dns_class {
+                DNSClass::ANY | DNSClass::NONE => empty,
+                DNSClass::IN => !empty,
+                _ => false,
+            };
+            if !allowed || record.ttl != 0 {
+                return Err(ResponseCode::FormErr);
+            }
+        }
+        for record in update.changes {
+            let empty = matches!(record.data, RData::Update0(_));
+            let kind = record.record_type();
+            let allowed = match record.dns_class {
+                DNSClass::IN => !empty && kind != RecordType::ANY,
+                DNSClass::ANY => empty,
+                DNSClass::NONE => !empty,
+                _ => false,
+            };
+            if !allowed {
+                return Err(ResponseCode::FormErr);
+            }
+        }
+        Ok(update)
+    }
+
+    /// Every name it is about, with the type of each record: what a key's permission must
+    /// hold all of.
+    pub fn touched(&self) -> Vec<(Name, RecordType)> {
+        self.prerequisites
+            .iter()
+            .chain(self.changes)
+            .map(|record| (record.name.to_lowercase(), record.record_type()))
+            .collect()
+    }
+
+    /// Whether what must hold before the update does, in the records of the key: the code of
+    /// the first that doesn't, as RFC 4703's conflict checks ask them.
+    pub fn holds(&self, store: &Store) -> Result<(), ResponseCode> {
+        let none = Vec::new();
+        // The records of one name and type that are asked as a set, value for value.
+        let mut sets: BTreeMap<(Name, RecordType), Vec<&RData>> = BTreeMap::new();
+        for record in self.prerequisites {
+            let name = record.name.to_lowercase();
+            let has = store.get(&name).unwrap_or(&none);
+            let kind = record.record_type();
+            let of_type = has.iter().any(|other| other.record_type() == kind);
+            match (record.dns_class, kind) {
+                (DNSClass::ANY, RecordType::ANY) if has.is_empty() => {
+                    return Err(ResponseCode::NXDomain);
+                }
+                (DNSClass::ANY, RecordType::ANY) => {}
+                (DNSClass::ANY, _) if !of_type => return Err(ResponseCode::NXRRSet),
+                (DNSClass::NONE, RecordType::ANY) if !has.is_empty() => {
+                    return Err(ResponseCode::YXDomain);
+                }
+                (DNSClass::NONE, RecordType::ANY) => {}
+                (DNSClass::NONE, _) if of_type => return Err(ResponseCode::YXRRSet),
+                (DNSClass::IN, _) => sets.entry((name, kind)).or_default().push(&record.data),
+                _ => {}
+            }
+        }
+        for ((name, kind), wanted) in sets {
+            let has: BTreeSet<String> = store
+                .get(&name)
+                .unwrap_or(&none)
+                .iter()
+                .filter(|record| record.record_type() == kind)
+                .map(|record| record.data.to_string())
+                .collect();
+            let wanted: BTreeSet<String> = wanted.iter().map(ToString::to_string).collect();
+            if has != wanted {
+                return Err(ResponseCode::NXRRSet);
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes the changes, and returns the names whose records are others than before.
+    pub fn apply(&self, store: &mut Store) -> BTreeSet<Name> {
+        let mut changed = BTreeSet::new();
+        for record in self.changes {
+            let name = record.name.to_lowercase();
+            let kind = record.record_type();
+            let has = store.entry(name.clone()).or_default();
+            let before = has.len();
+            match record.dns_class {
+                DNSClass::IN => {
+                    if !has.iter().any(|other| other.data == record.data) {
+                        // The TTL sent is not kept: what is written has its own.
+                        has.push(Record::from_rdata(name.clone(), 0, record.data.clone()));
+                    }
+                }
+                DNSClass::ANY if kind == RecordType::ANY => has.clear(),
+                DNSClass::ANY => has.retain(|other| other.record_type() != kind),
+                _ => has.retain(|other| other.data != record.data),
+            }
+            if has.len() != before {
+                changed.insert(name.clone());
+            }
+            if has.is_empty() {
+                store.remove(&name);
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    use hickory_proto::op::Query;
+
+    use super::*;
+
+    pub fn name(text: &str) -> Name {
+        Name::from_ascii(text).unwrap()
+    }
+
+    /// An update of a zone, with those prerequisites and those changes, each written as
+    /// `class name type data`: `in`, `any` or `none`, and no data where there is none.
+    pub fn update(zone: &str, prerequisites: &[&str], changes: &[&str]) -> Message {
+        let mut message = Message::new(9, MessageType::Query, OpCode::Update);
+        message.add_query(Query::query(name(zone), RecordType::SOA));
+        let record = |text: &str| {
+            let mut parts = text.splitn(4, ' ');
+            let (class, owner, kind) = (
+                parts.next().unwrap(),
+                name(parts.next().unwrap()),
+                parts.next().unwrap(),
+            );
+            let data = parts.next();
+            let kind: RecordType = kind.parse().unwrap();
+            let rdata = match data {
+                None => RData::Update0(kind),
+                Some(data) => match kind {
+                    RecordType::A => RData::A(hickory_proto::rr::rdata::A(data.parse().unwrap())),
+                    RecordType::AAAA => {
+                        RData::AAAA(hickory_proto::rr::rdata::AAAA(data.parse().unwrap()))
+                    }
+                    _ => RData::TXT(
+                        hickory_proto::rr::rdata::TXT::try_new(
+                            [data.as_bytes().to_vec()].into_iter(),
+                        )
+                        .unwrap(),
+                    ),
+                },
+            };
+            let mut record = Record::from_rdata(owner, 0, rdata);
+            record.dns_class = match class {
+                "any" => DNSClass::ANY,
+                "none" => DNSClass::NONE,
+                _ => DNSClass::IN,
+            };
+            if class == "in" && data.is_some() {
+                record.ttl = 300;
+            }
+            record
+        };
+        message.answers = prerequisites
+            .iter()
+            .map(|text| {
+                let mut r = record(text);
+                r.ttl = 0;
+                r
+            })
+            .collect();
+        message.authorities = changes.iter().map(|text| record(text)).collect();
+        message
+    }
+
+    /// A message as a client sends it signed with a key, at that second.
+    pub fn signed_by(message: &Message, key: &Key, at: u64) -> Vec<u8> {
+        let mut message = message.clone();
+        let (record, _) = key.signer.sign_message(&message, at).unwrap();
+        message.set_signature(record);
+        message.to_vec().unwrap()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{name, signed_by, update};
+    use super::*;
+
+    fn told(store: &Store) -> Vec<String> {
+        store
+            .values()
+            .flatten()
+            .map(|record| format!("{} {} {}", record.name, record.record_type(), record.data))
+            .collect()
+    }
+
+    #[test]
+    fn an_update_adds_and_deletes_records_as_it_says() {
+        let mut store = Store::new();
+        let message = update(
+            "example.com.",
+            &[],
+            &[
+                "in NAS.example.com. A 192.0.2.1",
+                "in nas.example.com. A 192.0.2.1",
+                "in nas.example.com. AAAA 2001:db8::1",
+                "in nas.example.com. TXT one",
+            ],
+        );
+        let changed = Update::read(&message).unwrap().apply(&mut store);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(
+            told(&store),
+            [
+                "nas.example.com. A 192.0.2.1",
+                "nas.example.com. AAAA 2001:db8::1",
+                "nas.example.com. TXT one"
+            ],
+            "the same twice is once"
+        );
+
+        let message = update(
+            "example.com.",
+            &[],
+            &[
+                "any nas.example.com. A",
+                "none nas.example.com. TXT one",
+                "none nas.example.com. TXT other",
+            ],
+        );
+        Update::read(&message).unwrap().apply(&mut store);
+        assert_eq!(told(&store), ["nas.example.com. AAAA 2001:db8::1"]);
+        let message = update("example.com.", &[], &["any nas.example.com. ANY"]);
+        assert_eq!(Update::read(&message).unwrap().apply(&mut store).len(), 1);
+        assert!(store.is_empty());
+        // What changes nothing changed nothing.
+        assert!(Update::read(&message).unwrap().apply(&mut store).is_empty());
+    }
+
+    #[test]
+    fn what_must_hold_before_an_update_is_checked_against_the_keys_records() {
+        let mut store = Store::new();
+        Update::read(&update(
+            "example.com.",
+            &[],
+            &[
+                "in pc.example.com. A 192.0.2.5",
+                "in pc.example.com. TXT id-1",
+            ],
+        ))
+        .unwrap()
+        .apply(&mut store);
+        let code = |prerequisites: &[&str]| {
+            Update::read(&update("example.com.", prerequisites, &[]))
+                .unwrap()
+                .holds(&store)
+                .err()
+        };
+        assert_eq!(
+            code(&["none pc.example.com. ANY"]),
+            Some(ResponseCode::YXDomain),
+            "the name is in use"
+        );
+        assert_eq!(code(&["none other.example.com. ANY"]), None);
+        assert_eq!(
+            code(&["any other.example.com. ANY"]),
+            Some(ResponseCode::NXDomain)
+        );
+        assert_eq!(code(&["any pc.example.com. ANY"]), None);
+        assert_eq!(
+            code(&["any pc.example.com. AAAA"]),
+            Some(ResponseCode::NXRRSet)
+        );
+        assert_eq!(
+            code(&["none pc.example.com. A"]),
+            Some(ResponseCode::YXRRSet)
+        );
+        assert_eq!(
+            code(&["in pc.example.com. TXT id-1"]),
+            None,
+            "the records of the one that made it"
+        );
+        assert_eq!(
+            code(&["in pc.example.com. TXT id-2"]),
+            Some(ResponseCode::NXRRSet),
+            "of another's"
+        );
+    }
+
+    #[test]
+    fn what_rfc_2136_does_not_allow_is_refused_before_anything_changes() {
+        let read = |message: &Message| Update::read(message).err();
+        assert_eq!(
+            read(&update(
+                "example.com.",
+                &[],
+                &["in nas.example.org. A 192.0.2.1"]
+            )),
+            Some(ResponseCode::NotZone)
+        );
+        assert_eq!(
+            read(&update("example.com.", &["any nas.example.org. ANY"], &[])),
+            Some(ResponseCode::NotZone)
+        );
+        assert_eq!(
+            read(&update("example.com.", &[], &["in nas.example.com. A"])),
+            Some(ResponseCode::FormErr),
+            "an addition without data"
+        );
+        assert_eq!(
+            read(&update(
+                "example.com.",
+                &[],
+                &["any nas.example.com. A 192.0.2.1"]
+            )),
+            Some(ResponseCode::FormErr)
+        );
+        let mut two = update("example.com.", &[], &[]);
+        two.add_query(two.queries[0].clone());
+        assert_eq!(read(&two), Some(ResponseCode::FormErr));
+        let touched = Update::read(&update(
+            "example.com.",
+            &["none A.example.com. ANY"],
+            &["in a.example.com. A 192.0.2.1"],
+        ))
+        .unwrap()
+        .touched();
+        assert_eq!(
+            touched,
+            [
+                (name("a.example.com."), RecordType::ANY),
+                (name("a.example.com."), RecordType::A)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_is_believed_by_its_key_its_signature_and_its_time() {
+        let keys = [
+            Key::new("nas", b"0123456789abcdef0123456789abcdef".to_vec()).unwrap(),
+            Key::new("vps.", b"another-secret-of-thirty-two-byte".to_vec()).unwrap(),
+        ];
+        let message = update("example.com.", &[], &["in nas.example.com. A 192.0.2.1"]);
+        let now = 1_800_000_000;
+        let bytes = signed_by(&message, &keys[1], now);
+        let read = Message::from_vec(&bytes).unwrap();
+        let Signed::By(at, mac) = signed(&bytes, &read, &keys, now + 200) else {
+            panic!("not believed")
+        };
+        assert_eq!(at, 1);
+
+        // The answer is signed over the request's signature: the client's own check takes it.
+        let reply = sign(
+            &replied(&read, ResponseCode::NoError),
+            &keys[1],
+            mac,
+            now,
+            None,
+        );
+        let reply = Message::from_vec(&reply).unwrap();
+        assert_eq!(reply.signature.as_ref().unwrap().name, name("vps."));
+
+        let error = |bytes: &[u8], keys: &[Key], now: u64| match signed(
+            bytes,
+            &Message::from_vec(bytes).unwrap(),
+            keys,
+            now,
+        ) {
+            Signed::Refused(reply) => {
+                let reply = Message::from_vec(&reply).unwrap();
+                format!(
+                    "{:?} {:?}",
+                    reply.metadata.response_code,
+                    reply
+                        .signature
+                        .as_ref()
+                        .and_then(|signature| signature.data.error)
+                )
+            }
+            Signed::By(..) => "believed".to_string(),
+            Signed::No => "unsigned".to_string(),
+        };
+        assert_eq!(
+            error(&bytes, &keys[..1], now),
+            "NotAuth Some(BadKey)",
+            "a key that is not known"
+        );
+        let other = [
+            keys[0].clone(),
+            Key::new("vps", b"a-secret-that-is-not-the-clients".to_vec()).unwrap(),
+        ];
+        assert_eq!(error(&bytes, &other, now), "NotAuth Some(BadSig)");
+        assert_eq!(
+            error(&bytes, &keys, now + 301),
+            "NotAuth Some(BadTime)",
+            "clocks more than five minutes apart"
+        );
+        assert_eq!(error(&bytes, &keys, now - 301), "NotAuth Some(BadTime)");
+        assert_eq!(error(&message.to_vec().unwrap(), &keys, now), "unsigned");
+    }
+}

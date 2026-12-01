@@ -9,7 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-hickory-proto = { workspace = true }
+hickory-proto = { workspace = true, features = ["dnssec-ring"] }
 
 [lints]
 workspace = true

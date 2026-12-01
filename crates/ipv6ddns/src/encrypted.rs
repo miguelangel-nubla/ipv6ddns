@@ -227,6 +227,7 @@ pub async fn serve(
             continue;
         };
         let (members, state, stop) = (Arc::clone(&members), state.clone(), stop.clone());
+        let at = stream.local_addr().ok().map(|at| at.ip());
         tokio::spawn(async move {
             let _permit = permit;
             let served = async {
@@ -249,7 +250,13 @@ pub async fn serve(
                 let ip: IpAddr = from.ip();
                 if scheme == Scheme::Tls {
                     let runtime = member.resolver.clone()?;
-                    crate::dns::connection(stream, allows(&member.dns_allow, ip), runtime, None)
+                    // An update, or a signed query, is taken over TLS as over plain DNS.
+                    let who = at.map(|at| crate::dns::Asked {
+                        client: ip,
+                        at,
+                        signable: true,
+                    });
+                    crate::dns::connection(stream, allows(&member.dns_allow, ip), runtime, who)
                         .await;
                     return Some(());
                 }

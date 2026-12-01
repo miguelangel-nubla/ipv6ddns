@@ -478,7 +478,13 @@ impl View {
             return done(base(query, ResponseCode::FormErr), Kind::Refused);
         }
         if query.metadata.op_code != OpCode::Query {
-            return done(base(query, ResponseCode::NotImp), Kind::Refused);
+            // An update is taken before this, of a key: one that comes here is of none.
+            let code = if query.metadata.op_code == OpCode::Update {
+                ResponseCode::Refused
+            } else {
+                ResponseCode::NotImp
+            };
+            return done(base(query, code), Kind::Refused);
         }
         if query.edns.as_ref().is_some_and(|edns| edns.version() != 0) {
             return done(base(query, ResponseCode::BADVERS), Kind::Refused);
@@ -969,6 +975,11 @@ mod tests {
         );
         let mut update = query("nas.lan.example.com.", RecordType::A);
         update.metadata.op_code = OpCode::Update;
+        assert_eq!(
+            told(view.answer(&update, true, now)),
+            "Refused Refused [] []"
+        );
+        update.metadata.op_code = OpCode::Notify;
         assert_eq!(
             told(view.answer(&update, true, now)),
             "Refused NotImp [] []"
