@@ -13,6 +13,7 @@ publish = false
 
 [workspace.dependencies]
 discovery = { path = "crates/discovery" }
+esphome = { path = "crates/esphome" }
 async-trait = "0.1"
 aws-credential-types = "1"
 aws-sigv4 = { version = "1", default-features = false, features = ["sign-http", "http1"] }
@@ -33,6 +34,7 @@ netlink-packet-core = "0.9"
 netlink-packet-route = "0.34"
 plugins = { path = "crates/plugins" }
 providers = { path = "crates/providers" }
+prost = "0.14"
 quick-xml = "0.42"
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"] }
 resolver = { path = "crates/resolver" }
@@ -51,6 +53,7 @@ serde-saphyr = { version = "2", default-features = false, features = ["deseriali
 etherparse = "0.21"
 sha1 = "0.10"
 sources = { path = "crates/sources" }
+snow = "0.10"
 socket2 = { version = "0.6", features = ["all"] }
 tokio = "1.48"
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
