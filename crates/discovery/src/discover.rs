@@ -225,7 +225,8 @@ mod system {
         }
     }
 
-    /// A system without packet sockets finds no IPv4 address, and hears no DHCP nor LLDP.
+    /// A system without packet sockets hears no DHCP nor LLDP, and finds the IPv4 addresses
+    /// by its kernel's table.
     #[cfg(not(target_os = "linux"))]
     mod packets {
         use std::io;
@@ -234,7 +235,6 @@ mod system {
         use tokio::sync::{mpsc, watch};
         use tokio::task::JoinSet;
         use tokio_util::sync::CancellationToken;
-        use tracing::warn;
 
         use super::Settings;
         use crate::links::Link;
@@ -243,24 +243,28 @@ mod system {
 
         pub(super) struct Packets;
 
-        pub(super) fn open(settings: &Settings) -> io::Result<Packets> {
-            if settings.table.ipv4.is_some() {
-                warn!(
-                    "discovery.ipv4: the IPv4 addresses of other hosts are found on Linux alone so far: here this machine's own are known, and those a plugin reports"
-                );
-            }
+        pub(super) fn open(_: &Settings) -> io::Result<Packets> {
             Ok(Packets)
         }
 
         pub(super) fn start(
             _: Packets,
-            _: &Settings,
-            _: watch::Receiver<Arc<Vec<Link>>>,
-            _: &Reports,
-            _: mpsc::Receiver<Request>,
-            _: &CancellationToken,
-            _: &mut JoinSet<()>,
+            settings: &Settings,
+            links: watch::Receiver<Arc<Vec<Link>>>,
+            reports: &Reports,
+            requests: mpsc::Receiver<Request>,
+            stop: &CancellationToken,
+            tasks: &mut JoinSet<()>,
         ) {
+            if settings.table.ipv4.is_some() {
+                tasks.spawn(crate::arp::by_kernel::run(
+                    links,
+                    reports.clone(),
+                    requests,
+                    settings.rediscover,
+                    stop.clone(),
+                ));
+            }
         }
     }
 

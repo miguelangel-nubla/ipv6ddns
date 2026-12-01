@@ -1,5 +1,5 @@
 //! macOS: its interfaces, asked every few seconds, as it tells no changes cheaply, and its
-//! neighbor table, read from the kernel.
+//! neighbor table, as its own commands print it.
 
 mod links;
 mod neighbors;

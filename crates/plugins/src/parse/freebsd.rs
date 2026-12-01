@@ -2,7 +2,9 @@
 //! leases of ISC dhcpd, Kea and dnsmasq.
 
 use super::leases;
-use crate::{Neighbor, Report, address, mac};
+use discovery::tables;
+
+use crate::{Neighbor, Report};
 
 const ARP: &str = "--- ipv6ddns arp ---";
 const ISC: &str = "--- ipv6ddns isc ---";
@@ -28,41 +30,23 @@ pub fn read(output: &str) -> Report {
     Report { neighbors, leases }
 }
 
-/// The neighbors of `ndp -an`: `address MAC interface expiry state flags`. One whose state is
-/// not reachable, delay or probe was not confirmed lately.
+/// The neighbors of `ndp -an` that the router confirmed lately.
 pub fn ndp(text: &str) -> Vec<Neighbor> {
-    text.lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let [ip, hardware, _interface, _expiry, state, ..] = fields.as_slice() else {
-                return None;
-            };
-            ["R", "D", "P"].contains(state).then_some(())?;
-            Some(Neighbor {
-                mac: mac(hardware)?,
-                ip: address(ip)?,
-            })
-        })
-        .collect()
+    confirmed(tables::ndp(text))
 }
 
-/// The neighbors of `arp -an`: `? (address) at MAC on interface expires in N seconds`.
+/// The neighbors of `arp -an`.
 pub fn arp(text: &str) -> Vec<Neighbor> {
-    text.lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let [_, ip, "at", hardware, ..] = fields.as_slice() else {
-                return None;
-            };
-            if fields.contains(&"expired") {
-                return None;
-            }
-            let ip = address(ip.strip_prefix('(')?.strip_suffix(')')?)?;
-            Some(Neighbor {
-                mac: mac(hardware)?,
-                ip,
-            })
-            .filter(|neighbor| neighbor.ip.is_ipv4())
+    confirmed(tables::arp(text))
+}
+
+fn confirmed(entries: Vec<tables::Entry>) -> Vec<Neighbor> {
+    entries
+        .into_iter()
+        .filter(|entry| entry.confirmed)
+        .map(|entry| Neighbor {
+            mac: entry.mac,
+            ip: entry.ip,
         })
         .collect()
 }

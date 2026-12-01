@@ -176,7 +176,7 @@ mod worker {
             tokio::select! {
                 () = stop.cancelled() => return,
                 _ = look.tick(), if !wanted.is_empty() => {
-                    for event in from_the_kernel(&current, std::mem::take(&mut wanted)) {
+                    for event in from_the_kernel(&current, std::mem::take(&mut wanted)).await {
                         reports.tell(event).await;
                     }
                 }
@@ -240,22 +240,23 @@ mod worker {
         }
     }
 
-    /// What the kernel's neighbor table says of the addresses whose MAC is wanted.
+    /// What the system's neighbor table says of the addresses whose MAC is wanted. Each was
+    /// just seen to be there, so an entry the system only keeps tells its MAC as well.
     #[cfg(target_vendor = "apple")]
-    fn from_the_kernel(
+    async fn from_the_kernel(
         links: &[Link],
         wanted: Vec<(Ipv6Addr, crate::model::Interface)>,
     ) -> Vec<crate::model::Event> {
         use crate::model::{Event, Listing, Origin, Reporter, Sighting};
-        let Ok(table) = crate::sys::neighbors(true) else {
+        let Ok(table) = crate::sys::neighbors(true).await else {
             return Vec::new();
         };
         wanted
             .into_iter()
             .filter_map(|(ip, on)| {
                 let link = links.iter().find(|link| link.interface == on)?;
-                let entry = table.iter().find(|n| {
-                    n.index == link.index && n.ip == IpAddr::V6(ip) && n.mac != link.mac
+                let entry = table.iter().find(|entry| {
+                    entry.on == on.name() && entry.ip == IpAddr::V6(ip) && entry.mac != link.mac
                 })?;
                 let origin = Origin::Reported {
                     by: Reporter::kernel(),
@@ -269,7 +270,7 @@ mod worker {
 
     /// A system whose socket always solicits never asks its kernel.
     #[cfg(not(target_vendor = "apple"))]
-    fn from_the_kernel(
+    async fn from_the_kernel(
         _: &[Link],
         _: Vec<(Ipv6Addr, crate::model::Interface)>,
     ) -> Vec<crate::model::Event> {
