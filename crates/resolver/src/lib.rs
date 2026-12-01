@@ -8,6 +8,7 @@
 mod answer;
 mod blocklist;
 mod cache;
+pub mod ddr;
 mod records;
 mod reverse;
 

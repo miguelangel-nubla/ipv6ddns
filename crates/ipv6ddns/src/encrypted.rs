@@ -249,7 +249,8 @@ pub async fn serve(
                 let ip: IpAddr = from.ip();
                 if scheme == Scheme::Tls {
                     let runtime = member.resolver.clone()?;
-                    crate::dns::connection(stream, allows(&member.dns_allow, ip), runtime).await;
+                    crate::dns::connection(stream, allows(&member.dns_allow, ip), runtime, None)
+                        .await;
                     return Some(());
                 }
                 let service = service_fn(move |request: Request<Incoming>| {
