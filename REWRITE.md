@@ -1,6 +1,6 @@
 # The Rust rewrite
 
-ipv6ddns and ipv6disc, rewritten in Rust as one Cargo workspace. The work is on the `rust` branch. The Go code stays in the tree as the reference until the cutover, and Go keeps releasing from `dev` and `main` meanwhile.
+ipv6ddns and ipv6disc, rewritten in Rust as one Cargo workspace. The work is on the `rust` branch. The Go code stays in the tree until the cutover, to read, and Go keeps releasing from `dev` and `main` meanwhile.
 
 ## Decided
 
@@ -10,10 +10,14 @@ ipv6ddns and ipv6disc, rewritten in Rust as one Cargo workspace. The work is on 
 - **The name stays ipv6ddns.** The repository, the binary, the packages, the image, the tap and the app keep it.
 - **A long-lived `rust` branch.** At the cutover, the Rust replaces the Go in one release, under the same repository, packages, image, tap and app.
 
-## What the rewrite is not
+## A rewrite, not a port
 
-- **No new features before the cutover.** The rewrite changes how the program is built, and the shape of what the clean break allows. What it does stays what the Go does. A feature that the new design makes cheap, as reading the configuration again without a restart, waits for a release after the cutover.
-- **Not a port line by line.** The Go is the reference of the behavior, not of the structure: see the next section.
+The program is designed again, from what it is for: a name for every device, kept right as its addresses move. The Go is not the specification. It is where to learn from: what a network really does, what each provider's API really does, and what went wrong before.
+
+- **Each part is designed before it is built.** A phase starts from what the part must do for its user, and shows its shape for review: its types, its configuration, its report. Only then is the Go read, for what that shape forgot.
+- **Nothing is carried because the Go has it.** A behavior that is there because of how the Go is built, as a debounce on the built-in resolver's own records, is not kept. A key, a flag, a metric or a feature may be merged with another, renamed, left out or added, where the design is better for it. The migration page says what became of each.
+- **What is kept is what users rely on and can't see a reason to lose:** the providers, the protocols of discovery, the resolver's features, the Home Assistant device. The phases list them.
+- **The lessons are kept.** A problem that any design has, as removing a name's records before its first address was ever seen, is held here by a test too. REVIEW.md is the list of those.
 
 ## What changes in the design
 
@@ -34,7 +38,7 @@ ipv6ddns and ipv6disc, rewritten in Rust as one Cargo workspace. The work is on 
 10. **One shape for every record.** A provider applies record sets: A and AAAA for the names, TXT for the challenges. Writing TXT is a capability a provider declares, not a second interface.
 11. **The built-in resolver reads the desired records itself.** Its zones are a view of the same snapshot, with no reconciler, no debounce and no retry between: nothing can fail there.
 
-What the Go fixes hold, the reconciler holds too, each with its test: nothing is removed for a name that never had an address; "update now" goes past the retry; a change during an update that fails waits for the retry.
+Three lessons of the Go, each held by a test: nothing is removed for a name that never had an address; "update now" goes past the retry; a change during an update that fails waits for the retry.
 
 ### The configuration
 
@@ -132,7 +136,7 @@ If it fails one, the YAML is read into a tree by another parser, and the types a
 
 ## What each system gets
 
-The same as with Go. Packet sockets, for ARP and for hearing DHCP and LLDP, are on Linux alone. macOS and the BSDs have ICMPv6, the UDP protocols and their neighbor table. Windows and Solaris find less. Each system's sockets are in `ipv6disc::sys`, the only module where `unsafe` is allowed.
+Packet sockets, for ARP and for hearing DHCP and LLDP, are on Linux alone. macOS and the BSDs have ICMPv6, the UDP protocols and their neighbor table. Windows and Solaris find less. Each system's sockets are in `ipv6disc::sys`, the only module where `unsafe` is allowed.
 
 A control message of each packet tells the interface it came by and its hop limit, which tokio's sockets don't give: `sys` reads them with `recvmsg`, on a socket tokio watches. The neighbor table of macOS and the BSDs is read from the system, not from the output of `arp`, where that needs no more than a `sysctl`.
 
@@ -159,23 +163,24 @@ The packages keep what their tests hold: the exit code 78 for a configuration th
 
 ## Testing
 
-- **REVIEW.md is the specification of the behavior.** Each entry under *Checked and fine* and *Fixed* names a test. The port of a part has a test for each entry of that part, or a line in REVIEW.md that says why the entry no longer applies, as most entries about a mutex will.
+- **The tests are written for this design**, not translated. A test says what the part must do, in the part's own terms.
+- **REVIEW.md is read for each part, as a list of lessons.** An entry about a problem any design has gets a test here. An entry about how the Go is built, as most of those about a mutex, is passed over.
 - **Each crate has its tests**, on paused time.
-- **The providers** are tested against a fake of each API, as now, and live against the real servers, in the containers of `tools/live-providers.sh`.
-- **The fuzz targets are ported**, with their corpus, and run each night as now.
-- **The live tests** are ported part by part, with the new configuration, to a Rust harness of network namespaces, as `internal/livetest` is. They need Linux and root, and run with `cargo test --features live`. The scripts in Python that play the other side, as Home Assistant's client, are used as they are.
+- **The providers** are tested against a fake of each API, and live against the real servers, in the containers of `tools/live-providers.sh`. What the Go's fakes learned of each API, as an answer that pages or a record that is disabled, is in the Rust fakes too.
+- **Every parser of what comes from the network or from a file has a fuzz target**, run each night.
+- **The live tests** run in a Rust harness of network namespaces. They need Linux and root, and run with `cargo test --features live`. The scripts in Python that play the other side, as Home Assistant's client, are used as they are.
 - **CI** checks the formatting, runs clippy with warnings as errors, runs the tests on Linux, macOS and Windows, and from phase 2 on FreeBSD too. It checks licenses and advisories with cargo-deny, and from phase 2 builds every target of the release.
 
-## Keeping up with the Go
+## While Go goes on
 
-Go changes while the rewrite goes on. `dev` is merged into `rust` often, so the reference in the tree is the Go that is released. A fix in Go comes with its entry in REVIEW.md, and that entry is how the port learns of it: a part already ported gets the fix and its test in the same merge.
+Go changes while the rewrite goes on. `dev` is merged into `rust` often, so the Go in the tree is the one released. A fix in Go is a lesson with its entry in REVIEW.md: it is read against the part already written here, which may not have the problem at all.
 
 ## The phases
 
-Each phase ends with its tests passing, committed on `rust`. A phase that adds a part of the configuration shows that part for review before it is built.
+Each phase starts with the design of its part, shown for review, and ends with its tests passing, committed on `rust`. The lists below are what the Go does today, as the scope: what each becomes is the phase's design.
 
 0. **The skeleton.** The workspace, the toolchain, the lints, CI.
-1. **The host table.** The `ipv6disc` crate's host table: the events, the snapshots, the timer queue, the records, the names, the moves, and what is held of an address until its MAC is known. With the tests of ipv6disc's state, records, names and moves.
+1. **The host table.** The `ipv6disc` crate's host table: the events, the snapshots, the timer queue, the records, the names, the moves, and what is held of an address until its MAC is known. 
 2. **Discovery on Linux, the least of it.** The netlink subscription, this machine's own addresses, NDP and ICMPv6 ping. The harness of the live tests. The job that builds every target, and how each is linked.
 3. **The first slice.** The YAML check above, the loader and its errors, the types of a name, a MAC, a prefix, a duration and a secret; the filters, the templates, the desired records and the reconciler; the listeners' part, with `/status.json`; the flags, the log, the exit codes and the stop. Two providers, Technitium and Cloudflare, and a fake one that learns its zone late, as Route 53 does, to prove point 7. The first binary that keeps a name up to date.
 4. **The rest of discovery.** IPv4 by ARP; the names, by mDNS, LLMNR, NetBIOS, DHCP, LLDP, SSDP, WSD and reverse DNS; solicitation; macOS, the BSDs and Windows; the plugins: the kernel's tables over SSH, MikroTik and UniFi.
