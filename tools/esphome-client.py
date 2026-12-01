@@ -99,12 +99,21 @@ async def given_its_key(host, port):
     entities, _ = await client.list_entities_services()
     client.button_command(next(entity.key for entity in entities if entity.object_id == "update_now"))
     await client.disconnect()
-    # Home Assistant speaks to it with a key of zeros, and gives it its key.
+    # Home Assistant keeps its connection without a key, and gives the key over another, with
+    # a key of zeros: the first is let go then, for it to connect again with the key.
+    stopped = asyncio.Event()
+
+    async def on_stop(expected_disconnect):
+        stopped.set()
+
+    first = APIClient(host, port, None)
+    await first.connect(on_stop=on_stop, login=True)
     client = APIClient(host, port, None, noise_psk=ZERO_NOISE_PSK)
     await client.connect(login=True)
     new = base64.b64encode(bytes(range(1, 33)))
     assert await client.noise_encryption_set_key(new), "the key was not taken"
     await client.disconnect()
+    await asyncio.wait_for(stopped.wait(), 5)
     # From then on, only with the key.
     for other in (None, ZERO_NOISE_PSK):
         try:
@@ -123,7 +132,7 @@ async def given_its_key(host, port):
     await client.connect(login=True)
     assert (await client.device_info()).api_encryption_provisionable
     await client.disconnect()
-    print("without a key: given one, taken with it alone from then on, and without one again once it is taken away")
+    print("without a key: given one, the connection without it let go, taken with it alone from then on, and without one again once it is taken away")
 
 
 async def main():
