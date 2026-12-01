@@ -1,0 +1,904 @@
+//! How a query is answered: from the resolver's own records, from a zone, from the reverse
+//! names, or by a question to ask upstream.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::time::Instant;
+
+use hickory_proto::op::{Edns, Message, MessageType, OpCode, Query, ResponseCode};
+use hickory_proto::rr::rdata::{A, AAAA, NS, PTR, SOA};
+use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
+
+use crate::{PrivateReverse, View, Zone, reverse};
+
+/// The size of UDP the resolver says it takes, and the most it sends: what crosses any path
+/// without being cut in pieces.
+pub const UDP_SIZE: u16 = 1232;
+/// How many CNAMEs are followed among the local names.
+const CNAMES: usize = 8;
+/// How long a client keeps "no data" of a zone: a host that shows up has its name a moment
+/// later.
+const NO_DATA: u32 = 10;
+
+/// How a query was answered, for the counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// From the names of the zones, the records, or the reverse names.
+    Local,
+    /// A local name with nothing of the type asked, or no such name of a private network.
+    NoData,
+    Forwarded,
+    Refused,
+    ServFail,
+}
+
+#[derive(Clone, Debug)]
+pub struct Reply {
+    pub message: Message,
+    pub kind: Kind,
+}
+
+/// What a query needs next.
+#[derive(Debug)]
+pub enum Step {
+    Reply(Reply),
+    /// Upstream is asked the question, and its answer completes the reply.
+    Ask(Pending),
+}
+
+/// A reply that waits for what upstream answers.
+#[derive(Debug)]
+pub struct Pending {
+    /// What to ask: the name asked, or the target of the local CNAMEs it led to.
+    pub question: Query,
+    /// The reply so far: the local CNAMEs.
+    reply: Message,
+}
+
+impl Pending {
+    /// The reply, with what upstream answered: with none, the servers did not answer.
+    pub fn complete(self, upstream: Option<&Message>) -> Reply {
+        let mut message = self.reply;
+        let local = !message.answers.is_empty();
+        let Some(upstream) = upstream else {
+            message.answers.clear();
+            message.metadata.response_code = ResponseCode::ServFail;
+            return Reply {
+                message,
+                kind: Kind::ServFail,
+            };
+        };
+        message.metadata.response_code = upstream.metadata.response_code;
+        // Upstream's word that the data is verified is of its own answer, not of a local CNAME.
+        message.metadata.authentic_data = upstream.metadata.authentic_data && !local;
+        message.answers.extend(upstream.answers.iter().cloned());
+        message.authorities = upstream.authorities.clone();
+        message.additionals = upstream.additionals.clone();
+        Reply {
+            message,
+            kind: if local { Kind::Local } else { Kind::Forwarded },
+        }
+    }
+}
+
+/// The reply to a query, with nothing in it yet: what every reply has.
+fn base(query: &Message, code: ResponseCode) -> Message {
+    let mut reply = Message::new(
+        query.metadata.id,
+        MessageType::Response,
+        query.metadata.op_code,
+    );
+    reply.metadata.recursion_desired = query.metadata.recursion_desired;
+    reply.metadata.recursion_available = true;
+    reply.metadata.checking_disabled = query.metadata.checking_disabled;
+    reply.metadata.response_code = code;
+    reply.queries = query.queries.clone();
+    // EDNS is the resolver's own on each side, and never passed through.
+    if let Some(asked) = &query.edns {
+        let mut edns = Edns::new();
+        edns.set_max_payload(UDP_SIZE)
+            .set_version(0)
+            .set_dnssec_ok(asked.flags().dnssec_ok);
+        reply.set_edns(edns);
+    }
+    reply
+}
+
+fn done(message: Message, kind: Kind) -> Step {
+    Step::Reply(Reply { message, kind })
+}
+
+/// The most a reply over UDP has, for who sent that query.
+pub fn udp_limit(query: &Message) -> usize {
+    usize::from(
+        query
+            .edns
+            .as_ref()
+            .map_or(512, |edns| edns.max_payload().clamp(512, UDP_SIZE)),
+    )
+}
+
+/// A reply as bytes. Over UDP it has a limit: one that is longer goes without its records,
+/// and says so, for the client to ask again over TCP.
+pub fn wire(reply: &Message, limit: Option<usize>) -> Vec<u8> {
+    let whole = reply.to_vec();
+    match (whole, limit) {
+        (Ok(bytes), Some(limit)) if bytes.len() > limit => {
+            let mut cut = reply.clone();
+            cut.answers.clear();
+            cut.authorities.clear();
+            cut.additionals.clear();
+            cut.metadata.truncation = true;
+            cut.to_vec().unwrap_or_default()
+        }
+        (Ok(bytes), _) => bytes,
+        (Err(_), _) => {
+            // What can't be written is a failure of this server.
+            let mut failed = Message::new(
+                reply.metadata.id,
+                MessageType::Response,
+                reply.metadata.op_code,
+            );
+            failed.metadata.response_code = ResponseCode::ServFail;
+            failed.queries = reply.queries.clone();
+            failed.to_vec().unwrap_or_default()
+        }
+    }
+}
+
+/// What a name has here.
+struct Found<'a> {
+    /// Its records of every type, each with the name as it was asked.
+    records: Vec<Record>,
+    /// The zone it is of: none, of a name of the resolver's own records.
+    zone: Option<&'a Zone>,
+}
+
+/// The seconds an address has left, for a TTL: one at the least.
+fn left(expires: Option<Instant>, now: Instant, ttl: u32) -> Option<u32> {
+    match expires {
+        None => Some(ttl.max(1)),
+        Some(at) if at <= now => None,
+        Some(at) => {
+            let seconds = at.duration_since(now).as_secs().max(1);
+            Some(ttl.min(u32::try_from(seconds).unwrap_or(u32::MAX)).max(1))
+        }
+    }
+}
+
+fn address(name: &Name, ttl: u32, ip: IpAddr) -> Record {
+    let data = match ip {
+        IpAddr::V4(v4) => RData::A(A(v4)),
+        IpAddr::V6(v6) => RData::AAAA(AAAA(v6)),
+    };
+    Record::from_rdata(name.clone(), ttl, data)
+}
+
+/// The SOA the resolver makes for a zone, which tells how long "no data" is kept.
+fn soa(origin: &Name, ttl: u32) -> Record {
+    let contact = Name::from_ascii("hostmaster")
+        .ok()
+        .and_then(|label| label.append_domain(origin).ok())
+        .unwrap_or_else(|| origin.clone());
+    Record::from_rdata(
+        origin.clone(),
+        ttl,
+        RData::SOA(SOA::new(origin.clone(), contact, 1, 3600, 600, 86400, ttl)),
+    )
+}
+
+/// The name a wildcard stands for, at one of the names above `name`: the first that has one,
+/// unless a name between has something of its own.
+fn wildcard<T>(names: &BTreeMap<Name, T>, name: &Name, top: &Name) -> Option<Name> {
+    let mut above = name.base_name();
+    loop {
+        if !top.zone_of(&above) || above.num_labels() < top.num_labels() {
+            return None;
+        }
+        let star = Name::from_ascii("*").ok()?.append_domain(&above).ok()?;
+        if names.contains_key(&star) {
+            return Some(star);
+        }
+        // A name there, or below it, has something: the wildcard above is not for this one.
+        if names.keys().any(|other| above.zone_of(other)) || above == *top {
+            return None;
+        }
+        above = above.base_name();
+    }
+}
+
+impl View {
+    /// The deepest zone that holds a name.
+    fn zone_of(&self, name: &Name) -> Option<&Zone> {
+        self.zones
+            .iter()
+            .filter(|zone| zone.origin.zone_of(name))
+            .max_by_key(|zone| zone.origin.num_labels())
+    }
+
+    /// What a name has here: none, of a name that is not the resolver's.
+    fn data_at(&self, asked: &Name, now: Instant) -> Option<Found<'_>> {
+        let name = asked.to_lowercase();
+        let renamed = |records: &[Record]| -> Vec<Record> {
+            records
+                .iter()
+                .cloned()
+                .map(|mut record| {
+                    record.name = asked.clone();
+                    record
+                })
+                .collect()
+        };
+        if let Some(records) = self.own.get(&name) {
+            return Some(Found {
+                records: renamed(records),
+                zone: None,
+            });
+        }
+        let zone = self.zone_of(&name)?;
+        // The names of the zone, of the tasks and of the records, as one.
+        let mut all: BTreeMap<Name, ()> =
+            zone.hosts.keys().map(|name| (name.clone(), ())).collect();
+        all.extend(zone.records.keys().map(|name| (name.clone(), ())));
+        let at = if all.contains_key(&name) {
+            name
+        } else {
+            wildcard(&all, &name, &zone.origin)?
+        };
+        let mut records: Vec<Record> = zone
+            .hosts
+            .get(&at)
+            .into_iter()
+            .flatten()
+            .filter_map(|address_of| {
+                Some(address(
+                    asked,
+                    left(address_of.expires, now, zone.ttl)?,
+                    address_of.ip,
+                ))
+            })
+            .collect();
+        records.extend(
+            zone.records
+                .get(&at)
+                .map(|records| renamed(records))
+                .unwrap_or_default(),
+        );
+        Some(Found {
+            records,
+            zone: Some(zone),
+        })
+    }
+
+    /// Every address that has a name here, with the name and its TTL: a wildcard is no host.
+    fn named(&self, now: Instant) -> Vec<(IpAddr, Name, u32)> {
+        let mut named = Vec::new();
+        let of_records = |records: &BTreeMap<Name, Vec<Record>>,
+                          named: &mut Vec<(IpAddr, Name, u32)>| {
+            for record in records
+                .values()
+                .flatten()
+                .filter(|record| !record.name.is_wildcard())
+            {
+                match &record.data {
+                    RData::A(a) => named.push((IpAddr::V4(a.0), record.name.clone(), record.ttl)),
+                    RData::AAAA(aaaa) => {
+                        named.push((IpAddr::V6(aaaa.0), record.name.clone(), record.ttl))
+                    }
+                    _ => {}
+                }
+            }
+        };
+        for zone in &self.zones {
+            for (name, addresses) in zone.hosts.iter().filter(|(name, _)| !name.is_wildcard()) {
+                for address_of in addresses {
+                    if let Some(ttl) = left(address_of.expires, now, zone.ttl) {
+                        named.push((address_of.ip, name.clone(), ttl));
+                    }
+                }
+            }
+            of_records(&zone.records, &mut named);
+        }
+        of_records(&self.own, &mut named);
+        named
+    }
+
+    /// The reply to the reverse name of an address, or of a network: none, of a name that is
+    /// asked upstream.
+    fn reverse(
+        &self,
+        query: &Message,
+        asked: &Name,
+        kind: RecordType,
+        now: Instant,
+    ) -> Option<Reply> {
+        let named = self.named(now);
+        if let Some(ip) = reverse::address_of(asked) {
+            let mut names: BTreeMap<Name, u32> = BTreeMap::new();
+            for (_, name, ttl) in named.iter().filter(|(of, _, _)| *of == ip) {
+                names.entry(name.clone()).or_insert(*ttl);
+            }
+            if !names.is_empty() {
+                // One TTL for the set: the shortest.
+                let ttl = named
+                    .iter()
+                    .filter(|(of, _, _)| *of == ip)
+                    .map(|(_, _, ttl)| *ttl)
+                    .min()
+                    .unwrap_or(NO_DATA);
+                let mut reply = base(query, ResponseCode::NoError);
+                reply.metadata.authoritative = true;
+                if matches!(kind, RecordType::PTR | RecordType::ANY) {
+                    reply.answers = names
+                        .keys()
+                        .map(|name| {
+                            Record::from_rdata(asked.clone(), ttl, RData::PTR(PTR(name.clone())))
+                        })
+                        .collect();
+                    return Some(Reply {
+                        message: reply,
+                        kind: Kind::Local,
+                    });
+                }
+                reply.authorities.push(soa(asked, NO_DATA));
+                return Some(Reply {
+                    message: reply,
+                    kind: Kind::NoData,
+                });
+            }
+        }
+        let zone = reverse::private_zone_of(asked)?;
+        if self.private_reverse == PrivateReverse::Forward {
+            return None;
+        }
+        // The zone of RFC 6303: its SOA and its NS, of itself.
+        let ttl = 10800;
+        let apex = Record::from_rdata(
+            zone.clone(),
+            ttl,
+            RData::SOA(SOA::new(
+                zone.clone(),
+                Name::from_ascii("nobody.invalid.").unwrap_or_else(|_| Name::root()),
+                1,
+                3600,
+                1200,
+                604_800,
+                ttl,
+            )),
+        );
+        let mut reply = base(query, ResponseCode::NoError);
+        reply.metadata.authoritative = true;
+        if asked.to_lowercase() == zone {
+            match kind {
+                RecordType::SOA => reply.answers.push(apex),
+                RecordType::NS => {
+                    reply
+                        .answers
+                        .push(Record::from_rdata(zone.clone(), ttl, RData::NS(NS(zone))))
+                }
+                _ => reply.authorities.push(apex),
+            }
+            let kind = if reply.answers.is_empty() {
+                Kind::NoData
+            } else {
+                Kind::Local
+            };
+            return Some(Reply {
+                message: reply,
+                kind,
+            });
+        }
+        reply.authorities.push(apex);
+        // A name above an address that has a name exists, with no data: no such name there
+        // would say that nothing is below it.
+        let lower = asked.to_lowercase();
+        if !named
+            .iter()
+            .any(|(ip, _, _)| lower.zone_of(&reverse::name_of(*ip)))
+        {
+            reply.metadata.response_code = ResponseCode::NXDomain;
+        }
+        Some(Reply {
+            message: reply,
+            kind: Kind::NoData,
+        })
+    }
+
+    /// Answers a query, as far as the resolver can by itself. `allowed` is whether the client
+    /// is one the resolver answers.
+    pub fn answer(&self, query: &Message, allowed: bool, now: Instant) -> Step {
+        if query.metadata.message_type != MessageType::Query || query.queries.len() != 1 {
+            return done(base(query, ResponseCode::FormErr), Kind::Refused);
+        }
+        if query.metadata.op_code != OpCode::Query {
+            return done(base(query, ResponseCode::NotImp), Kind::Refused);
+        }
+        if query.edns.as_ref().is_some_and(|edns| edns.version() != 0) {
+            return done(base(query, ResponseCode::BADVERS), Kind::Refused);
+        }
+        if !allowed {
+            return done(base(query, ResponseCode::Refused), Kind::Refused);
+        }
+        let question = &query.queries[0];
+        let kind = question.query_type();
+        let mut reply = base(query, ResponseCode::NoError);
+        if question.query_class() != DNSClass::IN {
+            return Step::Ask(Pending {
+                question: question.clone(),
+                reply,
+            });
+        }
+        let mut current = question.name().clone();
+        loop {
+            let Some(found) = self.data_at(&current, now) else {
+                if reply.answers.is_empty()
+                    && let Some(reversed) = self.reverse(query, &current, kind, now)
+                {
+                    return Step::Reply(reversed);
+                }
+                // Not the resolver's: the name asked, or what the local CNAMEs led to.
+                let mut question = question.clone();
+                question.set_name(current);
+                return Step::Ask(Pending { question, reply });
+            };
+            reply.metadata.authoritative = true;
+            let cname = found.records.iter().find_map(|record| match &record.data {
+                RData::CNAME(target) if kind != RecordType::CNAME && kind != RecordType::ANY => {
+                    Some((record.clone(), target.0.clone()))
+                }
+                _ => None,
+            });
+            if let Some((record, target)) = cname {
+                reply.answers.push(record);
+                if reply.answers.len() > CNAMES {
+                    reply.answers.clear();
+                    reply.metadata.response_code = ResponseCode::ServFail;
+                    return done(reply, Kind::ServFail);
+                }
+                current = target;
+                continue;
+            }
+            let matching: Vec<Record> = found
+                .records
+                .into_iter()
+                .filter(|record| kind == RecordType::ANY || record.record_type() == kind)
+                .collect();
+            if matching.is_empty() {
+                reply.authorities.push(match found.zone {
+                    Some(zone) => soa(&zone.origin, NO_DATA),
+                    None => soa(&current, NO_DATA),
+                });
+                let kind = if reply.answers.is_empty() {
+                    Kind::NoData
+                } else {
+                    Kind::Local
+                };
+                return done(reply, kind);
+            }
+            reply.answers.extend(matching);
+            return done(reply, Kind::Local);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{Address, parse_records};
+
+    fn name(text: &str) -> Name {
+        Name::from_ascii(text).unwrap()
+    }
+
+    fn view(now: Instant) -> View {
+        let origin = name("lan.example.com.");
+        let host = |list: &[(&str, Option<u64>)]| -> Vec<Address> {
+            list.iter()
+                .map(|(ip, seconds)| Address {
+                    ip: ip.parse().unwrap(),
+                    expires: seconds.map(|seconds| now + Duration::from_secs(seconds)),
+                })
+                .collect()
+        };
+        let lines =
+            |list: &[&str]| -> Vec<String> { list.iter().map(ToString::to_string).collect() };
+        let mut hosts = BTreeMap::new();
+        hosts.insert(
+            name("nas.lan.example.com."),
+            host(&[
+                ("2001:db8::55", Some(30)),
+                ("192.168.1.5", None),
+                ("2001:db8::66", Some(0)),
+            ]),
+        );
+        hosts.insert(name("gone.lan.example.com."), host(&[]));
+        hosts.insert(
+            name("*.nas.lan.example.com."),
+            host(&[("2001:db8::55", None)]),
+        );
+        let records = parse_records(
+            &lines(&[
+                "printer A 192.168.1.20",
+                "printer 300 TXT color",
+                "files CNAME nas",
+                "*.dev CNAME nas",
+                "b.dev TXT here",
+                "out CNAME www.example.org.",
+                "l1 CNAME l2",
+                "l2 CNAME l1",
+                "fd AAAA fd00::20",
+            ]),
+            Some(&origin),
+            60,
+        )
+        .unwrap();
+        View {
+            zones: vec![
+                Zone {
+                    origin,
+                    ttl: 60,
+                    hosts,
+                    records,
+                },
+                Zone {
+                    origin: name("lab.lan.example.com."),
+                    ttl: 60,
+                    hosts: BTreeMap::new(),
+                    records: parse_records(
+                        &lines(&["printer A 192.168.9.9"]),
+                        Some(&name("lab.lan.example.com.")),
+                        60,
+                    )
+                    .unwrap(),
+                },
+            ],
+            own: parse_records(
+                &lines(&["www.example.com. CNAME NAS.lan.example.com."]),
+                None,
+                60,
+            )
+            .unwrap(),
+            private_reverse: PrivateReverse::Answer,
+        }
+    }
+
+    fn query(asked: &str, kind: RecordType) -> Message {
+        let mut query = Message::new(7, MessageType::Query, OpCode::Query);
+        query.metadata.recursion_desired = true;
+        query.add_query(Query::query(name(asked), kind));
+        query
+    }
+
+    /// A reply in a line: its code, its answers, and what its authority has.
+    fn told(step: Step) -> String {
+        let reply = match step {
+            Step::Reply(reply) => reply,
+            Step::Ask(pending) => {
+                let chain: Vec<String> = pending
+                    .reply
+                    .answers
+                    .iter()
+                    .map(|r| format!("{} {}", r.record_type(), r.data))
+                    .collect();
+                return format!(
+                    "ask {} {} after [{}]",
+                    pending.question.name(),
+                    pending.question.query_type(),
+                    chain.join(", ")
+                );
+            }
+        };
+        let answers: Vec<String> = reply
+            .message
+            .answers
+            .iter()
+            .map(|r| format!("{} {} {} {}", r.name, r.ttl, r.record_type(), r.data))
+            .collect();
+        let authority: Vec<String> = reply
+            .message
+            .authorities
+            .iter()
+            .map(|r| format!("{} {}", r.record_type(), r.name))
+            .collect();
+        format!(
+            "{:?} {}{:?} [{}] [{}]",
+            reply.kind,
+            if reply.message.metadata.authoritative {
+                "aa "
+            } else {
+                ""
+            },
+            reply.message.metadata.response_code,
+            answers.join(", "),
+            authority.join(", ")
+        )
+    }
+
+    fn ask(asked: &str, kind: RecordType) -> String {
+        let now = Instant::now();
+        told(view(now).answer(&query(asked, kind), true, now))
+    }
+
+    #[test]
+    fn a_tasks_name_has_its_addresses_for_as_long_as_they_last() {
+        assert_eq!(
+            ask("NAS.lan.example.com.", RecordType::AAAA),
+            "Local aa NoError [NAS.lan.example.com. 30 AAAA 2001:db8::55] []",
+            "as asked, without the one over, and for no longer than it lasts"
+        );
+        assert_eq!(
+            ask("nas.lan.example.com.", RecordType::A),
+            "Local aa NoError [nas.lan.example.com. 60 A 192.168.1.5] []"
+        );
+        assert_eq!(
+            ask("nas.lan.example.com.", RecordType::TXT),
+            "NoData aa NoError [] [SOA lan.example.com.]"
+        );
+        assert_eq!(
+            ask("gone.lan.example.com.", RecordType::AAAA),
+            "NoData aa NoError [] [SOA lan.example.com.]",
+            "a name without addresses is not asked upstream"
+        );
+        assert_eq!(
+            ask("other.lan.example.com.", RecordType::AAAA),
+            "ask other.lan.example.com. AAAA after []",
+            "a name the zone doesn't have may be the world's"
+        );
+        assert_eq!(
+            ask("example.org.", RecordType::A),
+            "ask example.org. A after []"
+        );
+    }
+
+    #[test]
+    fn the_records_written_are_answered_by_their_type() {
+        assert_eq!(
+            ask("printer.lan.example.com.", RecordType::A),
+            "Local aa NoError [printer.lan.example.com. 60 A 192.168.1.20] []"
+        );
+        assert_eq!(
+            ask("printer.lan.example.com.", RecordType::TXT),
+            "Local aa NoError [printer.lan.example.com. 300 TXT color] []"
+        );
+        assert_eq!(
+            ask("printer.lan.example.com.", RecordType::ANY)
+                .matches("printer.lan.example.com.")
+                .count(),
+            2
+        );
+        assert_eq!(
+            ask("printer.lab.lan.example.com.", RecordType::A),
+            "Local aa NoError [printer.lab.lan.example.com. 60 A 192.168.9.9] []",
+            "of the deepest zone"
+        );
+    }
+
+    #[test]
+    fn a_wildcard_is_for_the_names_that_have_nothing_of_their_own() {
+        assert_eq!(
+            ask("x.nas.lan.example.com.", RecordType::AAAA),
+            "Local aa NoError [x.nas.lan.example.com. 60 AAAA 2001:db8::55] []"
+        );
+        assert_eq!(
+            ask("a.dev.lan.example.com.", RecordType::A),
+            "Local aa NoError [a.dev.lan.example.com. 60 CNAME nas.lan.example.com., nas.lan.example.com. 60 A 192.168.1.5] []"
+        );
+        assert_eq!(
+            ask("x.y.dev.lan.example.com.", RecordType::CNAME),
+            "Local aa NoError [x.y.dev.lan.example.com. 60 CNAME nas.lan.example.com.] []"
+        );
+        assert_eq!(
+            ask("b.dev.lan.example.com.", RecordType::TXT),
+            "Local aa NoError [b.dev.lan.example.com. 60 TXT here] []"
+        );
+        assert_eq!(
+            ask("a.b.dev.lan.example.com.", RecordType::A),
+            "ask a.b.dev.lan.example.com. A after []",
+            "b.dev has something: the wildcard is not for what is below it"
+        );
+    }
+
+    #[test]
+    fn a_cname_is_followed_among_the_local_names_and_asked_upstream_past_them() {
+        assert_eq!(
+            ask("files.lan.example.com.", RecordType::A),
+            "Local aa NoError [files.lan.example.com. 60 CNAME nas.lan.example.com., nas.lan.example.com. 60 A 192.168.1.5] []"
+        );
+        assert_eq!(
+            ask("files.lan.example.com.", RecordType::CNAME),
+            "Local aa NoError [files.lan.example.com. 60 CNAME nas.lan.example.com.] []"
+        );
+        assert_eq!(
+            ask("files.lan.example.com.", RecordType::MX),
+            "Local aa NoError [files.lan.example.com. 60 CNAME nas.lan.example.com.] [SOA lan.example.com.]"
+        );
+        assert_eq!(
+            ask("www.example.com.", RecordType::A),
+            "Local aa NoError [www.example.com. 60 CNAME nas.lan.example.com., nas.lan.example.com. 60 A 192.168.1.5] []"
+        );
+        assert_eq!(
+            ask("out.lan.example.com.", RecordType::A),
+            "ask www.example.org. A after [CNAME www.example.org.]"
+        );
+        assert_eq!(
+            ask("l1.lan.example.com.", RecordType::A),
+            "ServFail aa ServFail [] []"
+        );
+
+        // What upstream answers is put after the CNAME, and none is a failure.
+        let now = Instant::now();
+        let Step::Ask(pending) =
+            view(now).answer(&query("out.lan.example.com.", RecordType::A), true, now)
+        else {
+            panic!()
+        };
+        let mut upstream = Message::new(99, MessageType::Response, OpCode::Query);
+        upstream.metadata.authentic_data = true;
+        upstream.add_answer(address(
+            &name("www.example.org."),
+            300,
+            "203.0.113.9".parse().unwrap(),
+        ));
+        let reply = pending.complete(Some(&upstream));
+        assert!(!reply.message.metadata.authentic_data && reply.message.metadata.id == 7);
+        assert_eq!(
+            told(Step::Reply(reply)),
+            "Local aa NoError [out.lan.example.com. 60 CNAME www.example.org., www.example.org. 300 A 203.0.113.9] []"
+        );
+        let Step::Ask(pending) = view(now).answer(&query("example.org.", RecordType::A), true, now)
+        else {
+            panic!()
+        };
+        assert_eq!(
+            told(Step::Reply(pending.complete(None))),
+            "ServFail ServFail [] []"
+        );
+        let Step::Ask(pending) = view(now).answer(&query("example.org.", RecordType::A), true, now)
+        else {
+            panic!()
+        };
+        upstream.metadata.response_code = ResponseCode::NXDomain;
+        upstream.answers.clear();
+        assert_eq!(
+            told(Step::Reply(pending.complete(Some(&upstream)))),
+            "Forwarded NXDomain [] []"
+        );
+    }
+
+    #[test]
+    fn the_reverse_of_an_address_is_every_name_that_has_it() {
+        let rev = |ip: &str| reverse::name_of(ip.parse().unwrap()).to_ascii();
+        assert_eq!(
+            ask(&rev("192.168.1.5"), RecordType::PTR),
+            "Local aa NoError [5.1.168.192.in-addr.arpa. 60 PTR nas.lan.example.com.] []",
+            "the task's name, and no wildcard"
+        );
+        assert_eq!(
+            ask(&rev("192.168.1.20"), RecordType::PTR),
+            "Local aa NoError [20.1.168.192.in-addr.arpa. 60 PTR printer.lan.example.com.] []"
+        );
+        assert!(
+            ask(&rev("2001:db8::55"), RecordType::PTR).contains(" 30 PTR nas.lan.example.com.] []"),
+            "for as long as the address lasts"
+        );
+        assert_eq!(
+            ask(&rev("192.168.1.5"), RecordType::TXT),
+            "NoData aa NoError [] [SOA 5.1.168.192.in-addr.arpa.]"
+        );
+        // The address that is over has no name: of a private network, there is none.
+        assert_eq!(
+            ask(&rev("192.168.1.99"), RecordType::PTR),
+            "NoData aa NXDomain [] [SOA 168.192.in-addr.arpa.]"
+        );
+        assert_eq!(
+            ask("1.168.192.in-addr.arpa.", RecordType::PTR),
+            "NoData aa NoError [] [SOA 168.192.in-addr.arpa.]",
+            "above an address that has a name"
+        );
+        assert_eq!(
+            ask("2.168.192.in-addr.arpa.", RecordType::PTR),
+            "NoData aa NXDomain [] [SOA 168.192.in-addr.arpa.]"
+        );
+        assert_eq!(
+            ask("168.192.in-addr.arpa.", RecordType::SOA),
+            "Local aa NoError [168.192.in-addr.arpa. 10800 SOA 168.192.in-addr.arpa. nobody.invalid. 1 3600 1200 604800 10800] []"
+        );
+        assert_eq!(
+            ask("168.192.in-addr.arpa.", RecordType::NS),
+            "Local aa NoError [168.192.in-addr.arpa. 10800 NS 168.192.in-addr.arpa.] []"
+        );
+        assert_eq!(
+            ask(&rev("fd00::21"), RecordType::PTR),
+            "NoData aa NXDomain [] [SOA d.f.ip6.arpa.]"
+        );
+        assert_eq!(
+            ask(&rev("8.8.8.8"), RecordType::PTR),
+            "ask 8.8.8.8.in-addr.arpa. PTR after []",
+            "any other address is asked upstream"
+        );
+
+        // Asked upstream instead, where the servers are of the network.
+        let now = Instant::now();
+        let mut forwards = view(now);
+        forwards.private_reverse = PrivateReverse::Forward;
+        assert_eq!(
+            told(forwards.answer(&query(&rev("192.168.1.99"), RecordType::PTR), true, now)),
+            "ask 99.1.168.192.in-addr.arpa. PTR after []"
+        );
+        assert!(
+            told(forwards.answer(&query(&rev("192.168.1.5"), RecordType::PTR), true, now))
+                .starts_with("Local aa NoError")
+        );
+    }
+
+    #[test]
+    fn what_is_no_query_of_a_client_it_answers_is_refused() {
+        let now = Instant::now();
+        let view = view(now);
+        assert_eq!(
+            told(view.answer(&query("nas.lan.example.com.", RecordType::A), false, now)),
+            "Refused Refused [] []"
+        );
+        let mut update = query("nas.lan.example.com.", RecordType::A);
+        update.metadata.op_code = OpCode::Update;
+        assert_eq!(
+            told(view.answer(&update, true, now)),
+            "Refused NotImp [] []"
+        );
+        let mut two = query("nas.lan.example.com.", RecordType::A);
+        two.add_query(Query::query(name("b."), RecordType::A));
+        assert_eq!(told(view.answer(&two, true, now)), "Refused FormErr [] []");
+        let mut versioned = query("nas.lan.example.com.", RecordType::A);
+        let mut edns = Edns::new();
+        edns.set_version(1);
+        versioned.set_edns(edns);
+        let Step::Reply(reply) = view.answer(&versioned, true, now) else {
+            panic!()
+        };
+        let back = Message::from_vec(&wire(&reply.message, None)).unwrap();
+        // The code of a version that is not known: 16, with its high bits in the EDNS.
+        assert_eq!(u16::from(back.metadata.response_code), 16);
+        assert!(back.edns.is_some());
+    }
+
+    #[test]
+    fn a_reply_too_long_for_udp_says_so_and_edns_is_the_resolvers_own() {
+        let now = Instant::now();
+        let mut view = view(now);
+        let many: Vec<String> = (0..60)
+            .map(|i| format!("big TXT \"{}\"", "x".repeat(40 + i)))
+            .collect();
+        view.zones[0]
+            .records
+            .extend(parse_records(&many, Some(&name("lan.example.com.")), 60).unwrap());
+        let plain = query("big.lan.example.com.", RecordType::TXT);
+        let Step::Reply(reply) = view.answer(&plain, true, now) else {
+            panic!()
+        };
+        assert_eq!(udp_limit(&plain), 512);
+        let cut = Message::from_vec(&wire(&reply.message, Some(udp_limit(&plain)))).unwrap();
+        assert!(cut.metadata.truncation && cut.answers.is_empty() && cut.edns.is_none());
+        assert_eq!(
+            Message::from_vec(&wire(&reply.message, None))
+                .unwrap()
+                .answers
+                .len(),
+            60,
+            "over TCP it is whole"
+        );
+
+        let mut with_edns = query("nas.lan.example.com.", RecordType::A);
+        let mut edns = Edns::new();
+        edns.set_max_payload(4096).set_dnssec_ok(true);
+        with_edns.set_edns(edns);
+        assert_eq!(udp_limit(&with_edns), 1232);
+        let Step::Reply(reply) = view.answer(&with_edns, true, now) else {
+            panic!()
+        };
+        let back = Message::from_vec(&wire(&reply.message, Some(1232))).unwrap();
+        let edns = back.edns.unwrap();
+        assert_eq!((edns.max_payload(), edns.flags().dnssec_ok), (1232, true));
+    }
+}
