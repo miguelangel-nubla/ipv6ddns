@@ -147,11 +147,12 @@ The release targets:
 
 - **Linux, static, with musl:** x86_64, i686, aarch64, ARMv5, ARMv6, ARMv7, riscv64, ppc64, ppc64le, loongarch64.
 - **macOS:** aarch64, x86_64.
-- **Windows:** x86_64, i686, aarch64.
+- **Windows:** x86_64, i686, aarch64, of the GNU ABI, which zig links.
 - **FreeBSD:** x86_64, i686. **NetBSD:** x86_64.
-- **Solaris:** x86_64.
 
-From phase 2, the first with code that differs by system, a CI job compiles the discovery for every target, with the lints. It stops there: from phase 3 the crates above the discovery have ring, which needs a C compiler for each target, also to compile without linking. How each target is built whole from the release's machine, with zig or with cross's images or on a runner of its own system, is not settled yet: see the open questions. A target that can't be built is dropped then, and the release notes say so.
+Solaris was one, and is dropped: cross's image of it has the system library of Solaris 10, and Rust's `libc` crate links what Solaris 11's has, so it compiles and doesn't link.
+
+A CI job, `targets`, lints the discovery for every target, and builds the program whole for each: ring needs a C compiler for each target, and cargo-zigbuild gives one, with its linker, for every target from one Linux machine, macOS's and Windows' too. That was tried in phase 9, in its image, and is how the release builds them.
 
 ## The upgrade
 
@@ -492,7 +493,5 @@ The first slice comes before the rest on purpose. It runs the design end to end 
 The order has two constraints. The resolver serves before ACME and the blocklists run, as the system's resolver may be ipv6ddns itself. And the challenges' permission of phase 6 needs the TXT records of phase 5.
 
 ## Open questions
-
-- **How each target is built whole.** ring needs a C compiler for each target. cargo-zigbuild gives one for every Linux target and for Windows; macOS builds on its own runner; FreeBSD, NetBSD and Solaris need cross's images or a virtual machine. None of it is tried yet: until it is, only the Linux of the machine that builds, macOS and Windows are known to build whole.
 
 - **IPv4 on macOS.** As root it is found by ARP, as on Linux, through the system's packet filter, `/dev/bpf`: tested by `tools/live-test-macos.sh`, and it found the 153 IPv4 addresses of a real network in 14 seconds. Without root there is no way: macOS 27 gives the MACs of the neighbors to root, and to a program signed by a developer Apple knows, and to no other. To a build signed by nobody, `arp -an` prints nothing, and the routing socket answers with this machine's own MAC for every address. So an unsigned ipv6ddns without root has, over IPv4, this machine's own addresses and what a plugin reports, and its log says why. A release signed with a Developer ID would have the system's table without root: whether to sign the releases is a decision of its own.

@@ -62,18 +62,35 @@ jobs:
           rustup toolchain install
           rustup target add $TARGETS
       -
+        # zig is the C compiler and the linker of every target, macOS's and Windows' among them:
+        # ring builds C for each. The versions are those the targets were first built with.
+        name: Set up zig
+        run: pip install cargo-zigbuild==0.24.1 ziglang==0.16.0
+      -
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       -
-        name: Lints, for each target
+        name: Lints of what differs by system, for each target
         run: |
           for target in $TARGETS; do
             echo "::group::$target"
             cargo clippy -p discovery -p values --all-targets --locked --target "$target" -- -D warnings
             echo "::endgroup::"
           done
+      -
+        name: The program, whole, for each target
+        run: |
+          for target in $TARGETS; do
+            echo "::group::$target"
+            cargo zigbuild --locked --release -p ipv6ddns --target "$target"
+            echo "::endgroup::"
+          done
     env:
-      # REWRITE.md's release targets.
+      # Built as a release is, but faster: the binaries are not kept.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # REWRITE.md's release targets. Solaris is not one: cross's image of it has the system
+      # library of Solaris 10, and Rust's libc crate links what Solaris 11's has.
       TARGETS: >-
         x86_64-unknown-linux-musl
         i686-unknown-linux-musl
@@ -87,13 +104,12 @@ jobs:
         loongarch64-unknown-linux-musl
         aarch64-apple-darwin
         x86_64-apple-darwin
-        x86_64-pc-windows-msvc
-        i686-pc-windows-msvc
-        aarch64-pc-windows-msvc
+        x86_64-pc-windows-gnu
+        i686-pc-windows-gnu
+        aarch64-pc-windows-gnullvm
         x86_64-unknown-freebsd
         i686-unknown-freebsd
         x86_64-unknown-netbsd
-        x86_64-pc-solaris
   # The discovery against a real kernel, in network namespaces: as root, in a container.
   live:
     runs-on: ubuntu-latest
