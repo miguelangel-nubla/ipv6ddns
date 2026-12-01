@@ -95,6 +95,34 @@ pub struct Resolver {
     /// Its own records, of names outside its zones.
     pub records: BTreeMap<Name, Vec<Record>>,
     pub private_reverse: PrivateReverse,
+    /// The domains asked of servers of their own.
+    pub forward: Vec<Forward>,
+    pub block: Option<Block>,
+}
+
+/// A domain whose names, and those below it, are asked of servers of its own.
+#[derive(Clone, Debug)]
+pub struct Forward {
+    pub domain: Name,
+    pub upstream: Vec<Upstream>,
+}
+
+/// The names a resolver answers as blocked.
+#[derive(Clone, Debug)]
+pub struct Block {
+    /// The lists, each one of `blocklists`.
+    pub lists: Vec<String>,
+    /// The names never blocked, each with every name below it.
+    pub allow: Vec<Name>,
+    pub answer: resolver::BlockedAnswer,
+    pub ttl: Duration,
+}
+
+/// A list of names that others keep, downloaded every so often.
+#[derive(Clone, Debug)]
+pub struct Blocklist {
+    pub url: String,
+    pub every: Duration,
 }
 
 /// A zone that resolvers answer, from memory.
@@ -158,6 +186,46 @@ struct ResolverSection {
     records: Vec<String>,
     #[serde(default)]
     private_reverse: Option<PrivateReverseSetting>,
+    #[serde(default)]
+    forward: Vec<ForwardSection>,
+    #[serde(default)]
+    block: Option<BlockSection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ForwardSection {
+    domain: String,
+    #[serde(default)]
+    upstream: Option<OneOrMany>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockSection {
+    #[serde(default)]
+    lists: Vec<String>,
+    #[serde(default)]
+    allow: Vec<String>,
+    #[serde(default)]
+    answer: Option<BlockedAnswerSetting>,
+    #[serde(default)]
+    ttl: Option<Span>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BlockedAnswerSetting {
+    Nxdomain,
+    Null,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlocklistSection {
+    url: String,
+    #[serde(default)]
+    every: Option<Span>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -372,9 +440,75 @@ fn upstream(text: &str) -> Result<Upstream, String> {
     })
 }
 
+/// A name of DNS written alone: with no scheme, port, path or wildcard.
+fn plain_name(text: &str) -> Option<Name> {
+    let text = text.trim();
+    (!text.contains(['/', ':', '*', ' ']) && text.parse::<Fqdn>().is_ok())
+        .then(|| Name::from_ascii(format!("{}.", text.trim_end_matches('.'))).ok())
+        .flatten()
+        .map(|name| name.to_lowercase())
+}
+
+pub(crate) fn blocklists(
+    value: Option<Value>,
+    problems: &mut Vec<Problem>,
+) -> IndexMap<String, Blocklist> {
+    let mut lists: IndexMap<String, Blocklist> = IndexMap::new();
+    let Some(map) = named(value, "blocklists", "a blocklist", problems) else {
+        return lists;
+    };
+    for (name, value) in map {
+        let path = format!("blocklists.{name}");
+        // Its name is that of its copy in state_dir.
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            problems.push(Problem::at(&path, "the name of a blocklist is that of its file in state_dir: write it with letters, digits, - and _ alone, as hagezi_pro"));
+            continue;
+        }
+        if let Some(other) = lists.keys().find(|other| other.eq_ignore_ascii_case(&name)) {
+            problems.push(Problem::at(&path, format!("its name and that of {other} differ by their case alone, and each is that of its file in state_dir, which would be one file where the system doesn't tell them apart: write another name for one of them")));
+            continue;
+        }
+        let Some(section) = typed::<BlocklistSection>(value, &path, problems) else {
+            continue;
+        };
+        let parsed = reqwest_url(&section.url);
+        if !parsed {
+            problems.push(Problem::at(&format!("{path}.url"), format!("{:?} is not a URL of http:// or https://: write it as https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt", section.url)));
+        }
+        let every = section
+            .every
+            .map_or(Duration::from_secs(86400), |span| span.0);
+        if every < Duration::from_secs(3600) {
+            problems.push(Problem::at(&format!("{path}.every"), "less than an hour is more often than a list's server takes, and lists change daily: write an hour at the least, as every: 24h"));
+        }
+        lists.insert(
+            name,
+            Blocklist {
+                url: section.url,
+                every,
+            },
+        );
+    }
+    lists
+}
+
+/// Whether a text is a URL of the web, with a host.
+fn reqwest_url(text: &str) -> bool {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    matches!(scheme, "http" | "https") && !host.is_empty() && !text.contains(char::is_whitespace)
+}
+
 pub(crate) fn resolvers(
     value: Option<Value>,
     listeners: &IndexMap<String, Listener>,
+    blocklists: &IndexMap<String, Blocklist>,
     problems: &mut Vec<Problem>,
 ) -> IndexMap<String, Resolver> {
     let mut resolvers = IndexMap::new();
@@ -426,8 +560,71 @@ pub(crate) fn resolvers(
                 None => problems.push(Problem::at(&format!("{path}.bootstrap[{i}]"), format!("{text:?} is not an address, with a port or without, as 192.168.1.1, 1.1.1.1:53 or [2001:db8::1]:53: the servers of bootstrap are not looked up"))),
             }
         }
+        let mut forward: Vec<Forward> = Vec::new();
+        for (i, section) in section.forward.into_iter().enumerate() {
+            let at = format!("{path}.forward[{i}]");
+            let Some(domain) = plain_name(&section.domain) else {
+                problems.push(Problem::at(&format!("{at}.domain"), format!("{:?} is not a domain: write the name alone, as lan.example.com or 3.2.10.in-addr.arpa, with no scheme, port, path or wildcard", section.domain)));
+                continue;
+            };
+            if let Some(before) = forward.iter().position(|other| other.domain == domain) {
+                problems.push(Problem::at(&format!("{at}.domain"), format!("{} is forwarded already, by {path}.forward[{before}]: write each domain once, with all of its servers in its upstream", section.domain)));
+                continue;
+            }
+            let texts = section.upstream.map(OneOrMany::texts).unwrap_or_default();
+            if texts.is_empty() {
+                problems.push(Problem::at(&format!("{at}.upstream"), format!("it is missing: write one or more servers to ask about the names of {}, as - 10.2.3.204. Without them, leave the domain out: its names are asked of the resolver's upstream", section.domain)));
+            }
+            let mut of_domain = Vec::new();
+            for (j, text) in texts.iter().enumerate() {
+                match upstream(text.trim()) {
+                    Ok(server) => of_domain.push(server),
+                    Err(message) => {
+                        problems.push(Problem::at(&format!("{at}.upstream[{j}]"), message))
+                    }
+                }
+            }
+            forward.push(Forward {
+                domain,
+                upstream: of_domain,
+            });
+        }
+        let block = section.block.map(|block| {
+            let at = format!("{path}.block");
+            if block.lists.is_empty() {
+                problems.push(Problem::at(&format!("{at}.lists"), "it is missing: write the blocklists whose names the resolver answers as blocked, each one of blocklists:"));
+            }
+            for (i, list) in block.lists.iter().enumerate() {
+                if !blocklists.contains_key(list) {
+                    let all: Vec<&str> = blocklists.keys().map(String::as_str).collect();
+                    let which = if all.is_empty() { "there are no blocklists: write one under blocklists:".to_string() } else { format!("the blocklists are {}", all.join(", ")) };
+                    problems.push(Problem::at(&format!("{at}.lists[{i}]"), format!("there is no blocklist {list}: {which}")));
+                }
+            }
+            let mut never = Vec::new();
+            for (i, text) in block.allow.iter().enumerate() {
+                match plain_name(text) {
+                    Some(name) => never.push(name),
+                    None => problems.push(Problem::at(&format!("{at}.allow[{i}]"), format!("{text:?} is not a name, as school.example.com, which is answered with every name below it. A name of other letters is written in punycode, as xn--bcher-kva.example"))),
+                }
+            }
+            let ttl = block.ttl.map_or(Duration::from_secs(60), |span| span.0);
+            if ttl < Duration::from_secs(1) || ttl > Duration::from_secs(86400) {
+                problems.push(Problem::at(&format!("{at}.ttl"), "the TTL of a blocked answer is from a second to a day: write it as ttl: 1m"));
+            }
+            Block {
+                lists: block.lists,
+                allow: never,
+                answer: match block.answer {
+                    Some(BlockedAnswerSetting::Null) => resolver::BlockedAnswer::Null,
+                    _ => resolver::BlockedAnswer::NxDomain,
+                },
+                ttl,
+            }
+        });
         let by_name: Vec<&Upstream> = servers
             .iter()
+            .chain(forward.iter().flat_map(|forward| &forward.upstream))
             .filter(|server| matches!(server.host, UpstreamHost::Name(_)))
             .collect();
         match (by_name.first(), given.is_some()) {
@@ -459,6 +656,8 @@ pub(crate) fn resolvers(
                     Some(PrivateReverseSetting::Forward) => PrivateReverse::Forward,
                     _ => PrivateReverse::Answer,
                 },
+                forward,
+                block,
             },
         );
     }

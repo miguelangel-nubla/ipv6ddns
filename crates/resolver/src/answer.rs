@@ -10,7 +10,7 @@ use hickory_proto::rr::rdata::opt::EdnsCode;
 use hickory_proto::rr::rdata::{A, AAAA, NS, PTR, SOA};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 
-use crate::{PrivateReverse, View, Zone, reverse};
+use crate::{BlockedAnswer, PrivateReverse, View, Zone, reverse};
 
 /// The size of UDP the resolver says it takes, and the most it sends: what crosses any path
 /// without being cut in pieces.
@@ -33,6 +33,8 @@ pub enum Kind {
     Forwarded,
     /// What upstream answered before, from the cache.
     Cached,
+    /// A name of a blocklist.
+    Blocked,
     Refused,
     ServFail,
 }
@@ -51,9 +53,19 @@ pub enum Step {
     Ask(Pending),
 }
 
+/// Whom a question is asked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// The upstream servers.
+    Upstream,
+    /// The servers of the domain of `forward` at that place.
+    Domain(usize),
+}
+
 /// A reply that waits for what upstream answers.
 #[derive(Debug)]
 pub struct Pending {
+    pub route: Route,
     /// What to ask: the name asked, or the target of the local CNAMEs it led to.
     pub question: Query,
     /// The reply so far: the local CNAMEs.
@@ -244,6 +256,32 @@ impl View {
             .max_by_key(|zone| zone.origin.num_labels())
     }
 
+    /// Whom a name that is not the resolver's is asked: the servers of the deepest domain of
+    /// `forward` that holds it, or the upstream ones.
+    fn route(&self, name: &Name) -> Route {
+        let lower = name.to_lowercase();
+        self.forward
+            .iter()
+            .enumerate()
+            .filter(|(_, domain)| domain.zone_of(&lower))
+            .max_by_key(|(_, domain)| domain.num_labels())
+            .map_or(Route::Upstream, |(at, _)| Route::Domain(at))
+    }
+
+    /// Whether a name that would be asked upstream is blocked: of a list, and not of the
+    /// names that never are.
+    fn blocked(&self, name: &Name) -> bool {
+        let Some(block) = &self.block else {
+            return false;
+        };
+        let lower = name.to_lowercase();
+        if block.allow.iter().any(|allowed| allowed.zone_of(&lower)) {
+            return false;
+        }
+        let text = lower.to_ascii();
+        block.lists.iter().any(|list| list.blocks(&text))
+    }
+
     /// What a name has here: none, of a name that is not the resolver's.
     fn data_at(&self, asked: &Name, now: Instant) -> Option<Found<'_>> {
         let name = asked.to_lowercase();
@@ -376,7 +414,8 @@ impl View {
             }
         }
         let zone = reverse::private_zone_of(asked)?;
-        if self.private_reverse == PrivateReverse::Forward {
+        // A reverse zone that is forwarded is asked of its servers, and not answered here.
+        if self.private_reverse == PrivateReverse::Forward || self.route(asked) != Route::Upstream {
             return None;
         }
         // The zone of RFC 6303: its SOA and its NS, of itself.
@@ -452,6 +491,7 @@ impl View {
         let mut reply = base(query, ResponseCode::NoError);
         if question.query_class() != DNSClass::IN {
             return Step::Ask(Pending {
+                route: self.route(question.name()),
                 question: question.clone(),
                 reply,
             });
@@ -464,10 +504,47 @@ impl View {
                 {
                     return Step::Reply(reversed);
                 }
-                // Not the resolver's: the name asked, or what the local CNAMEs led to.
+                // Not the resolver's: the name asked, or what the local CNAMEs led to. One of
+                // a blocklist is answered as blocked, after the CNAMEs, and not asked.
+                if self.blocked(&current) {
+                    let block = self
+                        .block
+                        .as_ref()
+                        .map(|block| (block.answer, block.ttl))
+                        .unwrap_or_default();
+                    reply.authorities.push(soa(&current, block.1));
+                    match (block.0, kind) {
+                        (BlockedAnswer::NxDomain, _) => {
+                            reply.metadata.response_code = ResponseCode::NXDomain
+                        }
+                        (BlockedAnswer::Null, RecordType::A) => reply.answers.push(address(
+                            &current,
+                            block.1,
+                            IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+                        )),
+                        (BlockedAnswer::Null, RecordType::AAAA) => reply.answers.push(address(
+                            &current,
+                            block.1,
+                            IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+                        )),
+                        (BlockedAnswer::Null, _) => {}
+                    }
+                    if !reply.authorities.is_empty()
+                        && reply.metadata.response_code == ResponseCode::NoError
+                        && matches!(kind, RecordType::A | RecordType::AAAA)
+                    {
+                        reply.authorities.clear();
+                    }
+                    return done(reply, Kind::Blocked);
+                }
                 let mut question = question.clone();
+                let route = self.route(&current);
                 question.set_name(current);
-                return Step::Ask(Pending { question, reply });
+                return Step::Ask(Pending {
+                    route,
+                    question,
+                    reply,
+                });
             };
             reply.metadata.authoritative = true;
             let cname = found.records.iter().find_map(|record| match &record.data {
@@ -554,6 +631,7 @@ mod tests {
                 "*.dev CNAME nas",
                 "b.dev TXT here",
                 "out CNAME www.example.org.",
+                "bad CNAME blocked.example.org.",
                 "l1 CNAME l2",
                 "l2 CNAME l1",
                 "fd AAAA fd00::20",
@@ -589,6 +667,22 @@ mod tests {
             )
             .unwrap(),
             private_reverse: PrivateReverse::Answer,
+            forward: vec![
+                name("example.net."),
+                name("lab.example.net."),
+                name("7.168.192.in-addr.arpa."),
+            ],
+            block: Some(crate::Block {
+                lists: vec![
+                    std::sync::Arc::new(crate::Blocklist::parse(
+                        "ads.example.org\nblocked.example.org\nnas.lan.example.com\nx.lab.example.net\n",
+                    )),
+                    std::sync::Arc::new(crate::Blocklist::parse("tracker.example\n")),
+                ],
+                allow: vec![name("ok.ads.example.org.")],
+                answer: BlockedAnswer::NxDomain,
+                ttl: 60,
+            }),
         }
     }
 
@@ -610,8 +704,12 @@ mod tests {
                     .iter()
                     .map(|r| format!("{} {}", r.record_type(), r.data))
                     .collect();
+                let whom = match pending.route {
+                    Route::Upstream => String::new(),
+                    Route::Domain(at) => format!(" of domain {at}"),
+                };
                 return format!(
-                    "ask {} {} after [{}]",
+                    "ask {} {}{whom} after [{}]",
                     pending.question.name(),
                     pending.question.query_type(),
                     chain.join(", ")
@@ -928,5 +1026,95 @@ mod tests {
         let back = Message::from_vec(&wire(&reply.message, Some(1232))).unwrap();
         let edns = back.edns.unwrap();
         assert_eq!((edns.max_payload(), edns.flags().dnssec_ok), (1232, true));
+    }
+
+    #[test]
+    fn a_name_of_a_domain_forwarded_is_asked_of_its_servers() {
+        assert_eq!(
+            ask("a.example.net.", RecordType::A),
+            "ask a.example.net. A of domain 0 after []"
+        );
+        assert_eq!(
+            ask("EXAMPLE.net.", RecordType::A),
+            "ask EXAMPLE.net. A of domain 0 after []"
+        );
+        assert_eq!(
+            ask("a.lab.example.net.", RecordType::A),
+            "ask a.lab.example.net. A of domain 1 after []",
+            "the deepest"
+        );
+        assert_eq!(
+            ask("example.org.", RecordType::A),
+            "ask example.org. A after []"
+        );
+        // The reverse zone of a private network that is forwarded is not answered here, and
+        // the rest of the network's still is.
+        assert_eq!(
+            ask("9.7.168.192.in-addr.arpa.", RecordType::PTR),
+            "ask 9.7.168.192.in-addr.arpa. PTR of domain 2 after []"
+        );
+        assert_eq!(
+            ask("9.3.168.192.in-addr.arpa.", RecordType::PTR),
+            "NoData aa NXDomain [] [SOA 168.192.in-addr.arpa.]"
+        );
+    }
+
+    #[test]
+    fn a_name_of_a_list_is_answered_as_blocked_and_the_resolvers_own_never() {
+        assert_eq!(
+            ask("ads.example.org.", RecordType::A),
+            "Blocked NXDomain [] [SOA ads.example.org.]"
+        );
+        assert_eq!(
+            ask("X.Ads.example.org.", RecordType::TXT),
+            "Blocked NXDomain [] [SOA X.Ads.example.org.]"
+        );
+        assert_eq!(
+            ask("tracker.example.", RecordType::AAAA),
+            "Blocked NXDomain [] [SOA tracker.example.]",
+            "of the second list"
+        );
+        assert_eq!(
+            ask("ok.ads.example.org.", RecordType::A),
+            "ask ok.ads.example.org. A after []",
+            "allow wins"
+        );
+        assert_eq!(
+            ask("x.ok.ads.example.org.", RecordType::A),
+            "ask x.ok.ads.example.org. A after []"
+        );
+        assert_eq!(
+            ask("nas.lan.example.com.", RecordType::A),
+            "Local aa NoError [nas.lan.example.com. 60 A 192.168.1.5] []",
+            "a name of a zone is never blocked"
+        );
+        assert_eq!(
+            ask("x.lab.example.net.", RecordType::A),
+            "Blocked NXDomain [] [SOA x.lab.example.net.]",
+            "a name forwarded can be"
+        );
+        // A local CNAME whose target is blocked: the CNAME, and then the blocked answer.
+        assert_eq!(
+            ask("bad.lan.example.com.", RecordType::A),
+            "Blocked aa NXDomain [bad.lan.example.com. 60 CNAME blocked.example.org.] [SOA blocked.example.org.]"
+        );
+
+        // 0.0.0.0 and ::, and no data of another type.
+        let now = Instant::now();
+        let mut null = view(now);
+        null.block.as_mut().unwrap().answer = BlockedAnswer::Null;
+        let ask = |asked: &str, kind: RecordType| told(null.answer(&query(asked, kind), true, now));
+        assert_eq!(
+            ask("ads.example.org.", RecordType::A),
+            "Blocked NoError [ads.example.org. 60 A 0.0.0.0] []"
+        );
+        assert_eq!(
+            ask("ads.example.org.", RecordType::AAAA),
+            "Blocked NoError [ads.example.org. 60 AAAA ::] []"
+        );
+        assert_eq!(
+            ask("ads.example.org.", RecordType::MX),
+            "Blocked NoError [] [SOA ads.example.org.]"
+        );
     }
 }

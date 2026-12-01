@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use config::Config;
-use resolver::{Address, Cache, Kind, Message, Step, View, Zone};
+use resolver::{Address, Blocklist, Cache, Kind, Message, Route, Step, View, Zone};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -28,11 +28,12 @@ const CONNECTIONS: usize = 256;
 /// How long a connection over TCP may say nothing.
 const IDLE: Duration = Duration::from_secs(10);
 
-const KINDS: [(Kind, &str); 6] = [
+const KINDS: [(Kind, &str); 7] = [
     (Kind::Local, "local"),
     (Kind::NoData, "nodata"),
     (Kind::Forwarded, "forwarded"),
     (Kind::Cached, "cached"),
+    (Kind::Blocked, "blocked"),
     (Kind::Refused, "refused"),
     (Kind::ServFail, "servfail"),
 ];
@@ -52,7 +53,11 @@ pub struct Runtime {
     cache: Mutex<Cache>,
     cache_size: usize,
     pub forwarder: Forwarder,
-    counts: [AtomicU64; 6],
+    /// The servers of each domain of `forward`, in the order of the configuration.
+    forwards: Vec<(String, Forwarder)>,
+    /// What it blocks, as the configuration says it, for the report.
+    block: Option<config::dns::Block>,
+    counts: [AtomicU64; 7],
 }
 
 impl Runtime {
@@ -67,6 +72,17 @@ impl Runtime {
             cache: Mutex::new(Cache::new(settings.cache_size)),
             cache_size: settings.cache_size,
             forwarder: Forwarder::new(&settings.upstream, &settings.bootstrap),
+            forwards: settings
+                .forward
+                .iter()
+                .map(|forward| {
+                    (
+                        forward.domain.to_ascii().trim_end_matches('.').to_string(),
+                        Forwarder::new(&forward.upstream, &settings.bootstrap),
+                    )
+                })
+                .collect(),
+            block: settings.block.clone(),
             counts: Default::default(),
         })
     }
@@ -101,7 +117,18 @@ impl Runtime {
                 match kept {
                     Some(answer) => pending.complete(Some(&answer), true),
                     None => {
-                        let answer = self.forwarder.ask(&question).await;
+                        // Only the servers of a domain are asked about its names: the upstream
+                        // ones don't know them.
+                        let forwarder = match pending.route {
+                            Route::Upstream => Some(&self.forwarder),
+                            Route::Domain(at) => {
+                                self.forwards.get(at).map(|(_, forwarder)| forwarder)
+                            }
+                        };
+                        let answer = match forwarder {
+                            Some(forwarder) => forwarder.ask(&question).await,
+                            None => None,
+                        };
                         if let Some(answer) = &answer {
                             self.cache
                                 .lock()
@@ -160,9 +187,27 @@ impl Runtime {
             .collect();
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         cache.sweep(now);
+        let forwards: Vec<Value> = self
+            .forwards
+            .iter()
+            .map(|(domain, forwarder)| {
+                let servers: Vec<Value> = forwarder.status().into_iter().map(|(written, failures, addresses)| json!({"server": written, "failures": failures, "addresses": addresses})).collect();
+                json!({"domain": domain, "upstream": servers})
+            })
+            .collect();
+        let block = self.block.as_ref().map(|block| {
+            json!({
+                "lists": block.lists,
+                "allow": block.allow.iter().map(|name| name.to_ascii().trim_end_matches('.').to_string()).collect::<Vec<_>>(),
+                "answer": if block.answer == resolver::BlockedAnswer::Null { "null" } else { "nxdomain" },
+                "ttl": block.ttl.as_secs(),
+            })
+        });
         json!({
             "queries": queries,
             "upstream": upstream,
+            "forward": forwards,
+            "block": block,
             "zones": zones,
             "records": view.own.values().map(Vec::len).sum::<usize>(),
             "cache_entries": cache.len(),
@@ -177,6 +222,7 @@ pub fn view_of(
     config: &Config,
     resolver: &str,
     desired: &Desired,
+    lists: &BTreeMap<String, Arc<Blocklist>>,
     expiry: &dyn Fn(IpAddr) -> Option<std::time::Instant>,
 ) -> View {
     let Some(settings) = config.resolvers.get(resolver) else {
@@ -217,6 +263,22 @@ pub fn view_of(
         zones,
         own: settings.records.clone(),
         private_reverse: settings.private_reverse,
+        forward: settings
+            .forward
+            .iter()
+            .map(|forward| forward.domain.clone())
+            .collect(),
+        // A list that has no names yet, as one not downloaded, blocks nothing.
+        block: settings.block.as_ref().map(|block| resolver::Block {
+            lists: block
+                .lists
+                .iter()
+                .filter_map(|name| lists.get(name).cloned())
+                .collect(),
+            allow: block.allow.clone(),
+            answer: block.answer,
+            ttl: u32::try_from(block.ttl.as_secs()).unwrap_or(60),
+        }),
     }
 }
 
@@ -343,6 +405,14 @@ resolvers:
     upstream: [127.0.0.1:1]
     records:
       - www.example.com. CNAME nas.lan.example.com.
+    forward:
+      - domain: corp.example.net
+        upstream: 127.0.0.1:1
+    block:
+      lists: [pro]
+blocklists:
+  pro:
+    url: https://lists.example/pro.txt
 zones:
   home:
     provider: resolver
@@ -362,6 +432,14 @@ tasks:
     fn runtime(server: SocketAddr) -> Arc<Runtime> {
         let mut config = config::load(CONFIG, &config::Sources::none()).unwrap();
         config.resolvers["lan"].upstream = vec![upstream(server)];
+        // The servers of the domain forwarded are others: where no one answers.
+        config.resolvers["lan"].forward[0].upstream =
+            vec![upstream("127.0.0.1:1".parse().unwrap())];
+        let lists: BTreeMap<String, Arc<Blocklist>> = [(
+            "pro".to_string(),
+            Arc::new(Blocklist::parse("ads.example.org\n")),
+        )]
+        .into();
         let runtime = Runtime::new("lan", &config.resolvers["lan"]);
         let mut desired = Desired::default();
         let names = desired.zones.entry("home".into()).or_default();
@@ -372,7 +450,7 @@ tasks:
                 .addresses
                 .insert("2001:db8::55".parse().unwrap());
         }
-        runtime.set_view(view_of(&config, "lan", &desired, &|_| None));
+        runtime.set_view(view_of(&config, "lan", &desired, &lists, &|_| None));
         runtime
     }
 
@@ -431,10 +509,21 @@ tasks:
             "NoError [CNAME www.example.org., A 203.0.113.9]",
             "the target's answer is the cache's"
         );
+        let status_of = |runtime: &Arc<Runtime>| runtime.status();
         let status = runtime.status();
+        // A name of a list is not asked, and one of a domain forwarded is asked of its
+        // servers alone: no one answers there, and the upstream is not asked in their place.
         assert_eq!(
-            status["queries"],
-            json!({"local": 4, "nodata": 0, "forwarded": 1, "cached": 1, "refused": 0, "servfail": 0})
+            ask("x.ads.example.org.", RecordType::A).await,
+            "NXDomain []"
+        );
+        assert_eq!(
+            ask("pc.corp.example.net.", RecordType::A).await,
+            "ServFail []"
+        );
+        assert_eq!(
+            status_of(&runtime)["queries"],
+            json!({"local": 4, "nodata": 0, "forwarded": 1, "cached": 1, "blocked": 1, "refused": 0, "servfail": 1})
         );
         assert_eq!(
             (

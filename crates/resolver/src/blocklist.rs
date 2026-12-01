@@ -1,0 +1,216 @@
+//! A blocklist: the names of a list that others keep, each with every name below it.
+
+/// The names of a list, in lower case and without a dot at their end, sorted, in one buffer:
+/// a list takes the length of its names, and four bytes more each.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Blocklist {
+    buffer: String,
+    /// Where each name starts: it ends where the next starts.
+    starts: Vec<u32>,
+    /// The lines that are no name, no comment and nothing a list of DNS has.
+    pub unreadable: usize,
+}
+
+/// The names of the machine itself, which a hosts file has and no list blocks.
+const OWN: &[&str] = &[
+    "localhost",
+    "localhost.localdomain",
+    "local",
+    "broadcasthost",
+    "ip6-localhost",
+    "ip6-loopback",
+    "ip6-localnet",
+    "ip6-mcastprefix",
+    "ip6-allnodes",
+    "ip6-allrouters",
+    "ip6-allhosts",
+    "0.0.0.0",
+];
+
+/// Whether a text is a name as a list writes one: of letters, digits, hyphens and underscores,
+/// with a dot between its parts, and more than one part.
+fn is_name(text: &str) -> bool {
+    text.len() <= 253
+        && text.contains('.')
+        && text.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+        && text.parse::<std::net::Ipv4Addr>().is_err()
+}
+
+/// What a line of a list is.
+enum Line {
+    Name(String),
+    Skipped,
+    Unreadable,
+}
+
+fn line(text: &str) -> Line {
+    let text = text.trim();
+    if text.is_empty() || text.starts_with(['#', '!', '[']) {
+        return Line::Skipped;
+    }
+    // What follows a # after a space is a comment.
+    let text = text
+        .split(" #")
+        .next()
+        .unwrap_or(text)
+        .split("\t#")
+        .next()
+        .unwrap_or(text)
+        .trim();
+    let mut fields = text.split_whitespace();
+    let (first, second, third) = (
+        fields.next().unwrap_or_default(),
+        fields.next(),
+        fields.next(),
+    );
+    let name = match (second, third) {
+        // A name alone, or a rule of a domain: ||ads.example.com^, or *.ads.example.com.
+        (None, _) => {
+            let rule = first
+                .strip_prefix("||")
+                .and_then(|rest| rest.strip_suffix('^'));
+            rule.unwrap_or(first)
+                .strip_prefix("*.")
+                .unwrap_or(rule.unwrap_or(first))
+        }
+        // A line of a hosts file: an address, and the name.
+        (Some(name), None) if first.parse::<std::net::IpAddr>().is_ok() => name,
+        _ => return Line::Unreadable,
+    };
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    if OWN.contains(&name.as_str()) {
+        return Line::Skipped;
+    }
+    if is_name(&name) {
+        Line::Name(name)
+    } else {
+        Line::Unreadable
+    }
+}
+
+impl Blocklist {
+    /// Reads a list: a text file, each line by itself. A file saved by Windows has its line
+    /// ends, and a mark at its start, which are no part of the names.
+    pub fn parse(text: &str) -> Self {
+        let mut names: Vec<String> = Vec::new();
+        let mut unreadable = 0;
+        for text in text.trim_start_matches('\u{feff}').lines() {
+            match line(text) {
+                Line::Name(name) => names.push(name),
+                Line::Skipped => {}
+                Line::Unreadable => unreadable += 1,
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        let mut list = Self {
+            buffer: String::with_capacity(names.iter().map(String::len).sum()),
+            starts: Vec::with_capacity(names.len()),
+            unreadable,
+        };
+        for name in names {
+            list.starts
+                .push(u32::try_from(list.buffer.len()).unwrap_or(u32::MAX));
+            list.buffer.push_str(&name);
+        }
+        list
+    }
+
+    /// How many names it has.
+    pub fn len(&self) -> usize {
+        self.starts.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.starts.is_empty()
+    }
+
+    /// The memory its names take.
+    pub fn bytes(&self) -> usize {
+        self.buffer.len() + self.starts.len() * 4
+    }
+
+    fn at(&self, index: usize) -> &str {
+        let start = self.starts[index] as usize;
+        let end = self
+            .starts
+            .get(index + 1)
+            .map_or(self.buffer.len(), |next| *next as usize);
+        &self.buffer[start..end]
+    }
+
+    fn has(&self, name: &str) -> bool {
+        let (mut low, mut high) = (0, self.starts.len());
+        while low < high {
+            let middle = (low + high) / 2;
+            match self.at(middle).cmp(name) {
+                std::cmp::Ordering::Equal => return true,
+                std::cmp::Ordering::Less => low = middle + 1,
+                std::cmp::Ordering::Greater => high = middle,
+            }
+        }
+        false
+    }
+
+    /// Whether the list has a name, or one above it: in any letters, with a dot at its end or
+    /// without.
+    pub fn blocks(&self, name: &str) -> bool {
+        let lower = name.trim_end_matches('.').to_ascii_lowercase();
+        let mut rest = lower.as_str();
+        loop {
+            if self.has(rest) {
+                return true;
+            }
+            match rest.split_once('.') {
+                Some((_, above)) => rest = above,
+                None => return false,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_is_read_line_by_line_in_the_forms_lists_have() {
+        let list = Blocklist::parse(
+            "\u{feff}# a comment\r\n! another\r\n[Adblock Plus 2.0]\r\n\r\nads.example.com\r\n0.0.0.0 Tracker.example.net # ads\n127.0.0.1 localhost\n::1 ip6-localhost\n||rule.example.org^\n*.wild.example.org\nads.example.com.\n||example.com/ads^\n||example.com^$third-party\nads.example.com#ads\nnot a name at all\n0.0.0.0\nsingle\n",
+        );
+        assert_eq!(list.len(), 4, "each once");
+        assert_eq!(list.unreadable, 5);
+        assert_eq!(
+            list.bytes(),
+            "ads.example.comrule.example.orgtracker.example.netwild.example.org".len() + 16
+        );
+        for blocked in [
+            "ads.example.com",
+            "ADS.Example.Com.",
+            "x.y.ads.example.com",
+            "tracker.example.net",
+            "rule.example.org",
+            "a.wild.example.org",
+            "wild.example.org",
+        ] {
+            assert!(list.blocks(blocked), "{blocked}");
+        }
+        for not in [
+            "example.com",
+            "sads.example.com",
+            "example.org",
+            "com",
+            "localhost",
+            "",
+        ] {
+            assert!(!list.blocks(not), "{not}");
+        }
+        assert!(Blocklist::parse("<html><body>503</body></html>\n").is_empty());
+    }
+}
