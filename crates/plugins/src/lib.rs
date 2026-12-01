@@ -5,6 +5,7 @@
 //! its DHCP leases, which find nobody, as a lease lists an address whether its host is there
 //! or not: a lease says more of an address something else found, and names its host.
 
+pub mod mikrotik;
 pub mod parse;
 mod poll;
 pub mod ssh;
@@ -63,10 +64,11 @@ pub trait Source: Send {
 pub enum Settings {
     Linux(ssh::Settings),
     Freebsd(ssh::Settings),
+    Mikrotik(mikrotik::Settings),
 }
 
 /// The types of plugin, as `type:` takes them.
-pub const TYPES: &[&str] = &["linux", "freebsd"];
+pub const TYPES: &[&str] = &["linux", "freebsd", "mikrotik"];
 
 impl Settings {
     /// Reads the settings of the plugin of that type: none, of a name that is no type's. The
@@ -79,6 +81,7 @@ impl Settings {
         Some(match kind {
             "linux" => ssh::Settings::deserialize(settings).map(Self::Linux),
             "freebsd" => ssh::Settings::deserialize(settings).map(Self::Freebsd),
+            "mikrotik" => mikrotik::Settings::deserialize(settings).map(Self::Mikrotik),
             _ => return None,
         })
     }
@@ -88,6 +91,7 @@ impl Settings {
     pub fn check(&self) -> Result<(), String> {
         match self {
             Self::Linux(settings) | Self::Freebsd(settings) => settings.check(),
+            Self::Mikrotik(settings) => settings.check(),
         }
     }
 
@@ -96,6 +100,7 @@ impl Settings {
         match self {
             Self::Linux(_) => "linux",
             Self::Freebsd(_) => "freebsd",
+            Self::Mikrotik(_) => "mikrotik",
         }
     }
 
@@ -108,6 +113,7 @@ impl Settings {
             Self::Freebsd(settings) => {
                 Box::new(ssh::OverSsh::new(name, ssh::System::Freebsd, settings))
             }
+            Self::Mikrotik(settings) => Box::new(mikrotik::Mikrotik::new(settings)),
         }
     }
 }
@@ -118,6 +124,36 @@ pub fn address(text: &str) -> Option<IpAddr> {
     let ip: IpAddr = text.split('%').next()?.parse().ok()?;
     let ip = ip.to_canonical();
     (!ip.is_unspecified() && !ip.is_multicast() && !ip.is_loopback()).then_some(ip)
+}
+
+/// The host of an address, and the address with a port: `port`, when it says none. An IPv6
+/// address alone has colons and no port, and is written in brackets with one.
+pub fn host_and_port(address: &str, port: u16) -> (String, String) {
+    let address = address.trim();
+    let split = match address.rsplit_once(':') {
+        Some((host, said))
+            if said.parse::<u16>().is_ok() && (!host.contains(':') || host.ends_with(']')) =>
+        {
+            Some(host)
+        }
+        _ => None,
+    };
+    let bare = |host: &str| {
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_string()
+    };
+    match split {
+        Some(host) => (bare(host), address.to_string()),
+        None => {
+            let host = bare(address);
+            if host.contains(':') {
+                (host.clone(), format!("[{host}]:{port}"))
+            } else {
+                (host.clone(), format!("{host}:{port}"))
+            }
+        }
+    }
 }
 
 /// A MAC as a router lists it: with one digit where a byte starts with a zero, as the BSDs

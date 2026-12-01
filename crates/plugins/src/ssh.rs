@@ -56,21 +56,7 @@ impl Settings {
 
     /// The address with SSH's port, when it says none.
     fn with_port(&self) -> String {
-        let address = self.address.trim();
-        let has_port = match address.rsplit_once(':') {
-            // An IPv6 address alone has colons, and no port.
-            Some((host, port)) => {
-                port.parse::<u16>().is_ok() && (!host.contains(':') || host.ends_with(']'))
-            }
-            None => false,
-        };
-        if has_port {
-            address.to_string()
-        } else if address.contains(':') && !address.starts_with('[') {
-            format!("[{address}]:22")
-        } else {
-            format!("{address}:22")
-        }
+        crate::host_and_port(&self.address, 22).1
     }
 }
 
