@@ -45,7 +45,8 @@ pub enum Change {
     },
 }
 
-/// Which interfaces the discovery runs on.
+/// Which interfaces the discovery runs on, each a name, or the start of names with a `*`
+/// after it, as `veth*` for every interface whose name starts with `veth`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
     /// These alone, when there are any.
@@ -54,10 +55,18 @@ pub struct Selection {
     pub except: Vec<String>,
 }
 
+/// Whether a name is that of a pattern.
+fn of(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(start) => name.starts_with(start),
+        None => pattern == name,
+    }
+}
+
 impl Selection {
     fn takes(&self, name: &str) -> bool {
-        (self.only.is_empty() || self.only.iter().any(|n| n == name))
-            && !self.except.iter().any(|n| n == name)
+        (self.only.is_empty() || self.only.iter().any(|n| of(n, name)))
+            && !self.except.iter().any(|n| of(n, name))
     }
 }
 
@@ -314,6 +323,25 @@ fn difference(before: Vec<Owned>, after: Vec<Owned>) -> Vec<Event> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_interface_is_taken_by_its_name_or_the_start_of_it() {
+        let selection = Selection {
+            only: vec![],
+            except: vec!["hassio".into(), "veth*".into()],
+        };
+        assert!(selection.takes("eth0") && !selection.takes("vethernet0x"));
+        assert!(
+            !selection.takes("veth3a1b2c")
+                && !selection.takes("hassio")
+                && selection.takes("hassio2")
+        );
+        let only = Selection {
+            only: vec!["en*".into()],
+            except: vec![],
+        };
+        assert!(only.takes("en0") && only.takes("enp0s1") && !only.takes("eth0"));
+    }
+
     use super::*;
 
     fn mac(last: u8) -> Mac {

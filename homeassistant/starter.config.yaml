@@ -13,65 +13,64 @@
 #
 # tasks:
 #   homeassistant:
-#     filter:
+#     hosts:
 #       - self: true
-#         ip:
+#         address:
 #           type:
 #             - global
 #             - "!temporary"
 #     sources:
 #       - wan
-#     endpoints:
-#       cloudflare:
+#     names:
+#       public:
 #         - ha
 #   webserver:
-#     filter:
-#       - mac:
-#           address: "00:11:22:33:44:55"
-#         ip:
+#     hosts:
+#       - mac: 00:11:22:33:44:55
+#         address:
 #           type:
 #             - global
-#     endpoints:
-#       cloudflare:
+#     names:
+#       public:
 #         - www
 #
-# credentials:
-#   cloudflare:
+# zones:
+#   public:
 #     provider: cloudflare
-#     settings:
-#       api_token: ${file:/config/cloudflare_token}   # a file beside this one
-#       zone: example.com
-#       ttl: 1h
-#       proxied: false
+#     token: ${file:/config/cloudflare_token}   # a file beside this one
+#     zone: example.com
+#     ttl: 1h
 
-tasks: {}
-credentials: {}
-
-# The app's page in Home Assistant: the report, served to Home Assistant alone, at the address
-# its Supervisor reaches the app at, which the network outside doesn't. Keep these lines:
-# without them the app still runs, and its page shows an error.
+# Where the servers listen. The app's page in Home Assistant is the report, served to Home
+# Assistant alone, at the address its Supervisor reaches the app at, which the network outside
+# doesn't: keep it, or the app's page shows an error. And the device of Home Assistant: every
+# address of this machine, at 6053. Home Assistant's own machine is on your network only; on one
+# that faces the internet too, give the network Home Assistant is on instead, as
+# esphome://192.168.1.0/24.
 listeners:
   app:
     listen:
       - http://172.30.32.1:8053
-webservers:
-  main:
-    listeners:
-      - app
+  homeassistant:
+    listen:
+      - esphome://6053
 
-# How much the log says: debug, info, warn or error.
-log_level: info
+web:
+  listeners:
+    - app
 
 # ipv6ddns as a device of Home Assistant's ESPHome integration: Home Assistant finds it, and shows
 # each name's addresses, last update and problems, with a button to update now; and homeassistant
 # sources read its entities. With key_provisioning, Home Assistant gives it its encryption key when
 # you add it, kept in homeassistant.state in this folder.
 homeassistant:
-  # Where Home Assistant connects: every address of this machine, at 6053. Home Assistant's own
-  # machine is on your network only; on one that faces the internet too, give the network Home
-  # Assistant is on instead, as 192.168.1.0/24.
-  listen: 6053
+  listeners:
+    - homeassistant
   key_provisioning: true
+
+# How much the log says: debug, info, warn or error.
+log:
+  level: info
 
 discovery:
   # Home Assistant's own containers, on its bridges, aren't hosts of the network.
