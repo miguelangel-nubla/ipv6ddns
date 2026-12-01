@@ -45,8 +45,9 @@ jobs:
       -
         name: Tests
         run: cargo test --workspace --locked
-  # Every target of the release compiles: what differs by system, in each system's form. It
-  # links nothing, so it needs no linker of any: how each is linked is the release's.
+  # What differs by system compiles for every target of the release, in each system's form: the
+  # discovery, and the values. It links nothing, so it needs no linker of any. The crates above
+  # them have ring, which needs a C compiler for each target: that is the release's to set up.
   targets:
     runs-on: ubuntu-latest
     steps:
@@ -68,7 +69,7 @@ jobs:
         run: |
           for target in $TARGETS; do
             echo "::group::$target"
-            cargo clippy --workspace --all-targets --locked --target "$target" -- -D warnings
+            cargo clippy -p discovery -p values --all-targets --locked --target "$target" -- -D warnings
             echo "::endgroup::"
           done
     env:

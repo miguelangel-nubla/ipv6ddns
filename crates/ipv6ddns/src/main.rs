@@ -1,16 +1,161 @@
-//! The command. Until the first slice of REWRITE.md, it only tells its version.
+//! The command.
 
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use clap::Parser;
+use config::{Config, LogFormat, LogLevel, Sources};
+use tokio_util::sync::CancellationToken;
+use tracing::{error, info};
+
+/// The exit code of a configuration that can't be used: a service manager is told by it not to
+/// start the program again, as it would only end the same way.
+const EXIT_CONFIGURATION: u8 = 78;
+
+/// Where the configuration is looked for, without `--config`.
+const DEFAULT_PATHS: [&str; 2] = ["config.yaml", "/etc/ipv6ddns/config.yaml"];
+
+/// DNS names for every device on your network, wherever its addresses move.
+#[derive(Parser)]
+#[command(version, about)]
+struct Flags {
+    /// The configuration file: config.yaml, or else /etc/ipv6ddns/config.yaml, without it.
+    #[arg(long, value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// Read the configuration, tell what is wrong with it, and end without starting.
+    #[arg(long)]
+    check: bool,
+}
+
 fn main() -> ExitCode {
-    match std::env::args().nth(1).as_deref() {
-        Some("--version") => {
-            println!("ipv6ddns {}", env!("CARGO_PKG_VERSION"));
+    let flags = Flags::parse();
+    let (path, config) = match read(flags.config.as_deref()) {
+        Ok(read) => read,
+        Err(problems) => {
+            for problem in problems {
+                eprintln!("ipv6ddns: {problem}");
+            }
+            return ExitCode::from(EXIT_CONFIGURATION);
+        }
+    };
+    if flags.check {
+        println!(
+            "{}: the configuration is fine: {} zones, {} tasks",
+            path.display(),
+            config.zones.len(),
+            config.tasks.len()
+        );
+        return ExitCode::SUCCESS;
+    }
+    log(&config);
+    info!(version = env!("CARGO_PKG_VERSION"), configuration = %path.display(), "ipv6ddns starts");
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            error!(%error, "the program can't start its tasks");
+            return ExitCode::FAILURE;
+        }
+    };
+    let stop = CancellationToken::new();
+    runtime.spawn(signals(stop.clone()));
+    match runtime.block_on(ipv6ddns::app::run(config, stop)) {
+        Ok(()) => {
+            info!("ipv6ddns stopped");
             ExitCode::SUCCESS
         }
-        _ => {
-            eprintln!("ipv6ddns: this is the Rust rewrite, which runs nothing yet: see REWRITE.md");
+        Err(message) => {
+            error!("{message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Reads the configuration of that path, or of the first of the default ones that is there.
+fn read(path: Option<&Path>) -> Result<(PathBuf, Config), Vec<String>> {
+    let path = match path {
+        Some(path) => path.to_path_buf(),
+        None => DEFAULT_PATHS.iter().map(PathBuf::from).find(|path| path.exists()).ok_or_else(|| {
+            vec![format!("there is no configuration: neither {} nor {}. Write one, or say where it is with --config FILE", DEFAULT_PATHS[0], DEFAULT_PATHS[1])]
+        })?,
+    };
+    let text = std::fs::read_to_string(&path).map_err(|error| {
+        vec![format!(
+            "{}: the configuration can't be read: {error}",
+            path.display()
+        )]
+    })?;
+    let folder = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    match config::load(&text, &Sources::of_the_process(folder)) {
+        Ok(config) => Ok((path, config)),
+        Err(problems) => Err(problems
+            .iter()
+            .map(|problem| format!("{}: {problem}", path.display()))
+            .collect()),
+    }
+}
+
+fn log(config: &Config) {
+    let level = match config.log.level {
+        LogLevel::Debug => tracing::Level::DEBUG,
+        LogLevel::Info => tracing::Level::INFO,
+        LogLevel::Warn => tracing::Level::WARN,
+        LogLevel::Error => tracing::Level::ERROR,
+    };
+    let terminal = std::io::stderr().is_terminal();
+    let json = match config.log.format {
+        LogFormat::Json => true,
+        LogFormat::Text => false,
+        LogFormat::Auto => !terminal,
+    };
+    let builder = tracing_subscriber::fmt()
+        .with_max_level(level)
+        .with_writer(std::io::stderr)
+        .with_target(false);
+    if json {
+        builder.json().flatten_event(true).init();
+    } else {
+        builder.with_ansi(terminal).init();
+    }
+}
+
+/// Stops the program at the first signal to end, and ends it at once at the second.
+async fn signals(stop: CancellationToken) {
+    let mut asked = false;
+    loop {
+        wait_for_signal().await;
+        if asked {
+            eprintln!("ipv6ddns: asked to stop again: it ends at once");
+            std::process::exit(1);
+        }
+        asked = true;
+        info!("asked to stop: updates that run are let end");
+        stop.cancel();
+    }
+}
+
+#[cfg(unix)]
+async fn wait_for_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut interrupt), Ok(mut terminate)) = (
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) else {
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = interrupt.recv() => {}
+        _ = terminate.recv() => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_for_signal() {
+    if tokio::signal::ctrl_c().await.is_err() {
+        std::future::pending::<()>().await;
     }
 }

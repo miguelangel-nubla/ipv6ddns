@@ -325,7 +325,7 @@ fn tasks(
             problems.push(Problem::at(&format!("{path}.hosts"), "it is empty, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55"));
         }
         if task.names.is_empty() {
-            problems.push(Problem::at(&format!("{path}.names"), "it is empty, so the task writes no name: write a zone and its names, as lan: [nas]"));
+            problems.push(Problem::at(&format!("{path}.names"), "it is empty, so the task writes no name: write a zone of zones:, and under it the names, each after a dash"));
         }
         for (zone, names) in &task.names {
             let path = format!("{path}.names.{zone}");

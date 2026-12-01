@@ -139,7 +139,7 @@ The release targets:
 - **FreeBSD:** x86_64, i686. **NetBSD:** x86_64.
 - **Solaris:** x86_64.
 
-From phase 2, the first with code that differs by system, a CI job compiles every target, with the lints. How each is linked from the release's machine, with zig or with cross's images or on a runner of its own system, is settled in phase 3, the first with ring, which needs a C compiler for each. A target that can't be built is dropped then, and the release notes say so.
+From phase 2, the first with code that differs by system, a CI job compiles the discovery for every target, with the lints. It stops there: from phase 3 the crates above the discovery have ring, which needs a C compiler for each target, also to compile without linking. How each target is built whole from the release's machine, with zig or with cross's images or on a runner of its own system, is not settled yet: see the open questions. A target that can't be built is dropped then, and the release notes say so.
 
 ## The upgrade
 
@@ -151,6 +151,57 @@ Nothing of an installed version is read: not its configuration, and not the file
 - **The rest fills again by itself:** a push source's addresses, the challenges, the names of a DHCP server and the blocklists' copies.
 
 The packages keep what their tests hold: the exit code 78 for a configuration that can't be used, the capabilities, and that a package's upgrade leaves the configuration file alone.
+
+## The configuration, as it is so far
+
+This is the shape the first slice was built with. It is for review: the types that read it are in `crates/config`, and changing a key's name or place is a small change there.
+
+```yaml
+log:
+  level: info                # debug, info, warn, error
+  format: auto               # text on a terminal, JSON otherwise
+discovery:
+  interfaces:                # all of them, without it
+    - eth0
+  lifetime: 1h
+zones:                       # was credentials: a zone at a provider, with the access to it
+  lan:
+    provider: technitium     # the provider's settings beside it, with no settings: under it
+    url: http://192.168.1.2:5380
+    token: ${TECHNITIUM_TOKEN}
+    zone: lan.example.com
+    ttl: 5m
+    debounce: 10s
+    retry: 1m
+tasks:
+  nas:
+    hosts:                   # was filter
+      - mac: 00:11:22:33:44:55
+        address:             # was ip
+          type:
+            - global
+          prefix: 2000::/3
+    names:                   # was endpoints
+      lan:
+        - nas
+        - "*.nas"
+        - "{hostname}"
+web:
+  listen:
+    - 8053
+```
+
+What differs from the Go's, and why:
+
+- **`zones`, not `credentials`.** The Go calls one thing a credential, an endpoint and a zone. It is a zone at a provider.
+- **A provider's settings are the zone's own keys.** The provider tells which keys there are, and a key of another provider is an error at its place.
+- **`hosts`, `address` and `names`** say what each is: which hosts, which of their addresses, and the names that get them.
+- **`mac` is a list of MACs, each with a mask or without**, in place of `mac.address` and `mac.mask`.
+- **A name with a dot at its end is in full**, and must be of the zone. `@` is the zone itself, in place of the empty name.
+- **A link-local address is in no record unless a filter asks for it** with `link_local` among its `type`. The discovery always has them now.
+- **`web.listen` is a list of addresses.** The listeners that several servers share come with the resolver, in phase 6.
+
+Not there yet, each with its phase: an `address.family` of 4 finds nothing until ARP, in phase 4. `discovery` has no protocols, no plugins and no IPv4 until then. `sources` are phase 5. A provider's `tls_fingerprint` is phase 5, with the other providers. An international zone's name at Cloudflare must be written in its ASCII form.
 
 ## Testing
 
@@ -186,6 +237,8 @@ The first slice comes before the rest on purpose. It runs the design end to end 
 The order has two constraints. The resolver serves before ACME and the blocklists run, as the system's resolver may be ipv6ddns itself. And the challenges' permission of phase 6 needs the TXT records of phase 5.
 
 ## Open questions
+
+- **How each target is built whole.** ring needs a C compiler for each target. cargo-zigbuild gives one for every Linux target and for Windows; macOS builds on its own runner; FreeBSD, NetBSD and Solaris need cross's images or a virtual machine. None of it is tried yet: until it is, only the Linux of the machine that builds, macOS and Windows are known to build whole.
 
 - **Whether a reconciler keeps what it applied across a restart.** Go doesn't: a template's name whose host left while ipv6ddns was stopped keeps its records at the provider for good. A file of the names applied, for each credential, would remove them at the next start. Settled in phase 3.
 - **The log's format.** JSON lines, as now, or text for a terminal and JSON otherwise. Settled in phase 3.

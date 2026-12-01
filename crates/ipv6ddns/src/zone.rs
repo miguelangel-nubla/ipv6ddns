@@ -53,7 +53,11 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
             Ok(origin) => break origin,
             Err(error) => {
                 warn!(zone = %key, %error, "the zone's name can't be asked of its provider: it is asked again in {:?}", zone.retry);
-                zone.status.send_replace(Arc::new(ZoneStatus { zone: None, error: Some(error.to_string()), names: Vec::new() }));
+                zone.status.send_replace(Arc::new(ZoneStatus {
+                    zone: None,
+                    error: Some(error.to_string()),
+                    names: Vec::new(),
+                }));
                 tokio::select! {
                     () = stop.cancelled() => return,
                     () = sleep(zone.retry) => {}
@@ -63,7 +67,11 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
     };
     let mut reconciler = Reconciler::new(origin.clone(), zone.debounce, zone.retry);
     let publish = |reconciler: &Reconciler| {
-        zone.status.send_replace(Arc::new(ZoneStatus { zone: Some(origin.clone()), error: None, names: reconciler.status() }));
+        zone.status.send_replace(Arc::new(ZoneStatus {
+            zone: Some(origin.clone()),
+            error: None,
+            names: reconciler.status(),
+        }));
     };
     let took = |reconciler: &mut Reconciler, desired: &Desired| {
         if let Some(wanted) = desired.zones.get(&key) {
@@ -151,11 +159,17 @@ mod tests {
     #[async_trait]
     impl Provider for Fake {
         async fn zone(&self) -> Result<Fqdn, providers::Error> {
-            if *self.zone_known.lock().unwrap() { Ok("example.com".parse().unwrap()) } else { Err(providers::Error::new("no network")) }
+            if *self.zone_known.lock().unwrap() {
+                Ok("example.com".parse().unwrap())
+            } else {
+                Err(providers::Error::new("no network"))
+            }
         }
 
         async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), providers::Error> {
-            let Values::Addresses(addresses) = values else { unreachable!() };
+            let Values::Addresses(addresses) = values else {
+                unreachable!()
+            };
             {
                 let mut running = self.running.lock().unwrap();
                 assert_eq!(*running, 0, "one call at a time at a zone");
@@ -164,11 +178,17 @@ mod tests {
             sleep(Duration::from_secs(2)).await;
             *self.running.lock().unwrap() -= 1;
             let list: Vec<String> = addresses.iter().map(ToString::to_string).collect();
-            self.calls.lock().unwrap().push(format!("{name} = {}", list.join(" ")));
+            self.calls
+                .lock()
+                .unwrap()
+                .push(format!("{name} = {}", list.join(" ")));
             if *self.failing.lock().unwrap() {
                 return Err(providers::Error::new("the server can't be reached"));
             }
-            self.records.lock().unwrap().insert(name.to_string(), addresses.clone());
+            self.records
+                .lock()
+                .unwrap()
+                .insert(name.to_string(), addresses.clone());
             Ok(())
         }
     }
@@ -199,18 +219,31 @@ mod tests {
             update_now: Arc::clone(&update_now),
         };
         let task = tokio::spawn(run(zone, stop.clone()));
-        Running { fake, desired, status, update_now, stop, task }
+        Running {
+            fake,
+            desired,
+            status,
+            update_now,
+            stop,
+            task,
+        }
     }
 
     fn want(entries: &[(&str, &[&str], bool)]) -> Arc<Desired> {
         let names = entries
             .iter()
             .map(|(name, addresses, written)| {
-                let wanted = Wanted { addresses: addresses.iter().map(|a| a.parse().unwrap()).collect(), written: *written, tasks: BTreeSet::new() };
+                let wanted = Wanted {
+                    addresses: addresses.iter().map(|a| a.parse().unwrap()).collect(),
+                    written: *written,
+                    tasks: BTreeSet::new(),
+                };
                 ((*name).to_string(), wanted)
             })
             .collect();
-        Arc::new(Desired { zones: [("public".to_string(), names)].into() })
+        Arc::new(Desired {
+            zones: [("public".to_string(), names)].into(),
+        })
     }
 
     fn calls(running: &Running) -> Vec<String> {
@@ -220,19 +253,40 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_name_is_written_after_its_debounce_and_again_when_it_changes() {
         let running = start(true);
-        running.desired.send_replace(want(&[("nas", &["2001:db8::1"], true), ("www", &[], true)]));
+        running
+            .desired
+            .send_replace(want(&[("nas", &["2001:db8::1"], true), ("www", &[], true)]));
         sleep(Duration::from_secs(9)).await;
         assert!(calls(&running).is_empty(), "within the debounce");
         sleep(Duration::from_secs(4)).await;
-        assert_eq!(calls(&running), ["nas.example.com = 2001:db8::1"], "and nothing for the name without an address");
+        assert_eq!(
+            calls(&running),
+            ["nas.example.com = 2001:db8::1"],
+            "and nothing for the name without an address"
+        );
 
-        running.desired.send_replace(want(&[("nas", &["2001:db8::2"], true), ("www", &["2001:db8::3"], true)]));
+        running.desired.send_replace(want(&[
+            ("nas", &["2001:db8::2"], true),
+            ("www", &["2001:db8::3"], true),
+        ]));
         sleep(Duration::from_secs(15)).await;
-        assert_eq!(calls(&running), ["nas.example.com = 2001:db8::2", "www.example.com = 2001:db8::3"], "one after the other");
+        assert_eq!(
+            calls(&running),
+            [
+                "nas.example.com = 2001:db8::2",
+                "www.example.com = 2001:db8::3"
+            ],
+            "one after the other"
+        );
         let status = running.status.borrow().clone();
         assert_eq!(status.zone.as_ref().unwrap().as_str(), "example.com");
         assert_eq!(status.names.len(), 2);
-        assert!(status.names.iter().all(|n| n.error.is_none() && n.written.is_some() && n.due.is_none()));
+        assert!(
+            status
+                .names
+                .iter()
+                .all(|n| n.error.is_none() && n.written.is_some() && n.due.is_none())
+        );
         running.stop.cancel();
         running.task.await.unwrap();
     }
@@ -241,14 +295,21 @@ mod tests {
     async fn a_provider_that_learns_its_zone_late_is_waited_for() {
         let running = start(false);
         // Two spellings of one name, told before the zone is known.
-        running.desired.send_replace(want(&[("nas", &["2001:db8::1"], true), ("nas.example.com", &["2001:db8::2"], true)]));
+        running.desired.send_replace(want(&[
+            ("nas", &["2001:db8::1"], true),
+            ("nas.example.com", &["2001:db8::2"], true),
+        ]));
         sleep(Duration::from_secs(100)).await;
         assert!(calls(&running).is_empty());
         assert_eq!(running.status.borrow().error.as_deref(), Some("no network"));
 
         *running.fake.zone_known.lock().unwrap() = true;
         sleep(Duration::from_secs(60)).await;
-        assert_eq!(calls(&running), ["nas.example.com = 2001:db8::1 2001:db8::2"], "one name, from its first update on");
+        assert_eq!(
+            calls(&running),
+            ["nas.example.com = 2001:db8::1 2001:db8::2"],
+            "one name, from its first update on"
+        );
         assert_eq!(running.status.borrow().error, None);
         running.stop.cancel();
         running.task.await.unwrap();
@@ -258,10 +319,15 @@ mod tests {
     async fn an_update_that_fails_is_tried_again_and_one_asked_for_goes_past_the_wait() {
         let running = start(true);
         *running.fake.failing.lock().unwrap() = true;
-        running.desired.send_replace(want(&[("nas", &["2001:db8::1"], true)]));
+        running
+            .desired
+            .send_replace(want(&[("nas", &["2001:db8::1"], true)]));
         sleep(Duration::from_secs(13)).await;
         assert_eq!(calls(&running).len(), 1);
-        assert_eq!(running.status.borrow().names[0].error.as_deref(), Some("the server can't be reached"));
+        assert_eq!(
+            running.status.borrow().names[0].error.as_deref(),
+            Some("the server can't be reached")
+        );
         sleep(Duration::from_secs(50)).await;
         assert!(calls(&running).is_empty(), "not before the retry");
         sleep(Duration::from_secs(15)).await;
@@ -270,8 +336,15 @@ mod tests {
         *running.fake.failing.lock().unwrap() = false;
         running.update_now.notify_one();
         sleep(Duration::from_secs(3)).await;
-        assert_eq!(calls(&running), ["nas.example.com = 2001:db8::1"], "asked for: past the retry");
-        assert_eq!(running.fake.records.lock().unwrap()["nas.example.com"].len(), 1);
+        assert_eq!(
+            calls(&running),
+            ["nas.example.com = 2001:db8::1"],
+            "asked for: past the retry"
+        );
+        assert_eq!(
+            running.fake.records.lock().unwrap()["nas.example.com"].len(),
+            1
+        );
         running.stop.cancel();
         running.task.await.unwrap();
     }
@@ -279,11 +352,16 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_name_of_a_template_is_removed_when_its_host_goes() {
         let running = start(true);
-        running.desired.send_replace(want(&[("printer", &["fd00::1"], false)]));
+        running
+            .desired
+            .send_replace(want(&[("printer", &["fd00::1"], false)]));
         sleep(Duration::from_secs(13)).await;
         running.desired.send_replace(want(&[]));
         sleep(Duration::from_secs(13)).await;
-        assert_eq!(calls(&running), ["printer.example.com = fd00::1", "printer.example.com = "]);
+        assert_eq!(
+            calls(&running),
+            ["printer.example.com = fd00::1", "printer.example.com = "]
+        );
         assert!(running.status.borrow().names.is_empty(), "and forgotten");
         running.stop.cancel();
         running.task.await.unwrap();
@@ -292,12 +370,18 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_stop_waits_for_the_update_that_is_running() {
         let running = start(true);
-        running.desired.send_replace(want(&[("nas", &["2001:db8::1"], true)]));
+        running
+            .desired
+            .send_replace(want(&[("nas", &["2001:db8::1"], true)]));
         sleep(Duration::from_secs(11)).await;
         // The provider is being asked: it takes two seconds.
         running.stop.cancel();
         let fake = Arc::clone(&running.fake);
         running.task.await.unwrap();
-        assert_eq!(*fake.calls.lock().unwrap(), ["nas.example.com = 2001:db8::1"], "the update that ran was let end");
+        assert_eq!(
+            *fake.calls.lock().unwrap(),
+            ["nas.example.com = 2001:db8::1"],
+            "the update that ran was let end"
+        );
     }
 }
