@@ -500,8 +500,10 @@ mod tests {
         );
 
         // A server that isn't there: the error of the request, whose URL has the token.
-        let url = fake.url();
-        drop(fake);
+        // A port that was just closed: nothing listens there, and nothing is being closed.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
         let settings = json!({"url": url, "token": "wrong-and-secret", "zone": "lan"});
         let technitium = Technitium::new(
             serde_json::from_value(settings).unwrap(),
