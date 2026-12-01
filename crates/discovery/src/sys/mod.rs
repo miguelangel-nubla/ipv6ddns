@@ -5,4 +5,4 @@
 mod linux;
 
 #[cfg(target_os = "linux")]
-pub use linux::{Icmp6Socket, Packet, watch_links};
+pub use linux::{Frame, Icmp6Socket, Packet, PacketSocket, watch_links};

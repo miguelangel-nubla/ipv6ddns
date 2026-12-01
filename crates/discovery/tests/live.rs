@@ -444,3 +444,65 @@ async fn it_leaves_out_an_interface_it_is_told_not_to_run_on() {
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
+
+#[tokio::test]
+async fn it_finds_a_host_over_ipv4_by_arp_and_keeps_it_while_it_answers() {
+    let lan = Lan::new();
+    let ours = format!("10.77.{}.1", lan.n % 250);
+    let theirs: IpAddr = format!("10.77.{}.2", lan.n % 250).parse().unwrap();
+    ip(&["addr", "add", &format!("{ours}/24"), "dev", &lan.ours]);
+    lan.peer(&["addr", "add", &format!("{theirs}/24"), "dev", &lan.theirs]);
+    let stop = CancellationToken::new();
+    let lifetime = Duration::from_secs(6);
+    // Asked for again only by the probes before the expiry.
+    let settings = Settings {
+        table: Config {
+            ipv6: None,
+            ipv4: Some(lifetime),
+            names: None,
+        },
+        rediscover: Duration::from_secs(3600),
+        ..lan.settings()
+    };
+    let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
+    let snapshot = until(
+        &mut discovery.hosts,
+        SOON,
+        "the other host, as it answers the question for its address",
+        |s| {
+            has(s, lan.their_mac(), theirs)
+                && origins(s, lan.their_mac(), theirs)
+                    .iter()
+                    .any(|o| o.starts_with("arp:answered"))
+        },
+    )
+    .await;
+    assert!(
+        snapshot
+            .hosts
+            .values()
+            .flat_map(|h| h.addresses.keys())
+            .all(IpAddr::is_ipv4),
+        "no IPv6 address, which the table was told to leave out: {snapshot:#?}"
+    );
+
+    // Two lifetimes later it is there still: it answered when it alone was asked.
+    tokio::time::sleep(lifetime * 2).await;
+    let snapshot = discovery.hosts.now();
+    assert!(
+        has(&snapshot, lan.their_mac(), theirs),
+        "a host that answers stays: {snapshot:#?}"
+    );
+
+    lan.peer(&["link", "set", &lan.theirs, "down"]);
+    until(
+        &mut discovery.hosts,
+        lifetime + Duration::from_secs(3),
+        "the host gone, a lifetime after it last answered",
+        |s| !s.hosts.contains_key(&lan.their_mac()),
+    )
+    .await;
+
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}

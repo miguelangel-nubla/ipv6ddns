@@ -81,7 +81,11 @@ mod system {
     use crate::links::{Change, Link, Links, Selection};
     use crate::model::Request;
     use crate::run::Reports;
-    use crate::sys::{Icmp6Socket, watch_links};
+    use crate::sys::{Icmp6Socket, PacketSocket, watch_links};
+
+    const ETHERTYPE_ARP: u16 = 0x0806;
+    /// How many requests wait for a protocol at most.
+    const REQUESTS: usize = 256;
 
     pub(super) fn start(
         settings: &Settings,
@@ -93,6 +97,13 @@ mod system {
         let socket = Icmp6Socket::open().map_err(|error| {
             io::Error::new(error.kind(), format!("discovery: the ICMPv6 socket can't be opened: {error}. Run ipv6ddns as root, or with the capability CAP_NET_RAW"))
         })?;
+        // IPv4 is found by ARP, on a socket of its own, when the table keeps it.
+        let arp = match settings.table.ipv4 {
+            Some(_) => Some(PacketSocket::open(ETHERTYPE_ARP).map_err(|error| {
+                io::Error::new(error.kind(), format!("discovery: the ARP socket can't be opened: {error}. Run ipv6ddns as root, or with the capability CAP_NET_RAW"))
+            })?),
+            None => None,
+        };
         let (links_tx, links_rx) = watch::channel(Arc::new(Vec::new()));
         tasks.spawn(follow_links(
             settings.interfaces.clone(),
@@ -100,15 +111,50 @@ mod system {
             links_tx,
             stop.clone(),
         ));
+        let (ndp_tx, ndp_requests) = mpsc::channel(REQUESTS);
+        let (arp_tx, arp_requests) = mpsc::channel(REQUESTS);
+        tasks.spawn(by_family(requests, ndp_tx, arp_tx, stop.clone()));
         tasks.spawn(crate::ndp::run(
             socket,
-            links_rx,
+            links_rx.clone(),
             reports.clone(),
-            requests,
+            ndp_requests,
             settings.rediscover,
             stop.clone(),
         ));
+        if let Some(arp) = arp {
+            tasks.spawn(crate::arp::run(
+                arp,
+                links_rx,
+                reports.clone(),
+                arp_requests,
+                settings.rediscover,
+                stop.clone(),
+            ));
+        }
         Ok(())
+    }
+
+    /// Gives each request of the table to the protocol of its address's family. One that a
+    /// protocol has no room for, or that nothing takes, is dropped: an address not asked
+    /// again expires on time.
+    async fn by_family(
+        mut requests: mpsc::Receiver<Request>,
+        ndp: mpsc::Sender<Request>,
+        arp: mpsc::Sender<Request>,
+        stop: CancellationToken,
+    ) {
+        loop {
+            let request = tokio::select! {
+                () = stop.cancelled() => return,
+                request = requests.recv() => match request {
+                    Some(request) => request,
+                    None => return,
+                },
+            };
+            let (Request::Probe { ip, .. } | Request::Resolve { ip, .. }) = &request;
+            let _ = if ip.is_ipv4() { &arp } else { &ndp }.try_send(request);
+        }
     }
 
     /// Keeps the interfaces as the kernel tells them, tells the table what follows of each

@@ -4,6 +4,7 @@
 //! of hosts, takes the events in, and publishes a [`Snapshot`] after each change: see [`run`].
 //! Nothing else reads or writes the table.
 
+pub mod arp;
 mod discover;
 mod hostname;
 pub mod links;

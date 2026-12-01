@@ -1,0 +1,406 @@
+//! The hosts of each link over IPv4: heard as they ask for each other, found by asking for
+//! every address of the link's networks, and asked again before they expire.
+
+use std::net::{IpAddr, Ipv4Addr};
+
+use crate::Mac;
+use crate::links::Link;
+use crate::model::{Event, Origin, Protocol, Sighting, Way};
+use crate::wire::arp::Message;
+
+/// The longest prefix whose every address is asked for: a network of more addresses has those
+/// around this machine's own asked for, as many as a /24 has.
+const WHOLE_NETWORK: u8 = 22;
+const AROUND: u8 = 24;
+
+/// What an ARP message that came by `link`, in a frame from the MAC `frame_from`, tells the
+/// table of hosts: its sender has the address it says it asks, or answers, from.
+///
+/// - **A sender that is not the frame's** is a proxy's word of another host, or a lie: any host
+///   can write any MAC in a message, and none but its own in the frame a switch lets by.
+/// - **A sender without an address** checks whether one is free, which is not its own yet.
+/// - **An address outside the networks of the link** is nobody's the link can be told to reach.
+pub fn interpret(data: &[u8], frame_from: Mac, link: &Link) -> Option<Event> {
+    let message = Message::parse(data)?;
+    let (mac, ip) = (message.sender_mac, message.sender_ip);
+    if mac != frame_from || mac.is_multicast() || mac.is_zero() || mac == link.mac {
+        return None;
+    }
+    if ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || ip.is_loopback() {
+        return None;
+    }
+    if !networks(link).any(|(own, prefix_len)| is_host_of(ip, own, prefix_len)) {
+        return None;
+    }
+    let way = if message.sender_ip == message.target_ip {
+        Way::Announced
+    } else if message.request {
+        Way::Heard
+    } else {
+        Way::Answered
+    };
+    Some(Event::Seen(Sighting::now(
+        mac,
+        IpAddr::V4(ip),
+        Origin::Protocol {
+            protocol: Protocol::Arp,
+            way,
+            on: link.interface.clone(),
+        },
+    )))
+}
+
+/// The IPv4 addresses of the link, each with the length of its prefix.
+pub fn networks(link: &Link) -> impl Iterator<Item = (Ipv4Addr, u8)> {
+    link.addresses
+        .iter()
+        .filter_map(|(ip, prefix_len)| match ip {
+            IpAddr::V4(v4) => Some((*v4, (*prefix_len).min(32))),
+            IpAddr::V6(_) => None,
+        })
+}
+
+fn mask(prefix_len: u8) -> u32 {
+    u32::MAX
+        .checked_shl(32 - u32::from(prefix_len.min(32)))
+        .unwrap_or(0)
+}
+
+/// Whether `ip` can be another host of the network of `own`: in it, and neither `own`, nor the
+/// address of the network itself, nor the one every host of it takes.
+fn is_host_of(ip: Ipv4Addr, own: Ipv4Addr, prefix_len: u8) -> bool {
+    let (ip, own, mask) = (ip.to_bits(), own.to_bits(), mask(prefix_len));
+    if ip == own || (ip ^ own) & mask != 0 {
+        return false;
+    }
+    // A network of two addresses has no address of its own, and none for all.
+    prefix_len >= 31 || (ip & !mask != 0 && ip & !mask != !mask)
+}
+
+/// The address the link asks about `target` from: its own of the network `target` is in.
+pub fn source_for(link: &Link, target: Ipv4Addr) -> Option<Ipv4Addr> {
+    networks(link)
+        .find(|(own, prefix_len)| is_host_of(target, *own, *prefix_len))
+        .map(|(own, _)| own)
+}
+
+/// The addresses asked for to find the hosts of the network of `own`: every other one of it,
+/// or those around `own` when it has too many.
+pub fn sweep(own: Ipv4Addr, prefix_len: u8) -> impl Iterator<Item = Ipv4Addr> {
+    let prefix_len = prefix_len.min(32);
+    let window = if prefix_len < WHOLE_NETWORK {
+        AROUND
+    } else {
+        prefix_len
+    };
+    let first = own.to_bits() & mask(window);
+    let last = first | !mask(window);
+    (first..=last)
+        .map(Ipv4Addr::from_bits)
+        .filter(move |ip| is_host_of(*ip, own, prefix_len))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use worker::run;
+
+#[cfg(target_os = "linux")]
+mod worker {
+    use std::collections::{HashMap, HashSet, VecDeque};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::{mpsc, watch};
+    use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
+    use tokio_util::sync::CancellationToken;
+    use tracing::{debug, warn};
+
+    use super::{interpret, networks, source_for, sweep};
+    use crate::Mac;
+    use crate::links::Link;
+    use crate::model::{Event, Request};
+    use crate::run::Reports;
+    use crate::sys::PacketSocket;
+    use crate::wire::arp::{BROADCAST, request};
+
+    /// The time between two questions of a sweep: a network of a thousand addresses is asked
+    /// in two seconds, and no switch sees a flood.
+    const PACE: Duration = Duration::from_millis(2);
+    /// How many MACs a link is believed to show in a minute. Anyone can send frames from as
+    /// many MACs as it likes: past this, a MAC not seen in that minute waits for the next.
+    const NEW_MACS: usize = 1024;
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    /// A question to send.
+    struct Question {
+        index: u32,
+        from_mac: Mac,
+        from: Ipv4Addr,
+        target: Ipv4Addr,
+        to: Mac,
+    }
+
+    /// Runs ARP on the interfaces `links` has, until `stop`.
+    pub(crate) async fn run(
+        socket: PacketSocket,
+        mut links: watch::Receiver<Arc<Vec<Link>>>,
+        reports: Reports,
+        mut requests: mpsc::Receiver<Request>,
+        rediscover: Duration,
+        stop: CancellationToken,
+    ) {
+        // The addresses whose network was asked since the interface has them.
+        let mut swept: HashSet<(u32, Ipv4Addr, u8)> = HashSet::new();
+        let mut questions: VecDeque<Question> = VecDeque::new();
+        let mut seen: HashMap<u32, HashSet<Mac>> = HashMap::new();
+        let mut seen_since = Instant::now();
+        let mut again = interval(rediscover);
+        again.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut pace = interval(PACE);
+        pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            let current = Arc::clone(&links.borrow());
+            tokio::select! {
+                () = stop.cancelled() => return,
+                frame = socket.receive() => match frame {
+                    Ok(frame) => {
+                        let Some(link) = current.iter().find(|l| l.index == frame.index) else { continue };
+                        let Some(event) = interpret(&frame.data, frame.from, link) else { continue };
+                        if seen_since.elapsed() >= MINUTE {
+                            seen.clear();
+                            seen_since = Instant::now();
+                        }
+                        let macs = seen.entry(link.index).or_default();
+                        if let Event::Seen(sighting) = &event
+                            && (macs.len() < NEW_MACS || macs.contains(&sighting.mac))
+                        {
+                            macs.insert(sighting.mac);
+                            reports.tell(event).await;
+                        }
+                    }
+                    Err(error) => {
+                        warn!(%error, "discovery: reading ARP failed: it is tried again in a second");
+                        sleep(Duration::from_secs(1)).await;
+                    }
+                },
+                request = requests.recv() => match request {
+                    Some(request) => ask(&mut questions, &current, request),
+                    None => return,
+                },
+                changed = links.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let current = Arc::clone(&links.borrow_and_update());
+                    let now: HashSet<(u32, Ipv4Addr, u8)> = sources(&current).map(|(link, own, len)| (link.index, own, len)).collect();
+                    swept.retain(|network| now.contains(network));
+                    for (link, own, prefix_len) in sources(&current) {
+                        if swept.insert((link.index, own, prefix_len)) {
+                            ask_all(&mut questions, link, own, prefix_len);
+                        }
+                    }
+                }
+                _ = again.tick() => {
+                    // What is still to ask of the last time is of networks asked again now.
+                    questions.retain(|q| q.to != BROADCAST);
+                    for (link, own, prefix_len) in sources(&current) {
+                        swept.insert((link.index, own, prefix_len));
+                        ask_all(&mut questions, link, own, prefix_len);
+                    }
+                }
+                _ = pace.tick(), if !questions.is_empty() => {
+                    let Some(question) = questions.pop_front() else { continue };
+                    let packet = request(question.from_mac, question.from, question.target);
+                    if let Err(error) = socket.send(&packet, question.index, question.to).await {
+                        debug!(%error, target = %question.target, "discovery: the ARP question was not sent");
+                    }
+                }
+            }
+        }
+    }
+
+    fn sources(links: &[Link]) -> impl Iterator<Item = (&Link, Ipv4Addr, u8)> {
+        links.iter().flat_map(|link| {
+            networks(link)
+                .filter(|(own, _)| !own.is_link_local())
+                .map(move |(own, prefix_len)| (link, own, prefix_len))
+        })
+    }
+
+    fn ask_all(questions: &mut VecDeque<Question>, link: &Link, own: Ipv4Addr, prefix_len: u8) {
+        questions.extend(sweep(own, prefix_len).map(|target| Question {
+            index: link.index,
+            from_mac: link.mac,
+            from: own,
+            target,
+            to: BROADCAST,
+        }));
+    }
+
+    /// Asks what the table wants to know, before the questions of a sweep: whether a host
+    /// still has an address, of the host alone, or which MAC has an address, of every host.
+    fn ask(questions: &mut VecDeque<Question>, links: &[Link], request: Request) {
+        let (target, to, on) = match request {
+            Request::Probe {
+                mac,
+                ip: IpAddr::V4(ip),
+                on,
+            } => (ip, mac, on),
+            Request::Resolve {
+                ip: IpAddr::V4(ip),
+                on,
+            } => (ip, BROADCAST, vec![on]),
+            Request::Probe { .. } | Request::Resolve { .. } => return,
+        };
+        for link in links.iter().filter(|l| on.contains(&l.interface)) {
+            if let Some(from) = source_for(link, target) {
+                questions.push_front(Question {
+                    index: link.index,
+                    from_mac: link.mac,
+                    from,
+                    target,
+                    to,
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Interface;
+    fn mac(last: u8) -> Mac {
+        Mac::new([2, 0, 0, 0, 0, last])
+    }
+
+    fn v4(text: &str) -> Ipv4Addr {
+        text.parse().unwrap()
+    }
+
+    fn link() -> Link {
+        Link {
+            index: 2,
+            interface: Interface::new("eth0"),
+            mac: mac(1),
+            addresses: vec![
+                ("fe80::1".parse().unwrap(), 64),
+                ("192.168.1.5".parse().unwrap(), 24),
+            ],
+        }
+    }
+
+    fn message(request: bool, sender: (Mac, &str), target: &str) -> [u8; 28] {
+        Message {
+            request,
+            sender_mac: sender.0,
+            sender_ip: v4(sender.1),
+            target_mac: Mac::new([0; 6]),
+            target_ip: v4(target),
+        }
+        .bytes()
+    }
+
+    fn told(data: &[u8], frame_from: Mac) -> Option<String> {
+        interpret(data, frame_from, &link()).map(|event| match event {
+            Event::Seen(s) => format!("seen {} at {} {}", s.ip, s.mac, s.origin),
+            other => format!("{other:?}"),
+        })
+    }
+
+    #[test]
+    fn a_message_shows_its_sender() {
+        assert_eq!(
+            told(
+                &message(true, (mac(9), "192.168.1.9"), "192.168.1.1"),
+                mac(9)
+            )
+            .as_deref(),
+            Some("seen 192.168.1.9 at 02:00:00:00:00:09 arp:heard on eth0")
+        );
+        assert_eq!(
+            told(
+                &message(false, (mac(9), "192.168.1.9"), "192.168.1.5"),
+                mac(9)
+            )
+            .as_deref(),
+            Some("seen 192.168.1.9 at 02:00:00:00:00:09 arp:answered on eth0")
+        );
+        assert_eq!(
+            told(
+                &message(true, (mac(9), "192.168.1.9"), "192.168.1.9"),
+                mac(9)
+            )
+            .as_deref(),
+            Some("seen 192.168.1.9 at 02:00:00:00:00:09 arp:announced on eth0")
+        );
+    }
+
+    #[test]
+    fn what_proves_no_host_is_nobodys() {
+        let good = message(true, (mac(9), "192.168.1.9"), "192.168.1.1");
+        assert_eq!(told(&good, mac(8)), None, "sent by another than it says");
+        for (sender, why) in [
+            ((mac(9), "0.0.0.0"), "it checks whether the address is free"),
+            ((mac(9), "192.168.2.9"), "outside the networks of the link"),
+            ((mac(9), "192.168.1.0"), "the network's own address"),
+            ((mac(9), "192.168.1.255"), "the address of every host"),
+            ((mac(9), "192.168.1.5"), "this machine's address"),
+            ((mac(1), "192.168.1.9"), "this machine's MAC"),
+            (
+                (Mac::new([1, 0, 0x5e, 0, 0, 1]), "192.168.1.9"),
+                "a group's MAC",
+            ),
+            ((Mac::new([0; 6]), "192.168.1.9"), "no MAC"),
+        ] {
+            assert_eq!(
+                told(&message(true, sender, "192.168.1.1"), sender.0),
+                None,
+                "{why}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sweep_asks_for_every_other_host_of_the_network() {
+        let all: Vec<_> = sweep(v4("192.168.1.5"), 24).collect();
+        assert_eq!(all.len(), 253);
+        assert_eq!(all.first(), Some(&v4("192.168.1.1")));
+        assert_eq!(all.last(), Some(&v4("192.168.1.254")));
+        assert!(!all.contains(&v4("192.168.1.5")));
+
+        assert_eq!(
+            sweep(v4("10.0.0.1"), 30).collect::<Vec<_>>(),
+            [v4("10.0.0.2")]
+        );
+        assert_eq!(
+            sweep(v4("10.0.0.1"), 31).collect::<Vec<_>>(),
+            [v4("10.0.0.0")]
+        );
+        assert_eq!(sweep(v4("10.0.0.1"), 32).count(), 0);
+        assert_eq!(sweep(v4("10.0.4.1"), 22).count(), 1021);
+    }
+
+    #[test]
+    fn a_network_of_too_many_addresses_is_asked_around_this_machine() {
+        let all: Vec<_> = sweep(v4("10.1.2.3"), 8).collect();
+        assert_eq!(all.len(), 255, "the 256 around, without this machine's own");
+        assert_eq!(
+            all.first(),
+            Some(&v4("10.1.2.0")),
+            "a host's address, in a /8"
+        );
+        assert_eq!(all.last(), Some(&v4("10.1.2.255")));
+        // At the start of the network, its own address is no host's.
+        assert_eq!(sweep(v4("10.0.0.3"), 8).next(), Some(v4("10.0.0.1")));
+    }
+
+    #[test]
+    fn a_question_is_asked_from_the_network_of_its_target() {
+        assert_eq!(
+            source_for(&link(), v4("192.168.1.9")),
+            Some(v4("192.168.1.5"))
+        );
+        assert_eq!(source_for(&link(), v4("192.168.2.9")), None);
+    }
+}

@@ -7,6 +7,8 @@ ipv6ddns, rewritten in Rust as one Cargo workspace, with the discovery that ipv6
 - **One program.** ipv6disc is not needed any more: not as a command, not as a library, not as a repository. Discovery is a part of ipv6ddns, and ipv6ddns with no tasks does what the ipv6disc command does: it discovers, and its report and `--live` show the hosts. At the cutover the ipv6disc command, its packages and its image are retired, and its repository is archived.
 - **A clean break.** The configuration, the flags, `/status.json` and `/metrics` may change where a better shape is possible. A migration page tells users what to change.
 - **The targets with a prebuilt Rust standard library only.** Against the Go release, that loses every MIPS, s390x, OpenBSD, and the BSDs on ARM: s390x has none with musl, and the Linux binaries are static; FreeBSD and NetBSD have a prebuilt standard library on x86 alone. ARMv5, v6 and v7 stay.
+- **Nothing applied is kept across a restart.** A reconciler starts clean: a template's name whose host left while ipv6ddns was stopped keeps its records at the provider.
+- **The log is text on a terminal and JSON otherwise**, unless `log.format` says which.
 - **The name stays ipv6ddns.** The repository, the binary, the packages, the image, the tap and the app keep it.
 - **A long-lived `rust` branch.** At the cutover, the Rust replaces the Go in one release, under the same repository, packages, image, tap and app.
 
@@ -164,6 +166,7 @@ discovery:
   interfaces:                # all of them, without it
     - eth0
   lifetime: 1h
+  ipv4: true                 # the IPv4 addresses too, by ARP: not without it
 zones:                       # was credentials: a zone at a provider, with the access to it
   lan:
     provider: technitium     # the provider's settings beside it, with no settings: under it
@@ -201,7 +204,7 @@ What differs from the Go's, and why:
 - **A link-local address is in no record unless a filter asks for it** with `link_local` among its `type`. The discovery always has them now.
 - **`web.listen` is a list of addresses.** The listeners that several servers share come with the resolver, in phase 6.
 
-Not there yet, each with its phase: an `address.family` of 4 finds nothing until ARP, in phase 4. `discovery` has no protocols, no plugins and no IPv4 until then. `sources` are phase 5. A provider's `tls_fingerprint` is phase 5, with the other providers. An international zone's name at Cloudflare must be written in its ASCII form.
+Not there yet, each with its phase: `discovery` has no names' protocols and no plugins until the rest of phase 4. `sources` are phase 5. A provider's `tls_fingerprint` is phase 5, with the other providers. An international zone's name at Cloudflare must be written in its ASCII form.
 
 ## Testing
 
@@ -239,6 +242,3 @@ The order has two constraints. The resolver serves before ACME and the blocklist
 ## Open questions
 
 - **How each target is built whole.** ring needs a C compiler for each target. cargo-zigbuild gives one for every Linux target and for Windows; macOS builds on its own runner; FreeBSD, NetBSD and Solaris need cross's images or a virtual machine. None of it is tried yet: until it is, only the Linux of the machine that builds, macOS and Windows are known to build whole.
-
-- **Whether a reconciler keeps what it applied across a restart.** Go doesn't: a template's name whose host left while ipv6ddns was stopped keeps its records at the provider for good. A file of the names applied, for each credential, would remove them at the next start. Settled in phase 3.
-- **The log's format.** JSON lines, as now, or text for a terminal and JSON otherwise. Settled in phase 3.
