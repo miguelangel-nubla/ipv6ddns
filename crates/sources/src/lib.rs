@@ -259,7 +259,7 @@ impl Settings {
             _ => {}
         }
         if let Self::Push(s) = self {
-            if s.password.is_empty() {
+            if s.password.as_ref().is_some_and(values::Secret::is_empty) {
                 return Err(
                     "password: it is empty: write what the router sends as its password".into(),
                 );

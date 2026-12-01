@@ -51,6 +51,9 @@ pub fn allows(allow: &[Prefix], client: IpAddr) -> bool {
 pub struct Asked {
     pub client: IpAddr,
     pub at: IpAddr,
+    /// Whether it asks by a transport whose signatures are checked: plain DNS, or DNS over
+    /// TLS.
+    pub signable: bool,
 }
 
 /// A socket of an encrypted entry of a resolver, as it is served now: what a client that uses
@@ -82,6 +85,8 @@ pub struct Runtime {
     block: Option<config::dns::Block>,
     /// Its encrypted entries, as they are served now.
     encrypted: RwLock<Vec<Encrypted>>,
+    /// Its keys of dynamic updates, once what they write to is there.
+    updates: std::sync::OnceLock<crate::updates::Updates>,
     counts: [AtomicU64; 7],
 }
 
@@ -109,6 +114,7 @@ impl Runtime {
                 .collect(),
             block: settings.block.clone(),
             encrypted: RwLock::default(),
+            updates: std::sync::OnceLock::new(),
             counts: Default::default(),
         })
     }
@@ -117,6 +123,11 @@ impl Runtime {
     /// with.
     pub fn set_view(&self, view: View) {
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(view);
+    }
+
+    /// Its keys of dynamic updates: said once, at the start.
+    pub fn set_updates(&self, updates: crate::updates::Updates) {
+        let _ = self.updates.set(updates);
     }
 
     /// The encrypted entries that are served from now on.
@@ -205,6 +216,21 @@ impl Runtime {
     ) -> Option<Vec<u8>> {
         let query = Message::from_vec(bytes).ok()?;
         let limit = udp.then(|| resolver::udp_limit(&query));
+        // A message signed with a key, or an update, first: before whom the resolver answers,
+        // as a key has its own.
+        let mut sign = None;
+        if let Some(updates) = self.updates.get() {
+            let signable = who.is_some_and(|who| who.signable);
+            let client = who.map_or(IpAddr::from([0, 0, 0, 0]), |who| who.client);
+            match updates
+                .handle(bytes, &query, client, signable, allowed, limit)
+                .await
+            {
+                crate::updates::Handled::Reply(reply) => return Some(reply),
+                crate::updates::Handled::Sign(at, mac) => sign = Some((at, mac)),
+                crate::updates::Handled::No => {}
+            }
+        }
         // A resolver without encrypted entries asks upstream about resolver.arpa, as about
         // any other name.
         let has_encrypted = !self
@@ -256,6 +282,9 @@ impl Runtime {
             }
         };
         self.count(reply.kind);
+        if let (Some((at, mac)), Some(updates)) = (sign, self.updates.get()) {
+            return Some(updates.sign(at, &reply.message, mac, limit));
+        }
         Some(resolver::wire(&reply.message, limit))
     }
 
@@ -322,6 +351,7 @@ impl Runtime {
             "queries": queries,
             "upstream": upstream,
             "forward": forwards,
+            "keys": self.updates.get().map(crate::updates::Updates::status),
             "block": block,
             "zones": zones,
             "records": view.own.values().map(Vec::len).sum::<usize>(),
@@ -436,6 +466,7 @@ pub async fn serve_udp(
             let who = Asked {
                 client: from.ip(),
                 at,
+                signable: true,
             };
             if let Some(reply) = runtime
                 .answer_to(&bytes, allows(&allow, from.ip()), true, Some(who))
@@ -505,6 +536,7 @@ pub async fn serve_tcp(
         let who = stream.local_addr().ok().map(|at| Asked {
             client: from.ip(),
             at: at.ip(),
+            signable: true,
         });
         tokio::spawn(async move {
             let _permit = permit;
@@ -737,6 +769,7 @@ tasks:
                 Asked {
                     client: client.parse().unwrap(),
                     at: at.parse().unwrap(),
+                    signable: true,
                 },
             );
             async move {

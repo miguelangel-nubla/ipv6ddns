@@ -148,6 +148,7 @@ pub struct Resolver {
     /// The domains asked of servers of their own.
     pub forward: Vec<Forward>,
     pub block: Option<Block>,
+    pub updates: Updates,
 }
 
 /// A domain whose names, and those below it, are asked of servers of its own.
@@ -255,6 +256,73 @@ struct ResolverSection {
     forward: Vec<ForwardSection>,
     #[serde(default)]
     block: Option<BlockSection>,
+    #[serde(default)]
+    updates: Option<UpdatesSection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdatesSection {
+    #[serde(default)]
+    allow: Option<OneOrMany>,
+    #[serde(default)]
+    keys: IndexMap<String, KeySection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KeySection {
+    secret: values::Secret,
+    #[serde(default)]
+    allow: Option<OneOrMany>,
+    #[serde(default)]
+    permissions: Vec<Permission>,
+}
+
+/// What a key may change: one kind each.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Permission {
+    /// The TXT records of the DNS challenge, `_acme-challenge` of each name, written at the
+    /// provider of a zone.
+    Challenges {
+        /// The zone, one of `zones`, of a provider that writes TXT records.
+        zone: String,
+        /// The names a certificate may be asked for, relative to the zone.
+        names: Vec<String>,
+    },
+    /// The A and AAAA records of one name, which become the addresses of a push source.
+    Addresses {
+        source: String,
+        /// The DNS zone the client updates, as `example.com`.
+        zone: Fqdn,
+        /// The name the client updates, in that zone: the source's, without it.
+        #[serde(default)]
+        name: Option<String>,
+    },
+    /// The names of the hosts of a zone, with their addresses, which go to the hosts the
+    /// discovery found: as a DHCP server sends them.
+    Names {
+        /// The DNS zone the server updates, as `lan.example.com`.
+        zone: Fqdn,
+    },
+}
+
+/// The keys of dynamic updates of a resolver.
+#[derive(Clone, Debug, Default)]
+pub struct Updates {
+    /// Where the keys may be used from: a key's own replaces it, and the resolver's is used
+    /// without either.
+    pub allow: Option<Vec<Prefix>>,
+    pub keys: IndexMap<String, UpdateKey>,
+}
+
+#[derive(Clone, Debug)]
+pub struct UpdateKey {
+    /// The key itself, as its bytes.
+    pub secret: Vec<u8>,
+    pub allow: Option<Vec<Prefix>>,
+    pub permissions: Vec<Permission>,
 }
 
 #[derive(Deserialize)]
@@ -770,6 +838,47 @@ pub(crate) fn resolvers(
                 ttl,
             }
         });
+        let mut updates = Updates::default();
+        if let Some(section) = section.updates {
+            let at = format!("{path}.updates");
+            updates.allow = allow(section.allow, &format!("{at}.allow"), problems);
+            if section.keys.is_empty() {
+                problems.push(Problem::at(&format!("{at}.keys"), "it is empty: write the keys that may send updates, each with its secret and its permissions, or leave updates out"));
+            }
+            for (key_name, key) in section.keys {
+                let at = format!("{at}.keys.{key_name}");
+                if plain_name(&key_name).is_none() {
+                    problems.push(Problem::at(&at, "the name of a key is the name its client signs with, a name of DNS: write it with letters, digits, hyphens and dots, as nas"));
+                    continue;
+                }
+                use base64::Engine;
+                let secret = match base64::engine::general_purpose::STANDARD
+                    .decode(key.secret.expose().trim())
+                {
+                    Ok(bytes) if bytes.len() >= 16 => bytes,
+                    Ok(_) => {
+                        problems.push(Problem::at(&format!("{at}.secret"), "it is shorter than 16 bytes, which is no secret: write the one tsig-keygen -a hmac-sha256 makes"));
+                        continue;
+                    }
+                    Err(_) => {
+                        problems.push(Problem::at(&format!("{at}.secret"), "it is not base64: write the secret as tsig-keygen -a hmac-sha256 prints it, after secret"));
+                        continue;
+                    }
+                };
+                if key.permissions.is_empty() {
+                    problems.push(Problem::at(&format!("{at}.permissions"), "it is empty, so the key may change nothing: write what it may, as - challenges:, - addresses: or - names:"));
+                }
+                let key_allow = allow(key.allow, &format!("{at}.allow"), problems);
+                updates.keys.insert(
+                    key_name,
+                    UpdateKey {
+                        secret,
+                        allow: key_allow,
+                        permissions: key.permissions,
+                    },
+                );
+            }
+        }
         let by_name: Vec<&Upstream> = servers
             .iter()
             .chain(forward.iter().flat_map(|forward| &forward.upstream))
@@ -806,6 +915,7 @@ pub(crate) fn resolvers(
                 },
                 forward,
                 block,
+                updates,
             },
         );
     }
@@ -976,6 +1086,93 @@ pub(crate) fn loops(
                 }
                 at = next;
             }
+        }
+    }
+}
+
+/// What a key's permissions say of the zones and the sources. `zones` are those of a
+/// provider, each with whether it writes TXT records, and `pushes` the push sources, each
+/// with whether it has a password.
+pub(crate) fn permissions(
+    resolvers: &IndexMap<String, Resolver>,
+    zones: &IndexMap<String, (Option<Fqdn>, bool)>,
+    pushes: &IndexMap<String, bool>,
+    problems: &mut Vec<Problem>,
+) {
+    // Each name a key may change, with where it is written: one key alone may change it.
+    let mut taken: BTreeMap<String, String> = BTreeMap::new();
+    let mut fed: Vec<&str> = Vec::new();
+    for (resolver_name, resolver) in resolvers {
+        for (key_name, key) in &resolver.updates.keys {
+            for (i, permission) in key.permissions.iter().enumerate() {
+                let at =
+                    format!("resolvers.{resolver_name}.updates.keys.{key_name}.permissions[{i}]");
+                let mut names: Vec<String> = Vec::new();
+                match permission {
+                    Permission::Challenges { zone, names: of } => {
+                        let at = format!("{at}.challenges");
+                        match zones.get(zone) {
+                            None => {
+                                let all: Vec<&str> = zones.keys().map(String::as_str).collect();
+                                problems.push(Problem::at(&format!("{at}.zone"), format!("there is no zone {zone} of a provider: the zones are {}", all.join(", "))));
+                            }
+                            Some((_, false)) => problems.push(Problem::at(&format!("{at}.zone"), format!("the provider of the zone {zone} writes no TXT records, which a challenge is: write a zone of a provider that does"))),
+                            Some((origin, true)) => {
+                                for (j, name) in of.iter().enumerate() {
+                                    match origin.as_ref().map(|origin| crate::names::in_zone(name, origin)) {
+                                        Some(Err(message)) => problems.push(Problem::at(&format!("{at}.names[{j}]"), message)),
+                                        Some(Ok(full)) => names.push(format!("_acme-challenge.{full}")),
+                                        // A zone whose name its provider tells: checked when it does.
+                                        None => names.push(format!("_acme-challenge.{name} of zones.{zone}")),
+                                    }
+                                }
+                            }
+                        }
+                        if of.is_empty() {
+                            problems.push(Problem::at(&format!("{at}.names"), "it is empty: write the names a certificate may be asked for, relative to the zone, as - nas.lan"));
+                        }
+                    }
+                    Permission::Addresses { source, zone, name } => {
+                        let at = format!("{at}.addresses");
+                        if !pushes.contains_key(source) {
+                            let all: Vec<&str> = pushes.keys().map(String::as_str).collect();
+                            let which = if all.is_empty() {
+                                "there are no push sources: write one under sources:, with type: push".to_string()
+                            } else {
+                                format!("the push sources are {}", all.join(", "))
+                            };
+                            problems.push(Problem::at(
+                                &format!("{at}.source"),
+                                format!("there is no push source {source}: {which}"),
+                            ));
+                        }
+                        fed.push(source);
+                        match crate::names::in_zone(name.as_deref().unwrap_or(source), zone) {
+                            Ok(full) => names.push(full.to_string()),
+                            Err(message) => {
+                                problems.push(Problem::at(&format!("{at}.name"), message))
+                            }
+                        }
+                    }
+                    Permission::Names { .. } => {}
+                }
+                for name in names {
+                    let lower = name.to_ascii_lowercase();
+                    match taken.get(&lower) {
+                        Some(other) if *other != at => problems.push(Problem::at(&at, format!("{name} is what {other} may change already: a name is changed by one key alone"))),
+                        _ => {
+                            taken.insert(lower, at.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // A push source takes a router's updates by its password, or a key's: one with neither
+    // takes none.
+    for (name, has_password) in pushes {
+        if !has_password && !fed.contains(&name.as_str()) {
+            problems.push(Problem::at(&format!("sources.{name}.password"), "it is missing, and no key's permission of addresses names the source: write the password its router sends, or such a permission"));
         }
     }
 }

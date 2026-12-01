@@ -21,8 +21,10 @@ use crate::Status;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// What the router sends as its password: the name it sends is the source's.
-    pub password: Secret,
+    /// What the router sends as its password: the name it sends is the source's. Without it,
+    /// the source takes the updates of a key alone, and none at the web server.
+    #[serde(default)]
+    pub password: Option<Secret>,
     /// How long an address stays without being sent again: until the next update, without it,
     /// as some routers send only when the address changes.
     #[serde(default)]
@@ -103,7 +105,7 @@ impl Sent {
 /// A push source: what the web server gives the updates of its name to.
 pub struct Push {
     name: String,
-    password: Secret,
+    password: Option<Secret>,
     lifetime: Option<Duration>,
     sent: Mutex<Sent>,
     /// Where what was sent is kept.
@@ -207,7 +209,10 @@ impl Push {
 
     /// Whether that is the source's password: compared whole, however early it differs.
     pub fn accepts(&self, password: &str) -> bool {
-        let (given, own) = (password.as_bytes(), self.password.expose().as_bytes());
+        let Some(own) = &self.password else {
+            return false;
+        };
+        let (given, own) = (password.as_bytes(), own.expose().as_bytes());
         let mut differs = u8::from(given.len() != own.len());
         for (i, byte) in own.iter().enumerate() {
             differs |= byte ^ given.get(i).copied().unwrap_or(0);
@@ -251,6 +256,32 @@ impl Push {
         }
         sent.updates += 1;
         let after = (sent.addresses(now), sent.prefix(now));
+        self.publish(&sent, now);
+        self.keep(&sent, now);
+        drop(sent);
+        self.updated.notify_one();
+        before != after
+    }
+
+    /// Takes the addresses a key's update leaves the name with: all there is, of both
+    /// families, as such an update says exactly what changes. It returns whether what the
+    /// source gives changed.
+    pub fn replace(&self, addresses: &[IpAddr]) -> bool {
+        let now = Instant::now();
+        let until = self.lifetime.map(|lifetime| now + lifetime);
+        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = sent.addresses(now);
+        let wall = seconds_now();
+        let addresses: BTreeSet<IpAddr> = addresses.iter().map(IpAddr::to_canonical).collect();
+        sent.addresses.retain(|ip, _| addresses.contains(ip));
+        let there: BTreeSet<IpAddr> = sent.addresses.keys().copied().collect();
+        sent.at.retain(|ip, _| there.contains(ip));
+        for ip in addresses {
+            sent.addresses.insert(ip, until);
+            sent.at.insert(ip, wall);
+        }
+        sent.updates += 1;
+        let after = sent.addresses(now);
         self.publish(&sent, now);
         self.keep(&sent, now);
         drop(sent);

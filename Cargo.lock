@@ -570,6 +570,7 @@ dependencies = [
 name = "config"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "discovery",
  "indexmap",
  "plugins",

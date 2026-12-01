@@ -515,11 +515,11 @@ tasks:
             "sources.a.type: it is missing: write the source's type, one of static, http, dns, command, push",
             "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, command, push",
             "sources.g,h: the name of a push source is the hostname its router sends: it has no comma, no slash and no space around it",
-            "sources.i.password: it is missing",
             "sources.c.addresses: there is no such key here: the keys are family, urls, every, lifetime",
             "sources.d.family: 5 is no family of addresses: write 4 or 6",
             "sources.e.addresses: \"home\" is not an address: write it as 203.0.113.5 or 2001:db8::1",
             "sources.f.lifetime: it is shorter than every, so an address would expire before it is asked again: write one at least as long",
+            "sources.i.password: it is missing, and no key's permission of addresses names the source: write the password its router sends, or such a permission",
             "tasks.none.hosts: it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:",
             "tasks.other.sources[0]: there is no source wan: the sources are a, b, g,h, i, c, d, e, f, j",
             "tasks.rule.hosts[0].address.prefix_source: the source j is of type dns, which has no prefix: only a push source has one, sent by its router",
@@ -963,6 +963,150 @@ web:
         "certificates.spare: no listener shows it: name it in a listener's tls, or leave it out",
         "listeners.d.server_name: dns.example.com is the listener b's already: each listener has a name of its own",
         "listeners.e.server_name: dns.example.com is the listener b's already: each listener has a name of its own",
+    ];
+    assert_eq!(problems, expected, "{problems:#?}");
+}
+
+#[test]
+fn a_key_of_updates_may_change_what_its_permissions_say() {
+    let text = r#"
+sources:
+  vps:
+    type: push
+listeners:
+  home:
+    listen: dns://192.168.1.2
+resolvers:
+  home:
+    listeners:
+      - home
+    upstream: 1.1.1.1
+    updates:
+      allow:
+        - 192.168.1.0/24
+      keys:
+        nas:
+          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          permissions:
+            - challenges:
+                zone: public
+                names:
+                  - nas.lan
+        vps:
+          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          allow: 198.51.100.0/24
+          permissions:
+            - addresses:
+                source: vps
+                zone: example.com
+            - names:
+                zone: lan.example.com
+zones:
+  public:
+    provider: cloudflare
+    token: abc
+    zone: example.com
+tasks:
+  vps:
+    sources:
+      - vps
+    names:
+      public:
+        - vps
+"#;
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let updates = &config.resolvers["home"].updates;
+    assert_eq!(updates.keys.keys().collect::<Vec<_>>(), ["nas", "vps"]);
+    assert_eq!(
+        updates.keys["nas"].secret,
+        b"0123456789abcdef0123456789abcdef"
+    );
+    assert_eq!(
+        (
+            updates.allow.as_ref().unwrap().len(),
+            updates.keys["vps"].allow.as_ref().unwrap().len()
+        ),
+        (1, 1)
+    );
+    assert_eq!(updates.keys["vps"].permissions.len(), 2);
+
+    let wrong = r#"
+sources:
+  vps:
+    type: push
+    password: x
+  wan:
+    type: dns
+listeners:
+  home:
+    listen: dns://192.168.1.2
+resolvers:
+  home:
+    listeners:
+      - home
+    upstream: 1.1.1.1
+    updates:
+      keys:
+        "a key":
+          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+        short:
+          secret: c2hvcnQ=
+        text:
+          secret: not base64!
+        none:
+          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+        one:
+          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          permissions:
+            - challenges:
+                zone: nowhere
+                names:
+                  - nas
+            - challenges:
+                zone: duck
+                names:
+                  - nas
+            - challenges:
+                zone: public
+                names:
+                  - nas.example.org.
+                  - nas
+            - addresses:
+                source: wan
+                zone: example.com
+        two:
+          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          permissions:
+            - challenges:
+                zone: public
+                names:
+                  - NAS
+zones:
+  public:
+    provider: cloudflare
+    token: abc
+    zone: example.com
+  duck:
+    provider: gravity
+    url: http://192.168.1.2:8008
+    token: abc
+    zone: lan
+"#;
+    let problems: Vec<String> = load(wrong, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let expected = [
+        "resolvers.home.updates.keys.a key: the name of a key is the name its client signs with, a name of DNS: write it with letters, digits, hyphens and dots, as nas",
+        "resolvers.home.updates.keys.short.secret: it is shorter than 16 bytes, which is no secret: write the one tsig-keygen -a hmac-sha256 makes",
+        "resolvers.home.updates.keys.text.secret: it is not base64: write the secret as tsig-keygen -a hmac-sha256 prints it, after secret",
+        "resolvers.home.updates.keys.none.permissions: it is empty, so the key may change nothing: write what it may, as - challenges:, - addresses: or - names:",
+        "resolvers.home.updates.keys.one.permissions[0].challenges.zone: there is no zone nowhere of a provider: the zones are public, duck",
+        "resolvers.home.updates.keys.one.permissions[1].challenges.zone: the provider of the zone duck writes no TXT records, which a challenge is: write a zone of a provider that does",
+        "resolvers.home.updates.keys.one.permissions[2].challenges.names[0]: nas.example.org. is not of the zone example.com: write a name of the zone, as nas or nas.example.com",
+        "resolvers.home.updates.keys.one.permissions[3].addresses.source: there is no push source wan: the push sources are vps",
+        "resolvers.home.updates.keys.two.permissions[0]: _acme-challenge.nas.example.com is what resolvers.home.updates.keys.one.permissions[2] may change already: a name is changed by one key alone",
     ];
     assert_eq!(problems, expected, "{problems:#?}");
 }

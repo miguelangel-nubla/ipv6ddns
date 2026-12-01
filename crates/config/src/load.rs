@@ -162,6 +162,29 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let zones = zones(top.remove("zones"), &mut local, &mut problems);
     let local_zones = crate::dns::zones(local, &resolvers, &mut problems);
     crate::dns::loops(&resolvers, &local_zones, &mut problems);
+    {
+        // Each zone of a provider, with whether it writes TXT records; and each push source,
+        // with whether it has a password.
+        let http = providers::Http::new().ok();
+        let of_providers: IndexMap<String, (Option<values::Fqdn>, bool)> = zones
+            .iter()
+            .map(|(name, zone)| {
+                let writes = http
+                    .as_ref()
+                    .and_then(|http| zone.settings.build(http).ok())
+                    .is_some_and(|provider| provider.writes_text());
+                (name.clone(), (zone.settings.zone().cloned(), writes))
+            })
+            .collect();
+        let pushes: IndexMap<String, bool> = given
+            .iter()
+            .filter_map(|(name, source)| match &source.settings {
+                sources::Settings::Push(push) => Some((name.clone(), push.password.is_some())),
+                _ => None,
+            })
+            .collect();
+        crate::dns::permissions(&resolvers, &of_providers, &pushes, &mut problems);
+    }
     // Each zone a task may name, with the name of the zone where it is known already.
     let mut origins: IndexMap<String, Option<values::Fqdn>> = zones
         .iter()

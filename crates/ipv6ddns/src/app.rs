@@ -104,6 +104,13 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
     let (desired_tx, desired_rx) = watch::channel(Arc::new(Desired::default()));
     let update_now = Arc::new(Notify::new());
     let mut zones = IndexMap::new();
+    // Each zone's provider, for the keys that write challenges there.
+    let of_zone: IndexMap<String, Arc<dyn providers::Provider>> = config
+        .zones
+        .keys()
+        .cloned()
+        .zip(providers.iter().cloned())
+        .collect();
     for ((name, zone), provider) in config.zones.iter().zip(providers) {
         let (status_tx, status_rx) = watch::channel(Arc::new(ZoneStatus::default()));
         zones.insert(name.clone(), (zone.settings.provider(), status_rx));
@@ -186,6 +193,58 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
         resolvers: runtimes.clone(),
         blocklists: lists.clone(),
     };
+    // The keys of dynamic updates, now that what they write to is there.
+    for (name, settings) in &config.resolvers {
+        if settings.updates.keys.is_empty() {
+            continue;
+        }
+        let at = |key: &str| format!("resolvers.{name}.updates.keys.{key}");
+        let mut keys = Vec::new();
+        for (key_name, key) in &settings.updates.keys {
+            let mut grants = Vec::new();
+            for permission in &key.permissions {
+                grants.push(match permission {
+                    config::Permission::Challenges { zone, names } => {
+                        crate::updates::Grant::Challenges {
+                            zone: zone.clone(),
+                            spelled: names.clone(),
+                            provider: of_zone.get(zone).cloned().ok_or_else(|| {
+                                format!("{}: there is no zone {zone}", at(key_name))
+                            })?,
+                            resolved: tokio::sync::OnceCell::new(),
+                        }
+                    }
+                    config::Permission::Addresses { source, zone, name } => {
+                        let full = config::names::in_zone(name.as_deref().unwrap_or(source), zone)
+                            .map_err(|error| format!("{}: {error}", at(key_name)))?;
+                        crate::updates::Grant::Addresses {
+                            origin: config::dns::name_of(zone).to_lowercase(),
+                            name: config::dns::name_of(&full).to_lowercase(),
+                            push: state.pushes.get(source).cloned().ok_or_else(|| {
+                                format!("{}: there is no push source {source}", at(key_name))
+                            })?,
+                        }
+                    }
+                    config::Permission::Names { zone } => crate::updates::Grant::Names {
+                        origin: config::dns::name_of(zone).to_lowercase(),
+                        reports: discovery.reports.clone(),
+                        reporter: discovery::Reporter::plugin(key_name, "update"),
+                    },
+                });
+            }
+            let allow = key.allow.clone().map(Arc::new);
+            keys.push(
+                crate::updates::KeyAtWork::new(key_name, key.secret.clone(), allow, grants)
+                    .map_err(|error| format!("{}: {error}", at(key_name)))?,
+            );
+        }
+        if let Some(runtime) = state.resolvers.get(name) {
+            runtime.set_updates(crate::updates::Updates {
+                keys,
+                allow: settings.updates.allow.clone().map(Arc::new),
+            });
+        }
+    }
     bound.run(&mut tasks, state.clone(), stop.clone());
     // The lists once the resolvers serve: the name of a list's server may be asked of them.
     for ((name, settings), loaded) in config.blocklists.iter().zip(list_senders) {
