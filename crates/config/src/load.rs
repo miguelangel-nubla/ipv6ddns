@@ -70,6 +70,7 @@ const TOP: &[&str] = &[
     "zones",
     "listeners",
     "resolvers",
+    "blocklists",
     "tasks",
     "web",
     "state_dir",
@@ -136,7 +137,26 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     };
     let given = given(top.remove("sources"), &sources.folder, &mut problems);
     let listeners = crate::dns::listeners(top.remove("listeners"), &mut problems);
-    let resolvers = crate::dns::resolvers(top.remove("resolvers"), &listeners, &mut problems);
+    let blocklists = crate::dns::blocklists(top.remove("blocklists"), &mut problems);
+    let resolvers = crate::dns::resolvers(
+        top.remove("resolvers"),
+        &listeners,
+        &blocklists,
+        &mut problems,
+    );
+    for name in blocklists.keys() {
+        if !resolvers.values().any(|resolver| {
+            resolver
+                .block
+                .as_ref()
+                .is_some_and(|block| block.lists.contains(name))
+        }) {
+            problems.push(Problem::at(
+                &format!("blocklists.{name}"),
+                "no resolver uses it: name it in a resolver's block.lists, or leave it out",
+            ));
+        }
+    }
     let mut local = Vec::new();
     let zones = zones(top.remove("zones"), &mut local, &mut problems);
     let local_zones = crate::dns::zones(local, &resolvers, &mut problems);
@@ -208,6 +228,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         local_zones,
         listeners,
         resolvers,
+        blocklists,
         tasks,
         plugins,
         sources: given,

@@ -33,6 +33,8 @@ pub struct Config {
     /// Where the servers listen, by the name the servers call each.
     pub listeners: IndexMap<String, Listener>,
     pub resolvers: IndexMap<String, Resolver>,
+    /// The lists of names to block, by the name the resolvers call each.
+    pub blocklists: IndexMap<String, dns::Blocklist>,
     pub tasks: IndexMap<String, Task>,
     /// What asks a router for the hosts it knows, by the name the report calls each.
     pub plugins: IndexMap<String, Plugin>,

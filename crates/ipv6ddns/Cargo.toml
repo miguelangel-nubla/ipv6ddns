@@ -23,6 +23,9 @@ url = { workspace = true }
 discovery = { workspace = true }
 plugins = { workspace = true }
 providers = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+serde = { workspace = true }
 resolver = { workspace = true }
 sources = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

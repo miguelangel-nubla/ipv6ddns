@@ -261,7 +261,7 @@ web:
     );
     let expected = [
         "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
-        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, tasks, web, state_dir",
+        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, tasks, web, state_dir",
         "log.level: \"loud\" is none of: debug, info, warn, error",
         "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl",
         "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
@@ -723,4 +723,116 @@ zones:
             "resolvers.lan: the CNAMEs a.home.arpa. -> b.home.arpa. -> c.home.arpa. -> a.home.arpa. are a loop: a name of it has no answer"
         ]
     );
+}
+
+#[test]
+fn a_resolver_forwards_domains_and_blocks_lists() {
+    let text = r#"
+listeners:
+  lan:
+    listen: dns://192.168.1.2
+blocklists:
+  pro:
+    url: https://lists.example/pro.txt
+  tif:
+    url: https://lists.example/tif.txt
+    every: 12h
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+    bootstrap: 9.9.9.9
+    forward:
+      - domain: Lan.example.com
+        upstream: maas.example.net
+      - domain: 3.2.10.in-addr.arpa
+        upstream:
+          - 10.2.3.204
+          - 10.2.3.205:5353
+    block:
+      lists:
+        - pro
+        - tif
+      allow:
+        - school.example.com
+      answer: "null"
+      ttl: 5m
+"#;
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let resolver = &config.resolvers["lan"];
+    let domains: Vec<String> = resolver
+        .forward
+        .iter()
+        .map(|f| format!("{} {}", f.domain, f.upstream.len()))
+        .collect();
+    assert_eq!(domains, ["lan.example.com. 1", "3.2.10.in-addr.arpa. 2"]);
+    let block = resolver.block.as_ref().unwrap();
+    assert_eq!(
+        (block.lists.len(), block.allow.len(), block.ttl),
+        (2, 1, Duration::from_secs(300))
+    );
+    assert_eq!(block.answer, resolver::BlockedAnswer::Null);
+    assert_eq!(config.blocklists["pro"].every, Duration::from_secs(86400));
+    assert_eq!(config.blocklists["tif"].every, Duration::from_secs(43200));
+
+    let wrong = r#"
+listeners:
+  lan:
+    listen: dns://192.168.1.2
+blocklists:
+  hagezi/pro:
+    url: https://lists.example/pro.txt
+  pro:
+    url: ftp://lists.example/pro.txt
+    every: 10m
+  Pro:
+    url: https://lists.example/pro.txt
+  unused:
+    url: https://lists.example/unused.txt
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+    forward:
+      - domain: dns://lan.example.com
+        upstream: 10.2.3.204
+      - domain: lan.example.com
+      - domain: lan.example.com.
+        upstream: maas.example.net
+    block:
+      lists:
+        - pr
+      allow:
+        - school example
+      ttl: 2d
+  other:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+    block: {}
+"#;
+    let problems: Vec<String> = load(wrong, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let expected = [
+        "blocklists.hagezi/pro: the name of a blocklist is that of its file in state_dir: write it with letters, digits, - and _ alone, as hagezi_pro",
+        "blocklists.pro.url: \"ftp://lists.example/pro.txt\" is not a URL of http:// or https://: write it as https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
+        "blocklists.pro.every: less than an hour is more often than a list's server takes, and lists change daily: write an hour at the least, as every: 24h",
+        "blocklists.Pro: its name and that of pro differ by their case alone, and each is that of its file in state_dir, which would be one file where the system doesn't tell them apart: write another name for one of them",
+        "resolvers.lan.forward[0].domain: \"dns://lan.example.com\" is not a domain: write the name alone, as lan.example.com or 3.2.10.in-addr.arpa, with no scheme, port, path or wildcard",
+        "resolvers.lan.forward[1].upstream: it is missing: write one or more servers to ask about the names of lan.example.com, as - 10.2.3.204. Without them, leave the domain out: its names are asked of the resolver's upstream",
+        "resolvers.lan.forward[2].domain: lan.example.com. is forwarded already, by resolvers.lan.forward[0]: write each domain once, with all of its servers in its upstream",
+        "resolvers.lan.block.lists[0]: there is no blocklist pr: the blocklists are pro, unused",
+        "resolvers.lan.block.allow[0]: \"school example\" is not a name, as school.example.com, which is answered with every name below it. A name of other letters is written in punycode, as xn--bcher-kva.example",
+        "resolvers.lan.block.ttl: the TTL of a blocked answer is from a second to a day: write it as ttl: 1m",
+        "resolvers.other.block.lists: it is missing: write the blocklists whose names the resolver answers as blocked, each one of blocklists:",
+        "resolvers.other.listeners: the listener lan is the resolver lan's already: a listener has one resolver, so give this one a listener of its own",
+        "blocklists.pro: no resolver uses it: name it in a resolver's block.lists, or leave it out",
+        "blocklists.unused: no resolver uses it: name it in a resolver's block.lists, or leave it out",
+    ];
+    assert_eq!(problems, expected, "{problems:#?}");
 }

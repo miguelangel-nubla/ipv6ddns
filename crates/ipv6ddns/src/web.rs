@@ -179,6 +179,12 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
     }
 }
 
+fn seconds_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 /// Everything the program knows, as JSON. A time is said as the seconds until it, or since it:
 /// whoever reads it has another clock.
 pub fn status(state: &State) -> Value {
@@ -250,6 +256,24 @@ pub fn status(state: &State) -> Value {
         .iter()
         .map(|(name, runtime)| (name.clone(), runtime.status()))
         .collect();
+    let blocklists: serde_json::Map<String, Value> = state
+        .blocklists
+        .iter()
+        .map(|(name, loaded)| {
+            let loaded = loaded.borrow().clone();
+            let seconds = seconds_now();
+            let value = json!({
+                "names": loaded.list.len(),
+                "bytes": loaded.list.bytes(),
+                "unreadable": loaded.list.unreadable,
+                "last_success_seconds_ago": loaded.last_success.map(|at| seconds.saturating_sub(at)),
+                "last_refresh_seconds_ago": loaded.last_refresh.map(|at| seconds.saturating_sub(at)),
+                "next_refresh_in_seconds": loaded.next_refresh.map(|at| at.saturating_sub(seconds)),
+                "error": loaded.last_error.as_ref().map(|_| HIDDEN),
+            });
+            (name.clone(), value)
+        })
+        .collect();
     let snapshot = state.hosts.now();
     let hosts: Vec<Value> = snapshot
         .hosts
@@ -283,6 +307,7 @@ pub fn status(state: &State) -> Value {
         "plugins": plugins,
         "sources": sources,
         "resolvers": resolvers,
+        "blocklists": blocklists,
         "hosts": hosts,
     })
 }

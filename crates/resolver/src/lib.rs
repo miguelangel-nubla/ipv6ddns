@@ -6,15 +6,18 @@
 //! one view from its start to its end.
 
 mod answer;
+mod blocklist;
 mod cache;
 mod records;
 mod reverse;
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
+use std::sync::Arc;
 use std::time::Instant;
 
-pub use answer::{Kind, Pending, Reply, Step, UDP_SIZE, udp_limit, wire};
+pub use answer::{Kind, Pending, Reply, Route, Step, UDP_SIZE, udp_limit, wire};
+pub use blocklist::Blocklist;
 pub use cache::Cache;
 pub use hickory_proto::op::Message;
 pub use hickory_proto::rr::{Name, RData, Record};
@@ -57,4 +60,31 @@ pub struct View {
     /// The resolver's own records, of names outside its zones.
     pub own: BTreeMap<Name, Vec<Record>>,
     pub private_reverse: PrivateReverse,
+    /// The domains whose names are asked of servers of their own, and not of the upstream
+    /// ones: a name is of the deepest that holds it.
+    pub forward: Vec<Name>,
+    pub block: Option<Block>,
+}
+
+/// What a blocked name is answered.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BlockedAnswer {
+    /// No such name, for any type: the client gives up at once.
+    #[default]
+    NxDomain,
+    /// `0.0.0.0` and `::`, and no data of any other type: for the apps that ask again of a
+    /// name that doesn't exist.
+    Null,
+}
+
+/// The names a resolver answers as blocked.
+#[derive(Clone, Debug, Default)]
+pub struct Block {
+    /// The lists whose names are blocked, each with every name below it.
+    pub lists: Vec<Arc<Blocklist>>,
+    /// The names never blocked, each with every name below it.
+    pub allow: Vec<Name>,
+    pub answer: BlockedAnswer,
+    /// How long a client keeps a blocked answer.
+    pub ttl: u32,
 }

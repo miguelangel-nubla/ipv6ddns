@@ -36,6 +36,8 @@ pub struct State {
     pub update_now: Arc<Notify>,
     /// The resolvers, each by its name.
     pub resolvers: IndexMap<String, Arc<Runtime>>,
+    /// The blocklists, each as it is now.
+    pub blocklists: IndexMap<String, watch::Receiver<crate::blocklists::Loaded>>,
 }
 
 /// Runs the configuration until `stop` is cancelled. It fails at once when something it needs
@@ -117,6 +119,13 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
             stop.clone(),
         ));
     }
+    let mut lists = IndexMap::new();
+    let mut list_senders = Vec::new();
+    for name in config.blocklists.keys() {
+        let (loaded_tx, loaded_rx) = watch::channel(crate::blocklists::Loaded::default());
+        lists.insert(name.clone(), loaded_rx);
+        list_senders.push(loaded_tx);
+    }
     let mut source_states = IndexMap::new();
     let mut pushes = IndexMap::new();
     let given_changed = Arc::new(Notify::new());
@@ -159,14 +168,25 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
         zones,
         update_now,
         resolvers: runtimes.clone(),
+        blocklists: lists.clone(),
     };
     bound.run(&mut tasks, state.clone(), stop.clone());
+    // The lists once the resolvers serve: the name of a list's server may be asked of them.
+    for ((name, settings), loaded) in config.blocklists.iter().zip(list_senders) {
+        tasks.spawn(crate::blocklists::run(
+            name.clone(),
+            settings.clone(),
+            config.state_dir.clone(),
+            loaded,
+            Arc::clone(&given_changed),
+            stop.clone(),
+        ));
+    }
     tasks.spawn(follow(
         config,
         discovery.hosts.clone(),
-        state.sources.clone(),
+        state.clone(),
         given_changed,
-        runtimes,
         desired_tx,
         stop.clone(),
     ));
@@ -191,12 +211,12 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
 async fn follow(
     config: Config,
     mut hosts: Hosts,
-    sources: IndexMap<String, (&'static str, watch::Receiver<sources::Status>)>,
+    state: State,
     given_changed: Arc<Notify>,
-    resolvers: IndexMap<String, Arc<Runtime>>,
     desired_tx: watch::Sender<Arc<Desired>>,
     stop: CancellationToken,
 ) {
+    let (sources, resolvers, lists) = (state.sources, state.resolvers, state.blocklists);
     let mut snapshot = hosts.now();
     loop {
         let mut given = Given::default();
@@ -231,8 +251,14 @@ async fn follow(
                     })
                     .or_insert(end);
             }
+            // The lists as they are now: one with no names yet blocks nothing.
+            let blocked: std::collections::BTreeMap<String, Arc<resolver::Blocklist>> = lists
+                .iter()
+                .map(|(name, loaded)| (name.clone(), Arc::clone(&loaded.borrow().list)))
+                .filter(|(_, list)| !list.is_empty())
+                .collect();
             for (name, runtime) in &resolvers {
-                runtime.set_view(crate::dns::view_of(&config, name, &now, &|ip| {
+                runtime.set_view(crate::dns::view_of(&config, name, &now, &blocked, &|ip| {
                     ends.get(&ip).copied().flatten()
                 }));
             }
