@@ -33,6 +33,8 @@ pub struct Local {
     pub network: Prefix,
     /// The index of its interface, of an address that works on its link alone.
     pub scope: u32,
+    /// The index of its interface, of any address.
+    pub index: u32,
 }
 
 /// The machine's addresses now.
@@ -47,6 +49,7 @@ pub fn machine() -> Vec<Local> {
         let (Some(address), Some(mask)) = (interface.address, interface.netmask) else {
             continue;
         };
+        let index = nix::net::if_::if_nametoindex(interface.interface_name.as_str()).unwrap_or(0);
         if let (Some(address), Some(mask)) = (address.as_sockaddr_in(), mask.as_sockaddr_in()) {
             let ip = IpAddr::V4(address.ip());
             let length = u32::from(mask.ip()).leading_ones() as u8;
@@ -55,6 +58,7 @@ pub fn machine() -> Vec<Local> {
                     ip,
                     network,
                     scope: 0,
+                    index,
                 });
             }
         } else if let (Some(address), Some(mask)) =
@@ -77,7 +81,12 @@ pub fn machine() -> Vec<Local> {
             let ip = IpAddr::V6(bits.into());
             let length = mask.ip().to_bits().leading_ones() as u8;
             if let Some(network) = Prefix::new(ip, length) {
-                found.push(Local { ip, network, scope });
+                found.push(Local {
+                    ip,
+                    network,
+                    scope,
+                    index,
+                });
             }
         }
     }
@@ -628,6 +637,7 @@ mod tests {
             ip,
             network: Prefix::new(ip, length).unwrap(),
             scope,
+            index: scope,
         }
     }
 

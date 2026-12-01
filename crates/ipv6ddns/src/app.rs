@@ -281,6 +281,13 @@ pub async fn run_with(
             watched,
             stop.clone(),
         ));
+        if config
+            .homeassistant
+            .as_ref()
+            .is_some_and(|device| device.announce)
+        {
+            tasks.spawn(crate::announce::run(state.clone(), stop.clone()));
+        }
     }
     // The keys of dynamic updates, now that what they write to is there.
     for (name, settings) in &config.resolvers {
