@@ -26,8 +26,8 @@ The Go code is not ported line by line. These are the differences:
 ```
 Cargo.toml        the workspace: members, shared dependencies, lints, profiles
 crates/
-  hosts/          the host table: MACs, addresses, their records and lifetimes, names, changes; no I/O
-  discovery/      what finds the hosts: the protocols, the sockets of each system, the plugins
+  ipv6disc/       the discovery library, published: the host table, the protocols, the sockets
+                  of each system, the plugins
   config/         the configuration: its types, loading, secrets, validation, the schema
   providers/      the DNS providers: the trait, and a module for each provider
   resolver/       the DNS server: zones, forwarding, the cache, blocking, DoT, DoH, DoQ, updates
@@ -35,9 +35,18 @@ crates/
   ipv6ddns/       the command: tasks, sources, the report, metrics, the terminal view
 ```
 
-A crate is added in the phase that gives it code, not before. More may be split off when a part earns it, as `acme`. No package is published to crates.io.
+A crate is added in the phase that gives it code, not before. More may be split off when a part earns it, as `acme`.
 
-The library crates are named by what they do, without the product's name: they are parts of the workspace, not products of their own.
+The other crates are named by what they do, without the product's name: they are parts of the command, not products of their own, and aren't published.
+
+### ipv6disc
+
+The discovery is a library for other programs too, as ipv6disc is in Go. It is the crate `ipv6disc`, published on crates.io from this repository: no repository or package of its own.
+
+- **One crate.** The host table is a module of it, with no I/O, not a crate apart: every program that discovers needs it, and two crates would be two versions to publish.
+- **Features for what not every program wants.** The MikroTik and UniFi plugins, and the reading of its configuration file, are features, so that a program that doesn't use them doesn't build an HTTP client or YAML.
+- **Its API is public.** It follows semver and is documented on docs.rs. The other crates have no API to keep.
+- **No command of its own.** ipv6ddns with no tasks and no credentials runs the discovery alone, and its report and `--live` show the hosts, as the ipv6disc command does. The ipv6disc command, its packages and its image are retired at the cutover, and the Go repository is archived.
 
 ## Libraries
 
@@ -63,7 +72,7 @@ No C library is linked: the Linux binaries are static, with musl, as the Go ones
 
 ## What each system gets
 
-The same as with Go. Packet sockets, for ARP and for hearing DHCP and LLDP, are on Linux alone. macOS and the BSDs have ICMPv6, the UDP protocols and their neighbor table. Windows and Solaris find less. Each system's sockets are in `discovery::sys`, the only module where `unsafe` is allowed.
+The same as with Go. Packet sockets, for ARP and for hearing DHCP and LLDP, are on Linux alone. macOS and the BSDs have ICMPv6, the UDP protocols and their neighbor table. Windows and Solaris find less. Each system's sockets are in `ipv6disc::sys`, the only module where `unsafe` is allowed.
 
 The release targets:
 
@@ -88,7 +97,7 @@ How each target is linked from the release's machine, with zig or with cross's i
 Each phase ends with its tests passing, committed on `rust`. A phase that adds a part of the configuration shows that part for review before it is built.
 
 0. **The skeleton.** The workspace, the toolchain, the lints, CI.
-1. **The host table.** `hosts`, with the tests of ipv6disc's state, records, names and moves.
+1. **The host table.** The `ipv6disc` crate's host table, with the tests of ipv6disc's state, records, names and moves.
 2. **Discovery on Linux, the least of it.** The interfaces, this machine's own addresses, NDP, ICMPv6 ping, and the neighbor table by netlink. The harness of the live tests.
 3. **The first slice.** The new configuration, the filters, the tasks, the reconciler, two providers, Technitium and Cloudflare, and `/status.json`. The first binary that keeps a name up to date.
 4. **The rest of discovery.** IPv4 by ARP; the names, by mDNS, LLMNR, NetBIOS, DHCP, LLDP, SSDP, WSD and reverse DNS; solicitation; macOS, the BSDs and Windows; the plugins: the kernel's tables, MikroTik and UniFi.
@@ -99,7 +108,3 @@ Each phase ends with its tests passing, committed on `rust`. A phase that adds a
 9. **The release and the cutover.** goreleaser's Rust builder, for the archives, the packages and the images; the Nix flake; the Homebrew formula; the documentation and the migration page. Then the release that replaces the Go.
 
 The first slice comes before the rest on purpose. It runs the design end to end along one path, while changing that design is still cheap.
-
-## Open
-
-- **ipv6disc on its own.** ipv6disc is also a command, with its own packages, and a Go library. The options are a `discover` subcommand of the one binary, a second binary of the workspace, or the discovery crate published on crates.io. To decide by phase 4.
