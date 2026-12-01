@@ -1,0 +1,207 @@
+# An example of every part of a configuration. Every key, with what it takes:
+# https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/reference/configuration.md
+
+log:
+  level: info                   # debug, info, warn, error
+
+# Where the servers listen, each entry with its scheme: dns://, tls://, quic://, https://, http://
+# and esphome://. A network is each of the machine's addresses in it.
+listeners:
+  web:
+    listen:
+      - http://8053             # the report, /status.json and /metrics, on every address
+  lan:
+    listen:
+      - dns://192.168.1.0/24    # the machine's address in it, port 53
+
+web:
+  listeners:
+    - web
+
+# Addresses without a MAC, for the tasks that name them.
+sources:
+  # The network's public IPv4, as DNS resolvers see it: the A record of a server behind NAT.
+  wan:
+    type: dns
+    family:
+      - 4
+    every: 3m
+  # Or from an echo service over HTTPS, or a command of yours:
+  wan-http:
+    type: http
+    family:
+      - 4
+      - 6
+  wan-command:
+    type: command
+    command: curl
+    args:
+      - -s
+      - --ipv4
+      - ifconfig.me
+    every: 3m
+    lifetime: 10m
+  # Addresses that don't change, or that discovery can't reach.
+  fixed:
+    type: static
+    addresses:
+      - 192.168.1.123
+
+# Which addresses of which hosts, and the names that get them, by zone.
+tasks:
+  home:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          prefix: 2000::/3
+    # And the public IPv4, for the A record.
+    sources:
+      - wan
+    names:
+      public:
+        - "@"
+  server:
+    sources:
+      - fixed
+    hosts:
+      - mac: 00:11:22:33:44:56
+        address:
+          prefix: fc00::/7
+          type:
+            - eui64
+          # Only what the router's neighbor table has.
+          seen:
+            - reported:
+                by:
+                  - router
+                from:
+                  - neighbors
+    names:
+      gravity:
+        - myserver
+        - "*.myserver"
+  # A device's local IPv4 addresses: a filter takes IPv6 alone unless its family says.
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:57
+        address:
+          family:
+            - 4
+          type:
+            - private
+    names:
+      gravity:
+        - nas
+      # And in the zone ipv6ddns answers itself, as nas.lan.example.com.
+      home:
+        - nas
+  # Every host by the name it gives itself, in the zone ipv6ddns answers.
+  everyone:
+    hosts:
+      - address:
+          type:
+            - ula
+    names:
+      home:
+        - "{hostname}"
+
+# A DNS server of ipv6ddns's own, for the clients of the LAN: it answers the zones of the
+# provider resolver, and asks the router the rest. See docs/resolver.md.
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream:
+      - 192.168.1.1
+      - 1.1.1.1
+    records:
+      - www.example.com. CNAME nas.lan.example.com.
+
+# The zones the names are written in: each at a provider, with the access to it.
+zones:
+  home:
+    provider: resolver
+    zone: lan.example.com
+    records:
+      - printer A 192.168.1.20
+      - files CNAME nas
+  public:
+    provider: cloudflare
+    token: 01234567-89ab-cdef-0123-456789abcdef
+    zone: example.com
+    ttl: 5m
+    debounce: 10s
+  gravity:
+    provider: gravity
+    url: http://192.168.1.2:8008
+    token: mytoken
+    zone: lan
+    ttl: 10m
+  openwrt:
+    provider: openwrt
+    address: 192.168.1.1
+    username: root
+    identity_file: /etc/ipv6ddns/id_ed25519
+    # Recommended: the fingerprint of the router's key. Without it any key is believed, and the
+    # log tells the one it saw. To get it: ssh-keyscan HOST | ssh-keygen -lf -
+    # host_key: SHA256:...
+    zone: lan
+  opnsense:
+    provider: opnsense
+    url: https://opnsense.lan
+    key: your_api_key
+    secret: your_api_secret
+    zone: example.com
+    ttl: 1h
+    retry: 1m
+    # tls_fingerprint: the server certificate's SHA-256, when it can't be verified
+  mikrotik:
+    provider: mikrotik
+    address: 192.168.88.1
+    username: admin
+    password: password
+    tls: true
+    # tls_fingerprint: the router's certificate's SHA-256, as its own is signed by itself
+    zone: lan
+    ttl: 5m
+  route53:
+    provider: route53
+    access_key_id: AKIAEXAMPLE
+    secret_access_key: your_secret_key
+    hosted_zone_id: Z1234567890
+    ttl: 1h
+  windows:
+    provider: windows
+    # Over SSH, as here; without address, on the Windows Server itself.
+    address: 192.168.1.5
+    username: Administrator
+    password: password
+    zone: corp.example.com
+
+# What asks a router for the hosts it knows: its neighbor table, and its DHCP leases.
+plugins:
+  router:
+    type: mikrotik
+    every: 90s
+    address: 192.168.88.1
+    username: admin
+    # From the environment's variable: see Secrets in docs/configuration.md.
+    password: ${ROUTER_PASSWORD}
+    tls: true
+  firewall:
+    type: freebsd
+    every: 90s
+    address: pfsense.lan
+    username: admin
+    identity_file: /etc/ipv6ddns/id_ed25519
+
+discovery:
+  lifetime: 1h                  # how long an address stays after it was last seen
+  ipv4: true                    # the hosts' IPv4 addresses too, by ARP
+  name_servers:                 # asked for the names of the hosts' addresses
+    - 192.168.1.1
+  # Not on the bridges of containers: their hosts aren't the network's.
+  exclude_interfaces:
+    - docker*
+    - br-*
+    - veth*
