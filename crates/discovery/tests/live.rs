@@ -689,3 +689,82 @@ async fn it_asks_a_dns_server_for_the_name_of_an_address() {
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
+
+#[tokio::test]
+async fn it_hears_the_names_hosts_tell_their_dhcp_server_and_the_link() {
+    let lan = Lan::new();
+    let ours = format!("10.78.{}.1", lan.n % 250);
+    let theirs = format!("10.78.{}.2", lan.n % 250);
+    let everyone = format!("10.78.{}.255:67", lan.n % 250);
+    ip(&["addr", "add", &format!("{ours}/24"), "dev", &lan.ours]);
+    lan.peer(&["addr", "add", &format!("{theirs}/24"), "dev", &lan.theirs]);
+    let stop = CancellationToken::new();
+    let mut discovery = Discovery::start(quick(&lan), stop.clone()).unwrap();
+    until(&mut discovery.hosts, SOON, "the other host", |s| {
+        has(s, lan.their_mac(), lan.address(2))
+    })
+    .await;
+    let index = {
+        let theirs = lan.theirs.clone();
+        as_the_peer(&lan, move || {
+            nix::net::if_::if_nametoindex(theirs.as_str()).unwrap()
+        })
+    };
+
+    // Over IPv6: a solicitation to the servers' group, with its name.
+    let client6 = peer_socket(&lan, 546, None);
+    let mut solicit = vec![1, 0xaa, 0xbb, 0xcc, 0, 39, 0, 9, 0, 7];
+    solicit.extend_from_slice(b"laptop6");
+    let servers = std::net::SocketAddrV6::new("ff02::1:2".parse().unwrap(), 547, 0, index);
+
+    // Over IPv4: a request to every host of the network, with its name.
+    let client4 = as_the_peer(&lan, move || {
+        let socket = std::net::UdpSocket::bind((theirs.as_str(), 68)).unwrap();
+        socket.set_broadcast(true).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        socket
+    });
+    let client4 = tokio::net::UdpSocket::from_std(client4).unwrap();
+    let mut request = vec![0u8; 236];
+    request[..3].copy_from_slice(&[1, 1, 6]);
+    request[28..34].copy_from_slice(&lan.their_mac().bytes());
+    request.extend_from_slice(&[0x63, 0x82, 0x53, 0x63, 53, 1, 3, 12, 7]);
+    request.extend_from_slice(b"laptop4");
+    request.push(255);
+
+    // Over LLDP: a frame to the nearest bridge's group.
+    let handle = tokio::runtime::Handle::current();
+    let lldp = as_the_peer(&lan, move || {
+        let _runtime = handle.enter();
+        discovery::sys::PacketSocket::open(0x88cc).unwrap()
+    });
+    let mut frame = vec![2, 7, 4];
+    frame.extend_from_slice(&lan.their_mac().bytes());
+    frame.extend_from_slice(&[4, 3, 5, b'p', b'1', 6, 2, 0, 120, 10, 6]);
+    frame.extend_from_slice(b"switch");
+    frame.extend_from_slice(&[0, 0]);
+    let group = Mac::new([0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e]);
+
+    let telling = tokio::spawn(async move {
+        loop {
+            client6.send_to(&solicit, servers).await.unwrap();
+            client4.send_to(&request, &everyone).await.unwrap();
+            lldp.send(&frame, index, group).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+    let by = format!("by dhcp on {}", lan.ours);
+    let wanted = [
+        format!("laptop6 {by}"),
+        format!("laptop4 {by}"),
+        format!("switch by lldp on {}", lan.ours),
+    ];
+    until(&mut discovery.hosts, SOON, "the three names", |s| {
+        let names = names_of(s, lan.their_mac());
+        wanted.iter().all(|name| names.contains(name))
+    })
+    .await;
+    telling.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}

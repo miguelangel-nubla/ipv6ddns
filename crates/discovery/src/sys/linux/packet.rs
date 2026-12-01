@@ -7,7 +7,7 @@
 use std::io::{self, IoSlice, IoSliceMut};
 use std::os::fd::AsRawFd;
 
-use nix::sys::socket::{LinkAddr, MsgFlags, SockaddrLike, recvmsg, sendmsg};
+use nix::sys::socket::{LinkAddr, MsgFlags, SockaddrLike, bind, recvmsg, sendmsg};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::Interest;
 use tokio::net::UdpSocket;
@@ -54,14 +54,52 @@ impl PacketSocket {
         })
     }
 
-    /// Takes only the frames the filter lets by: a classic BPF program, run by the kernel on
-    /// each, which sees it from what follows the Ethernet header.
-    pub fn filter(&self, program: &[(u16, u8, u8, u32)]) -> io::Result<()> {
+    /// Opens a socket for those frames of one protocol of Ethernet that a filter lets by: a
+    /// classic BPF program, run by the kernel on each, which sees it from what follows the
+    /// Ethernet header. The socket takes nothing until the filter is there.
+    pub fn open_filtered(protocol: u16, program: &[(u16, u8, u8, u32)]) -> io::Result<Self> {
+        let socket = Socket::new(Domain::PACKET, Type::DGRAM, Some(Protocol::from(0)))?;
+        socket.set_nonblocking(true)?;
         let filters: Vec<socket2::SockFilter> = program
             .iter()
             .map(|&(code, jt, jf, k)| socket2::SockFilter::new(code, jt, jf, k))
             .collect();
-        socket2::SockRef::from(&self.socket).attach_filter(&filters)
+        socket.attach_filter(&filters)?;
+        // Of every interface: the index 0.
+        bind(socket.as_raw_fd(), &address(0, protocol, Mac::new([0; 6]))?)?;
+        Ok(Self {
+            socket: UdpSocket::from_std(socket.into())?,
+            protocol,
+        })
+    }
+
+    /// Takes the frames sent to the group's MAC on the interface of that index too.
+    pub fn join(&self, group: Mac, index: u32) -> io::Result<()> {
+        let mut address = [0u8; 8];
+        address[..6].copy_from_slice(&group.bytes());
+        let request = libc::packet_mreq {
+            mr_ifindex: i32::try_from(index)
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "no such interface"))?,
+            mr_type: libc::PACKET_MR_MULTICAST as libc::c_ushort,
+            mr_alen: 6,
+            mr_address: address,
+        };
+        // SAFETY: the option's value is a whole packet_mreq, of the length said, which lives
+        // past the call.
+        let result = unsafe {
+            libc::setsockopt(
+                self.socket.as_raw_fd(),
+                libc::SOL_PACKET,
+                libc::PACKET_ADD_MEMBERSHIP,
+                (&raw const request).cast(),
+                size_of::<libc::packet_mreq>() as libc::socklen_t,
+            )
+        };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
     }
 
     /// Waits for the next frame of another host. What this machine sent itself, and what is

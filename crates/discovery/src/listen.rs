@@ -1,0 +1,316 @@
+//! What the hosts say of themselves to others, which the discovery only hears: their names
+//! and addresses to a DHCP server, and what a device announces over LLDP.
+
+use std::net::IpAddr;
+
+use crate::Mac;
+use crate::links::Link;
+use crate::model::{Claim, Event, Hint, NameOrigin, Protocol, Way, Whose};
+use crate::wire::{dhcp, lldp};
+
+fn valid(mac: Mac, link: &Link) -> bool {
+    !mac.is_multicast() && !mac.is_zero() && mac != link.mac
+}
+
+/// What a host's message to a DHCP server over IPv4 tells, from a frame sent by `frame_from`.
+///
+/// Any host can write another's MAC in a message, and none but its own in the frame: a message
+/// that names another MAC than the frame's is a lie, or was passed on by a bridge that rewrote
+/// it, and is not read. The address is the host's word: the table takes it as a hint, which
+/// counts once that MAC is seen with it.
+pub fn dhcp4(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
+    let Some(client) = dhcp::client4(packet) else {
+        return Vec::new();
+    };
+    if client.mac != frame_from || !valid(client.mac, link) {
+        return Vec::new();
+    }
+    let on = link.interface.clone();
+    let mut events = Vec::new();
+    if let Some(ip) = client
+        .address
+        .map(IpAddr::V4)
+        .filter(|ip| link.on_link(*ip))
+    {
+        events.push(Event::Hint(Hint {
+            on: on.clone(),
+            ip,
+            protocol: Protocol::Dhcp,
+            way: Way::Announced,
+            mac: Some(client.mac),
+        }));
+    }
+    if let Some(name) = client.name {
+        events.push(Event::Name(Claim {
+            name,
+            origin: NameOrigin::Protocol {
+                protocol: Protocol::Dhcp,
+                on: Some(on),
+            },
+            whose: Whose::Mac(client.mac),
+        }));
+    }
+    events
+}
+
+/// What a host's message to the DHCP servers over IPv6 tells: its name, which is that of the
+/// address it sent from when the frame's MAC has it.
+pub fn dhcp6(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
+    let Some(client) = dhcp::client6(packet) else {
+        return Vec::new();
+    };
+    if !valid(frame_from, link) {
+        return Vec::new();
+    }
+    let on = link.interface.clone();
+    let from = IpAddr::V6(client.from);
+    vec![
+        Event::Hint(Hint {
+            on: on.clone(),
+            ip: from,
+            protocol: Protocol::Dhcp,
+            way: Way::Heard,
+            mac: Some(frame_from),
+        }),
+        Event::Name(Claim {
+            name: client.name,
+            origin: NameOrigin::Protocol {
+                protocol: Protocol::Dhcp,
+                on: Some(on.clone()),
+            },
+            whose: Whose::Sender {
+                on,
+                from,
+                about: from,
+                via: Some(frame_from),
+            },
+        }),
+    ]
+}
+
+/// What an LLDP frame tells: the name of the device at the frame's MAC, and the addresses it
+/// says it is managed at, each a hint for that MAC.
+pub fn lldp(frame: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
+    let Some(neighbor) = lldp::parse(frame) else {
+        return Vec::new();
+    };
+    if !valid(frame_from, link) {
+        return Vec::new();
+    }
+    let on = link.interface.clone();
+    let mut events: Vec<Event> = neighbor
+        .addresses
+        .into_iter()
+        .filter(|ip| link.on_link(*ip))
+        .map(|ip| {
+            Event::Hint(Hint {
+                on: on.clone(),
+                ip,
+                protocol: Protocol::Lldp,
+                way: Way::Announced,
+                mac: Some(frame_from),
+            })
+        })
+        .collect();
+    if let Some(name) = neighbor.name {
+        events.push(Event::Name(Claim {
+            name,
+            origin: NameOrigin::Protocol {
+                protocol: Protocol::Lldp,
+                on: Some(on),
+            },
+            whose: Whose::Mac(frame_from),
+        }));
+    }
+    events
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) use worker::{Sockets, run};
+
+#[cfg(target_os = "linux")]
+mod worker {
+    use std::collections::HashSet;
+    use std::io;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::sync::watch;
+    use tokio::time::sleep;
+    use tokio_util::sync::CancellationToken;
+    use tracing::{debug, warn};
+
+    use crate::links::Link;
+    use crate::run::Reports;
+    use crate::sys::{Frame, PacketSocket};
+    use crate::wire::{dhcp, lldp};
+
+    const ETHERTYPE_IPV4: u16 = 0x0800;
+    const ETHERTYPE_IPV6: u16 = 0x86dd;
+
+    /// What reads a frame of one of the protocols.
+    type Reader = fn(&[u8], crate::Mac, &Link) -> Vec<crate::Event>;
+
+    /// The sockets the discovery only listens on.
+    pub(crate) struct Sockets {
+        dhcp4: PacketSocket,
+        dhcp6: PacketSocket,
+        lldp: PacketSocket,
+    }
+
+    impl Sockets {
+        pub(crate) fn open() -> io::Result<Self> {
+            Ok(Self {
+                dhcp4: PacketSocket::open_filtered(ETHERTYPE_IPV4, &dhcp::FILTER_V4)?,
+                dhcp6: PacketSocket::open_filtered(ETHERTYPE_IPV6, &dhcp::FILTER_V6)?,
+                lldp: PacketSocket::open(lldp::ETHERTYPE)?,
+            })
+        }
+    }
+
+    /// Hears DHCP and LLDP on the interfaces `links` has, until `stop`.
+    pub(crate) async fn run(
+        sockets: Sockets,
+        mut links: watch::Receiver<Arc<Vec<Link>>>,
+        reports: Reports,
+        stop: CancellationToken,
+    ) {
+        // The interfaces LLDP's groups are heard on.
+        let mut joined: HashSet<u32> = HashSet::new();
+        loop {
+            let current = Arc::clone(&links.borrow());
+            let heard: io::Result<(Frame, Reader)> = tokio::select! {
+                           () = stop.cancelled() => return,
+                           frame = sockets.dhcp4.receive() => frame.map(|f| (f, super::dhcp4 as _)),
+                           frame = sockets.dhcp6.receive() => frame.map(|f| (f, super::dhcp6 as _)),
+                           frame = sockets.lldp.receive() => frame.map(|f| (f, super::lldp as _)),
+                           changed = links.changed() => {
+                               if changed.is_err() {
+                                   return;
+                               }
+                               let current = Arc::clone(&links.borrow_and_update());
+                               joined.retain(|index| current.iter().any(|link| link.index == *index));
+                               for link in current.iter() {
+            if joined.contains(&link.index) { continue; }
+
+                                   let all = lldp::GROUPS.iter().try_for_each(|group| sockets.lldp.join(*group, link.index));
+                                   match all {
+                                       Ok(()) => { joined.insert(link.index); }
+                                       Err(error) => debug!(%error, on = %link.interface, "discovery: LLDP's groups can't be heard"),
+                                   }
+                               }
+                               continue;
+                           }
+                       };
+            match heard {
+                Ok((frame, read)) => {
+                    let Some(link) = current.iter().find(|l| l.index == frame.index) else {
+                        continue;
+                    };
+                    for event in read(&frame.data, frame.from, link) {
+                        reports.tell(event).await;
+                    }
+                }
+                Err(error) => {
+                    warn!(%error, "discovery: reading DHCP or LLDP failed: it is tried again in a second");
+                    sleep(Duration::from_secs(1)).await;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Interface;
+    use crate::wire::dhcp::testing::{message4, message6};
+    use crate::wire::lldp::testing::frame;
+
+    fn mac(last: u8) -> Mac {
+        Mac::new([2, 0, 0, 0, 0, last])
+    }
+
+    fn link() -> Link {
+        Link {
+            index: 2,
+            interface: Interface::new("eth0"),
+            mac: mac(1),
+            addresses: vec![("192.168.1.5".parse().unwrap(), 24)],
+        }
+    }
+
+    fn told(events: Vec<Event>) -> Vec<String> {
+        events
+            .into_iter()
+            .map(|event| match event {
+                Event::Hint(h) => format!("hint {} {}:{} at {:?}", h.ip, h.protocol, h.way, h.mac),
+                Event::Name(Claim { name, whose, .. }) => match whose {
+                    Whose::Mac(mac) => format!("{name} is {mac}"),
+                    Whose::Sender { from, via, .. } => format!("{name} is {from} via {via:?}"),
+                    Whose::Address(ip) => format!("{name} is {ip}"),
+                },
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dhcp_request_names_its_mac_and_hints_its_address() {
+        let packet = message4(
+            3,
+            mac(9),
+            [0; 4],
+            &[(12, b"laptop"), (50, &[192, 168, 1, 9])],
+        );
+        assert_eq!(
+            told(dhcp4(&packet, mac(9), &link())),
+            [
+                "hint 192.168.1.9 dhcp:announced at Some(02:00:00:00:00:09)",
+                "laptop is 02:00:00:00:00:09"
+            ]
+        );
+        assert!(
+            dhcp4(&packet, mac(8), &link()).is_empty(),
+            "sent by another than it says"
+        );
+        let elsewhere = message4(3, mac(9), [0; 4], &[(12, b"laptop"), (50, &[10, 0, 0, 9])]);
+        assert_eq!(
+            told(dhcp4(&elsewhere, mac(9), &link())),
+            ["laptop is 02:00:00:00:00:09"],
+            "an address of no network of the link is no hint"
+        );
+    }
+
+    #[test]
+    fn a_dhcpv6_message_names_the_address_it_came_from() {
+        let packet = message6(1, "fe80::9".parse().unwrap(), "laptop");
+        assert_eq!(
+            told(dhcp6(&packet, mac(9), &link())),
+            [
+                "hint fe80::9 dhcp:heard at Some(02:00:00:00:00:09)",
+                "laptop is fe80::9 via Some(02:00:00:00:00:09)"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_lldp_frame_names_the_device_that_sent_it() {
+        let bytes = frame(
+            "switch-1",
+            120,
+            &[(1, &[192, 168, 1, 7]), (1, &[10, 0, 0, 7])],
+        );
+        assert_eq!(
+            told(lldp(&bytes, mac(7), &link())),
+            [
+                "hint 192.168.1.7 lldp:announced at Some(02:00:00:00:00:07)",
+                "switch-1 is 02:00:00:00:00:07"
+            ]
+        );
+        assert!(
+            lldp(&bytes, mac(1), &link()).is_empty(),
+            "this machine's own"
+        );
+    }
+}

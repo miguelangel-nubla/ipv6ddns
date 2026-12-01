@@ -8,6 +8,7 @@ pub mod arp;
 mod discover;
 mod hostname;
 pub mod links;
+pub mod listen;
 mod mac;
 mod model;
 pub mod names;
