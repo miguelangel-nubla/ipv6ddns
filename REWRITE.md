@@ -241,6 +241,112 @@ What differs from the Go's, and why:
 
 Not there yet, each with its phase: `discovery` has no names' protocols and no plugins until the rest of phase 4. A push source takes a router's updates at the web server; a key's dynamic updates come with the resolver, in phase 6, and until then its `password` is not optional. A push source's file is always `push-<name>.json` in `state_dir`: there is no `state_file`. The `homeassistant` source comes with Home Assistant's connection, in phase 8. An international zone's name at Cloudflare must be written in its ASCII form.
 
+## Phase 6, the resolver: its design, for review
+
+What the resolver does is what the Go's does: `docs/resolver.md` is the scope, and its order of a query's steps is kept. What follows is how the rewrite writes it down and builds it.
+
+### The configuration
+
+```yaml
+listeners:                   # where servers listen: opened by one part, before anything starts
+  lan:
+    listen:
+      - dns://192.168.1.0/24 # a network, an address, a host name or a port alone
+      - tls://192.168.1.0/24
+      - https://192.168.1.0/24
+      - quic://192.168.1.0/24
+      - http://8053
+    tls: home                # of certificates: with an encrypted entry, and only then
+    server_name: dns.lan.example.com
+    allow:
+      - 192.168.1.0/24
+certificates:
+  home:
+    certificate: fullchain.pem
+    key: privkey.pem         # acme comes in phase 7
+resolvers:
+  lan:
+    listeners:
+      - lan
+    allow:
+      - 192.168.1.0/24
+    upstream:
+      - https://dns.quad9.net/dns-query
+      - 192.168.1.1
+    bootstrap:
+      - 9.9.9.9
+    cache_size: 10000
+    records:
+      - www.example.com. CNAME nas.lan.example.com.
+    forward:
+      - domain: 3.2.10.in-addr.arpa
+        upstream:
+          - 10.2.3.204
+    private_reverse: answer  # or forward: was forward_unknown_private_reverse_queries
+    block:
+      lists:
+        - pro
+      allow:
+        - school.example.com
+      answer: nxdomain       # or null
+      ttl: 1m
+    updates:
+      allow:
+        - 192.168.1.0/24
+      keys:
+        nas:
+          secret: ${file:tsig_nas}
+          permissions:
+            - challenges:
+                zone: public # was credential
+                names:
+                  - nas.lan
+blocklists:
+  pro:
+    url: https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt
+    every: 24h               # was interval
+zones:
+  home:
+    provider: resolver
+    resolvers:               # one key, a list: was resolver or resolvers. All of them, without it
+      - lan
+    zone: lan.example.com
+    ttl: 1m
+    records:
+      - printer A 192.168.1.20
+web:
+  listeners:                 # was web.listen, of phase 3: the web server is on listeners too
+    - lan
+```
+
+What differs from the Go's, beside the names already changed:
+
+- **`web.listeners` replaces `web.listen`.** One part opens every socket, so the web server names listeners as a resolver does. There is one web server: the Go's `webservers`, a map, had one entry in every configuration seen.
+- **A zone's `resolvers` is one key**, a list. Without it, every resolver answers the zone: with one resolver that is the Go's default, and with several it is said in the log at the start.
+- **`private_reverse: forward`** in place of a long boolean.
+- **A permission of `challenges` names a `zone`**, as everything else does.
+- **No debounce and no retry on a resolver's zone**: they are refused there as keys that mean nothing, and not zero by default.
+
+### How it is built
+
+- **`resolver` is a crate without sockets.** Its heart is one function: a query, who asks, and a view of what the resolver knows, to an answer or to "ask upstream this". The view is made from the desired records, the written records and the blocklists, and swapped whole when one changes: a query reads one view from start to end. Every step of "how a query is answered" is tested there, with no socket.
+- **The zones are a view of the desired records** (point 11): the same `Desired` the reconcilers read, with each address's expiry, so an answer's TTL never outlasts its address. Nothing is written, so nothing fails.
+- **`listeners` is the part that opens sockets** (point 19), in `ipv6ddns`: it resolves every entry to the machine's addresses, refuses two servers on one address and port however written, binds all of them before anything starts, and hands each datagram or connection to its server. Encrypted entries of several listeners share a socket by the name of the TLS handshake.
+- **The transports are thin**: UDP and TCP by tokio; TLS by tokio-rustls; HTTPS by hyper, with `/dns-query` beside the web server's paths; QUIC by quinn. Each turns bytes into a message, calls the crate, and writes the answer with its own limits: the size of UDP, the padding of the encrypted ones.
+- **Forwarding is ours**, over hickory-proto's messages: in order, two seconds each, the first answer relayed whatever its code, EDNS of the resolver's own. Plain upstreams by UDP with TCP when truncated, `tls://` over kept connections, `https://` by reqwest. hickory's own client streams are tried first for the encrypted ones, and kept if they give the answer as it came.
+- **The cache** is a map with an order of use, keyed by name, type, class and the DO, CD and RD bits.
+- **A blocklist** is held once, as sorted names in one buffer, and shared by the resolvers that name it. Its copy is in `state_dir`.
+- **An update is checked in the crate and applied outside it**: the crate verifies the TSIG, finds the permission that holds all of the update, and returns what to change; `ipv6ddns` changes it, as a set of TXT records for a zone's reconciler, the addresses of a push source, or the names of hosts for the discovery. This is where the TXT records go through the reconcilers.
+
+### The order of the work
+
+Each step ends with its tests, and with a live test where it listens: a container with `dig`, `kdig` and `nsupdate` against the program, as `tools/live-test-rust.sh` does for the discovery.
+
+1. **The crate's core and plain DNS.** The view, the zones and their records, wildcards, CNAMEs, no data and its SOA, reverse names and the private networks; `listeners` with `dns://` and `http://`, and the web server moved onto them; `allow`; forwarding over plain DNS with `bootstrap`; the cache.
+2. **`forward` and blocking**, with the lists' downloads and copies.
+3. **The encrypted side**: certificates from files, read again when they change; `tls://`, `https://` and `quic://` for the clients, with the sharing of a socket by name; `tls://` and `https://` upstreams; DDR.
+4. **Dynamic updates**: TSIG, the three permissions, the signed SOA queries, and the TXT records through the reconcilers.
+
 ## Testing
 
 - **The tests are written for this design**, not translated. A test says what the part must do, in the part's own terms.
@@ -272,7 +378,7 @@ Each phase starts with the design of its part, shown for review, and ends with i
 
 **Where it is.** Phases 0 to 4 are done, on Linux and on macOS. The discovery finds the hosts over IPv6 and, when asked, over IPv4; it asks them their names by mDNS, reverse DNS, NetBIOS and LLMNR, hears those they tell a DHCP server and the link, and asks the devices of SSDP and WS-Discovery for the document that names them. The plugins read a Linux and a FreeBSD router over SSH, a MikroTik one and a UniFi controller by their APIs. Each part has a live test against a real kernel or a real server, but for MikroTik, which is tested against a fake of its API: `tools/live-test-rust.sh` for Linux, `tools/live-test-macos.sh` for macOS, which needs root, and `tools/live-plugins-rust.sh` and `tools/live-providers-rust.sh` for the servers.
 
-**Phase 5.** Every provider but the built-in resolver, which is phase 6. Eight are tested against their real servers (`tools/live-providers-rust.sh`): Technitium, AdGuard Home, Pi-hole, Gravity, dynamic updates (RFC 2136, at BIND), OpenWrt, and with `ROUTEROS=1` MikroTik, by asking each server's own DNS what it answers after an update; and with `UNIFI=1` UniFi, whose records are read back by its API. Cloudflare, deSEC, DigitalOcean, Duck DNS, Gandi, Hetzner, OVH, Porkbun, Route 53, OPNsense and pfSense are tested against a fake of each API alone, as each needs an account or has no container. The Windows provider's scripts and what it reads of their output are tested, and it was never run against a Windows server. The sources `static`, `dns`, `http` and `command` are there, in a crate of their own: the last three were run against the real services and a real program, beside their tests. A source's addresses go to the names its tasks write as they are, and to no template. The `push` source takes dyndns2 updates at `/nic/update`, keeps them in a file across a restart, and gives the prefix of the router's LAN to the filters with `address.prefix_source`: it was run with curl against the program, beside its tests. Phase 5 ends here. Two parts of it wait for what they need: the TXT records through the reconcilers, for what asks for them, the certificates of phase 7; and the `homeassistant` source, for Home Assistant's connection, of phase 8.
+**Phase 5.** Every provider but the built-in resolver, which is phase 6. Eight are tested against their real servers (`tools/live-providers-rust.sh`): Technitium, AdGuard Home, Pi-hole, Gravity, dynamic updates (RFC 2136, at BIND), OpenWrt, and with `ROUTEROS=1` MikroTik, by asking each server's own DNS what it answers after an update; and with `UNIFI=1` UniFi, whose records are read back by its API. Cloudflare, deSEC, DigitalOcean, Duck DNS, Gandi, Hetzner, OVH, Porkbun, Route 53, OPNsense and pfSense are tested against a fake of each API alone, as each needs an account or has no container. The Windows provider's scripts and what it reads of their output are tested, and it was never run against a Windows server. The sources `static`, `dns`, `http` and `command` are there, in a crate of their own: the last three were run against the real services and a real program, beside their tests. A source's addresses go to the names its tasks write as they are, and to no template. The `push` source takes dyndns2 updates at `/nic/update`, keeps them in a file across a restart, and gives the prefix of the router's LAN to the filters with `address.prefix_source`: it was run with curl against the program, beside its tests. Phase 5 ends here. Two parts of it wait for what they need: the TXT records through the reconcilers, for what asks for them first, the challenges of phase 6's dynamic updates; and the `homeassistant` source, for Home Assistant's connection, of phase 8.
 
 **Put off, by decision:** the discovery on FreeBSD, NetBSD, Windows and Solaris. It runs nothing of its own there yet, and the plugins work: each of the four needs code of its own and a real kernel to test it against, which is a virtual machine for three of them and a runner of CI for Windows. FreeBSD comes first when it is taken up, as it shares most of macOS's.
 
