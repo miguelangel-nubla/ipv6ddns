@@ -286,6 +286,12 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 // What is another than what the client was told last.
                 let now = Arc::clone(&entities.borrow_and_update());
                 let before = sent.take().unwrap_or_default();
+                // An entity came or went: the client is let go, and lists them again when it
+                // connects again, as it does at once.
+                let ids = |all: &Entities| all.iter().map(|(entity, _)| entity.id.clone()).collect::<Vec<_>>();
+                if ids(&now) != ids(&before) {
+                    break;
+                }
                 for (entity, state) in now.iter() {
                     if before.iter().find(|(known, _)| known.id == entity.id).is_none_or(|(_, was)| was != state) {
                         out.extend(stated(entity, state));

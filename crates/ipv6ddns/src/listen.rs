@@ -99,7 +99,10 @@ struct Plan {
     dns_allow: Option<Vec<Prefix>>,
     /// Whether the web server answers on its listener, and the clients written for it.
     web: bool,
+    /// The clients its listener answers: the web server's and the device's.
     web_allow: Option<Vec<Prefix>>,
+    /// Whether it is the device's of Home Assistant.
+    device: bool,
     /// What its listener shows on its encrypted entries.
     certificate: Option<Arc<Cert>>,
     server_name: Option<String>,
@@ -112,6 +115,7 @@ impl Plan {
     fn told(&self) -> String {
         match (self.entry.scheme, &self.resolver) {
             (Scheme::Http, _) => "the web server".to_string(),
+            (Scheme::Esphome, _) => "the device of Home Assistant".to_string(),
             (Scheme::Https, _) | (_, None) => format!("the listener {}", self.listener),
             (_, Some(runtime)) => format!("the resolver {}", runtime.name),
         }
@@ -120,7 +124,7 @@ impl Plan {
     /// Whether another is of the same server: the two are then one socket.
     fn same_server(&self, other: &Plan) -> bool {
         match (&self.resolver, &other.resolver) {
-            _ if self.entry.scheme == Scheme::Http => true,
+            _ if matches!(self.entry.scheme, Scheme::Http | Scheme::Esphome) => true,
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
@@ -342,6 +346,11 @@ pub async fn bind(
                     .or_else(|| listener.allow.clone()),
                 web: web && entry.scheme.of_web(),
                 web_allow: listener.allow.clone(),
+                device: entry.scheme == Scheme::Esphome
+                    && config
+                        .homeassistant
+                        .as_ref()
+                        .is_some_and(|device| device.listeners.contains(name)),
                 certificate: listener
                     .tls
                     .as_ref()
@@ -478,6 +487,14 @@ fn serve(want: &Want<'_>, open: Open, state: &State, stop: CancellationToken) {
                 state.clone(),
                 stop,
             ));
+        }
+        (Scheme::Esphome, Open::Tcp(listener), _) => {
+            let Some(server) = state.device.clone().filter(|_| plan.device) else {
+                return;
+            };
+            info!(at = %want.at, "the device of Home Assistant listens");
+            let allow = plan.web_allow.clone().map(Arc::new);
+            tokio::spawn(crate::device::serve(listener, server, allow, stop));
         }
         (Scheme::Quic, Open::Udp(socket), _) => {
             let members = members(want);
@@ -645,6 +662,7 @@ mod tests {
             resolver: resolver.cloned(),
             dns_allow: None,
             web: resolver.is_none(),
+            device: false,
             web_allow: None,
             certificate: None,
             server_name: None,

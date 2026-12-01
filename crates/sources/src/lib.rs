@@ -7,6 +7,7 @@
 
 mod command;
 mod dns;
+pub mod homeassistant;
 mod http;
 pub mod push;
 mod run;

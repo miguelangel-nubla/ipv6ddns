@@ -1,0 +1,555 @@
+//! The device ipv6ddns is in Home Assistant: its identity and its key, its entities, made
+//! from the program's state, and what its clients tell it.
+
+use std::collections::BTreeMap;
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicUsize;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use base64::Engine;
+use esphome::{Device, Entities, Entity, Kind, Server, State as Now, Told};
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, info, warn};
+use values::Prefix;
+
+use crate::app::State;
+
+/// How often the entities are made again of the state.
+const AGAIN: Duration = Duration::from_secs(2);
+/// The most a state of Home Assistant's holds.
+const LONGEST: usize = 255;
+/// The file of the device's identity and of the key Home Assistant gave it, in the state
+/// folder.
+pub const STATE_FILE: &str = "homeassistant.state";
+
+/// What the state file has.
+#[derive(Default, Serialize, Deserialize)]
+struct Kept {
+    mac: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
+}
+
+/// A MAC of a device of one's own, of those bytes: one no maker has, and of no group.
+fn mac_of(bytes: &[u8]) -> String {
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(&bytes[..6]);
+    mac[0] = (mac[0] & 0xfc) | 0x02;
+    mac.iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn random() -> Vec<u8> {
+    use std::hash::{BuildHasher, Hasher};
+    let one = || {
+        std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish()
+            .to_be_bytes()
+    };
+    [one(), one()].concat()
+}
+
+/// Writes a file whole, or not at all, for its owner alone.
+fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut beside = file.as_os_str().to_owned();
+    beside.push(".new");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut written = options.open(&beside)?;
+    written.write_all(text.as_bytes())?;
+    written.sync_all()?;
+    std::fs::rename(&beside, file)
+}
+
+/// Who the device is, and the key it speaks with.
+pub struct Identity {
+    pub mac: String,
+    pub key: Option<[u8; 32]>,
+    /// The state file, of a device Home Assistant gives its key: none, of one with a key of
+    /// its own, which writes nothing.
+    pub file: Option<PathBuf>,
+    /// The lock of the state file, held while the program runs.
+    _lock: Option<std::fs::File>,
+}
+
+impl Identity {
+    /// The device's identity: of its key, or of its state file, which is made at the first
+    /// start, and locked while the program runs, as each instance needs its own.
+    pub fn of(settings: &config::HomeAssistant, state_dir: &Path) -> Result<Self, String> {
+        if let Some(key) = settings.key {
+            return Ok(Self {
+                mac: mac_of(&Sha1::digest(key)),
+                key: Some(key),
+                file: None,
+                _lock: None,
+            });
+        }
+        let file = state_dir.join(STATE_FILE);
+        std::fs::create_dir_all(state_dir).map_err(|error| {
+            format!(
+                "the state folder {} can't be made: {error}",
+                state_dir.display()
+            )
+        })?;
+        let lock_file = state_dir.join(format!("{STATE_FILE}.lock"));
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_file)
+            .map_err(|error| {
+                format!(
+                    "{} can't be made: {error}. Is state_dir a folder ipv6ddns can write?",
+                    lock_file.display()
+                )
+            })?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(format!(
+                    "{} is another instance's, which runs: each instance is a device of its own, and needs a state folder of its own. Give this one another state_dir, or a key of its own",
+                    file.display()
+                ));
+            }
+            Err(std::fs::TryLockError::Error(error)) => {
+                return Err(format!("{} can't be locked: {error}", lock_file.display()));
+            }
+        }
+        let kept: Kept = match std::fs::read_to_string(&file) {
+            Ok(text) => serde_json::from_str(&text).map_err(|error| format!("{} is not as ipv6ddns writes it: {error}. Remove it, and the device is a new one, which Home Assistant adds again", file.display()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let made = Kept { mac: mac_of(&random()), key: None };
+                let text = serde_json::to_string(&made).map_err(|error| error.to_string())?;
+                write_whole(&file, &text).map_err(|error| format!("{} can't be written: {error}. Is state_dir a folder ipv6ddns can write?", file.display()))?;
+                made
+            }
+            Err(error) => return Err(format!("{} can't be read: {error}", file.display())),
+        };
+        let key = kept
+            .key
+            .as_deref()
+            .and_then(|key| base64::engine::general_purpose::STANDARD.decode(key).ok())
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok());
+        Ok(Self {
+            mac: kept.mac,
+            key,
+            file: Some(file),
+            _lock: Some(lock),
+        })
+    }
+
+    /// Keeps the key Home Assistant gave the device, or that it has none again.
+    fn keep(&self, key: Option<[u8; 32]>) -> std::io::Result<()> {
+        let Some(file) = &self.file else {
+            return Ok(());
+        };
+        let kept = Kept {
+            mac: self.mac.clone(),
+            key: key.map(|key| base64::engine::general_purpose::STANDARD.encode(key)),
+        };
+        write_whole(
+            file,
+            &serde_json::to_string(&kept).map_err(std::io::Error::other)?,
+        )
+    }
+}
+
+/// An id as an entity's is written: small letters, digits and underscores.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// A name's addresses as one state: the first that fit, and a count of the rest.
+pub fn addresses(all: &[IpAddr]) -> String {
+    let told: Vec<String> = all.iter().map(ToString::to_string).collect();
+    let whole = told.join(", ");
+    if whole.len() <= LONGEST {
+        return whole;
+    }
+    for shown in (0..told.len()).rev() {
+        let text = format!("{}, +{} more", told[..shown].join(", "), told.len() - shown);
+        if text.len() <= LONGEST {
+            return text;
+        }
+    }
+    format!("+{} more", told.len())
+}
+
+/// A name of a zone, as an entity tells of it.
+struct Of {
+    /// The zone, as the configuration calls it, and the name in full.
+    zone: String,
+    name: String,
+    addresses: Vec<IpAddr>,
+    /// The second of the wall's clock it was last written, and whether that failed: none, of
+    /// a zone a resolver answers, which writes nothing.
+    updated: Option<Option<u64>>,
+    failed: bool,
+}
+
+/// The entities of the state as it is now.
+pub fn entities(state: &State) -> Vec<(Entity, Now)> {
+    let (now, wall) = (
+        tokio::time::Instant::now(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_secs()),
+    );
+    let mut names: Vec<Of> = Vec::new();
+    for (zone, (_, status)) in &state.zones {
+        for name in &status.borrow().names {
+            names.push(Of {
+                zone: zone.clone(),
+                name: name.name.to_string(),
+                addresses: name.wanted.clone(),
+                updated: Some(
+                    name.updated
+                        .map(|at| wall.saturating_sub(now.saturating_duration_since(at).as_secs())),
+                ),
+                failed: name.error.is_some(),
+            });
+        }
+    }
+    // The zones the resolvers answer: of each, its names once, though two resolvers answer it.
+    let locals: BTreeMap<String, String> = state
+        .config
+        .iter()
+        .flat_map(|config| config.local_zones.iter())
+        .map(|(key, zone)| (zone.zone.to_string(), key.clone()))
+        .collect();
+    for runtime in state.resolvers.values() {
+        for (origin, hosts) in runtime.zones(std::time::Instant::now()) {
+            let zone = locals.get(&origin).cloned().unwrap_or(origin);
+            for (name, of) in hosts {
+                if !names
+                    .iter()
+                    .any(|known| known.zone == zone && known.name == name)
+                {
+                    names.push(Of {
+                        zone: zone.clone(),
+                        name,
+                        addresses: of,
+                        updated: None,
+                        failed: false,
+                    });
+                }
+            }
+        }
+    }
+    // Two names of one id, as a-b and a.b of a zone, are told apart by a hash of each.
+    let mut ids: BTreeMap<String, usize> = BTreeMap::new();
+    for of in &names {
+        *ids.entry(plain(&format!("{}_{}", of.zone, of.name)))
+            .or_default() += 1;
+    }
+    let mut out = Vec::new();
+    for of in &names {
+        let mut id = plain(&format!("{}_{}", of.zone, of.name));
+        if ids.get(&id).is_some_and(|count| *count > 1) {
+            let hash = Sha1::digest(format!("{}/{}", of.zone, of.name));
+            id = format!(
+                "{id}_{:02x}{:02x}{:02x}{:02x}",
+                hash[0], hash[1], hash[2], hash[3]
+            );
+        }
+        let entity = |suffix: &str, shown: &str, kind: Kind| Entity {
+            id: format!("{id}_{suffix}"),
+            name: format!("{} {shown}", of.name),
+            kind,
+            diagnostic: false,
+        };
+        out.push((
+            entity(
+                "addresses",
+                "addresses",
+                Kind::Text {
+                    device_class: "",
+                    icon: "mdi:ip-network",
+                },
+            ),
+            Now::Text(addresses(&of.addresses)),
+        ));
+        if let Some(updated) = of.updated {
+            let when = updated.map_or(Now::None, |at| {
+                Now::Text(crate::report::date(i64::try_from(at).unwrap_or(0)))
+            });
+            out.push((
+                entity(
+                    "last_update",
+                    "last update",
+                    Kind::Text {
+                        device_class: "timestamp",
+                        icon: "",
+                    },
+                ),
+                when,
+            ));
+            out.push((
+                entity("update", "update", Kind::Problem),
+                Now::On(of.failed),
+            ));
+        }
+    }
+    let hosts = state.hosts.now().hosts.len();
+    out.push((
+        Entity {
+            id: "discovered_hosts".into(),
+            name: "Discovered hosts".into(),
+            kind: Kind::Count {
+                unit: "hosts",
+                icon: "mdi:lan",
+            },
+            diagnostic: false,
+        },
+        Now::Number(hosts as f32),
+    ));
+    out.push((
+        Entity {
+            id: "update_now".into(),
+            name: "Update now".into(),
+            kind: Kind::Button {
+                icon: "mdi:refresh",
+            },
+            diagnostic: false,
+        },
+        Now::None,
+    ));
+    out
+}
+
+/// What the device is given to make, of the configuration.
+pub struct Made {
+    pub server: Arc<Server>,
+    entities: watch::Sender<Entities>,
+    told: mpsc::Receiver<Told>,
+    identity: Identity,
+    /// Whether a client that has the key is connected: the sources of Home Assistant's wait
+    /// for it.
+    pub connected: watch::Sender<bool>,
+}
+
+/// Makes the device, before anything serves it.
+pub fn make(
+    settings: &config::HomeAssistant,
+    state_dir: &Path,
+    wanted: Vec<(String, String)>,
+) -> Result<Made, String> {
+    let identity = Identity::of(settings, state_dir)?;
+    let (entities, entities_rx) = watch::channel(Entities::default());
+    let (told_tx, told) = mpsc::channel(64);
+    let server = Arc::new(Server {
+        device: Device {
+            name: settings.name.clone(),
+            friendly_name: settings.friendly_name.clone(),
+            mac: identity.mac.clone(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        },
+        entities: entities_rx,
+        wanted,
+        key: RwLock::new(identity.key),
+        provisioning: settings.key.is_none(),
+        told: told_tx,
+        trusted: AtomicUsize::new(0),
+    });
+    let (connected, _) = watch::channel(false);
+    info!(mac = %identity.mac, "the device of Home Assistant is {} ({}){}", settings.name, identity.mac, if settings.key.is_none() && identity.key.is_none() { ": it waits for Home Assistant to give it its key" } else { "" });
+    Ok(Made {
+        server,
+        entities,
+        told,
+        identity,
+        connected,
+    })
+}
+
+/// Keeps the device's entities as the state is, and does what its clients tell it, until
+/// `stop`.
+pub async fn run(
+    made: Made,
+    state: State,
+    watched: Vec<Arc<sources::homeassistant::Entity>>,
+    stop: CancellationToken,
+) {
+    let Made {
+        entities,
+        mut told,
+        identity,
+        connected,
+        ..
+    } = made;
+    loop {
+        let now = Arc::new(self::entities(&state));
+        entities.send_if_modified(|current| {
+            let differs = *current != now;
+            if differs {
+                *current = Arc::clone(&now);
+            }
+            differs
+        });
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(AGAIN) => {}
+            event = told.recv() => match event {
+                None => return,
+                Some(Told::Pressed(button)) if button == "update_now" => {
+                    info!("Home Assistant asks for every name to be written again now");
+                    state.update_now.notify_waiters();
+                }
+                Some(Told::Pressed(_)) => {}
+                Some(Told::State { entity, attribute, state: value }) => {
+                    for source in watched.iter().filter(|source| source.entity == entity && source.attribute == attribute) {
+                        source.tell(&value);
+                    }
+                }
+                Some(Told::Connected(count)) => {
+                    connected.send_if_modified(|was| {
+                        let now = count > 0;
+                        let differs = *was != now;
+                        *was = now;
+                        differs
+                    });
+                }
+                Some(Told::Key(key)) => {
+                    match identity.keep(key) {
+                        Ok(()) if key.is_some() => info!("Home Assistant gave the device its key: from now on it speaks with it alone"),
+                        Ok(()) => info!("the device's key is taken away: it waits for Home Assistant to give it one again"),
+                        Err(error) => warn!("the key Home Assistant gave the device can't be kept in its state file: {error}. A restart loses it, and Home Assistant must add the device again"),
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// Serves the device's connections on a socket, until `stop`. A client outside those the
+/// listener answers is not taken.
+pub async fn serve(
+    listener: TcpListener,
+    server: Arc<Server>,
+    allow: Option<Arc<Vec<Prefix>>>,
+    stop: CancellationToken,
+) {
+    loop {
+        let (stream, from) = tokio::select! {
+            () = stop.cancelled() => return,
+            accepted = listener.accept() => match accepted {
+                Ok(accepted) => accepted,
+                Err(error) => {
+                    debug!(%error, "a connection to the device was not accepted");
+                    continue;
+                }
+            },
+        };
+        if allow
+            .as_ref()
+            .is_some_and(|allow| !crate::dns::allows(allow, from.ip()))
+        {
+            debug!(%from, "a connection to the device from outside those its listener answers");
+            continue;
+        }
+        let (server, stop) = (Arc::clone(&server), stop.clone());
+        tokio::spawn(async move {
+            tokio::select! {
+                () = stop.cancelled() => {}
+                () = esphome::serve(stream, server) => {}
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_names_addresses_are_one_state_of_255_characters_at_the_most() {
+        let few: Vec<IpAddr> = ["192.168.1.9", "2001:db8::1"]
+            .iter()
+            .map(|ip| ip.parse().unwrap())
+            .collect();
+        assert_eq!(addresses(&few), "192.168.1.9, 2001:db8::1");
+        let many: Vec<IpAddr> = (0..12)
+            .map(|i| {
+                format!("2001:db8:1234:5678:9abc:def0:1234:{i:x}")
+                    .parse()
+                    .unwrap()
+            })
+            .collect();
+        let told = addresses(&many);
+        assert!(told.len() <= 255 && told.ends_with(" more"), "{told}");
+        let shown = told.matches("2001:").count();
+        assert!(told.ends_with(&format!("+{} more", 12 - shown)), "{told}");
+    }
+
+    #[test]
+    fn the_identity_is_of_the_key_or_of_the_state_file_which_one_instance_holds() {
+        let settings = |key: Option<[u8; 32]>| config::HomeAssistant {
+            listeners: vec!["lan".into()],
+            name: "ipv6ddns".into(),
+            friendly_name: "ipv6ddns".into(),
+            key,
+            announce: true,
+        };
+        let folder = std::env::temp_dir().join(format!("ipv6ddns-device-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        // Of a key: the same MAC each time, one of no maker's, and nothing written.
+        let one = Identity::of(&settings(Some([7; 32])), &folder).unwrap();
+        assert_eq!(
+            one.mac,
+            Identity::of(&settings(Some([7; 32])), &folder).unwrap().mac
+        );
+        assert_ne!(
+            one.mac,
+            Identity::of(&settings(Some([8; 32])), &folder).unwrap().mac
+        );
+        assert_eq!(u8::from_str_radix(&one.mac[..2], 16).unwrap() & 0x03, 0x02);
+        assert!(!folder.exists());
+
+        // Of the state file: made at the first start, and the same at the next.
+        let first = Identity::of(&settings(None), &folder).unwrap();
+        assert_eq!(first.key, None);
+        let error = Identity::of(&settings(None), &folder).err().unwrap();
+        assert!(
+            error.contains("is another instance's, which runs"),
+            "{error}"
+        );
+        first.keep(Some([9; 32])).unwrap();
+        let mac = first.mac.clone();
+        drop(first);
+        let again = Identity::of(&settings(None), &folder).unwrap();
+        assert_eq!(
+            (again.mac.as_str(), again.key),
+            (mac.as_str(), Some([9; 32]))
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(
+                &std::fs::metadata(folder.join(STATE_FILE))
+                    .unwrap()
+                    .permissions()
+            ) & 0o777,
+            0o600
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}

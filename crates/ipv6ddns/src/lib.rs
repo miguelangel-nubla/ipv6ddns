@@ -5,6 +5,7 @@ pub mod app;
 pub mod blocklists;
 pub mod certs;
 pub mod desired;
+pub mod device;
 pub mod dns;
 pub mod encrypted;
 pub mod forward;
