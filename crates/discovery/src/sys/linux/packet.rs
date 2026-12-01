@@ -103,7 +103,9 @@ impl PacketSocket {
     }
 
     /// It takes the frames of every interface: there is nothing to follow.
-    pub fn follow(&self, _: &[crate::links::Link]) {}
+    pub fn follow(&self, _: &[crate::links::Link]) -> Vec<(String, io::Error)> {
+        Vec::new()
+    }
 
     /// Waits for the next frame of another host. What this machine sent itself, and what is
     /// not from an Ethernet MAC, is passed over.

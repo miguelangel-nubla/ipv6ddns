@@ -158,7 +158,7 @@ mod worker {
         again.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut pace = interval(PACE);
         pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        socket.follow(&links.borrow());
+        follow(&socket, &links.borrow());
         loop {
             let current = Arc::clone(&links.borrow());
             tokio::select! {
@@ -193,7 +193,7 @@ mod worker {
                         return;
                     }
                     let current = Arc::clone(&links.borrow_and_update());
-                    socket.follow(&current);
+                    follow(&socket, &current);
                     let now: HashSet<(u32, Ipv4Addr, u8)> = sources(&current).map(|(link, own, len)| (link.index, own, len)).collect();
                     swept.retain(|network| now.contains(network));
                     for (link, own, prefix_len) in sources(&current) {
@@ -218,6 +218,13 @@ mod worker {
                     }
                 }
             }
+        }
+    }
+
+    /// Has the socket take the frames of the links, and says of which it can't.
+    fn follow(socket: &PacketSocket, links: &[Link]) {
+        for (on, error) in socket.follow(links) {
+            warn!(%error, %on, "discovery: ARP can't be heard on {on}: its IPv4 hosts are not found");
         }
     }
 
