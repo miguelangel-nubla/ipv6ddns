@@ -70,6 +70,7 @@ const TOP: &[&str] = &[
     "zones",
     "tasks",
     "web",
+    "state_dir",
 ];
 
 /// How often a plugin reads its router, when it doesn't say.
@@ -117,6 +118,15 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         section(&mut top, "discovery", &mut problems).unwrap_or_default();
     let web: Option<WebSection> = section(&mut top, "web", &mut problems);
     let plugins = plugins(top.remove("plugins"), &mut problems);
+    // From the configuration's folder, when it doesn't start at the root.
+    let state_dir = match top.remove("state_dir") {
+        None => sources.folder.clone(),
+        Some(Value::String(folder)) if !folder.trim().is_empty() => sources.folder.join(folder),
+        Some(_) => {
+            problems.push(Problem::at("state_dir", "not a folder: write the path of the folder ipv6ddns keeps its files in, as /var/lib/ipv6ddns"));
+            sources.folder.clone()
+        }
+    };
     // A task that names a source whose settings are wrong has no second problem for it.
     let written: Vec<String> = match top.get("sources") {
         Some(Value::Object(map)) => map.keys().cloned().collect(),
@@ -124,7 +134,16 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     };
     let given = given(top.remove("sources"), &sources.folder, &mut problems);
     let zones = zones(top.remove("zones"), &mut problems);
-    let tasks = tasks(top.remove("tasks"), &zones, &written, &mut problems);
+    let kinds: Vec<(String, Option<&'static str>)> = written
+        .iter()
+        .map(|name| {
+            (
+                name.clone(),
+                given.get(name).map(|source| source.settings.kind()),
+            )
+        })
+        .collect();
+    let tasks = tasks(top.remove("tasks"), &zones, &written, &kinds, &mut problems);
     let web = web.and_then(|web| listen(web, &mut problems));
     let discovery = discovery.settings(&mut problems);
 
@@ -142,6 +161,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         plugins,
         sources: given,
         web,
+        state_dir,
     })
 }
 
@@ -414,6 +434,13 @@ fn given(
             problems.push(Problem::at(&path, "").with_inner(&error));
             continue;
         }
+        // The router sends the name as its hostname, where a comma is between several.
+        if read.kind() == "push"
+            && (name.contains([',', '/']) || name.trim() != name || name.is_empty())
+        {
+            problems.push(Problem::at(&path, "the name of a push source is the hostname its router sends: it has no comma, no slash and no space around it"));
+            continue;
+        }
         sources.insert(
             name,
             Source {
@@ -528,6 +555,8 @@ fn tasks(
     value: Option<Value>,
     zones: &IndexMap<String, Zone>,
     sources: &[String],
+    // Each source written, with its type where its settings are right.
+    kinds: &[(String, Option<&'static str>)],
     problems: &mut Vec<Problem>,
 ) -> IndexMap<String, Task> {
     let mut tasks = IndexMap::new();
@@ -554,6 +583,17 @@ fn tasks(
                     &format!("{path}.sources[{i}]"),
                     format!("there is no source {source}: {which}"),
                 ));
+            }
+        }
+        for (i, filter) in task.hosts.iter().enumerate() {
+            let Some(source) = &filter.address.prefix_source else {
+                continue;
+            };
+            let at = format!("{path}.hosts[{i}].address.prefix_source");
+            match kinds.iter().find(|(name, _)| name == source) {
+                None => problems.push(Problem::at(&at, format!("there is no source {source}: write the name of a push source of sources:"))),
+                Some((_, Some(kind))) if *kind != "push" => problems.push(Problem::at(&at, format!("the source {source} is of type {kind}, which has no prefix: only a push source has one, sent by its router"))),
+                Some(_) => {}
             }
         }
         // A source has no host, which a template takes its name of.

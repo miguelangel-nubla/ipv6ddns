@@ -8,6 +8,7 @@
 mod command;
 mod dns;
 mod http;
+pub mod push;
 mod run;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +20,7 @@ use serde::Deserialize;
 use tokio::time::Instant;
 use values::Span;
 
+pub use push::Push;
 pub use run::{Status, run};
 
 /// What asking a source gave: the addresses it told, and what went wrong, if something did.
@@ -150,10 +152,11 @@ pub enum Settings {
     Http(Http),
     Dns(Dns),
     Command(Command),
+    Push(push::Settings),
 }
 
 /// The types of source, as `type:` takes them.
-pub const TYPES: &[&str] = &["static", "http", "dns", "command"];
+pub const TYPES: &[&str] = &["static", "http", "dns", "command", "push"];
 
 const EVERY: Duration = Duration::from_secs(300);
 
@@ -168,6 +171,7 @@ impl Settings {
             "http" => Http::deserialize(settings).map(Self::Http),
             "dns" => Dns::deserialize(settings).map(Self::Dns),
             "command" => Command::deserialize(settings).map(Self::Command),
+            "push" => push::Settings::deserialize(settings).map(Self::Push),
             _ => return None,
         })
     }
@@ -179,12 +183,13 @@ impl Settings {
             Self::Http(_) => "http",
             Self::Dns(_) => "dns",
             Self::Command(_) => "command",
+            Self::Push(_) => "push",
         }
     }
 
     fn times(&self) -> (Option<Span>, Option<Span>) {
         match self {
-            Self::Static(_) => (None, None),
+            Self::Static(_) | Self::Push(_) => (None, None),
             Self::Http(s) => (s.every, s.lifetime),
             Self::Dns(s) => (s.every, s.lifetime),
             Self::Command(s) => (s.every, s.lifetime),
@@ -253,6 +258,19 @@ impl Settings {
             }
             _ => {}
         }
+        if let Self::Push(s) = self {
+            if s.password.is_empty() {
+                return Err(
+                    "password: it is empty: write what the router sends as its password".into(),
+                );
+            }
+            if s.lifetime
+                .is_some_and(|span| span.0 < Duration::from_secs(60))
+            {
+                return Err("lifetime: less than a minute is shorter than any router sends its address again: write a minute at the least, or leave it out for the addresses to stay until the next update".into());
+            }
+            return Ok(());
+        }
         if self.every() < Duration::from_secs(1) {
             return Err("every: less than a second asks without a pause: write a second at the least, as every: 5m".into());
         }
@@ -275,6 +293,9 @@ impl Settings {
             Self::Http(s) => Box::new(http::Http::new(s)?),
             Self::Dns(s) => Box::new(dns::Dns::new(&s.family)),
             Self::Command(s) => Box::new(command::Command::new(s, folder)),
+            Self::Push(_) => {
+                return Err("a push source is not asked: it is given its addresses".into());
+            }
         })
     }
 }
@@ -409,7 +430,14 @@ mod tests {
             let error = read(kind, json).check().unwrap_err();
             assert!(error.starts_with(key), "{error}");
         }
-        assert!(Settings::read("push", serde_json::json!({})).is_none());
+        assert!(Settings::read("ping", serde_json::json!({})).is_none());
+        let error = read(
+            "push",
+            serde_json::json!({"password": "x", "lifetime": "5s"}),
+        )
+        .check()
+        .unwrap_err();
+        assert!(error.starts_with("lifetime: less than a minute"), "{error}");
         let error = read("static", serde_json::json!({"addresses": ["x"]}))
             .check()
             .unwrap_err();

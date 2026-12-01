@@ -1,0 +1,489 @@
+//! The addresses a router sends, as it would to a DynDNS service: they are not asked for,
+//! and stay until the next update, however far, or for a lifetime where one is written.
+//! They are kept in a file, so that a restart loses none: a router may send its address only
+//! when it changes.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Notify, watch};
+use tokio::time::{Instant, sleep_until};
+use tokio_util::sync::CancellationToken;
+use tracing::{info, warn};
+use values::{Prefix, Secret, Span};
+
+use crate::Status;
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    /// What the router sends as its password: the name it sends is the source's.
+    pub password: Secret,
+    /// How long an address stays without being sent again: until the next update, without it,
+    /// as some routers send only when the address changes.
+    #[serde(default)]
+    pub lifetime: Option<Span>,
+}
+
+#[derive(Default)]
+struct Sent {
+    /// Each address, and when it expires: never, of none.
+    addresses: BTreeMap<IpAddr, Option<Instant>>,
+    /// The IPv6 prefix of the router's LAN, where the router sends it.
+    prefix: Option<(Prefix, Option<Instant>)>,
+    /// When each was sent, by the clock of the wall: what the file has.
+    at: BTreeMap<IpAddr, u64>,
+    prefix_at: u64,
+    updates: u64,
+}
+
+/// What the file of a push source has: each address and the prefix, with the second it was sent.
+#[derive(Default, Serialize, Deserialize)]
+struct Kept {
+    #[serde(default)]
+    addresses: BTreeMap<IpAddr, u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prefix: Option<Prefix>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prefix_at: Option<u64>,
+}
+
+fn seconds_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// Writes a file whole, or not at all: beside it first, and then in its place. No one else
+/// reads it.
+fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let beside = file.with_extension("json.new");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut written = options.open(&beside)?;
+    written.write_all(text.as_bytes())?;
+    written.sync_all()?;
+    std::fs::rename(&beside, file)
+}
+
+impl Sent {
+    fn addresses(&self, now: Instant) -> BTreeSet<IpAddr> {
+        let lasts = |until: &Option<Instant>| until.is_none_or(|until| until > now);
+        self.addresses
+            .iter()
+            .filter(|(_, until)| lasts(until))
+            .map(|(ip, _)| *ip)
+            .collect()
+    }
+
+    fn prefix(&self, now: Instant) -> Option<Prefix> {
+        self.prefix
+            .filter(|(_, until)| until.is_none_or(|until| until > now))
+            .map(|(prefix, _)| prefix)
+    }
+
+    fn next_expiry(&self, now: Instant) -> Option<Instant> {
+        self.addresses
+            .values()
+            .copied()
+            .chain(self.prefix.map(|(_, until)| until))
+            .flatten()
+            .filter(|until| *until > now)
+            .min()
+    }
+}
+
+/// A push source: what the web server gives the updates of its name to.
+pub struct Push {
+    name: String,
+    password: Secret,
+    lifetime: Option<Duration>,
+    sent: Mutex<Sent>,
+    /// Where what was sent is kept.
+    file: PathBuf,
+    status: watch::Sender<Status>,
+    /// Told when what the source gives changed.
+    changed: Arc<Notify>,
+    /// Told at each update, so that the wait for the next expiry starts again.
+    updated: Notify,
+}
+
+impl Push {
+    /// The source, with what its file has of before: what has not expired since. `folder` is
+    /// where the file is, `push-<name>.json`.
+    pub fn new(
+        name: &str,
+        settings: &Settings,
+        folder: &Path,
+        status: watch::Sender<Status>,
+        changed: Arc<Notify>,
+    ) -> Result<Arc<Self>, String> {
+        let file = folder.join(format!("push-{name}.json"));
+        let lifetime = settings.lifetime.map(|span| span.0);
+        let mut sent = Sent::default();
+        match std::fs::read_to_string(&file) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "the file of what its router sent, {}, can't be read: {error}",
+                    file.display()
+                ));
+            }
+            Ok(text) => {
+                let kept: Kept = serde_json::from_str(&text)
+                    .map_err(|error| format!("the file of what its router sent, {}, is not as ipv6ddns writes it: {error}. Remove it, and the router's next update fills it again", file.display()))?;
+                let (now, wall) = (Instant::now(), seconds_now());
+                // What is left of a lifetime, of what was sent that long ago: none, of one over.
+                let until = |at: u64| match lifetime {
+                    None => Some(None),
+                    Some(lifetime) => lifetime
+                        .checked_sub(Duration::from_secs(wall.saturating_sub(at)))
+                        .filter(|left| !left.is_zero())
+                        .map(|left| Some(now + left)),
+                };
+                for (ip, at) in kept.addresses {
+                    if let Some(until) = until(at) {
+                        sent.addresses.insert(ip.to_canonical(), until);
+                        sent.at.insert(ip.to_canonical(), at);
+                    }
+                }
+                if let (Some(prefix), Some(at)) = (kept.prefix, kept.prefix_at)
+                    && let Some(until) = until(at)
+                {
+                    sent.prefix = Some((prefix, until));
+                    sent.prefix_at = at;
+                }
+            }
+        }
+        let push = Arc::new(Self {
+            name: name.to_string(),
+            password: settings.password.clone(),
+            lifetime,
+            sent: Mutex::new(sent),
+            file,
+            status,
+            changed,
+            updated: Notify::new(),
+        });
+        {
+            let sent = push.sent.lock().unwrap_or_else(PoisonError::into_inner);
+            if !sent.addresses.is_empty() {
+                let kept: Vec<String> = sent.addresses.keys().map(ToString::to_string).collect();
+                info!(source = %name, "source {name}: {} kept from before the restart", kept.join(", "));
+            }
+            push.publish(&sent, Instant::now());
+        }
+        Ok(push)
+    }
+
+    /// Writes what was sent to the file. One that can't be written loses nothing now: only at
+    /// the next restart, and the log says so.
+    fn keep(&self, sent: &Sent, now: Instant) {
+        let lasts = |until: &Option<Instant>| until.is_none_or(|until| until > now);
+        let kept = Kept {
+            addresses: sent
+                .addresses
+                .iter()
+                .filter(|(_, until)| lasts(until))
+                .map(|(ip, _)| (*ip, sent.at.get(ip).copied().unwrap_or_default()))
+                .collect(),
+            prefix: sent.prefix(now),
+            prefix_at: sent.prefix(now).map(|_| sent.prefix_at),
+        };
+        let written = serde_json::to_string(&kept)
+            .map_err(std::io::Error::other)
+            .and_then(|text| write_whole(&self.file, &text));
+        if let Err(error) = written {
+            warn!(source = %self.name, "source {}: what its router sent can't be kept in {}: {error}. A restart loses it until the router sends it again: is state_dir a folder ipv6ddns can write?", self.name, self.file.display());
+        }
+    }
+
+    /// Whether that is the source's password: compared whole, however early it differs.
+    pub fn accepts(&self, password: &str) -> bool {
+        let (given, own) = (password.as_bytes(), self.password.expose().as_bytes());
+        let mut differs = u8::from(given.len() != own.len());
+        for (i, byte) in own.iter().enumerate() {
+            differs |= byte ^ given.get(i).copied().unwrap_or(0);
+        }
+        differs == 0 && !own.is_empty()
+    }
+
+    /// The addresses it gives now, IPv4 first.
+    pub fn addresses(&self) -> BTreeSet<IpAddr> {
+        self.sent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .addresses(Instant::now())
+    }
+
+    /// Takes an update: the addresses replace those of the families they are of, and those of
+    /// the other family stay, as routers send each family apart. It returns whether what the
+    /// source gives changed.
+    pub fn update(&self, addresses: &[IpAddr], prefix: Option<Prefix>) -> bool {
+        let now = Instant::now();
+        let until = self.lifetime.map(|lifetime| now + lifetime);
+        let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = (sent.addresses(now), sent.prefix(now));
+        let addresses: BTreeSet<IpAddr> = addresses.iter().map(IpAddr::to_canonical).collect();
+        let (v4, v6) = (
+            addresses.iter().any(IpAddr::is_ipv4),
+            addresses.iter().any(IpAddr::is_ipv6),
+        );
+        sent.addresses
+            .retain(|ip, _| if ip.is_ipv4() { !v4 } else { !v6 });
+        let wall = seconds_now();
+        for ip in addresses {
+            sent.addresses.insert(ip, until);
+            sent.at.insert(ip, wall);
+        }
+        let there: BTreeSet<IpAddr> = sent.addresses.keys().copied().collect();
+        sent.at.retain(|ip, _| there.contains(ip));
+        if let Some(prefix) = prefix {
+            sent.prefix = Some((prefix, until));
+            sent.prefix_at = wall;
+        }
+        sent.updates += 1;
+        let after = (sent.addresses(now), sent.prefix(now));
+        self.publish(&sent, now);
+        self.keep(&sent, now);
+        drop(sent);
+        self.updated.notify_one();
+        before != after
+    }
+
+    fn publish(&self, sent: &Sent, now: Instant) {
+        let (addresses, prefix) = (sent.addresses(now), sent.prefix(now));
+        let mut differs = false;
+        self.status.send_modify(|status| {
+            differs = status.addresses != addresses || status.prefix != prefix;
+            status.addresses = addresses;
+            status.prefix = prefix;
+            status.asked = sent.updates;
+        });
+        if differs {
+            self.changed.notify_one();
+        }
+    }
+
+    /// Takes away what expires, when it does, until `stop`.
+    pub async fn run(self: Arc<Self>, stop: CancellationToken) {
+        loop {
+            let expiry = self
+                .sent
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .next_expiry(Instant::now());
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = self.updated.notified() => continue,
+                () = async { match expiry { Some(at) => sleep_until(at).await, None => std::future::pending().await } } => {}
+            }
+            let now = Instant::now();
+            let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
+            let gone: Vec<String> = sent
+                .addresses
+                .iter()
+                .filter(|(_, until)| until.is_some_and(|until| until <= now))
+                .map(|(ip, _)| ip.to_string())
+                .collect();
+            sent.addresses
+                .retain(|_, until| until.is_none_or(|until| until > now));
+            if sent
+                .prefix
+                .is_some_and(|(_, until)| until.is_some_and(|until| until <= now))
+            {
+                sent.prefix = None;
+                info!(source = %self.name, "source {}: the prefix its router sent expired: the filters that take it let every address pass until it is sent again", self.name);
+            }
+            if !gone.is_empty() {
+                warn!(source = %self.name, "source {}: {} expired, as its router did not send it again within the lifetime", self.name, gone.join(", "));
+            }
+            self.publish(&sent, now);
+            self.keep(&sent, now);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of the test's own, empty.
+    fn folder(of: &str) -> PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("ipv6ddns-push-{of}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn source(
+        lifetime: Option<&str>,
+        folder: &Path,
+    ) -> (Arc<Push>, watch::Receiver<Status>, Arc<Notify>) {
+        let mut settings = serde_json::json!({"password": "s3cret"});
+        if let Some(lifetime) = lifetime {
+            settings["lifetime"] = lifetime.into();
+        }
+        let (tx, rx) = watch::channel(Status::default());
+        let changed = Arc::new(Notify::new());
+        (
+            Push::new(
+                "wan",
+                &serde_json::from_value(settings).unwrap(),
+                folder,
+                tx,
+                Arc::clone(&changed),
+            )
+            .unwrap(),
+            rx,
+            changed,
+        )
+    }
+
+    fn ips(list: &[&str]) -> Vec<IpAddr> {
+        list.iter().map(|a| a.parse().unwrap()).collect()
+    }
+
+    fn told(status: &watch::Receiver<Status>) -> Vec<String> {
+        status
+            .borrow()
+            .addresses
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_replaces_the_addresses_of_its_families_alone() {
+        let (push, status, _) = source(None, &folder("families"));
+        assert!(
+            push.accepts("s3cret")
+                && !push.accepts("s3cre")
+                && !push.accepts("s3cret!")
+                && !push.accepts("")
+        );
+        assert!(push.update(&ips(&["203.0.113.5"]), None));
+        assert!(
+            !push.update(&ips(&["203.0.113.5"]), None),
+            "the same again changes nothing"
+        );
+        assert!(push.update(&ips(&["2001:db8::1"]), None));
+        assert_eq!(
+            told(&status),
+            ["203.0.113.5", "2001:db8::1"],
+            "the IPv4 one stays"
+        );
+        assert!(push.update(
+            &ips(&["::ffff:203.0.113.6"]),
+            "2001:db8:1::/64".parse().ok()
+        ));
+        assert_eq!(told(&status), ["203.0.113.6", "2001:db8::1"]);
+        assert_eq!(
+            status.borrow().prefix.map(|p| p.to_string()).as_deref(),
+            Some("2001:db8:1::/64")
+        );
+        assert_eq!(status.borrow().asked, 4);
+        // Without a lifetime, they stay however long.
+        tokio::time::advance(Duration::from_secs(90 * 86400)).await;
+        assert_eq!(push.addresses().len(), 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_a_lifetime_what_is_not_sent_again_goes() {
+        let (push, mut status, changed) = source(Some("1h"), &folder("lifetime"));
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(Arc::clone(&push).run(stop.clone()));
+        push.update(&ips(&["203.0.113.5"]), "2001:db8:1::/64".parse().ok());
+        tokio::time::sleep(Duration::from_secs(1800)).await;
+        push.update(&ips(&["2001:db8::1"]), None);
+        assert_eq!(told(&status), ["203.0.113.5", "2001:db8::1"]);
+        changed.notified().await;
+
+        let start = Instant::now();
+        status
+            .wait_for(|status| status.addresses.len() == 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(1800),
+            "an hour after it was sent"
+        );
+        assert_eq!(told(&status), ["2001:db8::1"]);
+        assert_eq!(status.borrow().prefix, None, "the prefix goes with it");
+        changed.notified().await;
+        status
+            .wait_for(|status| status.addresses.is_empty())
+            .await
+            .unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(3600));
+        stop.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_restart_keeps_what_was_sent_for_what_is_left_of_its_lifetime() {
+        let folder = folder("restart");
+        let (push, _, _) = source(Some("1h"), &folder);
+        push.update(
+            &ips(&["203.0.113.5", "2001:db8::1"]),
+            "2001:db8:1::/64".parse().ok(),
+        );
+        drop(push);
+        let file = folder.join("push-wan.json");
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(
+                &std::fs::metadata(&file).unwrap().permissions()
+            ) & 0o777,
+            0o600
+        );
+
+        let (again, status, _) = source(Some("1h"), &folder);
+        assert_eq!(told(&status), ["203.0.113.5", "2001:db8::1"]);
+        assert_eq!(
+            status.borrow().prefix.map(|p| p.to_string()).as_deref(),
+            Some("2001:db8:1::/64")
+        );
+        assert!(
+            !again.update(&ips(&["203.0.113.5"]), None),
+            "the router sends the same: nothing changed"
+        );
+
+        // One sent longer ago than the lifetime is over, and one without a lifetime never is.
+        let old = seconds_now() - 7200;
+        std::fs::write(
+            &file,
+            format!(
+                r#"{{"addresses":{{"203.0.113.5":{old},"2001:db8::1":{}}}}}"#,
+                seconds_now() - 60
+            ),
+        )
+        .unwrap();
+        let (_, status, _) = source(Some("1h"), &folder);
+        assert_eq!(told(&status), ["2001:db8::1"]);
+        let (_, status, _) = source(None, &folder);
+        assert_eq!(told(&status), ["203.0.113.5", "2001:db8::1"]);
+
+        // A file that is not its own stops the start, and says what to do.
+        std::fs::write(&file, "not json").unwrap();
+        let (tx, _) = watch::channel(Status::default());
+        let settings = serde_json::from_value(serde_json::json!({"password": "x"})).unwrap();
+        let error = Push::new("wan", &settings, &folder, tx, Arc::new(Notify::new()))
+            .err()
+            .unwrap();
+        assert!(
+            error.contains("is not as ipv6ddns writes it") && error.contains("Remove it"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}

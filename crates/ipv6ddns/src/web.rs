@@ -1,8 +1,10 @@
-//! The web server: `/status.json`, which says everything the program knows, and `/healthz`.
+//! The web server: `/status.json`, which says everything the program knows, `/healthz`, and
+//! `/nic/update`, where a router sends the addresses of a push source.
 
 use std::convert::Infallible;
 
-use http_body_util::Full;
+use base64::Engine;
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -25,19 +27,25 @@ pub async fn serve(listener: TcpListener, state: State, stop: CancellationToken)
         let stream = tokio::select! {
             () = stop.cancelled() => return,
             accepted = listener.accept() => match accepted {
-                Ok((stream, _)) => stream,
+                Ok(accepted) => accepted,
                 Err(error) => {
                     debug!(%error, "a connection to the web server was not accepted");
                     continue;
                 }
             },
         };
+        let (stream, from) = stream;
         let state = state.clone();
         let stop = stop.clone();
         tokio::spawn(async move {
             let service = service_fn(move |request: Request<Incoming>| {
                 let state = state.clone();
-                async move { Ok::<_, Infallible>(answer(&request, &state)) }
+                async move {
+                    if request.uri().path() == crate::push::PATH {
+                        return Ok(update(request, &state, from.ip()).await);
+                    }
+                    Ok::<_, Infallible>(answer(&request, &state))
+                }
             });
             let connection = hyper::server::conn::http1::Builder::new()
                 .serve_connection(TokioIo::new(stream), service);
@@ -52,6 +60,74 @@ pub async fn serve(listener: TcpListener, state: State, stop: CancellationToken)
             }
         });
     }
+}
+
+/// How long a refused password waits for its answer: it slows guessing.
+const REFUSED_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// An update of a push source: its parameters are those of the URL, and of the body of a POST.
+async fn update(
+    request: Request<Incoming>,
+    state: &State,
+    from: std::net::IpAddr,
+) -> Response<Full<Bytes>> {
+    let reply = |status: u16, body: String| {
+        let mut response = Response::new(Full::new(Bytes::from(body)));
+        *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+        let headers = response.headers_mut();
+        headers.insert(
+            hyper::header::CONTENT_TYPE,
+            hyper::header::HeaderValue::from_static("text/plain; charset=utf-8"),
+        );
+        headers.insert(
+            hyper::header::CACHE_CONTROL,
+            hyper::header::HeaderValue::from_static("no-store"),
+        );
+        if status == 401 {
+            headers.insert(
+                hyper::header::WWW_AUTHENTICATE,
+                hyper::header::HeaderValue::from_static("Basic realm=\"ipv6ddns\""),
+            );
+        }
+        response
+    };
+    if ![Method::GET, Method::POST].contains(request.method()) {
+        return reply(405, "911\n".into());
+    }
+    // The password of HTTP's basic authentication: what follows the first colon.
+    let basic = request
+        .headers()
+        .get(hyper::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("basic"))
+        .and_then(|(_, encoded)| {
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded.trim())
+                .ok()
+        })
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|both| {
+            both.split_once(':')
+                .map(|(_, password)| password.to_string())
+        });
+    let mut params: Vec<(String, String)> =
+        url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
+            .into_owned()
+            .collect();
+    // Read before any password, and so bounded: anyone the web server answers can send it.
+    match Limited::new(request.into_body(), crate::push::LONGEST)
+        .collect()
+        .await
+    {
+        Ok(body) => params.extend(url::form_urlencoded::parse(&body.to_bytes()).into_owned()),
+        Err(_) => return reply(413, "911\n".into()),
+    }
+    let answer = crate::push::update(&state.pushes, &params, basic.as_deref(), from);
+    if answer.status == 401 {
+        tokio::time::sleep(REFUSED_WAIT).await;
+    }
+    reply(answer.status, answer.body)
 }
 
 fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
@@ -145,6 +221,7 @@ pub fn status(state: &State) -> Value {
             let value = json!({
                 "type": kind,
                 "addresses": status.addresses,
+                "prefix": status.prefix,
                 "asked": status.asked,
                 "failed": status.failed,
                 "error": status.error.as_ref().map(|_| HIDDEN),
