@@ -12,7 +12,7 @@ repository = "https://github.com/miguelangel-nubla/ipv6ddns"
 publish = false
 
 [workspace.lints.rust]
-# Allowed in ipv6disc::sys alone, where the sockets of each system are.
+# Allowed in discovery::sys alone, where the sockets of each system are.
 unsafe_code = "deny"
 
 [workspace.lints.clippy]
