@@ -46,6 +46,29 @@ pub fn allows(allow: &[Prefix], client: IpAddr) -> bool {
     allow.iter().any(|network| network.contains(client))
 }
 
+/// Who asks, and at which of the machine's addresses.
+#[derive(Clone, Copy, Debug)]
+pub struct Asked {
+    pub client: IpAddr,
+    pub at: IpAddr,
+}
+
+/// A socket of an encrypted entry of a resolver, as it is served now: what a client that uses
+/// the plain address is told it may use instead.
+#[derive(Clone)]
+pub struct Encrypted {
+    /// The entry it is of, as its listener and how it is written: the sockets of one entry
+    /// are told as one.
+    pub entry: String,
+    pub protocol: resolver::ddr::Protocol,
+    pub at: std::net::SocketAddr,
+    /// Whether the entry is of every address of the machine.
+    pub every: bool,
+    pub allow: Allow,
+    pub certificate: Arc<crate::certs::Cert>,
+    pub server_name: Option<String>,
+}
+
 /// A resolver at work.
 pub struct Runtime {
     pub name: String,
@@ -57,6 +80,8 @@ pub struct Runtime {
     forwards: Vec<(String, Forwarder)>,
     /// What it blocks, as the configuration says it, for the report.
     block: Option<config::dns::Block>,
+    /// Its encrypted entries, as they are served now.
+    encrypted: RwLock<Vec<Encrypted>>,
     counts: [AtomicU64; 7],
 }
 
@@ -83,6 +108,7 @@ impl Runtime {
                 })
                 .collect(),
             block: settings.block.clone(),
+            encrypted: RwLock::default(),
             counts: Default::default(),
         })
     }
@@ -91,6 +117,69 @@ impl Runtime {
     /// with.
     pub fn set_view(&self, view: View) {
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(view);
+    }
+
+    /// The encrypted entries that are served from now on.
+    pub fn set_encrypted(&self, entries: Vec<Encrypted>) {
+        *self
+            .encrypted
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = entries;
+    }
+
+    /// The encrypted entries a client may use: each one its `allow` admits, with the name its
+    /// certificate is for, read at each answer, so that a renewal for another is told at once.
+    fn designated(&self, who: Asked) -> Vec<resolver::ddr::Designated> {
+        let entries = self
+            .encrypted
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut told: Vec<(String, resolver::ddr::Designated)> = Vec::new();
+        let link_local = |ip: &IpAddr| match ip {
+            IpAddr::V4(v4) => v4.is_link_local(),
+            IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+        };
+        for entry in entries
+            .iter()
+            .filter(|entry| allows(&entry.allow, who.client))
+        {
+            let shown = entry.certificate.shown();
+            // The listener's own name, or else the first of the certificate that is no
+            // wildcard: one of wildcards alone is not told.
+            let Some(name) = entry
+                .server_name
+                .clone()
+                .filter(|name| shown.names.iter().any(|of| crate::certs::is_for(of, name)))
+                .or_else(|| {
+                    shown
+                        .names
+                        .iter()
+                        .find(|name| !name.starts_with("*.") && name.parse::<IpAddr>().is_err())
+                        .cloned()
+                })
+            else {
+                continue;
+            };
+            // An address of a link would need its interface: it is never told. Of an entry
+            // on every address, the one the client asked.
+            let ip = entry.at.ip();
+            if link_local(&ip) || (entry.every && ip != who.at.to_canonical()) {
+                continue;
+            }
+            match told.iter_mut().find(|(of, _)| *of == entry.entry) {
+                Some((_, known)) => known.addresses.push(ip),
+                None => told.push((
+                    entry.entry.clone(),
+                    resolver::ddr::Designated {
+                        name,
+                        protocol: entry.protocol,
+                        port: entry.at.port(),
+                        addresses: vec![ip],
+                    },
+                )),
+            }
+        }
+        told.into_iter().map(|(_, designated)| designated).collect()
     }
 
     fn count(&self, kind: Kind) {
@@ -102,8 +191,34 @@ impl Runtime {
     /// Answers a message of a client. `limit` is whether the answer goes over UDP, which has
     /// one. None, of what is no message: nothing is answered to it.
     pub async fn answer(&self, bytes: &[u8], allowed: bool, udp: bool) -> Option<Vec<u8>> {
+        self.answer_to(bytes, allowed, udp, None).await
+    }
+
+    /// The same, of a client that is known: one that asks for the resolver's encrypted
+    /// entries is told those it may use.
+    pub async fn answer_to(
+        &self,
+        bytes: &[u8],
+        allowed: bool,
+        udp: bool,
+        who: Option<Asked>,
+    ) -> Option<Vec<u8>> {
         let query = Message::from_vec(bytes).ok()?;
         let limit = udp.then(|| resolver::udp_limit(&query));
+        // A resolver without encrypted entries asks upstream about resolver.arpa, as about
+        // any other name.
+        let has_encrypted = !self
+            .encrypted
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty();
+        if let (true, true, Some(who)) = (allowed, has_encrypted, who)
+            && query.metadata.op_code == hickory_proto::op::OpCode::Query
+            && let Some(reply) = resolver::ddr::answer(&query, &self.designated(who))
+        {
+            self.count(reply.kind);
+            return Some(resolver::wire(&reply.message, limit));
+        }
         let view = Arc::clone(&self.view.read().unwrap_or_else(PoisonError::into_inner));
         let reply = match view.answer(&query, allowed, std::time::Instant::now()) {
             Step::Reply(reply) => reply,
@@ -289,6 +404,9 @@ pub async fn serve_udp(
     allow: Allow,
     stop: CancellationToken,
 ) {
+    let at = socket
+        .local_addr()
+        .map_or(IpAddr::from([0, 0, 0, 0]), |at| at.ip());
     let socket = Arc::new(socket);
     let at_once = Arc::new(Semaphore::new(AT_ONCE));
     let mut buffer = vec![0u8; 65535];
@@ -315,8 +433,12 @@ pub async fn serve_udp(
         let bytes = buffer[..length].to_vec();
         tokio::spawn(async move {
             let _permit = permit;
+            let who = Asked {
+                client: from.ip(),
+                at,
+            };
             if let Some(reply) = runtime
-                .answer(&bytes, allows(&allow, from.ip()), true)
+                .answer_to(&bytes, allows(&allow, from.ip()), true, Some(who))
                 .await
             {
                 let _ = socket.send_to(&reply, from).await;
@@ -330,6 +452,7 @@ pub async fn connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
     mut stream: S,
     allowed: bool,
     runtime: Arc<Runtime>,
+    who: Option<Asked>,
 ) {
     loop {
         let mut length = [0u8; 2];
@@ -342,7 +465,7 @@ pub async fn connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
             Ok(Ok(_)) => {}
             _ => return,
         }
-        let Some(reply) = runtime.answer(&bytes, allowed, false).await else {
+        let Some(reply) = runtime.answer_to(&bytes, allowed, false, who).await else {
             return;
         };
         let Ok(length) = u16::try_from(reply.len()) else {
@@ -379,11 +502,15 @@ pub async fn serve_tcp(
             continue;
         };
         let (runtime, allow, stop) = (Arc::clone(&runtime), Arc::clone(&allow), stop.clone());
+        let who = stream.local_addr().ok().map(|at| Asked {
+            client: from.ip(),
+            at: at.ip(),
+        });
         tokio::spawn(async move {
             let _permit = permit;
             tokio::select! {
                 () = stop.cancelled() => {}
-                () = connection(stream, allows(&allow, from.ip()), runtime) => {}
+                () = connection(stream, allows(&allow, from.ip()), runtime, who) => {}
             }
         });
     }
@@ -596,5 +723,142 @@ tasks:
             .unwrap();
         assert_eq!(answer.metadata.response_code, ResponseCode::Refused);
         stop.cancel();
+    }
+
+    #[tokio::test]
+    async fn a_client_of_the_plain_address_is_told_the_encrypted_entries_it_may_use() {
+        use crate::certs::testing::{folder, write};
+        use resolver::ddr::Protocol;
+        let server = serve("203.0.113.9", 0, ResponseCode::NoError).await;
+        let runtime = runtime(server);
+        let ask = |runtime: &Arc<Runtime>, client: &str, at: &str| {
+            let (runtime, who) = (
+                Arc::clone(runtime),
+                Asked {
+                    client: client.parse().unwrap(),
+                    at: at.parse().unwrap(),
+                },
+            );
+            async move {
+                let query = question("_dns.resolver.arpa.", RecordType::SVCB)
+                    .to_vec()
+                    .unwrap();
+                let reply = Message::from_vec(
+                    &runtime
+                        .answer_to(&query, true, true, Some(who))
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                let told: Vec<String> = reply
+                    .answers
+                    .iter()
+                    .map(|record| record.data.to_string())
+                    .collect();
+                format!("{:?} {}", reply.metadata.response_code, told.join(" | "))
+            }
+        };
+        // Without encrypted entries, the name is asked upstream as any other.
+        assert_eq!(
+            ask(&runtime, "192.168.1.50", "192.168.1.2").await,
+            "NoError "
+        );
+        assert_eq!(runtime.status()["queries"]["forwarded"], 1);
+
+        let folder = folder("ddr");
+        let named = crate::certs::Cert::new(
+            "home",
+            &write(
+                &folder,
+                "home",
+                &["*.lan.example.com", "dns.lan.example.com", "192.168.1.2"],
+            ),
+        )
+        .unwrap();
+        let wild =
+            crate::certs::Cert::new("wild", &write(&folder, "wild", &["*.kids.example.com"]))
+                .unwrap();
+        let lan: Allow = Arc::new(vec![
+            "192.168.1.0/24".parse().unwrap(),
+            "fd00::/64".parse().unwrap(),
+        ]);
+        let entry = |entry: &str,
+                     protocol: Protocol,
+                     at: &str,
+                     every: bool,
+                     certificate: &Arc<crate::certs::Cert>,
+                     server_name: Option<&str>| Encrypted {
+            entry: entry.to_string(),
+            protocol,
+            at: at.parse().unwrap(),
+            every,
+            allow: Arc::clone(&lan),
+            certificate: Arc::clone(certificate),
+            server_name: server_name.map(str::to_string),
+        };
+        runtime.set_encrypted(vec![
+            entry(
+                "lan tls://853",
+                Protocol::Tls,
+                "192.168.1.2:853",
+                true,
+                &named,
+                None,
+            ),
+            entry(
+                "lan tls://853",
+                Protocol::Tls,
+                "[fd00::2]:853",
+                true,
+                &named,
+                None,
+            ),
+            entry(
+                "lan tls://853",
+                Protocol::Tls,
+                "[fe80::2%3]:853",
+                true,
+                &named,
+                None,
+            ),
+            entry(
+                "lan https://192.168.1.0/24:8443",
+                Protocol::Https,
+                "192.168.1.2:8443",
+                false,
+                &named,
+                Some("doh.lan.example.com"),
+            ),
+            entry(
+                "lan https://192.168.1.0/24:8443",
+                Protocol::Https,
+                "192.168.1.3:8443",
+                false,
+                &named,
+                Some("doh.lan.example.com"),
+            ),
+            entry(
+                "kids quic://192.168.1.2",
+                Protocol::Quic,
+                "192.168.1.2:853",
+                false,
+                &wild,
+                None,
+            ),
+        ]);
+        assert_eq!(
+            ask(&runtime, "192.168.1.50", "192.168.1.2").await,
+            "NoError 1 dns.lan.example.com. alpn=dot, ipv4hint=192.168.1.2, | 2 doh.lan.example.com. alpn=h2, port=8443 ipv4hint=192.168.1.2,192.168.1.3, unknown7=\"/dns-query{?dns}\",",
+            "of an entry on every address, the one asked; the listener's own name; and none of a certificate of wildcards alone"
+        );
+        assert!(
+            ask(&runtime, "fd00::50", "fd00::2")
+                .await
+                .starts_with("NoError 1 dns.lan.example.com. alpn=dot, ipv6hint=fd00::2, | 2 doh")
+        );
+        // A client its entries don't answer is told none, and nothing is asked upstream.
+        assert_eq!(ask(&runtime, "10.0.0.5", "192.168.1.2").await, "NoError ");
+        assert_eq!(runtime.status()["queries"]["forwarded"], 1);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

@@ -545,6 +545,30 @@ impl Bound {
                             serve(want, socket, &state, token.clone());
                             serving.insert(*key, token);
                         }
+                        // What each resolver tells of its encrypted entries, as they are
+                        // served now.
+                        for runtime in state.resolvers.values() {
+                            let mut entries = Vec::new();
+                            for (key, want) in wanted.iter().filter(|(key, want)| want.scheme.encrypted() && serving.contains_key(key)) {
+                                for plan in want.plans.iter().filter(|plan| plan.resolver.as_ref().is_some_and(|of| Arc::ptr_eq(of, runtime))) {
+                                    let Some(certificate) = plan.certificate.clone() else { continue };
+                                    entries.push(crate::dns::Encrypted {
+                                        entry: format!("{} {}", plan.listener, plan.entry.written),
+                                        protocol: match want.scheme {
+                                            Scheme::Https => resolver::ddr::Protocol::Https,
+                                            Scheme::Quic => resolver::ddr::Protocol::Quic,
+                                            _ => resolver::ddr::Protocol::Tls,
+                                        },
+                                        at: key.1,
+                                        every: matches!(plan.entry.at, At::Every),
+                                        allow: Arc::new(plan.dns_allow.clone().unwrap_or_else(|| vec![want.network])),
+                                        certificate,
+                                        server_name: plan.server_name.clone(),
+                                    });
+                                }
+                            }
+                            runtime.set_encrypted(entries);
+                        }
                     }
                 }
                 tokio::select! {

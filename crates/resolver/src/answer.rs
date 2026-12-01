@@ -122,7 +122,7 @@ impl Pending {
 }
 
 /// The reply to a query, with nothing in it yet: what every reply has.
-fn base(query: &Message, code: ResponseCode) -> Message {
+pub(crate) fn base(query: &Message, code: ResponseCode) -> Message {
     let mut reply = Message::new(
         query.metadata.id,
         MessageType::Response,
@@ -215,7 +215,7 @@ fn address(name: &Name, ttl: u32, ip: IpAddr) -> Record {
 }
 
 /// The SOA the resolver makes for a zone, which tells how long "no data" is kept.
-fn soa(origin: &Name, ttl: u32) -> Record {
+pub(crate) fn soa(origin: &Name, ttl: u32) -> Record {
     let contact = Name::from_ascii("hostmaster")
         .ok()
         .and_then(|label| label.append_domain(origin).ok())
