@@ -78,7 +78,7 @@ fn read() -> io::Result<State> {
 }
 
 /// A link-local address without the interface's index, which this system keeps inside it.
-pub(super) fn unscoped(ip: std::net::Ipv6Addr) -> std::net::Ipv6Addr {
+fn unscoped(ip: std::net::Ipv6Addr) -> std::net::Ipv6Addr {
     if !ip.is_unicast_link_local() {
         return ip;
     }

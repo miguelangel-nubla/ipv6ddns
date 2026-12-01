@@ -125,13 +125,7 @@ impl Settings {
     }
 }
 
-/// The address a router lists, without the interface of the router it may name after a `%`:
-/// that is no interface of this machine.
-pub fn address(text: &str) -> Option<IpAddr> {
-    let ip: IpAddr = text.split('%').next()?.parse().ok()?;
-    let ip = ip.to_canonical();
-    (!ip.is_unspecified() && !ip.is_multicast() && !ip.is_loopback()).then_some(ip)
-}
+pub use discovery::tables::{address, mac};
 
 /// The host of an address, and the address with a port: `port`, when it says none. An IPv6
 /// address alone has colons and no port, and is written in brackets with one.
@@ -161,22 +155,6 @@ pub fn host_and_port(address: &str, port: u16) -> (String, String) {
             }
         }
     }
-}
-
-/// A MAC as a router lists it: with one digit where a byte starts with a zero, as the BSDs
-/// write it. None, of the MAC of a group, which is no host's.
-pub fn mac(text: &str) -> Option<Mac> {
-    let mut bytes = [0u8; 6];
-    let mut parts = text.split([':', '-']);
-    for byte in &mut bytes {
-        let part = parts.next()?;
-        if part.is_empty() || part.len() > 2 {
-            return None;
-        }
-        *byte = u8::from_str_radix(part, 16).ok()?;
-    }
-    let mac = Mac::new(bytes);
-    (parts.next().is_none() && !mac.is_multicast() && !mac.is_zero()).then_some(mac)
 }
 
 /// What a report tells the table of hosts, as that reporter's.
@@ -227,37 +205,6 @@ pub fn events(report: Report, by: &Reporter) -> Vec<Event> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_mac_is_read_as_any_router_writes_it() {
-        assert_eq!(
-            mac("0:11:22:3:44:55").unwrap().to_string(),
-            "00:11:22:03:44:55"
-        );
-        assert_eq!(
-            mac("00-1A-2B-3C-4D-5E").unwrap().to_string(),
-            "00:1a:2b:3c:4d:5e"
-        );
-        for text in [
-            "(incomplete)",
-            "33:33:00:00:00:01",
-            "00:00:00:00:00:00",
-            "0:1:2:3:4",
-            "0:1:2:3:4:5:6",
-            "001:1:2:3:4:5",
-        ] {
-            assert_eq!(mac(text), None, "{text}");
-        }
-    }
-
-    #[test]
-    fn an_address_loses_the_routers_interface() {
-        assert_eq!(address("fe80::2%bridge"), "fe80::2".parse().ok());
-        assert_eq!(address("::ffff:192.168.1.9"), "192.168.1.9".parse().ok());
-        for text in ["ff02::1", "0.0.0.0", "224.0.0.1", "::1", "router"] {
-            assert_eq!(address(text), None, "{text}");
-        }
-    }
 
     #[test]
     fn a_report_tells_neighbors_as_seen_and_leases_as_what_they_are() {

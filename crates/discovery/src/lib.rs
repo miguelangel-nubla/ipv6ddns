@@ -16,6 +16,7 @@ pub mod ndp;
 mod run;
 pub mod sys;
 mod table;
+pub mod tables;
 pub mod wire;
 
 pub use discover::{Discovery, Settings};

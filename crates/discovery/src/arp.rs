@@ -266,6 +266,148 @@ mod worker {
     }
 }
 
+/// IPv4 on a system without packet sockets: the kernel is made to ask for each address, by a
+/// datagram sent to it, and its own table is read for the answers.
+#[cfg(target_vendor = "apple")]
+pub(crate) mod by_kernel {
+    use std::collections::{HashSet, VecDeque};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tokio::net::UdpSocket;
+    use tokio::sync::{mpsc, watch};
+    use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
+    use tokio_util::sync::CancellationToken;
+    use tracing::warn;
+
+    use super::{is_host_of, networks, sweep};
+    use crate::links::Link;
+    use crate::model::{Event, Listing, Origin, Reporter, Request, Sighting};
+    use crate::run::Reports;
+
+    const PACE: Duration = Duration::from_millis(2);
+    /// The port of the service that discards what it gets: nothing listens there, and the
+    /// datagram is only sent so that the kernel looks for its host.
+    const DISCARD: u16 = 9;
+    /// How long the kernel is given to get its answers before its table is read.
+    const SETTLE: Duration = Duration::from_secs(3);
+
+    /// Finds the IPv4 hosts of the interfaces `links` has, until `stop`.
+    ///
+    /// The system's table doesn't tell when an entry was last confirmed, and keeps one for
+    /// some twenty minutes: a host that left is seen for that long after.
+    pub(crate) async fn run(
+        mut links: watch::Receiver<Arc<Vec<Link>>>,
+        reports: Reports,
+        mut requests: mpsc::Receiver<Request>,
+        rediscover: Duration,
+        stop: CancellationToken,
+    ) {
+        let socket = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await {
+            Ok(socket) => socket,
+            Err(error) => {
+                warn!(%error, "discovery: no socket over IPv4: its addresses are not found");
+                return;
+            }
+        };
+        let mut swept: HashSet<(u32, Ipv4Addr, u8)> = HashSet::new();
+        let mut targets: VecDeque<Ipv4Addr> = VecDeque::new();
+        let mut read_at: Option<Instant> = None;
+        let mut again = interval(rediscover);
+        again.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut pace = interval(PACE);
+        pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            let current = Arc::clone(&links.borrow());
+            tokio::select! {
+                () = stop.cancelled() => return,
+                request = requests.recv() => match request {
+                    Some(Request::Probe { ip: IpAddr::V4(ip), .. } | Request::Resolve { ip: IpAddr::V4(ip), .. }) => {
+                        targets.push_front(ip);
+                    }
+                    Some(_) => {}
+                    None => return,
+                },
+                changed = links.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let current = Arc::clone(&links.borrow_and_update());
+                    let now: HashSet<_> = sources(&current).collect();
+                    swept.retain(|network| now.contains(network));
+                    for network in now {
+                        if swept.insert(network) {
+                            targets.extend(sweep(network.1, network.2));
+                        }
+                    }
+                }
+                _ = again.tick() => {
+                    targets.clear();
+                    for network in sources(&current) {
+                        swept.insert(network);
+                        targets.extend(sweep(network.1, network.2));
+                    }
+                }
+                _ = pace.tick(), if !targets.is_empty() => {
+                    if let Some(target) = targets.pop_front() {
+                        // What fails is a host the kernel has no way to: nothing to find.
+                        let _ = socket.send_to(&[0], SocketAddr::new(IpAddr::V4(target), DISCARD)).await;
+                    }
+                    if targets.is_empty() {
+                        read_at = Some(Instant::now() + SETTLE);
+                    } else if read_at.is_none() {
+                        // A long sweep is read as it goes, and not only at its end.
+                        read_at = Some(Instant::now() + SETTLE);
+                    }
+                }
+                () = async { match read_at { Some(at) => sleep_until(at).await, None => std::future::pending().await } } => {
+                    read_at = (!targets.is_empty()).then(|| Instant::now() + SETTLE);
+                    for event in table(&current).await {
+                        reports.tell(event).await;
+                    }
+                }
+            }
+        }
+    }
+
+    fn sources(links: &[Link]) -> impl Iterator<Item = (u32, Ipv4Addr, u8)> {
+        links.iter().flat_map(|link| {
+            networks(link)
+                .filter(|(own, _)| !own.is_link_local())
+                .map(move |(own, prefix_len)| (link.index, own, prefix_len))
+        })
+    }
+
+    /// The hosts of the system's table that are of a network of a link.
+    async fn table(links: &[Link]) -> Vec<Event> {
+        let Ok(table) = crate::sys::neighbors(false).await else {
+            return Vec::new();
+        };
+        table
+            .into_iter()
+            .filter_map(|entry| {
+                let link = links
+                    .iter()
+                    .find(|link| link.interface.name() == entry.on)?;
+                let IpAddr::V4(ip) = entry.ip else {
+                    return None;
+                };
+                let of_the_link = networks(link).any(|(own, len)| is_host_of(ip, own, len));
+                if !of_the_link || !entry.confirmed || entry.mac == link.mac {
+                    return None;
+                }
+                let origin = Origin::Reported {
+                    by: Reporter::kernel(),
+                    from: Listing::Neighbors,
+                    on: Some(link.interface.clone()),
+                };
+                Some(Event::Seen(Sighting::now(entry.mac, entry.ip, origin)))
+            })
+            .collect()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
