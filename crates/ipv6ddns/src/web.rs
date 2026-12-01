@@ -1,4 +1,4 @@
-//! The web server: `/status.json`, which says everything the program knows, `/healthz`, and
+//! The web server: the report at `/` and `/status.txt`, `/status.json`, `/healthz`, and
 //! `/nic/update`, where a router sends the addresses of a push source.
 
 use std::convert::Infallible;
@@ -179,11 +179,59 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
             "application/json",
             format!("{:#}\n", status(state)),
         ),
-        "/healthz" => reply(StatusCode::OK, "text/plain; charset=utf-8", "ok\n".into()),
+        "/healthz" => {
+            // A resolver with no socket open answers no one.
+            let down: Vec<String> = state
+                .resolvers
+                .iter()
+                .filter(|(_, runtime)| runtime.sockets() == 0)
+                .map(|(name, _)| {
+                    format!(
+                        "the resolver {name} is not serving: none of its addresses is listened on\n"
+                    )
+                })
+                .collect();
+            if down.is_empty() {
+                reply(StatusCode::OK, "text/plain; charset=utf-8", "ok\n".into())
+            } else {
+                reply(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "text/plain; charset=utf-8",
+                    down.concat(),
+                )
+            }
+        }
+        "/status.txt" => reply(
+            StatusCode::OK,
+            "text/plain; charset=utf-8",
+            crate::report::text(&crate::report::report(state)),
+        ),
+        // A browser gets the page, and anything else, as curl, the same report as text.
+        "/" => {
+            let browser = request
+                .headers()
+                .get(hyper::header::ACCEPT)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|accept| accept.contains("text/html"));
+            let sections = crate::report::report(state);
+            if browser {
+                reply(
+                    StatusCode::OK,
+                    "text/html; charset=utf-8",
+                    crate::report::page(&sections),
+                )
+            } else {
+                reply(
+                    StatusCode::OK,
+                    "text/plain; charset=utf-8",
+                    crate::report::text(&sections),
+                )
+            }
+        }
         _ => reply(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
-            "there is /status.json and /healthz\n".into(),
+            "there is /, /status.txt, /status.json and /healthz\n".into(),
         ),
     }
 }
@@ -283,6 +331,26 @@ pub fn status(state: &State) -> Value {
             (name.clone(), value)
         })
         .collect();
+    let listening: Vec<Value> = state
+        .listening()
+        .iter()
+        .map(|socket| json!({"listener": socket.listener, "resolver": socket.resolver, "at": socket.told()}))
+        .collect();
+    let certificates: serde_json::Map<String, Value> = state
+        .certificates
+        .iter()
+        .map(|certificate| {
+            let shown = certificate.shown();
+            let failed = certificate.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
+            let value = json!({
+                "names": shown.names,
+                "not_after": crate::report::date(shown.not_after),
+                "expires_in_seconds": shown.not_after - i64::try_from(seconds_now()).unwrap_or(i64::MAX),
+                "error": failed.then_some(HIDDEN),
+            });
+            (certificate.name.clone(), value)
+        })
+        .collect();
     let snapshot = state.hosts.now();
     let hosts: Vec<Value> = snapshot
         .hosts
@@ -317,6 +385,8 @@ pub fn status(state: &State) -> Value {
         "sources": sources,
         "resolvers": resolvers,
         "blocklists": blocklists,
+        "listeners": listening,
+        "certificates": certificates,
         "hosts": hosts,
     })
 }

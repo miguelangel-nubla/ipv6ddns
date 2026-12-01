@@ -72,6 +72,9 @@ pub struct Encrypted {
     pub server_name: Option<String>,
 }
 
+/// A name a task publishes in a resolver's zone, with the addresses it has now.
+pub type Published = (String, Vec<IpAddr>);
+
 /// A resolver at work.
 pub struct Runtime {
     pub name: String,
@@ -87,6 +90,8 @@ pub struct Runtime {
     encrypted: RwLock<Vec<Encrypted>>,
     /// Its keys of dynamic updates, once what they write to is there.
     updates: std::sync::OnceLock<crate::updates::Updates>,
+    /// How many of its sockets are open.
+    sockets: std::sync::atomic::AtomicUsize,
     counts: [AtomicU64; 7],
 }
 
@@ -115,6 +120,7 @@ impl Runtime {
             block: settings.block.clone(),
             encrypted: RwLock::default(),
             updates: std::sync::OnceLock::new(),
+            sockets: std::sync::atomic::AtomicUsize::new(0),
             counts: Default::default(),
         })
     }
@@ -123,6 +129,41 @@ impl Runtime {
     /// with.
     pub fn set_view(&self, view: View) {
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(view);
+    }
+
+    /// How many of its sockets are open: with none, it serves no one.
+    pub fn sockets(&self) -> usize {
+        self.sockets.load(Ordering::Relaxed)
+    }
+
+    pub fn set_sockets(&self, open: usize) {
+        self.sockets.store(open, Ordering::Relaxed);
+    }
+
+    /// Its zones, each with the names the tasks publish there and the addresses each has now.
+    pub fn zones(&self, now: std::time::Instant) -> Vec<(String, Vec<Published>)> {
+        let view = Arc::clone(&self.view.read().unwrap_or_else(PoisonError::into_inner));
+        view.zones
+            .iter()
+            .map(|zone| {
+                let hosts = zone
+                    .hosts
+                    .iter()
+                    .map(|(name, addresses)| {
+                        let live = addresses
+                            .iter()
+                            .filter(|address| address.expires.is_none_or(|at| at > now))
+                            .map(|address| address.ip)
+                            .collect();
+                        (name.to_ascii().trim_end_matches('.').to_string(), live)
+                    })
+                    .collect();
+                (
+                    zone.origin.to_ascii().trim_end_matches('.').to_string(),
+                    hosts,
+                )
+            })
+            .collect()
     }
 
     /// Its keys of dynamic updates: said once, at the start.

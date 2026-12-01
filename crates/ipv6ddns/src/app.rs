@@ -38,6 +38,27 @@ pub struct State {
     pub resolvers: IndexMap<String, Arc<Runtime>>,
     /// The blocklists, each as it is now.
     pub blocklists: IndexMap<String, watch::Receiver<crate::blocklists::Loaded>>,
+    /// The certificates the encrypted entries show.
+    pub certificates: Vec<Arc<crate::certs::Cert>>,
+    /// The sockets that are open now.
+    pub sockets: Arc<std::sync::RwLock<Vec<Socket>>>,
+}
+
+/// A socket that is open: whose it is, and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Socket {
+    pub listener: String,
+    /// The resolver it is of: none, of one that is the web server's alone.
+    pub resolver: Option<String>,
+    pub scheme: &'static str,
+    pub at: std::net::SocketAddr,
+}
+
+impl Socket {
+    /// As an entry is written: `tls://192.168.1.2:853`.
+    pub fn told(&self) -> String {
+        format!("{}://{}", self.scheme, self.at)
+    }
 }
 
 impl State {
@@ -52,7 +73,17 @@ impl State {
             update_now: Arc::new(Notify::new()),
             resolvers: IndexMap::new(),
             blocklists: IndexMap::new(),
+            certificates: Vec::new(),
+            sockets: Arc::default(),
         }
+    }
+
+    /// The sockets that are open now.
+    pub fn listening(&self) -> Vec<Socket> {
+        self.sockets
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -192,6 +223,8 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
         update_now,
         resolvers: runtimes.clone(),
         blocklists: lists.clone(),
+        certificates: bound.certificates.clone(),
+        sockets: Arc::default(),
     };
     // The keys of dynamic updates, now that what they write to is there.
     for (name, settings) in &config.resolvers {
