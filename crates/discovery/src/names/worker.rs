@@ -7,15 +7,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::UdpSocket;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use super::ask::{Asked, Send, Socket};
-use super::{Plan, mdns};
+use super::upnp::{self, Upnp};
+use super::{Plan, fetch, mdns};
 use crate::links::Link;
+use crate::model::{Claim, Event, NameOrigin, Protocol, Whose};
 use crate::run::{Hosts, Reports};
 use crate::sys::LinkUdp;
 
@@ -28,6 +30,9 @@ pub(crate) struct Settings {
     /// The DNS servers asked for the name of an address.
     pub servers: Vec<SocketAddr>,
 }
+
+/// How many devices are remembered as asked for their document.
+const FETCHED_MOST: usize = 1024;
 
 /// How often the hosts are looked at for one to ask, when nothing is due before.
 const LOOK: Duration = Duration::from_secs(1);
@@ -49,6 +54,9 @@ struct Sockets {
     dns: [Option<Arc<UdpSocket>>; 2],
     /// Where what is said to mDNS's group over IPv4 is heard, on every interface.
     group_v4: Option<Arc<LinkUdp>>,
+    /// Where the devices of UPnP and of WS-Discovery are searched from, over IPv6.
+    ssdp: Option<Arc<LinkUdp>>,
+    wsd: Option<Arc<LinkUdp>>,
 }
 
 fn any(v6: bool) -> SocketAddr {
@@ -143,6 +151,8 @@ pub(crate) async fn run(
         netbios: None,
         dns: [None, None],
         group_v4: None,
+        ssdp: asker(true, 1, "SSDP"),
+        wsd: asker(true, 1, "WS-Discovery"),
     };
     for &v6 in families {
         let at = usize::from(v6);
@@ -177,6 +187,8 @@ pub(crate) async fn run(
     for (kind, socket) in [
         (Socket::Netbios, &sockets.netbios),
         (Socket::MdnsGroup, &sockets.group_v4),
+        (Socket::Ssdp, &sockets.ssdp),
+        (Socket::Wsd, &sockets.wsd),
     ] {
         if let Some(socket) = socket {
             readers.spawn(pump(Arc::clone(socket), kind, heard_tx.clone()));
@@ -187,6 +199,10 @@ pub(crate) async fn run(
     }
 
     let mut asked = Asked::new(settings.servers.clone());
+    let mut upnp = Upnp::default();
+    let fetching = Arc::new(Semaphore::new(fetch::AT_ONCE));
+    // When each device was last asked for its document.
+    let mut fetched: HashMap<(Protocol, u32, Ipv6Addr), Instant> = HashMap::new();
     let mut plan = Plan::new(
         settings.rediscover,
         !settings.servers.is_empty(),
@@ -207,10 +223,48 @@ pub(crate) async fn run(
         tokio::select! {
             () = stop.cancelled() => return,
             Some(datagram) = heard.recv() => {
-                let events = asked.heard(datagram.socket, &datagram.data, datagram.from, datagram.index, &current, Instant::now());
+                let now = Instant::now();
+                if !matches!(datagram.socket, Socket::Ssdp | Socket::Wsd) {
+                    let events = asked.heard(datagram.socket, &datagram.data, datagram.from, datagram.index, &current, now);
+                    for event in events {
+                        reports.tell(event).await;
+                    }
+                    continue;
+                }
+                let (events, document) = upnp.heard(datagram.socket, &datagram.data, datagram.from, datagram.index, &current, now);
                 for event in events {
                     reports.tell(event).await;
                 }
+                let Some(document) = document else { continue };
+                // A host that has a name is not asked for another, and no device is asked
+                // twice in a round.
+                let from = IpAddr::V6(document.from);
+                let named = hosts.now().host_of(from).is_some_and(|host| !host.names.is_empty());
+                let key = (document.protocol, document.index, document.from);
+                let lately = fetched.get(&key).is_some_and(|at| now.saturating_duration_since(*at) < settings.rediscover * 9 / 10);
+                if named || lately {
+                    continue;
+                }
+                if fetched.len() >= FETCHED_MOST {
+                    fetched.retain(|_, at| now.saturating_duration_since(*at) < settings.rediscover);
+                    if fetched.len() >= FETCHED_MOST {
+                        continue;
+                    }
+                }
+                // With as many as may be asked at once, this one is not asked at all.
+                let Ok(permit) = Arc::clone(&fetching).try_acquire_owned() else { continue };
+                fetched.insert(key, now);
+                let reports = reports.clone();
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let Some(text) = fetch::document(&document).await else { return };
+                    let Some(name) = upnp::name(document.protocol, &text) else { return };
+                    reports.tell(Event::Name(Claim {
+                        name,
+                        origin: NameOrigin::Protocol { protocol: document.protocol, on: Some(document.on.clone()) },
+                        whose: Whose::Sender { on: document.on, from, about: from, via: None },
+                    })).await;
+                });
             }
             changed = links.changed() => {
                 if changed.is_err() {
@@ -249,6 +303,11 @@ pub(crate) async fn run(
                         if has(link, v6) && browsed.insert((link.index, v6)) {
                             let browse = asked.browse(link, v6, Instant::now());
                             send(&sockets, browse).await;
+                            if v6 {
+                                for search in upnp.search(link, Instant::now()) {
+                                    send(&sockets, Some(search)).await;
+                                }
+                            }
                         }
                     }
                 }
@@ -259,6 +318,11 @@ pub(crate) async fn run(
                         if has(link, v6) {
                             let browse = asked.browse(link, v6, Instant::now());
                             send(&sockets, browse).await;
+                            if v6 {
+                                for search in upnp.search(link, Instant::now()) {
+                                    send(&sockets, Some(search)).await;
+                                }
+                            }
                         }
                     }
                 }
@@ -306,6 +370,8 @@ async fn send(sockets: &Sockets, datagram: Option<Send>) {
                 Socket::Mdns => &sockets.mdns[at],
                 Socket::Llmnr => &sockets.llmnr[at],
                 Socket::Netbios => &sockets.netbios,
+                Socket::Ssdp => &sockets.ssdp,
+                Socket::Wsd => &sockets.wsd,
                 Socket::MdnsGroup | Socket::Dns => return,
             };
             match socket {

@@ -4,9 +4,11 @@
 //! [`Whose`]: crate::Whose
 
 pub mod ask;
+pub mod fetch;
 pub mod mdns;
 pub mod netbios;
 pub mod pointer;
+pub mod upnp;
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub(crate) mod worker;
 

@@ -29,6 +29,10 @@ pub enum Socket {
     Netbios,
     /// Where the DNS servers are asked from.
     Dns,
+    /// Where the devices of UPnP are searched from, and answer.
+    Ssdp,
+    /// The same, of WS-Discovery.
+    Wsd,
 }
 
 /// A datagram to send.
@@ -282,7 +286,8 @@ impl Asked {
                     }
                 }
             }
-            Socket::Dns => Vec::new(),
+            // What these answer is read with the searches, elsewhere.
+            Socket::Dns | Socket::Ssdp | Socket::Wsd => Vec::new(),
         }
     }
 
