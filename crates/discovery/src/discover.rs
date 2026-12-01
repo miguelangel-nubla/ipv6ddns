@@ -225,9 +225,9 @@ mod system {
         }
     }
 
-    /// A system without packet sockets hears no DHCP nor LLDP, and finds the IPv4 addresses
-    /// by its kernel's table.
-    #[cfg(not(target_os = "linux"))]
+    /// macOS has a packet filter for root alone: with it IPv4 is found by ARP, as on Linux,
+    /// and without it by the system's own table, when the system gives it.
+    #[cfg(target_vendor = "apple")]
     mod packets {
         use std::io;
         use std::sync::Arc;
@@ -235,20 +235,38 @@ mod system {
         use tokio::sync::{mpsc, watch};
         use tokio::task::JoinSet;
         use tokio_util::sync::CancellationToken;
+        use tracing::info;
 
         use super::Settings;
         use crate::links::Link;
         use crate::model::Request;
         use crate::run::Reports;
+        use crate::sys::PacketSocket;
 
-        pub(super) struct Packets;
+        const ETHERTYPE_ARP: u16 = 0x0806;
 
-        pub(super) fn open(_: &Settings) -> io::Result<Packets> {
-            Ok(Packets)
+        pub(super) struct Packets {
+            arp: Option<PacketSocket>,
+        }
+
+        pub(super) fn open(settings: &Settings) -> io::Result<Packets> {
+            let arp = match settings
+                .table
+                .ipv4
+                .map(|_| PacketSocket::open(ETHERTYPE_ARP))
+            {
+                Some(Ok(socket)) => Some(socket),
+                Some(Err(error)) => {
+                    info!(%error, "discovery.ipv4: without root there is no packet filter to ask the hosts over ARP: the system's own table is read");
+                    None
+                }
+                None => None,
+            };
+            Ok(Packets { arp })
         }
 
         pub(super) fn start(
-            _: Packets,
+            packets: Packets,
             settings: &Settings,
             links: watch::Receiver<Arc<Vec<Link>>>,
             reports: &Reports,
@@ -256,14 +274,21 @@ mod system {
             stop: &CancellationToken,
             tasks: &mut JoinSet<()>,
         ) {
-            if settings.table.ipv4.is_some() {
-                tasks.spawn(crate::arp::by_kernel::run(
-                    links,
-                    reports.clone(),
-                    requests,
-                    settings.rediscover,
-                    stop.clone(),
-                ));
+            if settings.table.ipv4.is_none() {
+                return;
+            }
+            let (reports, rediscover, stop) = (reports.clone(), settings.rediscover, stop.clone());
+            match packets.arp {
+                Some(arp) => {
+                    tasks.spawn(crate::arp::run(
+                        arp, links, reports, requests, rediscover, stop,
+                    ));
+                }
+                None => {
+                    tasks.spawn(crate::arp::by_kernel::run(
+                        links, reports, requests, rediscover, stop,
+                    ));
+                }
             }
         }
     }

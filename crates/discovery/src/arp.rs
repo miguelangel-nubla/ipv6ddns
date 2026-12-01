@@ -100,10 +100,10 @@ pub fn sweep(own: Ipv4Addr, prefix_len: u8) -> impl Iterator<Item = Ipv4Addr> {
         .filter(move |ip| is_host_of(*ip, own, prefix_len))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub(crate) use worker::run;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 mod worker {
     use std::collections::{HashMap, HashSet, VecDeque};
     use std::net::{IpAddr, Ipv4Addr};
@@ -158,6 +158,7 @@ mod worker {
         again.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut pace = interval(PACE);
         pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        socket.follow(&links.borrow());
         loop {
             let current = Arc::clone(&links.borrow());
             tokio::select! {
@@ -192,6 +193,7 @@ mod worker {
                         return;
                     }
                     let current = Arc::clone(&links.borrow_and_update());
+                    socket.follow(&current);
                     let now: HashSet<(u32, Ipv4Addr, u8)> = sources(&current).map(|(link, own, len)| (link.index, own, len)).collect();
                     swept.retain(|network| now.contains(network));
                     for (link, own, prefix_len) in sources(&current) {
@@ -314,6 +316,8 @@ pub(crate) mod by_kernel {
         let mut swept: HashSet<(u32, Ipv4Addr, u8)> = HashSet::new();
         let mut targets: VecDeque<Ipv4Addr> = VecDeque::new();
         let mut read_at: Option<Instant> = None;
+        // Whether the log already said that the system tells no MAC.
+        let mut told = false;
         let mut again = interval(rediscover);
         again.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut pace = interval(PACE);
@@ -363,7 +367,12 @@ pub(crate) mod by_kernel {
                 }
                 () = async { match read_at { Some(at) => sleep_until(at).await, None => std::future::pending().await } } => {
                     read_at = (!targets.is_empty()).then(|| Instant::now() + SETTLE);
-                    for event in table(&current).await {
+                    let events = table(&current).await;
+                    if events.is_empty() && targets.is_empty() && !told {
+                        told = true;
+                        warn!("discovery.ipv4: the system tells this program the MAC of no IPv4 host. macOS gives them to root, and to a program signed by a developer it knows, and to no other: run ipv6ddns as root to find the IPv4 addresses of the network");
+                    }
+                    for event in events {
                         reports.tell(event).await;
                     }
                 }
