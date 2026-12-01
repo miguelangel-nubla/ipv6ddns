@@ -135,7 +135,7 @@ If it fails one, the YAML is read into a tree by another parser, and the types a
 
 ## What each system gets
 
-Packet sockets, for ARP and for hearing DHCP and LLDP, are Linux's. macOS has a packet filter for root, which ARP uses there; DHCP and LLDP are not heard on it yet. macOS and the BSDs have ICMPv6, the UDP protocols and their neighbor table. macOS gives anyone a socket that sends pings and hears every ICMPv6 message, so the discovery runs there without root. Windows and Solaris find less. Each system's sockets are in `discovery::sys`, the only module where `unsafe` is allowed.
+Packet sockets, for ARP and for hearing DHCP and LLDP, are Linux's. macOS has a packet filter for root, which ARP and what is heard of DHCP and LLDP use there. macOS and the BSDs have ICMPv6, the UDP protocols and their neighbor table. macOS gives anyone a socket that sends pings and hears every ICMPv6 message, so the discovery runs there without root. Windows and Solaris find less. Each system's sockets are in `discovery::sys`, the only module where `unsafe` is allowed.
 
 A control message of each packet tells the interface it came by and its hop limit, which tokio's sockets don't give: `sys` reads them with `recvmsg`, on a socket tokio watches. The neighbor table of macOS is read from what its `arp` and `ndp` print: the call that gave it to any program gives an empty one now, and the parsers are those of the FreeBSD plugin.
 

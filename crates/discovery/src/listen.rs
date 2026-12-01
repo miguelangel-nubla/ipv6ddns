@@ -125,13 +125,14 @@ pub fn lldp(frame: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
     events
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub(crate) use worker::{Sockets, run};
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
 mod worker {
     use std::collections::HashSet;
     use std::io;
+    use std::net::{IpAddr, Ipv6Addr, SocketAddr};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -142,11 +143,13 @@ mod worker {
 
     use crate::links::Link;
     use crate::run::Reports;
-    use crate::sys::{Frame, PacketSocket};
+    use crate::sys::{Frame, LinkUdp, PacketSocket};
     use crate::wire::{dhcp, lldp};
 
     const ETHERTYPE_IPV4: u16 = 0x0800;
     const ETHERTYPE_IPV6: u16 = 0x86dd;
+    /// The group of every DHCP server and relay of a link.
+    const DHCP_SERVERS: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 2);
 
     /// What reads a frame of one of the protocols.
     type Reader = fn(&[u8], crate::Mac, &Link) -> Vec<crate::Event>;
@@ -156,15 +159,49 @@ mod worker {
         dhcp4: PacketSocket,
         dhcp6: PacketSocket,
         lldp: PacketSocket,
+        /// In the group of the DHCP servers on each interface, and never read: an interface
+        /// takes the frames of a group only while something of the machine is in it.
+        servers: Option<LinkUdp>,
     }
 
     impl Sockets {
         pub(crate) fn open() -> io::Result<Self> {
+            let any = SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0);
             Ok(Self {
                 dhcp4: PacketSocket::open_filtered(ETHERTYPE_IPV4, &dhcp::FILTER_V4)?,
                 dhcp6: PacketSocket::open_filtered(ETHERTYPE_IPV6, &dhcp::FILTER_V6)?,
                 lldp: PacketSocket::open(lldp::ETHERTYPE)?,
+                servers: LinkUdp::open(any, false).ok(),
             })
+        }
+
+        /// Hears the interfaces of `links`, and the groups on those it did not hear yet.
+        fn follow(&self, links: &[Link], joined: &mut HashSet<u32>) {
+            for socket in [&self.dhcp4, &self.dhcp6, &self.lldp] {
+                for (on, error) in socket.follow(links) {
+                    debug!(%error, %on, "discovery: DHCP and LLDP can't be heard on {on}");
+                }
+            }
+            joined.retain(|index| links.iter().any(|link| link.index == *index));
+            for link in links {
+                if joined.contains(&link.index) {
+                    continue;
+                }
+                let mut all = lldp::GROUPS
+                    .iter()
+                    .try_for_each(|group| self.lldp.join(*group, link.index));
+                if let Some(servers) = &self.servers {
+                    all = all.and(servers.join(IpAddr::V6(DHCP_SERVERS), link.index));
+                }
+                match all {
+                    Ok(()) => {
+                        joined.insert(link.index);
+                    }
+                    Err(error) => {
+                        debug!(%error, on = %link.interface, "discovery: the groups of LLDP and DHCP can't be heard");
+                    }
+                }
+            }
         }
     }
 
@@ -175,33 +212,25 @@ mod worker {
         reports: Reports,
         stop: CancellationToken,
     ) {
-        // The interfaces LLDP's groups are heard on.
+        // The interfaces whose groups are heard.
         let mut joined: HashSet<u32> = HashSet::new();
+        sockets.follow(&links.borrow(), &mut joined);
         loop {
             let current = Arc::clone(&links.borrow());
             let heard: io::Result<(Frame, Reader)> = tokio::select! {
-                           () = stop.cancelled() => return,
-                           frame = sockets.dhcp4.receive() => frame.map(|f| (f, super::dhcp4 as _)),
-                           frame = sockets.dhcp6.receive() => frame.map(|f| (f, super::dhcp6 as _)),
-                           frame = sockets.lldp.receive() => frame.map(|f| (f, super::lldp as _)),
-                           changed = links.changed() => {
-                               if changed.is_err() {
-                                   return;
-                               }
-                               let current = Arc::clone(&links.borrow_and_update());
-                               joined.retain(|index| current.iter().any(|link| link.index == *index));
-                               for link in current.iter() {
-            if joined.contains(&link.index) { continue; }
-
-                                   let all = lldp::GROUPS.iter().try_for_each(|group| sockets.lldp.join(*group, link.index));
-                                   match all {
-                                       Ok(()) => { joined.insert(link.index); }
-                                       Err(error) => debug!(%error, on = %link.interface, "discovery: LLDP's groups can't be heard"),
-                                   }
-                               }
-                               continue;
-                           }
-                       };
+                () = stop.cancelled() => return,
+                frame = sockets.dhcp4.receive() => frame.map(|f| (f, super::dhcp4 as _)),
+                frame = sockets.dhcp6.receive() => frame.map(|f| (f, super::dhcp6 as _)),
+                frame = sockets.lldp.receive() => frame.map(|f| (f, super::lldp as _)),
+                changed = links.changed() => {
+                    if changed.is_err() {
+                        return;
+                    }
+                    let current = Arc::clone(&links.borrow_and_update());
+                    sockets.follow(&current, &mut joined);
+                    continue;
+                }
+            };
             match heard {
                 Ok((frame, read)) => {
                     let Some(link) = current.iter().find(|l| l.index == frame.index) else {

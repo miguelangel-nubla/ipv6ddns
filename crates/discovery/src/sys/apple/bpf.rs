@@ -57,6 +57,10 @@ const BIOCIMMEDIATE: libc::c_ulong = 0x8004_4270;
 const BIOCSHDRCMPLT: libc::c_ulong = 0x8004_4275;
 const BIOCSSEESENT: libc::c_ulong = 0x8004_4277;
 
+// The requests that tell an interface to take, or no longer take, the frames of a group.
+const SIOCADDMULTI: libc::c_ulong = 0x8020_6931;
+const SIOCDELMULTI: libc::c_ulong = 0x8020_6932;
+
 const ETHERNET_HEADER: u32 = 14;
 
 /// The filter of a device, of one that sees a frame from what follows its Ethernet header:
@@ -116,6 +120,32 @@ fn request<T>(device: &File, request: libc::c_ulong, value: &mut T) -> io::Resul
     }
 }
 
+/// Tells an interface to take the frames of a group's MAC, or to take them no longer.
+fn multicast(request: libc::c_ulong, name: &str, group: Mac) -> io::Result<()> {
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)?;
+    // The request, as the system takes it: the interface's name, then an address of no
+    // family, which is the MAC itself.
+    let mut interface = [0u8; 32];
+    let bytes = name.as_bytes();
+    if bytes.len() >= 16 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "no such interface",
+        ));
+    }
+    interface[..bytes.len()].copy_from_slice(bytes);
+    interface[16] = 16;
+    interface[17] = libc::AF_UNSPEC as u8;
+    interface[18..24].copy_from_slice(&group.bytes());
+    // SAFETY: the request is as long as the system reads for it, and lives past the call.
+    let result = unsafe { libc::ioctl(socket.as_raw_fd(), request, interface.as_mut_ptr()) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Opens a device that no program has: the first of them that is free.
 fn free_device() -> io::Result<File> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the system has no packet filter");
@@ -136,6 +166,7 @@ fn free_device() -> io::Result<File> {
 
 /// A device on one interface.
 struct Device {
+    name: String,
     file: AsyncFd<File>,
     mac: Mac,
     /// How many bytes the kernel gives at once: a read must ask for as many.
@@ -229,6 +260,8 @@ pub struct PacketSocket {
     protocol: u16,
     filter: Vec<Instruction>,
     devices: Mutex<HashMap<u32, Arc<Device>>>,
+    /// The groups it had interfaces take the frames of, to give each up at its end.
+    groups: Mutex<Vec<(String, Mac)>>,
     heard: mpsc::Sender<Frame>,
     frames: tokio::sync::Mutex<mpsc::Receiver<Frame>>,
 }
@@ -250,6 +283,7 @@ impl PacketSocket {
             protocol,
             filter: whole_frame(protocol, program),
             devices: Mutex::new(HashMap::new()),
+            groups: Mutex::new(Vec::new()),
             heard,
             frames: tokio::sync::Mutex::new(frames),
         })
@@ -304,6 +338,7 @@ impl PacketSocket {
                 }
             });
             let device = Arc::new(Device {
+                name: link.interface.name().to_string(),
                 file,
                 mac,
                 buffer,
@@ -313,6 +348,22 @@ impl PacketSocket {
             devices.insert(link.index, device);
         }
         failed
+    }
+
+    /// Takes the frames sent to the group's MAC on the interface of that index too: the
+    /// interface is told to let them in, until this socket ends.
+    pub fn join(&self, group: Mac, index: u32) -> io::Result<()> {
+        let name = self
+            .devices
+            .lock()
+            .ok()
+            .and_then(|devices| devices.get(&index).map(|device| device.name.clone()))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such interface"))?;
+        multicast(SIOCADDMULTI, &name, group)?;
+        if let Ok(mut groups) = self.groups.lock() {
+            groups.push((name, group));
+        }
+        Ok(())
     }
 
     /// Waits for the next frame of another host.
@@ -345,6 +396,12 @@ impl PacketSocket {
 
 impl Drop for PacketSocket {
     fn drop(&mut self) {
+        // What an interface was told to let in stays so until it is told otherwise.
+        if let Ok(groups) = self.groups.lock() {
+            for (name, group) in groups.iter() {
+                let _ = multicast(SIOCDELMULTI, name, *group);
+            }
+        }
         if let Ok(devices) = self.devices.lock() {
             for device in devices.values() {
                 device.reader.abort();
