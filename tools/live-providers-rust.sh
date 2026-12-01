@@ -1,7 +1,7 @@
 #!/bin/sh
 # The providers of the Rust rewrite against the real servers, each in a container that is
-# removed at the end: Technitium DNS Server, Gravity, AdGuard Home, Pi-hole and BIND. Each
-# provider writes, and its server's own DNS is asked what it answers.
+# removed at the end: Technitium DNS Server, Gravity, AdGuard Home, Pi-hole, BIND and OpenWrt.
+# Each provider writes, and its server's own DNS is asked what it answers.
 #
 #   tools/live-providers-rust.sh [the arguments of the test binary, as a test's name]
 #
@@ -12,7 +12,7 @@
 # With UNIFI=1 the UniFi Network Application is started too, with its MongoDB: it takes
 # minutes to come up, and has no DNS to ask, so its records are read back by its API.
 #
-# It needs Docker, curl, openssl and cargo. The images are those of tools/live-providers.sh, pinned.
+# It needs Docker, curl, openssl, ssh-keygen, ssh-keyscan and cargo. The images are those of tools/live-providers.sh, pinned.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -28,12 +28,20 @@ MONGO_IMAGE=${MONGO_IMAGE:-mongo@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05f
 ROUTEROS_RUNNER_IMAGE=${ROUTEROS_RUNNER_IMAGE:-alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f}
 ROUTEROS_VERSION=${ROUTEROS_VERSION:-7.20.4}
 ROUTEROS_SHA256=${ROUTEROS_SHA256:-336946180bc979e04118e718c157b6cfc214a7f0ed5d9e4a6a9f3ac64b9c417c}
+OPENWRT_VERSION=${OPENWRT_VERSION:-25.12.6}
+# OpenWrt's images are one of each target, without an index: a digest for each.
+case $(docker version --format '{{.Server.Arch}}') in
+arm64 | aarch64) openwrt_target=armsr-armv8 openwrt_platform=linux/aarch64_generic openwrt_digest=sha256:22f13387da208c0fb4150c41f3ec12e34cc5994a0717a49e50aa9f9ae6cb5e7b ;;
+*) openwrt_target=x86-64 openwrt_platform=linux/amd64 openwrt_digest=sha256:14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af ;;
+esac
+[ "$OPENWRT_VERSION" = 25.12.6 ] || openwrt_digest=""
+OPENWRT_IMAGE=${OPENWRT_IMAGE:-openwrt/rootfs:$openwrt_target-$OPENWRT_VERSION${openwrt_digest:+@$openwrt_digest}}
 PIHOLE_IMAGE=${PIHOLE_IMAGE:-pihole/pihole:2026.11.0@sha256:66c798d79a95c2691f280329c3611dba1746117c61c9f331907ca35a06a52778}
 
 prefix=ipv6ddns-live-rust-$$
 password=live-$$
 zone=live-rust.example
-servers="technitium gravity adguardhome pihole bind unifi unifi-mongo routeros"
+servers="technitium gravity adguardhome pihole bind unifi unifi-mongo routeros openwrt"
 work=$(mktemp -d)
 
 cleanup() {
@@ -164,6 +172,45 @@ docker run -d --name "$prefix-bind" --platform linux/amd64 $publish -p 127.0.0.1
 	cp /etc/bind/live/$zone.zone /var/lib/bind/ && chown bind:bind /var/lib/bind/$zone.zone
 	exec named -u bind -g -c /etc/bind/live/named.conf" >/dev/null
 
+# OpenWrt boots as on a router, with procd, which a reload of dnsmasq goes through: its lan is
+# the container's interface, and the firewall, which has no zone for this machine, stays off.
+# A domain section of another name, and a static lease of the name the test writes: an update
+# touches neither.
+ssh-keygen -q -t ed25519 -N '' -f "$work/key"
+# shellcheck disable=SC2086 # The ports are several arguments.
+docker run -d --name "$prefix-openwrt" --platform "$openwrt_platform" --privileged $publish -p 127.0.0.1::22/tcp \
+	-e PUBKEY="$(cat "$work/key.pub")" "$OPENWRT_IMAGE" sh -c '
+		rm -f /etc/rc.d/S*firewall /etc/rc.d/S*odhcpd /etc/rc.d/S*sysntpd /etc/rc.d/S*uhttpd
+		address=$(ip -4 -o addr show eth0 | awk "{print \$4}")
+		gateway=$(ip -4 route show default | awk "{print \$3}")
+		cat >/etc/config/network <<NETWORK
+config interface loopback
+	option device lo
+	option proto static
+	list ipaddr 127.0.0.1/8
+
+config interface lan
+	option device eth0
+	option proto static
+	list ipaddr $address
+	option gateway $gateway
+NETWORK
+		cat >>/etc/config/dhcp <<DHCP
+
+config domain fixture_other
+	option name other.lan
+	option ip 2001:db8::f
+
+config host fixture_host
+	option name live.lan
+	option ip 192.0.2.99
+	option mac 02:00:00:00:00:99
+DHCP
+		mkdir -p /etc/dropbear
+		echo "$PUBKEY" >/etc/dropbear/authorized_keys
+		chmod 600 /etc/dropbear/authorized_keys
+		exec /sbin/init' >/dev/null
+
 # Technitium: an API token, a primary zone, and a record that is none of an update's.
 technitium=http://127.0.0.1:$(port technitium 5380/tcp)
 wait_for Technitium curl -fs "$technitium/api/user/login?user=admin&pass=$password"
@@ -260,6 +307,20 @@ if [ -n "${UNIFI:-}" ]; then
 	echo "live-providers-rust: UniFi Network ($UNIFI_IMAGE)"
 fi
 
+# OpenWrt: up once dnsmasq serves, and dropbear has made its host keys, whose fingerprints
+# these are: the test pins each in turn.
+openwrt_ssh=$(port openwrt 22/tcp)
+openwrt_scan() {
+	ssh-keyscan -t rsa,ed25519 -p "$openwrt_ssh" 127.0.0.1 2>/dev/null | grep -v '^#' >"$work/host_keys"
+	[ "$(grep -c . "$work/host_keys")" -eq 2 ]
+}
+wait_for OpenWrt docker exec "$prefix-openwrt" nslookup other.lan 127.0.0.1
+wait_for "OpenWrt's SSH" openwrt_scan
+openwrt_host_keys=$(ssh-keygen -lf "$work/host_keys" | awk '{print $2}' | tr '\n' ' ')
+export IPV6DDNS_LIVE_OPENWRT="{\"address\":\"127.0.0.1:$openwrt_ssh\",\"username\":\"root\",\"identity_file\":\"$work/key\",\"host_key\":\"${openwrt_host_keys%% *}\",\"zone\":\"lan\"}"
+export IPV6DDNS_LIVE_OPENWRT_DNS="127.0.0.1:$(port openwrt 53/udp)"
+export IPV6DDNS_LIVE_OPENWRT_HOST_KEYS="$openwrt_host_keys"
+
 # RouterOS: as it boots the first time, with the user admin and no password. Over its REST API:
 # its DNS answers this machine, a record that is none of an update's, and a certificate of its
 # own for the API over TLS, which the tests pin.
@@ -300,6 +361,12 @@ fi
 echo "live-providers-rust: BIND ($BIND_IMAGE), Technitium ($TECHNITIUM_IMAGE), Gravity ($GRAVITY_IMAGE), AdGuard Home ($ADGUARDHOME_IMAGE), Pi-hole ($PIHOLE_IMAGE)"
 # shellcheck disable=SC2086 # The tests are several arguments.
 cargo test --locked -p providers $tests -- --nocapture --test-threads=1 "$@"
+# The static lease of the name the test wrote is as it was.
+lease=$(docker exec "$prefix-openwrt" uci get dhcp.fixture_host.ip)
+if [ "$lease" != 192.0.2.99 ]; then
+	echo "live-providers-rust: the static lease of live.lan was changed: its address is ${lease:-gone}" >&2
+	exit 1
+fi
 if [ -n "$plugins" ]; then
 	cargo test --locked -p plugins --test live_mikrotik -- --nocapture "$@"
 fi

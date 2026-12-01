@@ -164,6 +164,46 @@ async fn mikrotik_over_tls() {
 }
 
 #[tokio::test]
+async fn openwrt() {
+    keeps_a_name("openwrt").await;
+    // The router is the same host by each of its keys, of whichever kind.
+    let (Some((settings, _)), Ok(keys)) = (
+        server("openwrt"),
+        std::env::var("IPV6DDNS_LIVE_OPENWRT_HOST_KEYS"),
+    ) else {
+        return;
+    };
+    for key in keys.split_whitespace() {
+        let mut pinned = settings.clone();
+        pinned["host_key"] = key.into();
+        let router = Settings::read("openwrt", pinned)
+            .unwrap()
+            .unwrap()
+            .build(&Http::new().unwrap())
+            .unwrap();
+        let name = router.zone().await.unwrap().child("live").unwrap();
+        router
+            .set(&name, &addresses(&[]))
+            .await
+            .unwrap_or_else(|error| panic!("pinned by {key}: {error}"));
+    }
+    let mut other = settings;
+    other["host_key"] = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into();
+    let router = Settings::read("openwrt", other)
+        .unwrap()
+        .unwrap()
+        .build(&Http::new().unwrap())
+        .unwrap();
+    let name = router.zone().await.unwrap().child("live").unwrap();
+    let error = router
+        .set(&name, &addresses(&[]))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("is not the host of host_key"), "{error}");
+}
+
+#[tokio::test]
 async fn pihole() {
     keeps_a_name("pihole").await;
 }
