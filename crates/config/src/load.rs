@@ -74,6 +74,7 @@ const TOP: &[&str] = &[
     "certificates",
     "tasks",
     "web",
+    "homeassistant",
     "state_dir",
 ];
 
@@ -228,10 +229,21 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         &mut problems,
     );
     let web = web.and_then(|web| listen(web, &listeners, &mut problems));
+    let device: Option<HomeAssistantSection> = section(&mut top, "homeassistant", &mut problems);
+    let device = device.and_then(|device| homeassistant(device, &listeners, &mut problems));
+    // A source that reads an entity of Home Assistant's needs the device that asks for it.
+    if device.is_none() {
+        for (name, source) in &given {
+            if matches!(source.settings, sources::Settings::HomeAssistant(_)) {
+                problems.push(Problem::at(&format!("sources.{name}"), "it reads an entity of Home Assistant's, and there is no device that asks for it: write the homeassistant: block, with its listeners and its key"));
+            }
+        }
+    }
     crate::dns::check(
         &listeners,
         &resolvers,
         web.as_ref().map(|web| web.listeners.as_slice()),
+        device.as_ref().map(|device| device.listeners.as_slice()),
         &certificates,
         &written_certificates,
         &mut problems,
@@ -276,6 +288,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         plugins,
         sources: given,
         web,
+        homeassistant: device,
         state_dir,
     })
 }
@@ -364,6 +377,91 @@ impl DiscoverySection {
         };
         settings
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HomeAssistantSection {
+    #[serde(default)]
+    listeners: Vec<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    friendly_name: Option<String>,
+    #[serde(default)]
+    key: Option<values::Secret>,
+    #[serde(default)]
+    key_provisioning: bool,
+    #[serde(default)]
+    announce: Option<bool>,
+}
+
+fn homeassistant(
+    section: HomeAssistantSection,
+    listeners: &IndexMap<String, crate::Listener>,
+    problems: &mut Vec<Problem>,
+) -> Option<crate::HomeAssistant> {
+    if section.listeners.is_empty() {
+        problems.push(Problem::at("homeassistant.listeners", "it is missing: write the listeners where Home Assistant connects to the device, each one of listeners:, whose entries are as esphome://192.168.1.0/24, the network Home Assistant is on"));
+    }
+    for (i, listener) in section.listeners.iter().enumerate() {
+        if !listeners.contains_key(listener) {
+            let all: Vec<&str> = listeners.keys().map(String::as_str).collect();
+            let which = if all.is_empty() {
+                "there are no listeners: write one under listeners:".to_string()
+            } else {
+                format!("the listeners are {}", all.join(", "))
+            };
+            problems.push(Problem::at(
+                &format!("homeassistant.listeners[{i}]"),
+                format!("there is no listener {listener}: {which}"),
+            ));
+        }
+    }
+    let name = section.name.unwrap_or_else(|| "ipv6ddns".to_string());
+    if name.is_empty()
+        || name.len() > 31
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        || name.starts_with('-')
+        || name.ends_with('-')
+    {
+        problems.push(Problem::at("homeassistant.name", format!("{name:?} is not a name of a device on the network: write small letters, digits and hyphens, 31 at the most, as ipv6ddns-guests")));
+    }
+    // The key in one of two ways, and one alone.
+    let key = match (&section.key, section.key_provisioning) {
+        (Some(_), true) => {
+            problems.push(Problem::at("homeassistant.key", "it is there, and so is key_provisioning: write one of the two: your own key, or the one Home Assistant gives the device"));
+            None
+        }
+        (None, false) => {
+            problems.push(Problem::at("homeassistant.key", "it is missing, and so is key_provisioning: the device needs its key in one of two ways. key: your own, made with openssl rand -base64 32, written here or read from a file or the environment, as ${file:homeassistant.key}. Or key_provisioning: true: Home Assistant gives the key when it adds the device, and it is kept in homeassistant.state of the state folder"));
+            None
+        }
+        (None, true) => None,
+        (Some(secret), false) => {
+            use base64::Engine;
+            match base64::engine::general_purpose::STANDARD
+                .decode(secret.expose().trim())
+                .ok()
+                .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            {
+                Some(key) if key != [0u8; 32] => Some(key),
+                _ => {
+                    problems.push(Problem::at("homeassistant.key", "it is not the base64 of 32 bytes: write one made with openssl rand -base64 32"));
+                    None
+                }
+            }
+        }
+    };
+    Some(crate::HomeAssistant {
+        listeners: section.listeners,
+        friendly_name: section.friendly_name.unwrap_or_else(|| name.clone()),
+        name,
+        key,
+        announce: section.announce.unwrap_or(true),
+    })
 }
 
 #[derive(Deserialize)]
