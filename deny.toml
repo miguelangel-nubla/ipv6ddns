@@ -19,6 +19,10 @@ allow = [
     "ISC",
     "MIT",
     "Unicode-3.0",
+    # The list of the certificate authorities the web trusts, which is data: webpki-root-certs.
+    "CDLA-Permissive-2.0",
+    # foldhash, of the maps of the HTTP client's dependencies.
+    "Zlib",
 ]
 confidence-threshold = 0.9
 # The list is written ahead of the dependencies that need it.
@@ -30,6 +34,8 @@ ignore = true
 
 [bans]
 wildcards = "deny"
+# The workspace's own crates name each other by path, with no version: none is published.
+allow-wildcard-paths = true
 multiple-versions = "warn"
 # One TLS library, ring's, which every target of the release builds. Several dependencies bring
 # another by a default feature: taken without it, or the cross builds need cmake or OpenSSL.
