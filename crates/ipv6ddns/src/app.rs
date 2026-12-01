@@ -53,6 +53,15 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
                 .map_err(|error| format!("zones.{name}.{error}"))?,
         );
     }
+    let mut sources = Vec::new();
+    for (name, plugin) in &config.plugins {
+        let source = plugin
+            .settings
+            .source(name)
+            .map_err(|error| format!("plugins.{name}: {error}"))?;
+        sources.push(source);
+    }
+    let mut sources = sources.into_iter();
     let discovery = Discovery::start(config.discovery.clone(), stop.clone())
         .map_err(|error| error.to_string())?;
 
@@ -79,8 +88,11 @@ pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> 
         let kind = plugin.settings.kind();
         let (status_tx, status_rx) = watch::channel(plugins::Status::default());
         plugin_states.insert(name.clone(), (kind, status_rx));
+        let Some(source) = sources.next() else {
+            continue;
+        };
         tasks.spawn(plugins::run(
-            plugin.settings.source(name),
+            source,
             discovery::Reporter::plugin(name, kind),
             plugin.every,
             discovery.reports.clone(),
