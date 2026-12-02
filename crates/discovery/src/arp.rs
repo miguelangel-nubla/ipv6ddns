@@ -184,8 +184,9 @@ mod worker {
                         sleep(Duration::from_secs(1)).await;
                     }
                 },
+                // The links as they are now: a request can come with a change of them.
                 request = requests.recv() => match request {
-                    Some(request) => ask(&mut questions, &current, request),
+                    Some(request) => ask(&mut questions, &links.borrow(), request),
                     None => return,
                 },
                 changed = links.changed() => {

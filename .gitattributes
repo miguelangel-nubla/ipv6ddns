@@ -1,0 +1,3 @@
+# Every text file with the line endings it has here, on every system: the files made of the
+# code are compared with what the code makes, which has LF, as Windows' checkout would not.
+* text=auto eol=lf
