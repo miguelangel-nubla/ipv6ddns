@@ -8,7 +8,7 @@ use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::model::{Config, Event, Notice, Request, Snapshot};
+use crate::model::{Config, Event, Holder, Notice, Request, Snapshot};
 use crate::table::Table;
 
 /// How many events wait for the table at most: a protocol that tells more waits for it.
@@ -152,12 +152,23 @@ fn log(notice: &Notice) {
         } => {
             warn!(%ip, %from, %to, on = %scope, "address moves back and forth between two MACs: two devices with the same address?");
         }
-        Notice::Named { mac, name, origin } => info!(%mac, %name, %origin, "host named"),
-        Notice::NameExpired { mac, name } => info!(%mac, %name, "host name expired"),
-        Notice::NameWithdrawn { mac, name, origin } => {
-            info!(%mac, %name, %origin, "host name withdrawn");
+        Notice::Named {
+            of: Holder::Mac(mac),
+            name,
+            origin,
+        } => info!(%mac, %name, %origin, "host named"),
+        Notice::Named {
+            of: Holder::Address(ip),
+            name,
+            origin,
+        } => info!(%ip, %name, %origin, "address named"),
+        Notice::NameExpired { of, name } => info!(%of, %name, "name expired"),
+        Notice::NameWithdrawn { of, name, origin } => {
+            info!(%of, %name, %origin, "name withdrawn");
         }
-        Notice::NameRemoved { mac, name } => debug!(%mac, %name, "host name removed"),
+        Notice::NameDropped { of, name } => {
+            debug!(%of, %name, "name dropped: too many names were said, and it was said the longest ago");
+        }
     }
 }
 

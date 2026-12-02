@@ -459,17 +459,12 @@ fn an_address_moves_to_the_mac_that_showed_it_last_on_a_link() {
     );
     assert!(has(&mut t, mac(2), "2001:db8::1"));
 
-    // Its last address moves too: the host is gone, and its names with it.
-    let effects = t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + secs(61));
-    assert!(
-        effects
-            .notices
-            .iter()
-            .any(|n| matches!(n, Notice::NameRemoved { name, .. } if name.as_str() == "old"))
-    );
+    // Its last address moves too: the host is gone, and the name of its MAC waits for it.
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + secs(61));
     assert!(!t.snapshot().hosts.contains_key(&mac(1)));
-    // Nothing is left to do for the host that went.
-    assert!(run(&mut t, now + HOUR).notices.is_empty());
+    assert!(names(&mut t, mac(2)).is_empty(), "the name is of the MAC");
+    t.apply(seen(mac(1), "2001:db8::3", ndp(0)), now + secs(120));
+    assert_eq!(names(&mut t, mac(1)), ["old"]);
 }
 
 #[test]
@@ -810,22 +805,30 @@ fn a_name_is_its_hosts_until_its_lifetime_passes() {
     assert!(names(&mut t, mac(1)).is_empty());
 }
 
+fn router_lease() -> NameOrigin {
+    NameOrigin::Reported {
+        by: Reporter::plugin("router", "mikrotik"),
+        from: Some(Listing::Leases),
+    }
+}
+
+fn sender(address: &str) -> Whose {
+    Whose::Sender {
+        on: eth(0),
+        from: ip(address),
+        about: ip(address),
+        via: None,
+    }
+}
+
 #[test]
-fn a_name_waits_for_its_host() {
+fn a_name_said_from_an_address_waits_for_its_mac() {
     let (mut t, now) = table();
     assert!(
-        !t.apply(named("nas", mdns(0), Whose::Mac(mac(1))), now)
+        !t.apply(named("printer", mdns(0), sender("2001:db8::2")), now)
             .changed
     );
-    let whose = Whose::Sender {
-        on: eth(0),
-        from: ip("2001:db8::2"),
-        about: ip("2001:db8::2"),
-        via: None,
-    };
-    t.apply(named("printer", mdns(0), whose), now);
-    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(5));
-    assert_eq!(names(&mut t, mac(1)), ["nas"]);
+    assert_eq!(t.claims.len(), 1);
     t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + secs(6));
     assert_eq!(names(&mut t, mac(2)), ["printer"]);
 }
@@ -860,26 +863,148 @@ fn a_name_withdrawn_goes_at_once_unless_another_says_it() {
     assert_eq!(names(&mut t, mac(1)), ["nas"], "mDNS still says it");
     assert!(!t.apply(unnamed("nas"), now + secs(2)).changed);
 
-    // A claim that waits for its host is withdrawn too.
+    // A name kept for an address no host has yet is withdrawn too, and one said from an
+    // address that waits for its MAC.
     t.apply(
         named("phone", dhcp.clone(), Whose::Address(ip("2001:db8::2"))),
         now + secs(3),
     );
-    t.apply(unnamed("phone"), now + secs(4));
+    t.apply(
+        named("tablet", dhcp.clone(), sender("2001:db8::2")),
+        now + secs(3),
+    );
+    assert_eq!(t.claims.len(), 1);
+    let effects = t.apply(unnamed("phone"), now + secs(4));
+    assert!(!effects.changed, "no host showed it");
+    assert!(matches!(
+        &effects.notices[..],
+        [Notice::NameWithdrawn {
+            of: Holder::Address(_),
+            ..
+        }]
+    ));
+    t.apply(unnamed("tablet"), now + secs(4));
+    assert!(t.claims.is_empty());
     t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + secs(5));
     assert!(names(&mut t, mac(2)).is_empty());
+    assert!(
+        t.names.len() == 1 && t.said.len() == 1,
+        "the name mDNS says alone"
+    );
 }
 
 #[test]
-fn a_name_that_waited_too_long_is_forgotten() {
+fn a_name_said_from_an_address_that_waited_too_long_is_forgotten() {
     let (mut t, now) = table();
-    t.apply(named("nas", mdns(0), Whose::Mac(mac(1))), now);
+    t.apply(named("nas", mdns(0), sender("2001:db8::1")), now);
     t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(31));
     assert!(names(&mut t, mac(1)).is_empty());
     for i in 0..1000 {
-        t.apply(named(&format!("host{i}"), mdns(0), Whose::Mac(mac(3))), now);
+        t.apply(
+            named(&format!("host{i}"), mdns(0), sender("2001:db8::3")),
+            now,
+        );
     }
     assert_eq!(t.claims.len(), CLAIMS_MOST);
+}
+
+#[test]
+fn a_lease_name_of_a_mac_not_seen_yet_is_its_hosts_when_it_comes() {
+    let (mut t, now) = table();
+    let effects = t.apply(named("nas", router_lease(), Whose::Mac(mac(1))), now);
+    assert!(!effects.changed, "no host shows it yet");
+    assert!(t.claims.is_empty(), "it waits for nothing: it is kept");
+    let effects = t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(600));
+    assert!(effects.changed);
+    let snapshot = t.snapshot();
+    let name = &snapshot.hosts[&mac(1)].names[&HostName::clean("nas").unwrap()];
+    assert_eq!(
+        name.expires,
+        now + HOUR,
+        "its own lifetime, from when it was said"
+    );
+    assert_eq!(name.said[0].origin, router_lease());
+}
+
+#[test]
+fn a_name_of_a_mac_expires_after_its_lifetime_unless_it_is_said_again() {
+    let (mut t, now) = table();
+    t.apply(named("nas", router_lease(), Whose::Mac(mac(1))), now);
+    t.apply(named("tv", router_lease(), Whose::Mac(mac(2))), now);
+    // Said again by the same: its lifetime starts again.
+    t.apply(
+        named("tv", router_lease(), Whose::Mac(mac(2))),
+        now + secs(3000),
+    );
+    let effects = run(&mut t, now + HOUR);
+    assert_eq!(
+        effects.notices,
+        [Notice::NameExpired {
+            of: Holder::Mac(mac(1)),
+            name: HostName::clean("nas").unwrap()
+        }]
+    );
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + HOUR);
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + HOUR);
+    assert!(names(&mut t, mac(1)).is_empty());
+    assert_eq!(names(&mut t, mac(2)), ["tv"]);
+    // A host there sees it go.
+    let effects = run(&mut t, now + secs(6600));
+    assert!(effects.changed);
+    assert!(names(&mut t, mac(2)).is_empty());
+    assert!(t.names.is_empty() && t.said.is_empty());
+}
+
+#[test]
+fn the_names_kept_are_no_more_than_their_most() {
+    let (mut t, now) = table();
+    let of = |n: usize| {
+        let [_, _, _, _, _, a, b, c] = (n as u64).to_be_bytes();
+        Mac::new([0x02, 0, 0, a, b, c])
+    };
+    t.apply(seen(of(1), "2001:db8::1", ndp(0)), now);
+    for n in 0..NAMES_MOST + 100 {
+        let at = now + Duration::from_millis(n as u64);
+        t.apply(
+            named(&format!("h{n}"), router_lease(), Whose::Mac(of(n))),
+            at,
+        );
+        if n == 200 {
+            // The host's name is said again: it is not among the oldest.
+            t.apply(named("h1", router_lease(), Whose::Mac(of(1))), at);
+        }
+    }
+    assert_eq!(t.said.len(), NAMES_MOST);
+    assert!(
+        !t.names.contains_key(&Holder::Mac(of(0))),
+        "the oldest went"
+    );
+    assert!(!t.names.contains_key(&Holder::Mac(of(100))));
+    assert!(t.names.contains_key(&Holder::Mac(of(101))));
+    assert!(t.names.contains_key(&Holder::Mac(of(NAMES_MOST + 99))));
+    assert_eq!(names(&mut t, of(1)), ["h1"]);
+}
+
+#[test]
+fn a_name_of_an_address_is_of_the_host_that_has_it_alone() {
+    let (mut t, now) = table();
+    let dns = NameOrigin::Protocol {
+        protocol: Protocol::Dns,
+        on: None,
+    };
+    t.apply(
+        named("nas.lan", dns, Whose::Address(ip("2001:db8::1"))),
+        now,
+    );
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(60));
+    assert_eq!(names(&mut t, mac(1)), ["nas"]);
+    // Another host has it too, on another link: neither is named by it.
+    t.apply(seen(mac(2), "2001:db8::1", ndp(1)), now + secs(61));
+    assert!(names(&mut t, mac(1)).is_empty() && names(&mut t, mac(2)).is_empty());
+    // It moves to the other on this link: it is the other's now.
+    t.apply(seen(mac(2), "2001:db8::1", ndp(0)), now + secs(62));
+    assert!(!has(&mut t, mac(1), "2001:db8::1"));
+    assert_eq!(names(&mut t, mac(2)), ["nas"]);
 }
 
 #[test]
@@ -991,7 +1116,7 @@ fn a_name_said_of_an_address_is_its_only_hosts() {
         named("nas.lan", dns.clone(), Whose::Address(ip("2001:db8::1"))),
         now,
     );
-    assert_eq!(t.claims.len(), 1, "it waits for the address");
+    assert!(t.claims.is_empty(), "it is kept for the address");
     t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
     assert_eq!(names(&mut t, mac(1)), ["nas"]);
 }
