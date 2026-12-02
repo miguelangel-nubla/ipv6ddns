@@ -529,6 +529,7 @@ mod tests {
             mac: mac(last),
             addresses,
             names,
+            services: Vec::new(),
         })
     }
 

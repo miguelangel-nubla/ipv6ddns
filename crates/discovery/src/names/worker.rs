@@ -36,6 +36,9 @@ pub(crate) struct Settings {
 
 /// How many devices are remembered as asked for their document.
 const FETCHED_MOST: usize = 1024;
+/// How many types of services browsed are remembered at once, of every interface: past that, no
+/// more are browsed until a round ends.
+const TYPES_BROWSED_MOST: usize = 256;
 
 /// How often the hosts are looked at for one to ask, when nothing is due before.
 const LOOK: Duration = Duration::from_secs(1);
@@ -223,6 +226,9 @@ pub(crate) async fn run(
     // The interfaces whose hosts with a service were asked, over each family, since they are up,
     // or shortly before.
     let mut browsed: Swept<(u32, bool)> = Swept::default();
+    // The types of services browsed on each interface, over each family, and when: each once a
+    // round, however many hosts tell it.
+    let mut types_browsed: HashMap<(u32, bool, String), Instant> = HashMap::new();
     let mut again = interval(settings.rediscover);
     again.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut look = Instant::now();
@@ -238,6 +244,22 @@ pub(crate) async fn run(
                     let events = asked.heard(datagram.socket, &datagram.data, datagram.from, datagram.index, &current, now);
                     for event in events {
                         reports.tell(event).await;
+                    }
+                    for (index, v6, kind) in asked.take_types() {
+                        let Some(link) = current.iter().find(|link| link.index == index) else { continue };
+                        let key = (index, v6, kind);
+                        if types_browsed.get(&key).is_some_and(|at| now.saturating_duration_since(*at) < settings.rediscover * 9 / 10) {
+                            continue;
+                        }
+                        if types_browsed.len() >= TYPES_BROWSED_MOST {
+                            types_browsed.retain(|_, at| now.saturating_duration_since(*at) < settings.rediscover);
+                            if types_browsed.len() >= TYPES_BROWSED_MOST {
+                                continue;
+                            }
+                        }
+                        let browse = asked.browse_type(link, v6, &key.2, now);
+                        types_browsed.insert(key, now);
+                        send(&sockets, &traffic, &current, browse).await;
                     }
                     continue;
                 }

@@ -1221,3 +1221,121 @@ fn a_name_said_of_an_address_is_its_only_hosts() {
     t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
     assert_eq!(names(&mut t, mac(1)), ["nas"]);
 }
+
+fn offer(from: &str, instance: &str, port: u16, lifetime: Option<Duration>) -> Event {
+    Event::Service(crate::model::Offer {
+        on: eth(0),
+        from: ip(from),
+        service: crate::model::Announced {
+            kind: "_esphomelib._tcp".into(),
+            instance: instance.into(),
+            port,
+            target: "kitchen.local".into(),
+            txt: vec![("version".into(), Some("2026.11".into()))],
+        },
+        lifetime,
+    })
+}
+
+fn services(table: &mut Table, m: Mac) -> Vec<String> {
+    table
+        .snapshot()
+        .hosts
+        .get(&m)
+        .map(|h| {
+            h.services
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{} {}:{}",
+                        s.service.kind, s.service.instance, s.service.port
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_service_is_its_senders_and_waits_for_its_mac() {
+    let (mut t, now) = table();
+    assert!(
+        !t.apply(offer("2001:db8::2", "Kitchen", 6053, None), now)
+            .changed
+    );
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + secs(1));
+    assert_eq!(services(&mut t, mac(2)), ["_esphomelib._tcp Kitchen:6053"]);
+    // Said again, with another port: the one service, as now said.
+    assert!(
+        t.apply(offer("2001:db8::2", "kitchen", 6054, None), now + secs(2))
+            .changed
+    );
+    assert_eq!(services(&mut t, mac(2)), ["_esphomelib._tcp kitchen:6054"]);
+    let shown = t.snapshot().hosts[&mac(2)].services[0].clone();
+    assert_eq!(shown.on, [eth(0)]);
+    assert_eq!(shown.service.target, "kitchen.local");
+}
+
+#[test]
+fn a_service_that_says_goodbye_goes_at_once() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
+    t.apply(offer("2001:db8::2", "Kitchen", 6053, Some(secs(4500))), now);
+    assert!(
+        t.apply(
+            offer("2001:db8::2", "kitchen", 0, Some(Duration::ZERO)),
+            now + secs(1)
+        )
+        .changed
+    );
+    assert!(services(&mut t, mac(2)).is_empty());
+}
+
+#[test]
+fn a_service_expires_after_its_lifetime_a_round_at_least() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
+    t.apply(offer("2001:db8::2", "Kitchen", 6053, Some(secs(120))), now);
+    run(&mut t, now + secs(120));
+    assert_eq!(services(&mut t, mac(2)).len(), 1, "kept for a round");
+    let effects = run(&mut t, now + SHORTEST_SERVICE);
+    assert!(effects.changed);
+    assert!(services(&mut t, mac(2)).is_empty());
+}
+
+#[test]
+fn a_service_goes_with_its_host() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
+    t.apply(offer("2001:db8::2", "Kitchen", 6053, None), now);
+    run(&mut t, now + HOUR + secs(1));
+    assert!(t.snapshot().hosts.is_empty());
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + HOUR + secs(2));
+    assert!(
+        services(&mut t, mac(2)).is_empty(),
+        "the host back has said none"
+    );
+}
+
+#[test]
+fn the_services_of_a_host_are_no_more_than_their_most() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
+    for n in 0..SERVICES_EACH + 5 {
+        t.apply(
+            offer(
+                "2001:db8::2",
+                &format!("n{n}"),
+                1,
+                Some(secs(3600 + n as u64)),
+            ),
+            now,
+        );
+    }
+    let kept = services(&mut t, mac(2));
+    assert_eq!(kept.len(), SERVICES_EACH);
+    assert!(
+        !kept.contains(&"_esphomelib._tcp n0:1".to_string()),
+        "the one that ends first went"
+    );
+}

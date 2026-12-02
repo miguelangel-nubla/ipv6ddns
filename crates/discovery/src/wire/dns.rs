@@ -41,6 +41,9 @@ pub struct Question {
 pub struct Record {
     /// In lower case, without the dot at its end.
     pub name: String,
+    /// Its first label as it was said: in its own case, of UTF-8, as a service's instance is
+    /// named, as `Living Room`. A character that is a dot or a control is read as `?`.
+    pub label: String,
     pub kind: u16,
     /// Without the bit mDNS sets in it, which says the record replaces what was cached.
     pub class: u16,
@@ -54,8 +57,13 @@ pub enum Data {
     Aaaa(Ipv6Addr),
     Ptr(String),
     /// A service's: the name of the host that offers it, in lower case, without the dot at its
-    /// end.
-    Srv(String),
+    /// end, and its port.
+    Srv {
+        target: String,
+        port: u16,
+    },
+    /// A service's text: its strings, each as it was said, as `key=value`.
+    Txt(Vec<Vec<u8>>),
     /// Of any other type.
     Other,
 }
@@ -81,6 +89,7 @@ impl Message {
             .take(most)
             .map(|record| Record {
                 name: text(&record.name),
+                label: label(&record.name),
                 kind: u16::from(record.record_type()),
                 class: u16::from(record.dns_class),
                 ttl: record.ttl,
@@ -88,7 +97,11 @@ impl Message {
                     RData::A(a) => Data::A(a.0),
                     RData::AAAA(aaaa) => Data::Aaaa(aaaa.0),
                     RData::PTR(ptr) => Data::Ptr(text(&ptr.0)),
-                    RData::SRV(srv) => Data::Srv(text(&srv.target)),
+                    RData::SRV(srv) => Data::Srv {
+                        target: text(&srv.target),
+                        port: srv.port,
+                    },
+                    RData::TXT(txt) => Data::Txt(txt.txt_data.iter().map(|s| s.to_vec()).collect()),
                     _ => Data::Other,
                 },
             })
@@ -123,6 +136,19 @@ fn text(name: &Name) -> String {
         }));
     }
     text
+}
+
+/// The first label of a name as it was said: of UTF-8, in its own case.
+fn label(name: &Name) -> String {
+    name.iter()
+        .next()
+        .map(|label| {
+            String::from_utf8_lossy(label)
+                .chars()
+                .map(|c| if c == '.' || c.is_control() { '?' } else { c })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A question for one name, as a message: none for a name that can't be written, as one with
@@ -218,13 +244,22 @@ pub(crate) mod testing {
                     encode_name(&mut raw, target);
                     (TYPE_PTR, raw)
                 }
-                Data::Srv(target) => {
+                Data::Srv { target, port } => {
                     // Its priority, weight and port, then its target.
-                    let mut raw = vec![0, 0, 0, 0, 0, 80];
+                    let mut raw = vec![0, 0, 0, 0];
+                    raw.extend_from_slice(&port.to_be_bytes());
                     encode_name(&mut raw, target);
                     (33, raw)
                 }
-                Data::Other => (16, vec![3, b'k', b'=', b'v']),
+                Data::Txt(strings) => {
+                    let mut raw = Vec::new();
+                    for string in strings {
+                        raw.push(string.len() as u8);
+                        raw.extend_from_slice(string);
+                    }
+                    (16, raw)
+                }
+                Data::Other => (13, vec![1, b'a', 1, b'b']),
             };
             packet.extend_from_slice(&kind.to_be_bytes());
             packet.extend_from_slice(&class.to_be_bytes());
@@ -331,6 +366,44 @@ mod tests {
         assert_eq!(message.records[0].class, 1, "without mDNS's bit");
         assert_eq!(message.records[2].data, Data::Ptr("nas.local".into()));
         assert_eq!(Message::parse(&packet, 2).unwrap().records.len(), 2);
+    }
+
+    #[test]
+    fn a_service_gives_its_host_its_port_and_its_text() {
+        let packet = response(
+            0,
+            &[
+                (
+                    "Living Room._airplay._tcp.local",
+                    0x8001,
+                    120,
+                    Data::Srv {
+                        target: "Living-Room.local".into(),
+                        port: 7000,
+                    },
+                ),
+                (
+                    "Living Room._airplay._tcp.local",
+                    0x8001,
+                    4500,
+                    Data::Txt(vec![b"model=AppleTV6,2".to_vec(), b"flag".to_vec()]),
+                ),
+            ],
+        );
+        let message = Message::parse(&packet, 8).unwrap();
+        assert_eq!(message.records[0].name, "living room._airplay._tcp.local");
+        assert_eq!(message.records[0].label, "Living Room", "in its own case");
+        assert_eq!(
+            message.records[0].data,
+            Data::Srv {
+                target: "living-room.local".into(),
+                port: 7000
+            }
+        );
+        assert_eq!(
+            message.records[1].data,
+            Data::Txt(vec![b"model=AppleTV6,2".to_vec(), b"flag".to_vec()])
+        );
     }
 
     #[test]
