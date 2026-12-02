@@ -386,21 +386,6 @@ pub async fn run_with(
                 keys,
                 allow: settings.updates.allow.clone().map(Arc::new),
             });
-            // The names of the DHCP servers, told now and again every minute: they stay as
-            // long as their servers keep them.
-            let (runtime, stop) = (Arc::clone(runtime), stop.clone());
-            tasks.spawn(async move {
-                let mut every = tokio::time::interval(crate::updates::NAMES_AGAIN);
-                loop {
-                    tokio::select! {
-                        () = stop.cancelled() => return,
-                        _ = every.tick() => {}
-                    }
-                    if let Some(updates) = runtime.updates() {
-                        updates.tell_names().await;
-                    }
-                }
-            });
         }
     }
     // The files of challenges no permission uses any more, with what they list at the zone.
