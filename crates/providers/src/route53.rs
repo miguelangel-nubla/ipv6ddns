@@ -71,20 +71,30 @@ struct RecordSet {
 fn texts(document: &str) -> Vec<(Vec<String>, String)> {
     let mut reader = Reader::from_str(document);
     let mut path: Vec<String> = Vec::new();
-    let mut found = Vec::new();
+    let mut found: Vec<(Vec<String>, String)> = Vec::new();
+    // Set right after a text or a reference, which the next one continues: the rest of a
+    // value that a reference to a character cut in two, not another element's text.
+    let mut joins = false;
     while let Ok(event) = reader.read_event() {
         match event {
             Event::Start(element) => {
+                joins = false;
                 let local = element.local_name();
                 let name: &str = local.as_ref();
                 path.push(name.to_string());
             }
             Event::End(_) => {
+                joins = false;
                 path.pop();
             }
             Event::Text(text) => {
                 let text: &str = &text;
-                found.push((path.clone(), text.trim().to_string()));
+                let text = text.trim();
+                match found.last_mut().filter(|_| joins) {
+                    Some((_, before)) => before.push_str(text),
+                    None => found.push((path.clone(), text.to_string())),
+                }
+                joins = true;
             }
             Event::GeneralRef(reference) => {
                 // What a text escapes, as the quotes of a TXT record's value.
@@ -97,10 +107,11 @@ fn texts(document: &str) -> Vec<(Vec<String>, String)> {
                     "apos" => "'",
                     _ => "",
                 };
-                match found.last_mut().filter(|(at, _)| *at == path) {
+                match found.last_mut().filter(|_| joins) {
                     Some((_, text)) => text.push_str(c),
                     None => found.push((path.clone(), c.to_string())),
                 }
+                joins = true;
             }
             Event::Eof => break,
             _ => {}
@@ -112,7 +123,6 @@ fn texts(document: &str) -> Vec<(Vec<String>, String)> {
 /// The sets of records of a list.
 fn record_sets(document: &str) -> Vec<RecordSet> {
     let mut sets: Vec<RecordSet> = Vec::new();
-    let mut previous: Vec<String> = Vec::new();
     for (path, text) in texts(document) {
         let Some(at) = path.iter().position(|part| part == "ResourceRecordSet") else {
             continue;
@@ -127,17 +137,10 @@ fn record_sets(document: &str) -> Vec<RecordSet> {
             "Name" => set.name = text,
             "Type" => set.kind = text,
             "TTL" => set.ttl = text.parse().unwrap_or(0),
-            "ResourceRecords/ResourceRecord/Value" if path == previous => {
-                // The rest of a value that a reference to a character cut in two.
-                if let Some(value) = set.values.last_mut() {
-                    value.push_str(&text);
-                }
-            }
             "ResourceRecords/ResourceRecord/Value" => set.values.push(text),
             "SetIdentifier" => set.chosen_by = true,
             _ => {}
         }
-        previous = path;
     }
     sets
 }
@@ -552,6 +555,15 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn a_set_of_two_values_is_read_as_two() {
+        let document = "<ListResourceRecordSetsResponse><ResourceRecordSets><ResourceRecordSet><Name>a.example.com.</Name><Type>AAAA</Type><TTL>60</TTL><ResourceRecords><ResourceRecord><Value>2001:db8::1</Value></ResourceRecord><ResourceRecord><Value>2001:db8::2</Value></ResourceRecord></ResourceRecords></ResourceRecordSet><ResourceRecordSet><Name>a.example.com.</Name><Type>TXT</Type><TTL>60</TTL><ResourceRecords><ResourceRecord><Value>&quot;one&quot;</Value></ResourceRecord><ResourceRecord><Value>&quot;two&quot;</Value></ResourceRecord></ResourceRecords></ResourceRecordSet></ResourceRecordSets></ListResourceRecordSetsResponse>";
+        let sets = record_sets(document);
+        assert_eq!(sets.len(), 2);
+        assert_eq!(sets[0].values, ["2001:db8::1", "2001:db8::2"]);
+        assert_eq!(sets[1].values, ["\"one\"", "\"two\""]);
     }
 
     fn provider(fake: &Fake, key: &str, zone: &str) -> Route53 {
