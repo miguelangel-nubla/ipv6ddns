@@ -1,5 +1,5 @@
 //! The UniFi provider against a real UniFi Network Application, which
-//! `tools/live-providers-rust.sh` starts in a container with UNIFI=1. It has no gateway, and
+//! `tools/live-providers.sh` starts in a container with UNIFI=1. It has no gateway, and
 //! so no DNS to ask: its records are read back by its API. Without the settings in the
 //! environment, there is no server, and the test does nothing.
 #![allow(clippy::unwrap_used)]
@@ -41,7 +41,7 @@ fn addresses(list: &[&str]) -> Values {
 async fn it_keeps_a_name_at_a_real_controller() {
     let Ok(text) = std::env::var(SERVER) else {
         eprintln!(
-            "{SERVER} is not set: there is no server to test against. UNIFI=1 tools/live-providers-rust.sh starts one"
+            "{SERVER} is not set: there is no server to test against. UNIFI=1 tools/live-providers.sh starts one"
         );
         return;
     };

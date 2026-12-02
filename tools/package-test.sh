@@ -26,9 +26,9 @@ if [ -z "${PACKAGES_BUILT:-}" ]; then
 	# The binaries of the packages' processors, and the packages, as a release makes them.
 	docker run --rm -v "$PWD":/src -w /src -v ipv6ddns-zig-target:/target -v ipv6ddns-zig-registry:/usr/local/cargo/registry \
 		-e CARGO_TARGET_DIR=/target "${ZIGBUILD_IMAGE:-ghcr.io/rust-cross/cargo-zigbuild:0.24.1}" \
-		tools/build-rust.sh x86_64-unknown-linux-musl aarch64-unknown-linux-musl arm-unknown-linux-musleabihf \
+		tools/build.sh x86_64-unknown-linux-musl aarch64-unknown-linux-musl arm-unknown-linux-musleabihf \
 		armv7-unknown-linux-musleabihf riscv64gc-unknown-linux-musl
-	SNAPSHOT=1 tools/release-rust.sh files
+	SNAPSHOT=1 tools/release.sh files
 fi
 
 # package_of is the one package of an architecture and a format that dist/ has.

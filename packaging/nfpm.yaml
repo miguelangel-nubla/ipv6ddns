@@ -1,4 +1,4 @@
-# The packages of Linux, by nfpm: tools/release-rust.sh makes each of an architecture and a
+# The packages of Linux, by nfpm: tools/release.sh makes each of an architecture and a
 # format, with ARCH, VERSION and BINARY written in for each.
 name: ipv6ddns
 arch: ${ARCH}

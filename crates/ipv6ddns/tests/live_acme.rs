@@ -1,5 +1,5 @@
 //! A certificate got by ACME from Pebble, Let's Encrypt's own test server, with BIND as the
-//! zone's provider: `tools/live-acme-rust.sh` starts both, and says where they are.
+//! zone's provider: `tools/live-acme.sh` starts both, and says where they are.
 
 #![allow(clippy::unwrap_used)]
 
@@ -15,7 +15,7 @@ fn settings(variable: &str) -> Option<serde_json::Value> {
         Ok(text) => Some(serde_json::from_str(&text).unwrap()),
         Err(_) => {
             eprintln!(
-                "{variable} is not set: there is no server to test against. tools/live-acme-rust.sh starts them"
+                "{variable} is not set: there is no server to test against. tools/live-acme.sh starts them"
             );
             None
         }

@@ -30,12 +30,13 @@ The code is a workspace of crates, in [`crates/`](crates/): `discovery`, the hos
 
 The live tests check what only a real socket, a real kernel or a real server can show, and a fake can't. Each is a script that starts what it needs, in containers that are removed at the end:
 
-- `tools/live-test-rust.sh`: the discovery and the program on a real Linux kernel, in network namespaces, in a privileged container: NDP, ARP, the names' protocols, and the resolver asked with `dig` from another namespace.
+- `tools/live-test.sh`: the discovery and the program on a real Linux kernel, in network namespaces, in a privileged container: NDP, ARP, the names' protocols, and the resolver asked with `dig` from another namespace.
 - `tools/live-test-macos.sh`: the discovery on macOS's own kernel, on a pair of fake Ethernet interfaces. It needs root, and asks for the password.
-- `tools/live-providers-rust.sh`: each provider against its real server. Technitium DNS Server, Gravity, AdGuard Home, Pi-hole, BIND and OpenWrt; MikroTik RouterOS with `ROUTEROS=1`, a machine under QEMU; and the UniFi Network Application with `UNIFI=1`. Each provider writes, and the server's own DNS is asked what it answers. UniFi has no DNS without a gateway, so its records are read back by its API.
-- `tools/live-plugins-rust.sh`: the plugins against a Linux router over SSH and the UniFi Network Application.
-- `tools/live-acme-rust.sh`: a certificate got by ACME from Pebble, Let's Encrypt's own test server, with BIND as the zone's provider.
-- `tools/live-esphome-rust.sh`: Home Assistant's device against aioesphomeapi, the library Home Assistant speaks to it with.
+- `tools/live-providers.sh`: each provider against its real server. Technitium DNS Server, Gravity, AdGuard Home, Pi-hole, BIND and OpenWrt; MikroTik RouterOS with `ROUTEROS=1`, a machine under QEMU; and the UniFi Network Application with `UNIFI=1`. Each provider writes, and the server's own DNS is asked what it answers. UniFi has no DNS without a gateway, so its records are read back by its API.
+- `tools/live-plugins.sh`: the plugins against a Linux router over SSH and the UniFi Network Application.
+- `tools/unifi-os-server.sh <file>`: UniFi OS Server, which no container runs, installed on a Linux machine with Podman, set up offline with a local admin, and its settings written to the file. Source it, and run `cargo test -p providers --test live_unifi` and `cargo test -p plugins --test live_unifi` against it. On macOS, `tools/unifi-os-vm.sh up` does it in a Debian VM under QEMU. CI runs it on `main`, weekly and by hand, as its installer is large and it takes minutes to start.
+- `tools/live-acme.sh`: a certificate got by ACME from Pebble, Let's Encrypt's own test server, with BIND as the zone's provider.
+- `tools/live-esphome.sh`: Home Assistant's device against aioesphomeapi, the library Home Assistant speaks to it with.
 
 A change whose effect only a real socket or server shows must come with a live test, and you must have seen that test fail without the change.
 
@@ -97,7 +98,7 @@ cargo xtask man
 
 A test fails when a made file differs from what the code makes, when a key has no doc comment, or when a configuration that ships isn't what the schema takes.
 
-The pictures of the report, the `.svg` files in `docs/images/`, are drawn from a real report: `tools/report-pictures-rust.sh` runs ipv6ddns on a link of network namespaces, with two hosts of documentation's addresses and MACs, and keeps its page as `<name>.report`. Then `cargo xtask pictures` draws each in the light theme and the dark one, in the colors of the report's page. Make them again after a change to the report.
+The pictures of the report, the `.svg` files in `docs/images/`, are drawn from a real report: `tools/report-pictures.sh` runs ipv6ddns on a link of network namespaces, with two hosts of documentation's addresses and MACs, and keeps its page as `<name>.report`. Then `cargo xtask pictures` draws each in the light theme and the dark one, in the colors of the report's page. Make them again after a change to the report.
 
 The picture of how ipv6ddns works, `architecture-light.svg`, is a drawing: edit it, and `cargo xtask pictures` makes `architecture-dark.svg` of it, in the dark colors. Check that every text still fits its box, in a browser.
 
@@ -135,7 +136,7 @@ Many messages are quoted in the pages and the tests, so search for the old text 
    - It returns success only once the change is applied and served. That holds even when the previous update failed halfway.
    - Every wait for the provider has a timeout.
 5. **Write TXT records too, whenever its API can.** That makes its zone one that writes the DNS challenge, for ipv6ddns's own certificates and for the [challenges of other machines](docs/guides/certificates-for-other-machines.md). When you change a provider whose API has TXT records, and it can't write them yet, add it.
-6. **Test it against a fake of the provider's API**, as the other providers do. Cover prefix changes, and an update that fails halfway. Where the real server runs in a container, add it to `tools/live-providers-rust.sh` and `crates/providers/tests/live.rs`.
+6. **Test it against a fake of the provider's API**, as the other providers do. Cover prefix changes, and an update that fails halfway. Where the real server runs in a container, add it to `tools/live-providers.sh` and `crates/providers/tests/live.rs`.
 7. **Make the reference again**, with `cargo xtask schema` and `cargo xtask reference`.
 
 ## A job without a runner
@@ -150,7 +151,7 @@ A tag makes a release. Work goes to `dev`, where CI runs on every push. It reach
 
 - **The version is in the source**: set it in `Cargo.toml`'s `[workspace.package]`, and tag that commit `v` and the version, as `v0.32.0`. The release fails when the tag and `Cargo.toml` differ, so that a build from the source says the same version as the release.
 - **The release runs no tests**: it checks that CI passed on the tagged commit, so wait for CI before tagging.
-- **It is made by scripts**: [`tools/build-rust.sh`](tools/build-rust.sh) builds every target with cargo-zigbuild, and [`tools/release-rust.sh`](tools/release-rust.sh) makes of them the archives, the packages, `checksums.txt` and the images. `SNAPSHOT=1 tools/release-rust.sh files` makes the files of a release without one.
+- **It is made by scripts**: [`tools/build.sh`](tools/build.sh) builds every target with cargo-zigbuild, and [`tools/release.sh`](tools/release.sh) makes of them the archives, the packages, `checksums.txt` and the images. `SNAPSHOT=1 tools/release.sh files` makes the files of a release without one.
 - **A prerelease** is a tag on `dev` with a prerelease part: `v0.33.0-rc.1`, `-rc.2`, `-beta.1`.
   - GitHub marks it as a prerelease, not as the latest release.
   - Its images only get its own tags. `latest`, `vX` and `vX.Y` stay on the last release, so nobody gets a prerelease without asking for it.

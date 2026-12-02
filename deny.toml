@@ -1,4 +1,4 @@
-# What cargo-deny checks in the dependencies, in CI: see .github/workflows/rust.yaml.
+# What cargo-deny checks in the dependencies, in CI: see .github/workflows/ci.yaml.
 
 [graph]
 all-features = true

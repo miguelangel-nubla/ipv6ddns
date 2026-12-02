@@ -1,5 +1,5 @@
 //! The UniFi plugin against a real UniFi Network Application, which
-//! `tools/live-plugins-rust.sh` starts in a container. Without the settings in the
+//! `tools/live-plugins.sh` starts in a container. Without the settings in the
 //! environment, there is no server, and the test does nothing.
 #![allow(clippy::unwrap_used)]
 
@@ -15,14 +15,14 @@ const SERVER: &str = "IPV6DDNS_LIVE_UNIFI";
 async fn it_logs_in_to_a_real_controller_and_reads_its_clients() {
     let Ok(text) = std::env::var(SERVER) else {
         eprintln!(
-            "{SERVER} is not set: there is no server to test against. tools/live-plugins-rust.sh starts one"
+            "{SERVER} is not set: there is no server to test against. tools/live-plugins.sh starts one"
         );
         return;
     };
     let server: Value = serde_json::from_str(&text).unwrap();
     let field = |name: &str| server[name].as_str().unwrap().to_string();
     let settings = Settings {
-        url: field("address"),
+        url: field("url"),
         api_key: None,
         username: Some(field("username")),
         password: Some(Secret::new(field("password"))),

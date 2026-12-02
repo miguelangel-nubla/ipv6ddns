@@ -1,4 +1,4 @@
-//! The MikroTik plugin against a real RouterOS, which `tools/live-providers-rust.sh` starts
+//! The MikroTik plugin against a real RouterOS, which `tools/live-providers.sh` starts
 //! under QEMU with ROUTEROS=1. Without the settings in the environment, there is no router,
 //! and the test does nothing.
 #![allow(clippy::unwrap_used)]
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 fn settings(variable: &str) -> Option<Value> {
     let Ok(text) = std::env::var(variable) else {
         eprintln!(
-            "{variable} is not set: there is no router to test against. ROUTEROS=1 tools/live-providers-rust.sh starts one"
+            "{variable} is not set: there is no router to test against. ROUTEROS=1 tools/live-providers.sh starts one"
         );
         return None;
     };
