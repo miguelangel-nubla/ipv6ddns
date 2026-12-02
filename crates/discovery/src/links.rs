@@ -3,9 +3,12 @@
 //!
 //! The system tells the changes, as [`Change`]s: see `sys`. Nothing here asks it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::Hash;
 use std::net::IpAddr;
 use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::Mac;
 use crate::model::{Event, Interface, Listing, Origin, Reporter, Sighting};
@@ -241,6 +244,55 @@ fn same_network(a: IpAddr, b: IpAddr, prefix_len: u8) -> bool {
             shift >= 32 || (a.to_bits() ^ b.to_bits()) >> shift == 0
         }
         _ => false,
+    }
+}
+
+/// How long after it was swept a network, an interface or an address that is gone and back is
+/// not swept again: a link that blinks is not a new network.
+pub const SWEPT_AGAIN: Duration = Duration::from_secs(60);
+
+/// What was swept, asked or browsed on each interface, or each of its addresses, since it is
+/// there: what comes back within [`SWEPT_AGAIN`] of its sweep is not swept again.
+#[derive(Debug)]
+pub struct Swept<K> {
+    /// When each was swept, and whether it is there now.
+    at: HashMap<K, (Instant, bool)>,
+}
+
+impl<K: Eq + Hash + Copy> Default for Swept<K> {
+    fn default() -> Self {
+        Self { at: HashMap::new() }
+    }
+}
+
+impl<K: Eq + Hash + Copy> Swept<K> {
+    /// Whether what is there is to be swept now: what was not, or what is back after it was
+    /// swept long enough ago. It counts as swept, and there, after.
+    pub fn first(&mut self, key: K, now: Instant) -> bool {
+        match self.at.get_mut(&key) {
+            Some((_, true)) => false,
+            Some((at, there)) if now.saturating_duration_since(*at) < SWEPT_AGAIN => {
+                *there = true;
+                false
+            }
+            _ => {
+                self.at.insert(key, (now, true));
+                true
+            }
+        }
+    }
+
+    /// It was swept now, as all are again from time to time.
+    pub fn mark(&mut self, key: K, now: Instant) {
+        self.at.insert(key, (now, true));
+    }
+
+    /// What is no longer there is kept only while it would not be swept again on its return.
+    pub fn keep(&mut self, there: impl Fn(&K) -> bool, now: Instant) {
+        self.at.retain(|key, (at, is)| {
+            *is = there(key);
+            *is || now.saturating_duration_since(*at) < SWEPT_AGAIN
+        });
     }
 }
 
@@ -889,5 +941,28 @@ mod tests {
             .map(|l| l.interface.to_string())
             .collect();
         assert_eq!(names, ["eth0", "eth2"]);
+    }
+
+    #[test]
+    fn what_comes_back_soon_after_its_sweep_is_not_swept_again() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut swept = Swept::default();
+        assert!(swept.first(1, at(0)), "new");
+        assert!(!swept.first(1, at(0)), "still there");
+        assert!(!swept.first(1, at(600)), "there all along, however long");
+
+        swept.mark(1, at(600));
+        swept.keep(|_| false, at(610));
+        assert!(!swept.first(1, at(620)), "back 20 s after its sweep");
+        swept.keep(|_| false, at(630));
+        assert!(swept.first(1, at(600) + SWEPT_AGAIN), "back a minute after");
+
+        swept.keep(|_| false, at(800));
+        assert!(
+            swept.at.is_empty(),
+            "forgotten once it would be swept again"
+        );
+        assert!(swept.first(1, at(800)));
     }
 }
