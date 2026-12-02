@@ -763,4 +763,62 @@ mod tests {
         message.answers[0].ttl = 60;
         assert_eq!(Update::read(&message).err(), Some(ResponseCode::FormErr));
     }
+
+    #[test]
+    fn any_update_read_is_applied_within_its_zone_and_without_a_panic() {
+        // Bytes as a fuzzer makes them, the same at each run: a xorshift of a fixed seed.
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut below = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        let seeds: Vec<Vec<u8>> = [
+            update(
+                "example.com.",
+                &["none a.example.com. ANY"],
+                &["in a.example.com. A 192.0.2.1", "in b.example.com. TXT x"],
+            ),
+            update(
+                "example.com.",
+                &["in a.example.com. A 192.0.2.1"],
+                &["any a.example.com. A", "none b.example.com. TXT x"],
+            ),
+            update("example.com.", &[], &["any a.example.com. ANY"]),
+        ]
+        .iter()
+        .map(|message| message.to_vec().unwrap())
+        .collect();
+        let zone = name("example.com.");
+        let mut store = Store::new();
+        let mut read = 0;
+        for round in 0..20_000 {
+            let mut bytes = seeds[round % seeds.len()].clone();
+            if below(3) == 0 {
+                bytes.truncate(below(bytes.len() + 1));
+            }
+            for _ in 0..below(6) {
+                let at = below(bytes.len().max(1));
+                if let Some(byte) = bytes.get_mut(at) {
+                    *byte = below(256) as u8;
+                }
+            }
+            let Ok(message) = Message::from_vec(&bytes) else {
+                continue;
+            };
+            let Ok(update) = Update::read(&message) else {
+                continue;
+            };
+            read += 1;
+            let _ = update.holds(&store);
+            let changed = update.apply(&mut store);
+            // What it changed is of its zone, whatever the bytes were.
+            for name in &changed {
+                assert!(update.zone.zone_of(name), "{name} of {}", update.zone);
+            }
+            store.retain(|name, _| zone.zone_of(name));
+        }
+        assert!(read > 1000, "only {read} updates were read");
+    }
 }
