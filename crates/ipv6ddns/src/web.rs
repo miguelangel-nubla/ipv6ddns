@@ -516,4 +516,324 @@ mod tests {
         .await;
         assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
     }
+
+    /// A state with the push source `wan`, of the password `s3cret`.
+    fn with_push(of: &str) -> State {
+        let folder = std::env::temp_dir().join(format!("ipv6ddns-web-{of}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = serde_json::from_value(json!({"password": "s3cret"})).unwrap();
+        let (tx, _) = tokio::sync::watch::channel(sources::Status::default());
+        let push = sources::Push::new(
+            "wan",
+            &settings,
+            &folder,
+            tx,
+            std::sync::Arc::new(tokio::sync::Notify::new()),
+        )
+        .unwrap();
+        let mut state = State::empty();
+        state.pushes.insert("wan".into(), push);
+        state
+    }
+
+    /// A web server of that state, until the token is cancelled.
+    async fn server(
+        state: State,
+        allow: Option<Vec<values::Prefix>>,
+    ) -> (std::net::SocketAddr, CancellationToken) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        tokio::spawn(serve(
+            listener,
+            state,
+            allow.map(std::sync::Arc::new),
+            stop.clone(),
+        ));
+        (address, stop)
+    }
+
+    /// Sends a request, which closes the connection, and reads its whole answer.
+    async fn ask(address: std::net::SocketAddr, sent: &[u8]) -> String {
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        // A body the server refuses may not be read whole: the answer is what counts.
+        let _ = client.write_all(sent).await;
+        let mut answer = Vec::new();
+        let _ = client.read_to_end(&mut answer).await;
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    fn post(body: &str, headers: &str) -> Vec<u8> {
+        format!(
+            "POST /nic/update?hostname=wan HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{headers}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn basic(both: &str) -> String {
+        format!(
+            "Authorization: Basic {}\r\n",
+            base64::engine::general_purpose::STANDARD.encode(both)
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_too_long_is_refused_before_the_password() {
+        let state = with_push("long");
+        let pushes = state.pushes.clone();
+        let (address, stop) = server(state, None).await;
+        let long = format!("myip=198.51.100.5&x={}", "a".repeat(crate::push::LONGEST));
+        let answer = ask(address, &post(&long, "")).await;
+        assert!(answer.starts_with("HTTP/1.1 413"), "{answer}");
+        assert!(pushes["wan"].addresses().is_empty());
+        // What a router sends is far shorter.
+        let answer = ask(address, &post("myip=198.51.100.5", &basic("router:s3cret"))).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        stop.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_body_of_a_post_is_read_with_the_url() {
+        let state = with_push("post");
+        let pushes = state.pushes.clone();
+        let (address, stop) = server(state, None).await;
+        let answer = ask(address, &post("myip=198.51.100.5&password=s3cret", "")).await;
+        assert!(
+            answer.starts_with("HTTP/1.1 200") && answer.ends_with("\r\n\r\ngood 198.51.100.5\n"),
+            "{answer}"
+        );
+        assert_eq!(
+            pushes["wan"].addresses(),
+            ["198.51.100.5".parse().unwrap()].into()
+        );
+        let answer = ask(address, &post("myip=%zz&password=s3cret", "")).await;
+        assert!(
+            answer.starts_with("HTTP/1.1 400") && answer.ends_with("\r\n\r\n911\n"),
+            "{answer}"
+        );
+        stop.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_password_is_what_follows_the_first_colon_of_basic() {
+        let (address, stop) = server(with_push("basic"), None).await;
+        let answer = ask(address, &post("myip=198.51.100.5", &basic("anyone:s3cret"))).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        let lower = answer.to_ascii_lowercase();
+        assert!(
+            lower.contains("content-type: text/plain") && lower.contains("cache-control: no-store"),
+            "{answer}"
+        );
+        let answer = ask(address, &post("myip=198.51.100.5", &basic("a:b:s3cret"))).await;
+        assert!(
+            answer.starts_with("HTTP/1.1 401") && answer.ends_with("\r\n\r\nbadauth\n"),
+            "{answer}"
+        );
+        assert!(
+            answer
+                .to_ascii_lowercase()
+                .contains("www-authenticate: basic realm=\"ipv6ddns\"\r\n"),
+            "{answer}"
+        );
+        stop.cancel();
+    }
+
+    #[tokio::test]
+    async fn a_client_outside_those_allowed_is_refused() {
+        let get = b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+        let (address, stop) =
+            server(State::empty(), Some(vec!["192.0.2.0/24".parse().unwrap()])).await;
+        let answer = ask(address, get).await;
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        stop.cancel();
+        let (address, stop) =
+            server(State::empty(), Some(vec!["127.0.0.0/8".parse().unwrap()])).await;
+        let answer = ask(address, get).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        stop.cancel();
+        // A link-local client is told by its address: its scope is no part of it.
+        let link: Vec<values::Prefix> = vec!["fe80::/10".parse().unwrap()];
+        let scoped: std::net::SocketAddrV6 = "[fe80::1%2]:80".parse().unwrap();
+        assert!(crate::dns::allows(&link, (*scoped.ip()).into()));
+        assert!(!crate::dns::allows(&link, "2001:db8::1".parse().unwrap()));
+    }
+
+    // In the clock's own time: the request must be read before the stop.
+    #[tokio::test]
+    async fn a_stop_answers_what_is_being_answered_and_lets_go_of_the_rest() {
+        let (address, stop) = server(with_push("stop"), None).await;
+        // Open, and asking nothing.
+        let mut idle = tokio::net::TcpStream::connect(address).await.unwrap();
+        // A refused password waits for its answer: it is being answered at the stop.
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(&post("myip=198.51.100.5", &basic("router:guess")))
+            .await
+            .unwrap();
+        tokio::time::sleep(REFUSED_WAIT / 2).await;
+        stop.cancel();
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).await.unwrap();
+        let answer = String::from_utf8_lossy(&answer);
+        assert!(
+            answer.starts_with("HTTP/1.1 401") && answer.ends_with("badauth\n"),
+            "{answer}"
+        );
+        let mut rest = Vec::new();
+        tokio::time::timeout(READ_WAIT * 2, idle.read_to_end(&mut rest))
+            .await
+            .expect("a connection open at the stop is closed")
+            .ok();
+    }
+
+    fn get<'a>(path: &str, accept: impl Into<Option<&'a str>>) -> Request<()> {
+        let mut request = Request::get(path);
+        if let Some(accept) = accept.into() {
+            request = request.header(hyper::header::ACCEPT, accept);
+        }
+        request.body(()).unwrap()
+    }
+
+    async fn body(response: Response<Full<Bytes>>) -> String {
+        String::from_utf8(
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+
+    fn kind(response: &Response<Full<Bytes>>) -> &str {
+        response.headers()[hyper::header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+    }
+
+    const BROWSER: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+
+    #[tokio::test(start_paused = true)]
+    async fn each_route_has_its_status_and_its_type() {
+        let state = State::empty();
+        for (path, accept, status, starts) in [
+            ("/", None, 200, "text/plain"),
+            ("/", Some(BROWSER), 200, "text/html"),
+            ("/", Some("*/*"), 200, "text/plain"),
+            ("/", Some("text/html;q=0, text/plain"), 200, "text/plain"),
+            ("/", Some("TEXT/HTML; q=0.5"), 200, "text/html"),
+            ("/status.txt", None, 200, "text/plain"),
+            ("/status.txt", Some(BROWSER), 200, "text/plain"),
+            ("/status.json", None, 200, "application/json"),
+            ("/healthz", None, 200, "text/plain"),
+            ("/metrics", None, 200, "text/plain; version=0.0.4"),
+            ("/nothing", None, 404, "text/plain"),
+        ] {
+            let response = answer(&get(path, accept), &state);
+            assert_eq!(response.status(), status, "{path} {accept:?}");
+            assert!(
+                kind(&response).starts_with(starts),
+                "{path} {accept:?}: {}",
+                kind(&response)
+            );
+            let body = body(response).await;
+            match path {
+                "/status.json" => {
+                    serde_json::from_str::<Value>(&body).unwrap();
+                }
+                "/healthz" => assert_eq!(body, "ok\n"),
+                _ => {}
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn healthz_fails_while_a_resolver_listens_on_nothing() {
+        let config = config::load(
+            "listeners:\n  lan:\n    listen:\n      - dns://127.0.0.1:5300\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstream:\n      - 127.0.0.1:1\n",
+            &config::Sources::none(),
+        )
+        .unwrap_or_else(|problems| panic!("{problems:#?}"));
+        let runtime = crate::dns::Runtime::new("lan", &config.resolvers["lan"]);
+        let mut state = State::empty();
+        state.resolvers.insert("lan".into(), runtime.clone());
+        let response = answer(&get("/healthz", None), &state);
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let said = body(response).await;
+        assert!(said.contains("the resolver lan is not serving"), "{said}");
+        runtime.set_sockets(1);
+        let response = answer(&get("/healthz", None), &state);
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body(response).await, "ok\n");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_secret_of_the_configuration_is_shown() {
+        let text = r"
+plugins:
+  router:
+    type: linux
+    address: 192.168.1.1
+    username: root
+    password: pl4ginpass
+    host_key: SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8
+sources:
+  script:
+    type: command
+    command: ./wan.sh
+    args:
+      - --key
+      - c0mmandkey
+  web:
+    type: http
+    urls:
+      - https://us3r:p4ssword@ip.example/?token=urlt0ken
+zones:
+  public:
+    provider: cloudflare
+    token: pr0vidertoken
+    zone: example.com
+tasks:
+  web:
+    sources:
+      - script
+      - web
+    names:
+      public:
+        - www
+";
+        let config = config::load(text, &config::Sources::none())
+            .unwrap_or_else(|problems| panic!("{problems:#?}"));
+        let mut state = State::empty();
+        state.config = Some(std::sync::Arc::new(config));
+        let mut shown = Vec::new();
+        for (path, accept) in [
+            ("/", None),
+            ("/", Some(BROWSER)),
+            ("/status.txt", None),
+            ("/status.json", None),
+            ("/metrics", None),
+        ] {
+            shown.push(body(answer(&get(path, accept), &state)).await);
+        }
+        for said in &shown {
+            for secret in [
+                "pl4ginpass",
+                "c0mmandkey",
+                "us3r",
+                "p4ssword",
+                "urlt0ken",
+                "pr0vidertoken",
+            ] {
+                assert!(!said.contains(secret), "{secret} in\n{said}");
+            }
+        }
+        // The sections have a blank line between them.
+        assert!(shown[0].contains("\n\nConfig:\n"), "{}", shown[0]);
+        assert!(shown[0].contains("Tasks:"), "{}", shown[0]);
+    }
 }

@@ -19,3 +19,54 @@ pub struct Flags {
     #[arg(long)]
     pub live: bool,
 }
+
+#[cfg(test)]
+mod tests {
+    use clap::error::ErrorKind;
+
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Flags, clap::Error> {
+        Flags::try_parse_from(std::iter::once("ipv6ddns").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn the_command_takes_its_flags_and_nothing_else() {
+        let flags = parse(&["--config", "a.yaml", "--check", "--live"]).unwrap();
+        assert_eq!(flags.config, Some(PathBuf::from("a.yaml")));
+        assert!(flags.check && flags.live);
+        let flags = parse(&[]).unwrap();
+        assert!(flags.config.is_none() && !flags.check && !flags.live);
+        assert_eq!(
+            parse(&["--version"]).err().unwrap().kind(),
+            ErrorKind::DisplayVersion
+        );
+        assert_eq!(
+            parse(&["--help"]).err().unwrap().kind(),
+            ErrorKind::DisplayHelp
+        );
+        // The flags of the Go program, and a word left over, are errors: none is left unread.
+        for args in [
+            &["-config_file", "a.yaml"][..],
+            &["-log_level", "debug"],
+            &["-lifetime", "1h"],
+            &["-webserver_listen", ":8080"],
+            &["--live", "false"],
+            &["config.yaml"],
+        ] {
+            let said = parse(args)
+                .err()
+                .unwrap_or_else(|| panic!("{args:?} is taken"));
+            assert_eq!(said.exit_code(), 2, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn the_help_names_where_the_configuration_is_looked_for() {
+        let help = parse(&["--help"]).err().unwrap().to_string();
+        assert!(
+            help.contains("config.yaml") && help.contains("/etc/ipv6ddns/config.yaml"),
+            "{help}"
+        );
+    }
+}
