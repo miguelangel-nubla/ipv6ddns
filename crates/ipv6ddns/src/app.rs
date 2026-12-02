@@ -36,8 +36,8 @@ pub struct State {
     pub sources: IndexMap<String, (&'static str, watch::Receiver<sources::Status>)>,
     /// The push sources, which the web server gives their updates to.
     pub pushes: IndexMap<String, Arc<sources::Push>>,
-    /// Told to write every name again now.
-    pub update_now: Arc<Notify>,
+    /// How many updates were asked for: see [`State::ask_update`].
+    pub update_now: Arc<watch::Sender<u64>>,
     /// The resolvers, each by its name.
     pub resolvers: IndexMap<String, Arc<Runtime>>,
     /// The blocklists, each as it is now.
@@ -72,6 +72,13 @@ impl Socket {
 }
 
 impl State {
+    /// Asks every zone for a pass of each of its names now. A zone whose provider is being asked
+    /// makes it once that is over: the count waits for it.
+    pub fn ask_update(&self) {
+        self.update_now
+            .send_modify(|count| *count = count.wrapping_add(1));
+    }
+
     /// A state with nothing in it: for the servers that are tested alone.
     pub fn empty() -> Self {
         Self {
@@ -82,7 +89,7 @@ impl State {
             plugins: IndexMap::new(),
             sources: IndexMap::new(),
             pushes: IndexMap::new(),
-            update_now: Arc::new(Notify::new()),
+            update_now: Arc::new(watch::channel(0).0),
             resolvers: IndexMap::new(),
             blocklists: IndexMap::new(),
             certificates: Vec::new(),
@@ -158,7 +165,7 @@ pub async fn run_with(
 
     let mut tasks = JoinSet::new();
     let (desired_tx, desired_rx) = watch::channel(Arc::new(Desired::default()));
-    let update_now = Arc::new(Notify::new());
+    let update_now = Arc::new(watch::channel(0).0);
     let mut zones = IndexMap::new();
     // Each zone's provider, for the keys that write challenges there.
     let of_zone: IndexMap<String, Arc<dyn providers::Provider>> = config
@@ -177,7 +184,7 @@ pub async fn run_with(
             retry: zone.retry,
             desired: desired_rx.clone(),
             status: status_tx,
-            update_now: Arc::clone(&update_now),
+            update_now: update_now.subscribe(),
         };
         tasks.spawn(crate::zone::run(zone, stop.clone()));
     }

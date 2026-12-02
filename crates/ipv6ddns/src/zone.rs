@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use providers::{Provider, Values};
-use tokio::sync::{Notify, watch};
+use tokio::sync::watch;
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
@@ -39,8 +39,9 @@ pub struct Zone {
     /// What every zone should have: this one reads its own.
     pub desired: watch::Receiver<Arc<Desired>>,
     pub status: watch::Sender<Arc<ZoneStatus>>,
-    /// Told to ask for every name to be written again now.
-    pub update_now: Arc<Notify>,
+    /// How many updates were asked for. Each is a pass of every name, though it came while the
+    /// provider was being asked: the count is read once that is over.
+    pub update_now: watch::Receiver<u64>,
 }
 
 /// Keeps the zone as it should be, until `stop` is cancelled.
@@ -84,6 +85,8 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
     took(&mut reconciler, &current);
     publish(&reconciler);
 
+    // Whether anything can still ask for an update.
+    let mut asks = true;
     loop {
         let next = reconciler.next();
         tokio::select! {
@@ -95,10 +98,13 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                 let current = Arc::clone(&zone.desired.borrow_and_update());
                 took(&mut reconciler, &current);
             }
-            () = zone.update_now.notified() => reconciler.update_now(Instant::now()),
+            asked = zone.update_now.changed(), if asks => match asked {
+                Ok(()) => reconciler.update_now(Instant::now()),
+                Err(_) => asks = false,
+            },
             () = until(next) => {
                 let Some((name, addresses)) = reconciler.take(Instant::now()) else { continue };
-                debug!(zone = %key, %name, "writing its addresses");
+                debug!(zone = %key, %name, "making its records as they should be");
                 let values = Values::Addresses(addresses.clone());
                 let call = zone.provider.set(&name, &values);
                 tokio::pin!(call);
@@ -119,7 +125,7 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                     }
                     Err(error) => error!(zone = %key, %name, %error, "the update failed"),
                 }
-                reconciler.done(&name, addresses, result, Instant::now());
+                reconciler.done(&name, result, Instant::now());
             }
         }
         publish(&reconciler);
@@ -197,17 +203,21 @@ mod tests {
         fake: Arc<Fake>,
         desired: watch::Sender<Arc<Desired>>,
         status: watch::Receiver<Arc<ZoneStatus>>,
-        update_now: Arc<Notify>,
+        update_now: Arc<watch::Sender<u64>>,
         stop: CancellationToken,
         task: tokio::task::JoinHandle<()>,
     }
 
     fn start(zone_known: bool) -> Running {
+        start_with(zone_known, Arc::new(watch::channel(0).0))
+    }
+
+    /// A zone told of the updates asked for by `update_now`, which others may share.
+    fn start_with(zone_known: bool, update_now: Arc<watch::Sender<u64>>) -> Running {
         let fake = Arc::new(Fake::default());
         *fake.zone_known.lock().unwrap() = zone_known;
         let (desired, desired_rx) = watch::channel(Arc::new(Desired::default()));
         let (status_tx, status) = watch::channel(Arc::new(ZoneStatus::default()));
-        let update_now = Arc::new(Notify::new());
         let stop = CancellationToken::new();
         let zone = Zone {
             key: "public".into(),
@@ -216,7 +226,7 @@ mod tests {
             retry: Duration::from_secs(60),
             desired: desired_rx,
             status: status_tx,
-            update_now: Arc::clone(&update_now),
+            update_now: update_now.subscribe(),
         };
         let task = tokio::spawn(run(zone, stop.clone()));
         Running {
@@ -227,6 +237,10 @@ mod tests {
             stop,
             task,
         }
+    }
+
+    fn ask_update(update_now: &watch::Sender<u64>) {
+        update_now.send_modify(|count| *count += 1);
     }
 
     fn want(entries: &[(&str, &[&str], bool)]) -> Arc<Desired> {
@@ -286,7 +300,7 @@ mod tests {
             status
                 .names
                 .iter()
-                .all(|n| n.error.is_none() && n.written.is_some() && n.due.is_none())
+                .all(|n| n.error.is_none() && n.updated.is_some() && n.due.is_none())
         );
         running.stop.cancel();
         running.task.await.unwrap();
@@ -335,7 +349,7 @@ mod tests {
         assert_eq!(calls(&running).len(), 1, "at the retry");
 
         *running.fake.failing.lock().unwrap() = false;
-        running.update_now.notify_one();
+        ask_update(&running.update_now);
         sleep(Duration::from_secs(3)).await;
         assert_eq!(
             calls(&running),
@@ -348,6 +362,42 @@ mod tests {
         );
         running.stop.cancel();
         running.task.await.unwrap();
+    }
+
+    /// An update asked for while a zone's provider is being asked is not lost: each zone makes
+    /// a pass once its own is over.
+    #[tokio::test(start_paused = true)]
+    async fn an_update_asked_for_during_a_pass_is_made_by_every_zone() {
+        let update_now = Arc::new(watch::channel(0).0);
+        let zones = [
+            start_with(true, Arc::clone(&update_now)),
+            start_with(true, Arc::clone(&update_now)),
+        ];
+        for (zone, address) in zones.iter().zip(["2001:db8::1", "2001:db8::2"]) {
+            zone.desired
+                .send_replace(want(&[("nas", &[address], true)]));
+        }
+        // Past the debounce, both providers are being asked: each takes two seconds.
+        sleep(Duration::from_secs(11)).await;
+        assert!(
+            zones
+                .iter()
+                .all(|zone| *zone.fake.running.lock().unwrap() == 1)
+        );
+        ask_update(&update_now);
+        sleep(Duration::from_secs(10)).await;
+        for (zone, address) in zones.iter().zip(["2001:db8::1", "2001:db8::2"]) {
+            let line = format!("nas.example.com = {address}");
+            assert_eq!(
+                calls(zone),
+                [line.clone(), line],
+                "the pass, and the one asked for"
+            );
+        }
+        for zone in zones {
+            zone.stop.cancel();
+            zone.task.await.unwrap();
+        }
     }
 
     #[tokio::test(start_paused = true)]
