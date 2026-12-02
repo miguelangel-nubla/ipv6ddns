@@ -1605,4 +1605,81 @@ mod tests {
         let ttls: Vec<u32> = reply.answers.iter().map(|record| record.ttl).collect();
         assert_eq!(ttls, [60, 200], "the CNAME whole, the target counting down");
     }
+
+    /// Bytes as a fuzzer makes them, the same at each run: a xorshift of a fixed seed.
+    struct Fuzz(u64);
+
+    impl Fuzz {
+        fn new() -> Self {
+            Self(0x9e37_79b9_7f4a_7c15)
+        }
+
+        fn below(&mut self, bound: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % bound as u64) as usize
+        }
+
+        /// A message's bytes with some flipped, cut short or grown, or bytes of no message.
+        fn mutate(&mut self, seed: &[u8]) -> Vec<u8> {
+            let mut bytes = seed.to_vec();
+            match self.below(4) {
+                0 => bytes = (0..self.below(64)).map(|_| self.below(256) as u8).collect(),
+                1 => bytes.truncate(self.below(bytes.len() + 1)),
+                2 => bytes.extend((0..self.below(32)).map(|_| self.below(256) as u8)),
+                _ => {}
+            }
+            for _ in 0..self.below(6) {
+                if !bytes.is_empty() {
+                    let at = self.below(bytes.len());
+                    bytes[at] = self.below(256) as u8;
+                }
+            }
+            bytes
+        }
+    }
+
+    #[test]
+    fn any_message_is_answered_with_its_id_within_512_bytes_and_without_a_panic() {
+        let now = Instant::now();
+        let view = view(now);
+        let mut seeds: Vec<Vec<u8>> = [
+            ("printer.lan.example.com.", RecordType::A),
+            ("files.lan.example.com.", RecordType::AAAA),
+            ("l1.lan.example.com.", RecordType::A),
+            ("x.dev.lan.example.com.", RecordType::TXT),
+            ("5.1.168.192.in-addr.arpa.", RecordType::PTR),
+            ("ads.example.org.", RecordType::A),
+            ("lan.example.com.", RecordType::SOA),
+            ("www.example.com.", RecordType::ANY),
+        ]
+        .iter()
+        .map(|(asked, kind)| query(asked, *kind).to_vec().unwrap())
+        .collect();
+        let mut with_edns = query("nas.lan.example.com.", RecordType::AAAA);
+        with_edns.edns = Some(Edns::new());
+        seeds.push(with_edns.to_vec().unwrap());
+        let mut fuzz = Fuzz::new();
+        let mut answered = 0;
+        for round in 0..20_000 {
+            let bytes = fuzz.mutate(&seeds[round % seeds.len()]);
+            let Ok(message) = Message::from_vec(&bytes) else {
+                continue;
+            };
+            let reply = match view.answer(&message, round % 7 != 0, now) {
+                Step::Reply(reply) => reply.message,
+                Step::Ask(pending) => pending.complete(None, false).message,
+            };
+            assert_eq!(reply.metadata.id, message.metadata.id, "{bytes:02x?}");
+            let wire = wire(&reply, Some(512));
+            assert!(wire.len() <= 512, "{bytes:02x?}: {} bytes", wire.len());
+            assert_eq!(
+                Message::from_vec(&wire).unwrap().metadata.id,
+                message.metadata.id
+            );
+            answered += 1;
+        }
+        assert!(answered > 1000, "only {answered} messages were read");
+    }
 }

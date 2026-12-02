@@ -2977,4 +2977,298 @@ mod tests {
             Duration::from_secs(3 * u64::from(i32::MAX.unsigned_abs()))
         );
     }
+
+    /// A key of challenges and of addresses, and another key of addresses alone.
+    fn of_two_permissions(provider: &Arc<Kept>, of: &str) -> (Updates, PathBuf) {
+        let folder = folder_of(of);
+        let (push, _) = push_in(&folder);
+        let mut updates = challenges(provider, of);
+        let challenges = updates.keys.remove(0).grants.remove(0).0;
+        let addresses = |name_of: &str| Grant::Addresses {
+            origin: name("example.com."),
+            name: name(name_of),
+            push: Arc::clone(&push),
+        };
+        updates.keys = vec![
+            KeyAtWork::new(
+                "nas",
+                SECRET.to_vec(),
+                None,
+                vec![challenges, addresses("nas.lan.example.com.")],
+            )
+            .unwrap(),
+            KeyAtWork::new(
+                "other",
+                SECRET.to_vec(),
+                None,
+                vec![addresses("other.example.com.")],
+            )
+            .unwrap(),
+        ];
+        (updates, folder)
+    }
+
+    #[tokio::test]
+    async fn an_update_goes_to_the_permission_that_holds_all_of_it_and_is_counted() {
+        let provider = Arc::new(Kept::default());
+        let (updates, folder) = of_two_permissions(&provider, "two-permissions");
+        let lan = "192.168.1.9";
+        let challenge = "_acme-challenge.nas.lan.example.com.";
+        let address = add(
+            "nas.lan.example.com.",
+            RData::A(A("192.0.2.7".parse().unwrap())),
+        );
+        let update = |changes| update_with("example.com.", vec![], changes, "nas.");
+
+        assert_eq!(
+            send(&updates, &update(vec![address.clone()]), lan, true).await,
+            "NoError signed []",
+            "an address, of the permission of addresses"
+        );
+        assert_eq!(
+            send(
+                &updates,
+                &update(vec![add(challenge, text("t"))]),
+                lan,
+                true
+            )
+            .await,
+            "NoError signed []",
+            "a challenge, of the permission of challenges"
+        );
+        assert_eq!(
+            send(
+                &updates,
+                &update(vec![add(challenge, text("u")), address.clone()]),
+                lan,
+                true
+            )
+            .await,
+            "Refused signed []",
+            "both in one: of no one permission"
+        );
+        assert_eq!(
+            send(
+                &updates,
+                &update(vec![
+                    add(challenge, text("in")),
+                    add(
+                        "www.example.com.",
+                        RData::A(A("192.0.2.1".parse().unwrap()))
+                    ),
+                ]),
+                lan,
+                true
+            )
+            .await,
+            "Refused signed []",
+            "one of two out of its permissions: none applied"
+        );
+        assert_eq!(provider.of("_acme-challenge.nas.lan.example.com"), ["t"]);
+
+        // The status counts both, of the key that sent them.
+        let status = updates.status();
+        assert_eq!(status["nas"]["applied"], 2);
+        assert_eq!(status["nas"]["refused"], 2);
+        assert!(status["nas"]["last_update_seconds_ago"].is_u64());
+        assert_eq!(status["other"]["applied"], 0);
+        assert!(status["other"]["last_update_seconds_ago"].is_null());
+
+        // Past the limit of challenges in a minute, those are refused and addresses not.
+        for _ in 1..A_MINUTE {
+            assert_eq!(
+                send(
+                    &updates,
+                    &update(vec![add(challenge, text("t"))]),
+                    lan,
+                    true
+                )
+                .await,
+                "NoError signed []"
+            );
+        }
+        assert_eq!(
+            send(
+                &updates,
+                &update(vec![add(challenge, text("t"))]),
+                lan,
+                true
+            )
+            .await,
+            "Refused signed []",
+            "past the limit"
+        );
+        assert_eq!(
+            send(&updates, &update(vec![address.clone()]), lan, true).await,
+            "NoError signed []",
+            "the permission of addresses has no limit"
+        );
+        // As the minute moves, it is allowed again.
+        if let Some(earlier) = Instant::now().checked_sub(Duration::from_secs(61)) {
+            for at in updates.keys[0].recent.lock().unwrap().iter_mut() {
+                *at = earlier;
+            }
+            assert_eq!(
+                send(
+                    &updates,
+                    &update(vec![add(challenge, text("t"))]),
+                    lan,
+                    true
+                )
+                .await,
+                "NoError signed []",
+                "a minute later"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(kept_in("two-permissions").parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_signed_query_is_answered_from_its_own_keys_permission_alone() {
+        let provider = Arc::new(Kept::default());
+        let (updates, folder) = of_two_permissions(&provider, "signed-queries");
+        let lan = "192.168.1.9";
+        let challenge = "_acme-challenge.nas.lan.example.com.";
+        let update = update_with(
+            "example.com.",
+            vec![],
+            vec![add(challenge, text("token"))],
+            "nas.",
+        );
+        assert_eq!(
+            send(&updates, &update, lan, true).await,
+            "NoError signed []"
+        );
+        let query = |about: &str, kind: RecordType, key: &str| {
+            signed(OpCode::Query, about, kind, vec![], key, SECRET)
+        };
+        // The zone's SOA at its apex is an answer, with authority.
+        let bytes = query("example.com.", RecordType::SOA, "nas.");
+        let message = Message::from_vec(&bytes).unwrap();
+        let Handled::Reply(reply) = updates
+            .handle(&bytes, &message, lan.parse().unwrap(), true, true, None)
+            .await
+        else {
+            panic!("not answered")
+        };
+        let reply = Message::from_vec(&reply).unwrap();
+        assert!(reply.metadata.authoritative);
+        assert_eq!(reply.answers.len(), 1);
+        assert_eq!(reply.answers[0].record_type(), RecordType::SOA);
+        assert!(reply.authorities.is_empty());
+        // The TXT its permission holds, to its key alone.
+        assert_eq!(
+            send(
+                &updates,
+                &query(challenge, RecordType::TXT, "nas."),
+                lan,
+                true
+            )
+            .await,
+            format!("NoError signed [TXT {challenge}]")
+        );
+        assert_eq!(
+            send(
+                &updates,
+                &query(challenge, RecordType::TXT, "other."),
+                lan,
+                true
+            )
+            .await,
+            "as any other, signed",
+            "signed by another key"
+        );
+        let mut unsigned = Message::new(1, MessageType::Query, OpCode::Query);
+        unsigned.add_query(Query::query(name(challenge), RecordType::TXT));
+        assert_eq!(
+            send(&updates, &unsigned.to_vec().unwrap(), lan, true).await,
+            "as any other",
+            "unsigned"
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+        let _ = std::fs::remove_dir_all(kept_in("signed-queries").parent().unwrap());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn twenty_concurrent_updates_of_one_challenge_lose_none() {
+        let provider = Arc::new(Kept::default());
+        let updates = Arc::new(challenges(&provider, "concurrent"));
+        let challenge = "_acme-challenge.nas.lan.example.com.";
+        let tasks: Vec<_> = (0..20)
+            .map(|i| {
+                let updates = Arc::clone(&updates);
+                let bytes = update_of(vec![add(challenge, text(&format!("value-{i:02}")))]);
+                tokio::spawn(async move { send(&updates, &bytes, "192.168.1.9", true).await })
+            })
+            .collect();
+        for task in tasks {
+            assert_eq!(task.await.unwrap(), "NoError signed []");
+        }
+        let want: Vec<String> = (0..20).map(|i| format!("value-{i:02}")).collect();
+        assert_eq!(provider.of("_acme-challenge.nas.lan.example.com"), want);
+        let _ = std::fs::remove_dir_all(kept_in("concurrent").parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn any_update_applied_stays_within_its_permissions_names_and_types() {
+        let provider = Arc::new(Kept::default());
+        let updates = challenges(&provider, "fuzzed");
+        // Updates as a fuzzer makes them, the same at each run: a xorshift of a fixed seed.
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut below = |bound: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % bound as u64) as usize
+        };
+        let names = [
+            "_acme-challenge.nas.lan.example.com.",
+            "_acme-challenge.lan.example.com.",
+            "_acme-challenge.www.example.com.",
+            "_acme-challenge.nas.lan.example.org.",
+            "nas.lan.example.com.",
+            "example.com.",
+        ];
+        let zones = ["example.com.", "lan.example.com.", "com."];
+        let mut applied = 0;
+        for _ in 0..2000 {
+            let changes: Vec<Record> = (0..1 + below(3))
+                .map(|_| {
+                    let owner = names[below(names.len())];
+                    let data = match below(3) {
+                        0 => text(&format!("v{}", below(4))),
+                        1 => RData::A(A("192.0.2.1".parse().unwrap())),
+                        _ => RData::Update0(RecordType::TXT),
+                    };
+                    let mut record = add(owner, data);
+                    record.dns_class = [DNSClass::IN, DNSClass::NONE, DNSClass::ANY][below(3)];
+                    record
+                })
+                .collect();
+            let bytes = signed(
+                OpCode::Update,
+                zones[below(zones.len())],
+                RecordType::SOA,
+                changes,
+                "nas.",
+                SECRET,
+            );
+            updates.keys[0].recent.lock().unwrap().clear();
+            if send(&updates, &bytes, "192.168.1.9", true)
+                .await
+                .starts_with("NoError")
+            {
+                applied += 1;
+            }
+        }
+        assert!(applied > 20, "only {applied} applied");
+        for written in provider.texts.lock().unwrap().keys() {
+            assert!(
+                written.starts_with("_acme-challenge.") && written.ends_with(".lan.example.com"),
+                "{written}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(kept_in("fuzzed").parent().unwrap());
+    }
 }
