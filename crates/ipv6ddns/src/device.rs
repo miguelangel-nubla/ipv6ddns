@@ -455,7 +455,7 @@ pub async fn run(
                 None => return,
                 Some(Told::Pressed(button)) if button == "update_now" => {
                     info!("Home Assistant asks for every name to be written again now");
-                    state.update_now.notify_waiters();
+                    state.ask_update();
                 }
                 Some(Told::Pressed(_)) => {}
                 Some(Told::State { entity, attribute, state: value }) => {

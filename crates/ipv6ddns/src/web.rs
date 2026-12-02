@@ -291,7 +291,6 @@ pub fn status(state: &State) -> Value {
                         "name": n.name,
                         "tasks": n.tasks,
                         "addresses": n.wanted,
-                        "written": n.written,
                         "error": n.error.as_ref().map(|_| HIDDEN),
                         "updated_seconds_ago": n.updated.map(since),
                         "next_update_in_seconds": n.due.map(until),

@@ -181,7 +181,7 @@ If two networks share one wire, such as two macvlan networks on one bridge, an a
 | *name* last update | When the name's records were last updated |
 | *name* update | A problem, when the name's last update failed |
 | Discovered hosts | How many hosts discovery knows |
-| Update now | A button that sends every name's addresses to its provider again, now, whether or not they changed. A name that has had no address since ipv6ddns started is left as it is |
+| Update now | A button that sends every name's addresses to its provider again, now, whether or not they changed. A zone that is updating a name when it is pressed sends them once that update is over. A name that has had no address since ipv6ddns started is left as it is |
 
 *name* last update, *name* update and Discovered hosts are in the Diagnostic category, so Home Assistant shows them apart from the addresses.
 
