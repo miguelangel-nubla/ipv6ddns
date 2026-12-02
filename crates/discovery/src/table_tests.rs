@@ -1292,6 +1292,22 @@ fn a_service_that_says_goodbye_goes_at_once() {
 }
 
 #[test]
+fn a_pointers_goodbye_takes_a_service_named_beyond_ascii() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
+    t.apply(offer("2001:db8::2", "Salón", 6053, Some(secs(4500))), now);
+    // A pointer alone says the instance as a name's text: `?` for each byte beyond ASCII.
+    assert!(
+        t.apply(
+            offer("2001:db8::2", "sal??n", 0, Some(Duration::ZERO)),
+            now + secs(1)
+        )
+        .changed
+    );
+    assert!(services(&mut t, mac(2)).is_empty());
+}
+
+#[test]
 fn a_service_expires_after_its_lifetime_a_round_at_least() {
     let (mut t, now) = table();
     t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);

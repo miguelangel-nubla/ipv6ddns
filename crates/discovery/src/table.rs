@@ -939,7 +939,13 @@ impl Table {
         );
         let lifetime = match offer.lifetime {
             Some(Duration::ZERO) => {
-                if host.services.remove(&key).is_some() {
+                // A pointer's goodbye has the instance only as a name's text has it, with `?`
+                // for each byte that isn't ASCII: it takes the service whose name folds to it.
+                let folded = fold(&key.1);
+                let before = host.services.len();
+                host.services
+                    .retain(|(kind, instance), _| *kind != key.0 || fold(instance) != folded);
+                if host.services.len() != before {
                     host.view = None;
                     effects.changed = true;
                 }
@@ -1284,3 +1290,18 @@ fn host_address(ip: IpAddr) -> bool {
 #[cfg(test)]
 #[path = "table_tests.rs"]
 mod tests;
+
+/// An instance's name as a DNS name's text has it: in lower case, with `?` for each byte that is
+/// a dot or neither printable ASCII nor a space.
+fn fold(instance: &str) -> String {
+    instance
+        .bytes()
+        .map(|byte| {
+            if (byte.is_ascii_graphic() || byte == b' ') && byte != b'.' {
+                char::from(byte.to_ascii_lowercase())
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
