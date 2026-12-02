@@ -101,19 +101,29 @@ pub fn interpret(
     }
 }
 
-/// The address a link's ping to all hosts is sent from, one a round: the first of a network
-/// wider than the link, as the hosts answer from their address of the network the ping came
-/// from, and those are the addresses published; or else its link-local one.
+/// The address a link's ping to all hosts is sent from, one a round. The hosts answer from
+/// their address that best matches it, and the published addresses are mostly the global
+/// ones: so a global address of the link, or else a unique local one, or else its link-local
+/// one; the lowest of the kind, so that a privacy address coming or going doesn't change it.
 pub fn ping_source(link: &Link) -> Option<Ipv6Addr> {
-    let own = || {
-        link.addresses.iter().filter_map(|(ip, _)| match ip {
-            IpAddr::V6(v6) if !v6.is_multicast() && !v6.is_loopback() => Some(*v6),
+    link.addresses
+        .iter()
+        .filter_map(|(ip, _)| match ip {
+            IpAddr::V6(v6) if !v6.is_multicast() && !v6.is_loopback() && !v6.is_unspecified() => {
+                Some(*v6)
+            }
             _ => None,
         })
-    };
-    own()
-        .find(|ip| !ip.is_unicast_link_local())
-        .or_else(|| own().next())
+        .min_by_key(|ip| {
+            let kind = if ip.is_unicast_link_local() {
+                2
+            } else if ip.is_unique_local() {
+                1
+            } else {
+                0
+            };
+            (kind, *ip)
+        })
 }
 
 /// The address of the link to ask about `target` from: one of the same network, so that the
@@ -558,6 +568,25 @@ mod tests {
             many.addresses.push((extra.parse().unwrap(), 64));
         }
         assert_eq!(ping_source(&many), Some(v6("2001:db8:1::1")));
+        // A unique local address listed first, and a privacy address lower than the
+        // global one: the global, lowest, is still the source.
+        let ula_first = Link {
+            addresses: vec![
+                ("fe80::1".parse().unwrap(), 64),
+                ("fd00::1".parse().unwrap(), 64),
+                ("2001:db8:1::9".parse().unwrap(), 64),
+            ],
+            ..link()
+        };
+        assert_eq!(ping_source(&ula_first), Some(v6("2001:db8:1::9")));
+        let only_ula = Link {
+            addresses: vec![
+                ("fe80::1".parse().unwrap(), 64),
+                ("fd00::1".parse().unwrap(), 64),
+            ],
+            ..link()
+        };
+        assert_eq!(ping_source(&only_ula), Some(v6("fd00::1")));
         let alone = Link {
             addresses: vec![
                 ("192.168.1.5".parse().unwrap(), 24),
