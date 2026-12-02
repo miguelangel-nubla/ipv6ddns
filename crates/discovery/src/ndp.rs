@@ -165,12 +165,12 @@ mod worker {
     use std::time::Duration;
 
     use tokio::sync::{mpsc, watch};
-    use tokio::time::{MissedTickBehavior, interval, sleep};
+    use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
     use tokio_util::sync::CancellationToken;
     use tracing::{debug, warn};
 
     use super::{interpret, source_for};
-    use crate::links::Link;
+    use crate::links::{Link, Swept};
     use crate::model::Protocol;
     use crate::model::Request;
     use crate::pace::Budget;
@@ -192,8 +192,8 @@ mod worker {
         // Told from the pings of anything else on this machine by their identifier.
         let echo_id = (std::process::id() as u16) ^ 0x6dd6;
         let mut sequence = 0u16;
-        // The addresses a ping was sent from since the interface has them.
-        let mut swept: HashSet<(u32, Ipv6Addr)> = HashSet::new();
+        // The addresses a ping was sent from since the interface has them, or shortly before.
+        let mut swept: Swept<(u32, Ipv6Addr)> = Swept::default();
         let mut again = interval(rediscover);
         again.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // The addresses whose MAC the kernel is asked for, once it had the time to find it.
@@ -263,10 +263,10 @@ mod worker {
                     }
                     let current = Arc::clone(&links.borrow_and_update());
                     let now: HashSet<(u32, Ipv6Addr)> = sources(&current).map(|(link, from)| (link.index, from)).collect();
-                    swept.retain(|pair| now.contains(pair));
+                    swept.keep(|pair| now.contains(pair), Instant::now());
                     unsent.retain(|pair, _| now.contains(pair));
                     for (link, from) in sources(&current) {
-                        if swept.insert((link.index, from)) {
+                        if swept.first((link.index, from), Instant::now()) {
                             sequence = sequence.wrapping_add(1);
                             if !ping(&socket, &traffic, &budget, link, from, echo_id, sequence).await {
                                 unsent.insert((link.index, from), 0);
@@ -276,7 +276,7 @@ mod worker {
                 }
                 _ = again.tick() => {
                     for (link, from) in sources(&current) {
-                        swept.insert((link.index, from));
+                        swept.mark((link.index, from), Instant::now());
                         sequence = sequence.wrapping_add(1);
                         if !ping(&socket, &traffic, &budget, link, from, echo_id, sequence).await {
                             unsent.insert((link.index, from), 0);

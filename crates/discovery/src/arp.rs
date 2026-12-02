@@ -205,7 +205,7 @@ mod worker {
 
     use super::{Sweeping, interpret, networks, source_for, sweep};
     use crate::Mac;
-    use crate::links::Link;
+    use crate::links::{Link, Swept};
     use crate::model::{Event, Protocol, Request};
     use crate::pace::Budget;
     use crate::run::Reports;
@@ -239,8 +239,8 @@ mod worker {
         rediscover: Duration,
         stop: CancellationToken,
     ) {
-        // The addresses whose network was asked since the interface has them.
-        let mut swept: HashSet<(u32, Ipv4Addr, u8)> = HashSet::new();
+        // The addresses whose network was asked since the interface has them, or shortly before.
+        let mut swept: Swept<(u32, Ipv4Addr, u8)> = Swept::default();
         // What the table asks, at the fastest pace, and the sweep, spread wider.
         let mut questions: VecDeque<Question> = VecDeque::new();
         let mut sweeping: Sweeping<Question> = Sweeping::new(rediscover);
@@ -289,9 +289,9 @@ mod worker {
                     let current = Arc::clone(&links.borrow_and_update());
                     follow(&socket, &current);
                     let now: HashSet<(u32, Ipv4Addr, u8)> = sources(&current).map(|(link, own, len)| (link.index, own, len)).collect();
-                    swept.retain(|network| now.contains(network));
+                    swept.keep(|network| now.contains(network), Instant::now());
                     for (link, own, prefix_len) in sources(&current) {
-                        if swept.insert((link.index, own, prefix_len)) {
+                        if swept.first((link.index, own, prefix_len), Instant::now()) {
                             ask_all(&mut sweeping, link, own, prefix_len);
                         }
                     }
@@ -300,7 +300,7 @@ mod worker {
                     // What is still to ask of the last time is of networks asked again now.
                     sweeping.clear();
                     for (link, own, prefix_len) in sources(&current) {
-                        swept.insert((link.index, own, prefix_len));
+                        swept.mark((link.index, own, prefix_len), Instant::now());
                         ask_all(&mut sweeping, link, own, prefix_len);
                     }
                 }
@@ -405,7 +405,7 @@ pub(crate) mod by_kernel {
     use tracing::warn;
 
     use super::{Sweeping, is_host_of, networks, sweep};
-    use crate::links::Link;
+    use crate::links::{Link, Swept};
     use crate::model::{Event, Listing, Origin, Protocol, Reporter, Request, Sighting};
     use crate::pace::Budget;
     use crate::run::Reports;
@@ -437,7 +437,7 @@ pub(crate) mod by_kernel {
                 return;
             }
         };
-        let mut swept: HashSet<(u32, Ipv4Addr, u8)> = HashSet::new();
+        let mut swept: Swept<(u32, Ipv4Addr, u8)> = Swept::default();
         // What the table asks, at the fastest pace, and the sweep, spread wider.
         let mut targets: VecDeque<Ipv4Addr> = VecDeque::new();
         let mut sweeping: Sweeping<Ipv4Addr> = Sweeping::new(rediscover);
@@ -465,9 +465,9 @@ pub(crate) mod by_kernel {
                     }
                     let current = Arc::clone(&links.borrow_and_update());
                     let now: HashSet<_> = sources(&current).collect();
-                    swept.retain(|network| now.contains(network));
+                    swept.keep(|network| now.contains(network), Instant::now());
                     for network in now {
-                        if swept.insert(network) {
+                        if swept.first(network, Instant::now()) {
                             sweeping.extend(sweep(network.1, network.2));
                         }
                     }
@@ -475,7 +475,7 @@ pub(crate) mod by_kernel {
                 _ = again.tick() => {
                     sweeping.clear();
                     for network in sources(&current) {
-                        swept.insert(network);
+                        swept.mark(network, Instant::now());
                         sweeping.extend(sweep(network.1, network.2));
                     }
                 }

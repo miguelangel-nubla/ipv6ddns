@@ -16,7 +16,7 @@ use tracing::{debug, warn};
 use super::ask::{Asked, Send, Socket};
 use super::upnp::{self, Upnp};
 use super::{Plan, fetch, mdns};
-use crate::links::Link;
+use crate::links::{Link, Swept};
 use crate::model::{Claim, Event, NameOrigin, Protocol, Whose};
 use crate::run::{Hosts, Reports};
 use crate::sys::LinkUdp;
@@ -220,8 +220,9 @@ pub(crate) async fn run(
     // address is of one link.
     let mut groups_v6: HashMap<u32, AbortHandle> = HashMap::new();
     let mut joined_v4: HashSet<u32> = HashSet::new();
-    // The interfaces whose hosts with a service were asked, over each family, since they are up.
-    let mut browsed: HashSet<(u32, bool)> = HashSet::new();
+    // The interfaces whose hosts with a service were asked, over each family, since they are up,
+    // or shortly before.
+    let mut browsed: Swept<(u32, bool)> = Swept::default();
     let mut again = interval(settings.rediscover);
     again.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut look = Instant::now();
@@ -279,7 +280,7 @@ pub(crate) async fn run(
                     stays
                 });
                 joined_v4.retain(|index| current.iter().any(|link| link.index == *index));
-                browsed.retain(|(index, v6)| current.iter().any(|link| link.index == *index && has(link, *v6)));
+                browsed.keep(|(index, v6)| current.iter().any(|link| link.index == *index && has(link, *v6)), Instant::now());
                 for link in current.iter() {
                     if has(link, true) && !groups_v6.contains_key(&link.index) {
                         match group_v6(link.index) {
@@ -300,7 +301,7 @@ pub(crate) async fn run(
                         }
                     }
                     for &v6 in families {
-                        if has(link, v6) && browsed.insert((link.index, v6)) {
+                        if has(link, v6) && browsed.first((link.index, v6), Instant::now()) {
                             let browse = asked.browse(link, v6, Instant::now());
                             send(&sockets, &traffic, &current, browse).await;
                             if v6 {
@@ -316,6 +317,7 @@ pub(crate) async fn run(
                 for link in current.iter() {
                     for &v6 in families {
                         if has(link, v6) {
+                            browsed.mark((link.index, v6), Instant::now());
                             let browse = asked.browse(link, v6, Instant::now());
                             send(&sockets, &traffic, &current, browse).await;
                             if v6 {
