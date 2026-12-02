@@ -24,6 +24,10 @@ const STOP: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 pub struct State {
     pub hosts: Hosts,
+    /// What the discovery sent and received.
+    pub traffic: discovery::Traffic,
+    /// When the program started.
+    pub started: tokio::time::Instant,
     /// Each zone by the name the configuration calls it, with its provider's name.
     pub zones: IndexMap<String, (&'static str, watch::Receiver<Arc<ZoneStatus>>)>,
     /// Each plugin by its name, with its type.
@@ -72,6 +76,8 @@ impl State {
     pub fn empty() -> Self {
         Self {
             hosts: Hosts::none(),
+            traffic: discovery::Traffic::new(),
+            started: tokio::time::Instant::now(),
             zones: IndexMap::new(),
             plugins: IndexMap::new(),
             sources: IndexMap::new(),
@@ -258,6 +264,8 @@ pub async fn run_with(
     };
     let state = State {
         hosts: discovery.hosts.clone(),
+        traffic: discovery.traffic.clone(),
+        started: tokio::time::Instant::now(),
         plugins: plugin_states,
         sources: source_states,
         pushes,

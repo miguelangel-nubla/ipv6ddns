@@ -13,8 +13,9 @@ use crate::table::Table;
 
 /// How many events wait for the table at most: a protocol that tells more waits for it.
 const EVENTS: usize = 1024;
-/// How many requests of the table wait for the discovery at most: past that they are dropped,
-/// as a probe not sent is one more address that expires on time.
+/// How many requests of the table wait for the discovery at most: past that the table waits.
+/// What takes them keeps its own queue, of thousands, and drops what is past it,
+/// so the table never waits long.
 const REQUESTS: usize = 256;
 
 /// Where the protocols and the plugins tell what they see.
@@ -111,7 +112,10 @@ async fn own(
             log(&notice);
         }
         for request in effects.requests.drain(..) {
-            let _ = requests.try_send(request);
+            // Nothing takes them any more once the discovery stopped.
+            if requests.send(request).await.is_err() {
+                break;
+            }
         }
         // Every time: a snapshot whose number is the last one's has newer times, which those
         // who read the times want.

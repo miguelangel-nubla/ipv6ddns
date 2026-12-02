@@ -10,15 +10,23 @@ use crossterm::{cursor, execute, queue, terminal};
 use tokio_util::sync::CancellationToken;
 
 use crate::app::State;
-use crate::report::{Line, Mood};
+use crate::report::{Line, Mood, Paint, Role};
 
 /// How often the report is drawn again.
 const AGAIN: Duration = Duration::from_secs(1);
 
-/// The lines of the report, each with how far in it is and how it is doing.
-fn lines(sections: &[Line]) -> Vec<(usize, Mood, String)> {
-    fn walk(line: &Line, depth: usize, out: &mut Vec<(usize, Mood, String)>) {
-        out.push((depth, line.mood, line.text.trim_end().to_string()));
+/// A line of the screen: its parts, each with how it is drawn.
+pub type Shown = Vec<(Paint, String)>;
+
+/// The lines of the report, each with how far in it is, in parts.
+fn lines(sections: &[Line]) -> Vec<(usize, Shown)> {
+    fn walk(line: &Line, depth: usize, out: &mut Vec<(usize, Shown)>) {
+        let pieces = line
+            .pieces()
+            .into_iter()
+            .map(|(paint, piece)| (paint, piece.to_string()))
+            .collect();
+        out.push((depth, pieces));
         for under in &line.under {
             walk(under, depth + 1, out);
         }
@@ -26,9 +34,29 @@ fn lines(sections: &[Line]) -> Vec<(usize, Mood, String)> {
     let mut out = Vec::new();
     for (i, section) in sections.iter().enumerate() {
         if i > 0 {
-            out.push((0, Mood::Plain, String::new()));
+            out.push((0, Vec::new()));
         }
         walk(section, 0, &mut out);
+    }
+    out
+}
+
+/// A line's parts, after its indent, cut at `width` characters.
+fn cut(depth: usize, pieces: &[(Paint, String)], width: usize) -> Shown {
+    let mut left = width;
+    let mut out = Vec::new();
+    let indent = "    ".repeat(depth);
+    for (paint, text) in
+        std::iter::once((Paint::Mood(Mood::Plain), indent)).chain(pieces.iter().cloned())
+    {
+        if left == 0 {
+            break;
+        }
+        let taken: String = text.chars().take(left).collect();
+        left -= taken.chars().count();
+        if !taken.is_empty() {
+            out.push((paint, taken));
+        }
     }
     out
 }
@@ -36,26 +64,15 @@ fn lines(sections: &[Line]) -> Vec<(usize, Mood, String)> {
 /// What the screen shows of the report: the lines from `from` on that fit its height, each
 /// cut at its width, with a last line that tells where one is and how to leave. It returns
 /// the lines, and where the view really starts: never past the end.
-pub fn frame(
-    sections: &[Line],
-    width: usize,
-    height: usize,
-    from: usize,
-) -> (Vec<(Mood, String)>, usize) {
+pub fn frame(sections: &[Line], width: usize, height: usize, from: usize) -> (Vec<Shown>, usize) {
     let all = lines(sections);
     let room = height.saturating_sub(1).max(1);
     let from = from.min(all.len().saturating_sub(room));
-    let mut shown: Vec<(Mood, String)> = all
+    let mut shown: Vec<Shown> = all
         .iter()
         .skip(from)
         .take(room)
-        .map(|(depth, mood, text)| {
-            let line: String = format!("{}{text}", "    ".repeat(*depth))
-                .chars()
-                .take(width)
-                .collect();
-            (*mood, line)
-        })
+        .map(|(depth, pieces)| cut(*depth, pieces, width))
         .collect();
     let last = (from + room).min(all.len());
     let foot = format!(
@@ -63,8 +80,26 @@ pub fn frame(
         (from + 1).min(all.len()),
         all.len()
     );
-    shown.push((Mood::Plain, foot.chars().take(width).collect()));
+    shown.push(vec![(
+        Paint::Role(Role::Quiet),
+        foot.chars().take(width).collect(),
+    )]);
     (shown, from)
+}
+
+/// A part in the terminal's own colors, which its theme sets.
+fn styled(paint: Paint, text: &str) -> String {
+    let text = text.to_string();
+    match paint {
+        Paint::Mood(Mood::Plain) => text,
+        Paint::Mood(Mood::Works) => text.with(Color::Green).to_string(),
+        Paint::Mood(Mood::Waits) => text.with(Color::Yellow).to_string(),
+        Paint::Mood(Mood::Fails) => text.with(Color::Red).bold().to_string(),
+        Paint::Role(Role::Heading) => text.bold().to_string(),
+        Paint::Role(Role::Name) => text.with(Color::Blue).to_string(),
+        Paint::Role(Role::Address) => text.with(Color::Magenta).to_string(),
+        Paint::Role(Role::Quiet) => text.with(Color::DarkGrey).to_string(),
+    }
 }
 
 /// The terminal as the view needs it, given back as it was when this is dropped: also when
@@ -108,19 +143,19 @@ fn draw(state: &State, from: usize, color: bool) -> std::io::Result<usize> {
         cursor::MoveTo(0, 0),
         terminal::Clear(terminal::ClearType::All)
     )?;
-    for (row, (mood, text)) in shown.iter().enumerate() {
+    for (row, pieces) in shown.iter().enumerate() {
         queue!(
             out,
             cursor::MoveTo(0, u16::try_from(row).unwrap_or(u16::MAX))
         )?;
         // The terminal's own colors, and none where the environment asks for none.
-        let styled = match (color, mood) {
-            (true, Mood::Works) => text.clone().with(Color::Green).to_string(),
-            (true, Mood::Waits) => text.clone().with(Color::Yellow).to_string(),
-            (true, Mood::Fails) => text.clone().with(Color::Red).bold().to_string(),
-            _ => text.clone(),
-        };
-        write!(out, "{styled}")?;
+        for (paint, text) in pieces {
+            if color {
+                write!(out, "{}", styled(*paint, text))?;
+            } else {
+                write!(out, "{text}")?;
+            }
+        }
     }
     out.flush()?;
     Ok(from)
@@ -177,32 +212,29 @@ mod tests {
     use super::*;
 
     fn sections() -> Vec<Line> {
-        let line = |text: &str, mood: Mood, under: Vec<Line>| Line {
-            text: text.to_string(),
-            mood,
-            under,
-        };
         vec![
-            line(
-                "DNS: 2 names",
-                Mood::Plain,
-                vec![line(
-                    "lan",
-                    Mood::Plain,
-                    vec![
-                        line("nas: a name that is long", Mood::Works, vec![]),
-                        line("gone: no address", Mood::Waits, vec![]),
-                    ],
-                )],
-            ),
-            line("Resolvers: 1, 0 serving", Mood::Fails, vec![]),
+            Line::new("DNS: 2 names").with(vec![Line::new("lan").with(vec![
+                Line::new("nas: a name that is long").mood(Mood::Works),
+                Line::new("gone: no address").mood(Mood::Waits),
+            ])]),
+            Line::new("Resolvers: 1, 0 serving").mood(Mood::Fails),
         ]
+    }
+
+    fn text(shown: &Shown) -> String {
+        shown.iter().map(|(_, text)| text.as_str()).collect()
+    }
+
+    fn paint(shown: &Shown) -> Paint {
+        shown
+            .last()
+            .map_or(Paint::Mood(Mood::Plain), |(paint, _)| *paint)
     }
 
     #[test]
     fn the_screen_shows_the_lines_that_fit_from_where_one_is() {
         let (shown, from) = frame(&sections(), 80, 5, 0);
-        let texts: Vec<&str> = shown.iter().map(|(_, text)| text.as_str()).collect();
+        let texts: Vec<String> = shown.iter().map(text).collect();
         assert_eq!(
             texts,
             [
@@ -214,19 +246,23 @@ mod tests {
             ]
         );
         assert_eq!(
-            (from, shown[2].0, shown[3].0),
-            (0, Mood::Works, Mood::Waits)
+            (from, paint(&shown[2]), paint(&shown[3])),
+            (0, Paint::Mood(Mood::Works), Paint::Mood(Mood::Waits))
         );
 
         // Further down, and never past the end.
         let (shown, from) = frame(&sections(), 80, 5, 1);
-        assert_eq!((from, shown[0].1.as_str()), (1, "    lan"));
+        assert_eq!((from, text(&shown[0]).as_str()), (1, "    lan"));
         let (shown, from) = frame(&sections(), 80, 5, usize::MAX);
         assert_eq!(from, 2);
         assert_eq!(
-            (shown[3].0, shown[3].1.as_str(), shown[4].1.as_str()),
             (
-                Mood::Fails,
+                paint(&shown[3]),
+                text(&shown[3]).as_str(),
+                text(&shown[4]).as_str()
+            ),
+            (
+                Paint::Mood(Mood::Fails),
                 "Resolvers: 1, 0 serving",
                 "lines 3-6 of 6   arrows and page keys move   q ends"
             )
@@ -239,7 +275,7 @@ mod tests {
     #[test]
     fn a_line_is_cut_at_the_screens_width() {
         let (shown, _) = frame(&sections(), 14, 10, 0);
-        assert_eq!(shown[2].1, "        nas: a");
-        assert!(shown.iter().all(|(_, text)| text.chars().count() <= 14));
+        assert_eq!(text(&shown[2]), "        nas: a");
+        assert!(shown.iter().all(|line| text(line).chars().count() <= 14));
     }
 }

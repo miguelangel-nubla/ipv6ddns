@@ -273,11 +273,11 @@ The keys of `acme` are in [a certificate from Let's Encrypt](resolver.md#a-certi
 
 | Path | Serves |
 |---|---|
-| `/` | The report: each zone's names and their addresses, the resolvers, the certificates, the listeners, the sources, the plugins, the blocklists, Home Assistant's device, the discovered hosts with their [names](discovery.md#names), and the configuration as read. A browser gets it as a web page with colors, in the browser's light or dark theme: red for what fails, amber for what waits or has no address, green for what works. Anything else, such as `curl`, gets the same report as text |
+| `/` | The report: each zone's names and their addresses, the resolvers, the certificates, the listeners, the sources, the plugins, the blocklists, Home Assistant's device, the discovered hosts with their [names](discovery.md#names), what discovery [sent and received](discovery.md#what-it-sends), the configuration as read, and the version, with how long it has run. A browser gets it as a web page with colors, in the browser's light or dark theme: red for what fails, amber for what waits or has no address, green for what works; the titles in bold, names in blue, addresses in purple, and the details in grey. Anything else, such as `curl`, gets the same report as text |
 | `/status.txt` | The report as text, for a browser too |
 | `/healthz` | `ok` while the process runs and its [resolvers](resolver.md) answer; 503, with the reason, when one doesn't. For health checks |
-| `/status.json` | The same state as JSON: `zones`, `resolvers`, `blocklists`, `certificates`, `listeners`, `sources`, `plugins`, `homeassistant`, and the discovered `hosts`, each with its `addresses` and `names` |
-| `/metrics` | Prometheus metrics: of each name, its addresses, its updates by result and its last success; of the sources, the resolvers, the blocklists, the certificates and the discovered hosts; and on Linux, the program's `process_resident_memory_bytes` and `process_open_fds` |
+| `/status.json` | The same state as JSON: `zones`, `resolvers`, `blocklists`, `certificates`, `listeners`, `sources`, `plugins`, `homeassistant`, the discovery's `traffic`, and the discovered `hosts`, each with its `addresses` and `names` |
+| `/metrics` | Prometheus metrics: of each name, its addresses, its updates by result and its last success; of the sources, the resolvers, the blocklists, the certificates and the discovered hosts; the packets discovery sent and received, by interface and protocol, and the most it sent in one second; and on Linux, the program's `process_resident_memory_bytes` and `process_open_fds` |
 | `/nic/update` | Where a router sends a [push source](sources.md#a-routers-updates) its addresses |
 
 The report's configuration has nothing of it that is a secret.

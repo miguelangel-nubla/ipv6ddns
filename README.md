@@ -40,7 +40,7 @@ The web report, or `--live` in a terminal, shows each name, with its addresses a
   <img src="docs/images/report-light.svg" alt="The report: every name with its addresses, the names in green, then the built-in DNS server, serving, in green, with its queries and its cache, then the listeners, then the hosts found, each with its names and addresses and how each was seen.">
 </picture>
 
-Under the hosts found, the two times of each name and address are how long ago it was first seen, and how long it has left before it expires. In a browser and in a terminal the report has colors: red for what fails, amber for what waits or has no address, green for what works. The words say the same without them. The same state is served as JSON at `/status.json`, and as Prometheus metrics at `/metrics`.
+Under the hosts found, the two times of each name and address are how long ago it was first seen, and how long it has left before it expires. Under them is what discovery sent and received, and the most it sent in one second: see [what it sends](docs/discovery.md#what-it-sends). In a browser and in a terminal the report has colors: red for what fails, amber for what waits or has no address, green for what works; the titles in bold, names in blue, addresses in purple, and the details, such as the times, in grey. The words say the same without them. The same state is served as JSON at `/status.json`, and as Prometheus metrics at `/metrics`.
 
 ## How it works
 

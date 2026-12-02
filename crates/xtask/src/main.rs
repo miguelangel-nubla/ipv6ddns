@@ -211,14 +211,6 @@ mod tests {
     /// colors are those of the report's own page.
     #[test]
     fn the_pictures_are_as_their_reports_draw_them() {
-        let page = ipv6ddns::report::page(&[]);
-        for (mood, light, dark) in pictures::colors() {
-            assert!(
-                page.contains(&format!("--{mood}: {light}"))
-                    && page.contains(&format!("--{mood}: {dark}")),
-                "the pictures' color of {mood} is not the report page's"
-            );
-        }
         for (name, shown_on, folder) in pictures::PICTURES {
             let report =
                 std::fs::read_to_string(root().join(format!("docs/images/{name}.report"))).unwrap();

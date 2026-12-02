@@ -963,3 +963,138 @@ async fn it_asks_a_ws_discovery_device_for_its_name() {
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
+
+/// The packets the interface sent so far, as the kernel counts them.
+fn sent_by(interface: &str) -> u64 {
+    std::fs::read_to_string(format!("/sys/class/net/{interface}/statistics/tx_packets"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+/// The most of `counts`, each a time and a total so far, that came in any one second.
+fn busiest_second(counts: &[(Instant, u64)]) -> u64 {
+    let mut busiest = 0;
+    for (i, (at, before)) in counts.iter().enumerate() {
+        let within = counts[i..]
+            .iter()
+            .take_while(|(later, _)| later.duration_since(*at) <= Duration::from_secs(1))
+            .last();
+        if let Some((_, after)) = within {
+            busiest = busiest.max(after - before);
+        }
+    }
+    busiest
+}
+
+/// What the discovery sends, on a network of a full /24 to sweep and a host of three hundred
+/// IPv6 addresses that each speak: no more than its limits in any second, as the kernel counts
+/// what leaves the interface, and as the discovery counts it itself.
+#[tokio::test]
+async fn it_sends_within_its_budget_on_a_busy_network() {
+    let lan = Lan::new();
+    let net = lan.n % 250;
+    ip(&[
+        "addr",
+        "add",
+        &format!("10.78.{net}.1/24"),
+        "dev",
+        &lan.ours,
+    ]);
+    lan.peer(&[
+        "addr",
+        "add",
+        &format!("10.78.{net}.2/24"),
+        "dev",
+        &lan.theirs,
+    ]);
+    for host in 0x100..0x100 + 300u16 {
+        lan.peer(&[
+            "addr",
+            "add",
+            &format!("{}/64", lan.address(host)),
+            "dev",
+            &lan.theirs,
+            "nodad",
+        ]);
+    }
+    let stop = CancellationToken::new();
+    let settings = Settings {
+        table: Config {
+            ipv4: Some(Duration::from_secs(3600)),
+            ..Config::default()
+        },
+        ..lan.settings()
+    };
+    let mut counts = vec![(Instant::now(), sent_by(&lan.ours))];
+    let discovery = Discovery::start(settings, stop.clone()).unwrap();
+
+    // The start: the sweep of the network, the ping of all hosts, and the questions for names.
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(6) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        counts.push((Instant::now(), sent_by(&lan.ours)));
+    }
+    let at_start = busiest_second(&counts);
+    // A hundred ARP questions, a hundred checks, ten questions for names, and the few
+    // multicasts that start each protocol, with what the kernel itself answers.
+    assert!(
+        at_start <= 250,
+        "{at_start} packets in a second at the start"
+    );
+
+    // Then each of the host's addresses speaks: the discovery hears three hundred addresses at
+    // once, which it asks about only as fast as its limits let it.
+    let theirs = lan.namespace.clone();
+    let ours = lan.address(1).to_string();
+    let addresses: Vec<String> = (0x100..0x100 + 300u16)
+        .map(|host| lan.address(host).to_string())
+        .collect();
+    let speaking = std::thread::spawn(move || {
+        for address in addresses {
+            let _ = Command::new("ip")
+                .args([
+                    "netns", "exec", &theirs, "ping", "-6", "-c1", "-W1", "-I", &address, &ours,
+                ])
+                .output();
+        }
+    });
+    let busy = Instant::now();
+    while busy.elapsed() < Duration::from_secs(10) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        counts.push((Instant::now(), sent_by(&lan.ours)));
+    }
+    speaking.join().unwrap();
+
+    let traffic = discovery.traffic.report();
+    eprintln!(
+        "the interface: at most {at_start} packets in a second at the start, {} after; the discovery's own counts: {traffic:#?}",
+        busiest_second(&counts)
+    );
+    assert!(
+        traffic.all.busiest_second <= 220,
+        "{} packets in a second, by the discovery's count",
+        traffic.all.busiest_second
+    );
+    let sent = counts.last().unwrap().1 - counts[0].1;
+    assert!(
+        traffic.all.sent <= sent,
+        "the discovery counts {} packets sent, and the interface sent {sent}",
+        traffic.all.sent
+    );
+    let arp = traffic
+        .each
+        .iter()
+        .find(|(on, protocol, _)| {
+            on.as_deref() == Some(lan.ours.as_str()) && *protocol == discovery::Protocol::Arp
+        })
+        .map(|(_, _, counts)| counts.sent);
+    assert!(
+        arp.is_some_and(|arp| (253..300).contains(&arp)),
+        "the sweep asks each address once: {arp:?}"
+    );
+
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}

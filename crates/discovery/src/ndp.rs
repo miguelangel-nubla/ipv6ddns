@@ -146,9 +146,11 @@ mod worker {
 
     use super::{interpret, source_for};
     use crate::links::Link;
+    use crate::model::Protocol;
     use crate::model::Request;
     use crate::run::Reports;
     use crate::sys::Icmp6Socket;
+    use crate::traffic::Traffic;
     use crate::wire::icmp6::{ALL_NODES, echo_request, solicitation, solicited_node};
 
     /// Runs neighbor discovery and the pings on the interfaces `links` has, until `stop`.
@@ -156,6 +158,7 @@ mod worker {
         socket: Icmp6Socket,
         mut links: watch::Receiver<Arc<Vec<Link>>>,
         reports: Reports,
+        traffic: Traffic,
         mut requests: mpsc::Receiver<Request>,
         rediscover: Duration,
         stop: CancellationToken,
@@ -189,6 +192,7 @@ mod worker {
                 packet = socket.receive() => match packet {
                     Ok(packet) => {
                         let Some(link) = current.iter().find(|l| l.index == packet.index) else { continue };
+                        traffic.received(Some(&link.interface), of(&packet.data));
                         if let Some(event) = interpret(&packet.data, packet.from, packet.hop_limit, link, echo_id) {
                             reports.tell(event).await;
                         }
@@ -203,7 +207,7 @@ mod worker {
                 // an interface gets its first address, before this loop took that change.
                 let current = Arc::clone(&links.borrow());
                 match request {
-                    Some(request) if socket.can_solicit() => ask(&socket, &current, request).await,
+                    Some(request) if socket.can_solicit() => ask(&socket, &current, &traffic, request).await,
                     // Without the right to solicit, the host is pinged, which makes the
                     // kernel find its MAC: the kernel is asked for it after.
                     Some(request) => {
@@ -215,6 +219,7 @@ mod worker {
                         for link in current.iter().filter(|l| on.contains(&l.interface)) {
                             let Some(from) = source_for(link, target) else { continue };
                             sequence = sequence.wrapping_add(1);
+                            traffic.sent(Some(&link.interface), Protocol::Ping);
                             if let Err(error) = socket.send(&echo_request(echo_id, sequence), target, link.index, from).await {
                                 debug!(%error, on = %link.interface, %target, "discovery: the ping was not sent");
                             }
@@ -236,7 +241,7 @@ mod worker {
                     for (link, from) in sources(&current) {
                         if swept.insert((link.index, from)) {
                             sequence = sequence.wrapping_add(1);
-                            if !ping(&socket, link, from, echo_id, sequence).await {
+                            if !ping(&socket, &traffic, link, from, echo_id, sequence).await {
                                 unsent.insert((link.index, from), 0);
                             }
                         }
@@ -246,7 +251,7 @@ mod worker {
                     for (link, from) in sources(&current) {
                         swept.insert((link.index, from));
                         sequence = sequence.wrapping_add(1);
-                        if !ping(&socket, link, from, echo_id, sequence).await {
+                        if !ping(&socket, &traffic, link, from, echo_id, sequence).await {
                             unsent.insert((link.index, from), 0);
                         }
                     }
@@ -256,7 +261,7 @@ mod worker {
                         let Some(tries) = unsent.get_mut(&(link.index, from)) else { continue };
                         *tries += 1;
                         sequence = sequence.wrapping_add(1);
-                        if ping(&socket, link, from, echo_id, sequence).await || *tries >= UNSENT_TRIES {
+                        if ping(&socket, &traffic, link, from, echo_id, sequence).await || *tries >= UNSENT_TRIES {
                             unsent.remove(&(link.index, from));
                         }
                     }
@@ -302,6 +307,14 @@ mod worker {
         Vec::new()
     }
 
+    /// The protocol of an ICMPv6 message: a ping's reply, or what neighbor discovery says.
+    fn of(data: &[u8]) -> Protocol {
+        match data.first() {
+            Some(128 | 129) => Protocol::Ping,
+            _ => Protocol::Ndp,
+        }
+    }
+
     /// Each address of each link that a ping is sent from: the hosts answer from their address
     /// of the same network, so one from each finds their addresses of each.
     fn sources(links: &[Link]) -> impl Iterator<Item = (&Link, Ipv6Addr)> {
@@ -320,11 +333,13 @@ mod worker {
     /// Sends a ping to all hosts, and returns whether the system took it.
     async fn ping(
         socket: &Icmp6Socket,
+        traffic: &Traffic,
         link: &Link,
         from: Ipv6Addr,
         id: u16,
         sequence: u16,
     ) -> bool {
+        traffic.sent(Some(&link.interface), Protocol::Ping);
         match socket
             .send(&echo_request(id, sequence), ALL_NODES, link.index, from)
             .await
@@ -339,7 +354,7 @@ mod worker {
 
     /// Asks what the table wants to know: whether a host still has an address, of the host
     /// itself, or which MAC has an address, of the group that address listens to.
-    async fn ask(socket: &Icmp6Socket, links: &[Link], request: Request) {
+    async fn ask(socket: &Icmp6Socket, links: &[Link], traffic: &Traffic, request: Request) {
         let (target, to_group, on) = match request {
             Request::Probe {
                 ip: IpAddr::V6(ip),
@@ -361,6 +376,7 @@ mod worker {
             } else {
                 target
             };
+            traffic.sent(Some(&link.interface), Protocol::Ndp);
             if let Err(error) = socket
                 .send(&solicitation(target, link.mac), to, link.index, from)
                 .await

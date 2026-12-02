@@ -77,6 +77,9 @@ fn is_host_of(ip: Ipv4Addr, own: Ipv4Addr, prefix_len: u8) -> bool {
     prefix_len >= 31 || (ip & !mask != 0 && ip & !mask != !mask)
 }
 
+/// The time between two questions of a sweep, at most a hundred a second.
+pub const PACE: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// The address the link asks about `target` from: its own of the network `target` is in.
 pub fn source_for(link: &Link, target: Ipv4Addr) -> Option<Ipv4Addr> {
     networks(link)
@@ -118,14 +121,16 @@ mod worker {
     use super::{interpret, networks, source_for, sweep};
     use crate::Mac;
     use crate::links::Link;
-    use crate::model::{Event, Request};
+    use crate::model::{Event, Protocol, Request};
     use crate::run::Reports;
     use crate::sys::PacketSocket;
+    use crate::traffic::Traffic;
     use crate::wire::arp::{BROADCAST, request};
 
-    /// The time between two questions of a sweep: a network of a thousand addresses is asked
-    /// in two seconds, and no switch sees a flood.
-    const PACE: Duration = Duration::from_millis(2);
+    /// The time between two questions of a sweep: a network of 254 addresses is asked in
+    /// two and a half seconds. Each is a broadcast, which Wi-Fi sends at its slowest rate and
+    /// every device on it wakes for: a hundred a second keeps it a small part of the air.
+    const PACE: Duration = crate::arp::PACE;
     /// How many MACs a link is believed to show in a minute. Anyone can send frames from as
     /// many MACs as it likes: past this, a MAC not seen in that minute waits for the next.
     const NEW_MACS: usize = 1024;
@@ -145,6 +150,7 @@ mod worker {
         socket: PacketSocket,
         mut links: watch::Receiver<Arc<Vec<Link>>>,
         reports: Reports,
+        traffic: Traffic,
         mut requests: mpsc::Receiver<Request>,
         rediscover: Duration,
         stop: CancellationToken,
@@ -166,6 +172,7 @@ mod worker {
                 frame = socket.receive() => match frame {
                     Ok(frame) => {
                         let Some(link) = current.iter().find(|l| l.index == frame.index) else { continue };
+                        traffic.received(Some(&link.interface), Protocol::Arp);
                         let Some(event) = interpret(&frame.data, frame.from, link) else { continue };
                         if seen_since.elapsed() >= MINUTE {
                             seen.clear();
@@ -214,6 +221,9 @@ mod worker {
                 _ = pace.tick(), if !questions.is_empty() => {
                     let Some(question) = questions.pop_front() else { continue };
                     let packet = request(question.from_mac, question.from, question.target);
+                    if let Some(link) = current.iter().find(|l| l.index == question.index) {
+                        traffic.sent(Some(&link.interface), Protocol::Arp);
+                    }
                     if let Err(error) = socket.send(&packet, question.index, question.to).await {
                         debug!(%error, target = %question.target, "discovery: the ARP question was not sent");
                     }
@@ -293,10 +303,11 @@ pub(crate) mod by_kernel {
 
     use super::{is_host_of, networks, sweep};
     use crate::links::Link;
-    use crate::model::{Event, Listing, Origin, Reporter, Request, Sighting};
+    use crate::model::{Event, Listing, Origin, Protocol, Reporter, Request, Sighting};
     use crate::run::Reports;
+    use crate::traffic::Traffic;
 
-    const PACE: Duration = Duration::from_millis(2);
+    const PACE: Duration = crate::arp::PACE;
     /// The port of the service that discards what it gets: nothing listens there, and the
     /// datagram is only sent so that the kernel looks for its host.
     const DISCARD: u16 = 9;
@@ -310,6 +321,7 @@ pub(crate) mod by_kernel {
     pub(crate) async fn run(
         mut links: watch::Receiver<Arc<Vec<Link>>>,
         reports: Reports,
+        traffic: Traffic,
         mut requests: mpsc::Receiver<Request>,
         rediscover: Duration,
         stop: CancellationToken,
@@ -363,6 +375,9 @@ pub(crate) mod by_kernel {
                 }
                 _ = pace.tick(), if !targets.is_empty() => {
                     if let Some(target) = targets.pop_front() {
+                        // It makes the kernel ask over ARP, on the link of the target.
+                        let on = current.iter().find(|link| networks(link).any(|(own, len)| is_host_of(target, own, len)));
+                        traffic.sent(on.map(|link| &link.interface), Protocol::Arp);
                         // What fails is a host the kernel has no way to: nothing to find.
                         let _ = socket.send_to(&[0], SocketAddr::new(IpAddr::V4(target), DISCARD)).await;
                     }
@@ -552,6 +567,14 @@ mod tests {
         assert_eq!(all.last(), Some(&v4("10.1.2.255")));
         // At the start of the network, its own address is no host's.
         assert_eq!(sweep(v4("10.0.0.3"), 8).next(), Some(v4("10.0.0.1")));
+    }
+
+    #[test]
+    fn no_sweep_asks_more_than_a_thousand_addresses_whatever_the_network() {
+        for prefix_len in 0..=32 {
+            let count = sweep(v4("10.1.2.3"), prefix_len).count();
+            assert!(count <= 1022, "/{prefix_len}: {count}");
+        }
     }
 
     #[test]

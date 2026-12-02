@@ -1,0 +1,155 @@
+//! How fast what the table asks goes out: the addresses to check before they expire, and those
+//! heard of that have no MAC yet. Each comes when its own time does, but many can come at once,
+//! as after the network was away, or from someone sending from many addresses: they are
+//! spaced, and those past what waits are dropped.
+
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use tokio::sync::mpsc;
+use tokio::time::{MissedTickBehavior, interval};
+use tokio_util::sync::CancellationToken;
+
+use crate::model::Request;
+
+/// The time between two requests, of both families together: a hundred a second at most.
+pub const PACE: Duration = Duration::from_millis(10);
+
+/// How many requests wait to go out at most: forty seconds of them. The checks of an address
+/// are minutes apart, so one that waits that long is still in time.
+pub const WAITING: usize = 4096;
+
+/// Gives each request of the table to the protocol of its address's family, one each
+/// [`PACE`]. One past the [`WAITING`], or that a protocol has no room for, is dropped: an
+/// address not asked again expires on time.
+#[cfg_attr(
+    not(any(target_os = "linux", target_vendor = "apple")),
+    allow(dead_code, reason = "only these systems send what the table asks")
+)]
+pub(crate) async fn by_family(
+    mut requests: mpsc::Receiver<Request>,
+    ndp: mpsc::Sender<Request>,
+    arp: mpsc::Sender<Request>,
+    stop: CancellationToken,
+) {
+    let mut waiting: VecDeque<Request> = VecDeque::new();
+    let mut pace = interval(PACE);
+    pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            () = stop.cancelled() => return,
+            request = requests.recv() => match request {
+                Some(request) if waiting.len() < WAITING => waiting.push_back(request),
+                Some(_) => {}
+                None => return,
+            },
+            _ = pace.tick(), if !waiting.is_empty() => {
+                let Some(request) = waiting.pop_front() else { continue };
+                let (Request::Probe { ip, .. } | Request::Resolve { ip, .. }) = &request;
+                let _ = if ip.is_ipv4() { &arp } else { &ndp }.try_send(request);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::time::Instant;
+
+    use super::*;
+    use crate::model::Interface;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_goes_out_a_hundred_a_second() {
+        let (tx, rx) = mpsc::channel(256);
+        let (ndp_tx, mut ndp) = mpsc::channel(256);
+        let (arp_tx, mut arp) = mpsc::channel(256);
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(by_family(rx, ndp_tx, arp_tx, stop.clone()));
+        for last in 0..200u16 {
+            let ip = if last % 2 == 0 {
+                format!("2001:db8::{last:x}")
+            } else {
+                format!("192.0.2.{}", last % 250)
+            };
+            tx.send(Request::Resolve {
+                ip: ip.parse().unwrap(),
+                on: Interface::new("eth0"),
+            })
+            .await
+            .unwrap();
+        }
+        let began = Instant::now();
+        for _ in 0..100 {
+            ndp.recv().await.unwrap();
+            arp.recv().await.unwrap();
+        }
+        // The two hundred took two seconds.
+        assert!(
+            began.elapsed() >= Duration::from_millis(1990),
+            "{:?}",
+            began.elapsed()
+        );
+        stop.cancel();
+        task.await.unwrap();
+    }
+
+    /// The worst a network of a thousand hosts makes the table ask: every address seen in the
+    /// same instant, so that all their checks are due together, and none of them answering, so
+    /// that each is checked as often as it can be before it expires.
+    #[tokio::test(start_paused = true)]
+    async fn a_thousand_hosts_seen_at_once_are_checked_within_the_budget() {
+        use std::collections::HashMap;
+
+        use crate::Mac;
+        use crate::model::{Config, Event, Origin, Protocol, Sighting, Way};
+
+        const HOSTS: u16 = 1000;
+        let stop = CancellationToken::new();
+        let (reports, hosts, requests, table) = crate::run::start(Config::default(), stop.clone());
+        let (ndp_tx, mut ndp) = mpsc::channel(256);
+        let (arp_tx, _arp) = mpsc::channel(256);
+        let pacer = tokio::spawn(by_family(requests, ndp_tx, arp_tx, stop.clone()));
+        let began = Instant::now();
+        let origin = Origin::Protocol {
+            protocol: Protocol::Ndp,
+            way: Way::Answered,
+            on: Interface::new("eth0"),
+        };
+        for n in 0..HOSTS {
+            let [high, low] = n.to_be_bytes();
+            let mac = Mac::new([2, 0, 0, 0, high, low]);
+            for prefix in ["2001:db8::", "fe80::"] {
+                let ip = format!("{prefix}{n:x}").parse().unwrap();
+                reports
+                    .tell(Event::Seen(Sighting::now(mac, ip, origin.clone())))
+                    .await;
+            }
+        }
+        let addresses = usize::from(HOSTS) * 2;
+
+        // What goes out, by the second it goes out in, for three hours.
+        let mut each_second: HashMap<u64, u32> = HashMap::new();
+        let mut each_address: HashMap<std::net::IpAddr, u32> = HashMap::new();
+        let end = began + Duration::from_secs(3 * 3600);
+        while let Ok(Some(request)) = tokio::time::timeout_at(end, ndp.recv()).await {
+            *each_second.entry(began.elapsed().as_secs()).or_default() += 1;
+            let (Request::Probe { ip, .. } | Request::Resolve { ip, .. }) = request;
+            *each_address.entry(ip).or_default() += 1;
+        }
+        let busiest = each_second.values().max().copied().unwrap_or(0);
+        assert!(busiest <= 100, "{busiest} in a second");
+        // Each address is checked three times, none is dropped, and none more.
+        assert_eq!(each_address.len(), addresses);
+        assert!(
+            each_address.values().all(|&checks| checks == 3),
+            "{each_address:?}"
+        );
+        // And as none answered, every one expired.
+        assert_eq!(hosts.now().address_count(), 0);
+
+        stop.cancel();
+        pacer.await.unwrap();
+        table.await.unwrap();
+    }
+}

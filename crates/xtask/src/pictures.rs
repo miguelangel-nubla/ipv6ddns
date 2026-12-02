@@ -1,7 +1,7 @@
 //! The pictures of the report in the documentation: a page of GitHub has no colors in text, so
 //! the report is shown as a picture, for the light theme and the dark one. Each is drawn from
 //! a report as the page at `/` writes it, the lines inside its `<pre>`, kept beside it as
-//! `docs/images/<name>.report`: each line in the color of its mood, as the page has it.
+//! `docs/images/<name>.report`: each part of a line in the color the page gives it.
 
 use std::fmt::Write as _;
 
@@ -11,65 +11,77 @@ pub const PICTURES: &[(&str, &str, &str)] = &[
     ("resolvers", "docs/resolver.md", "images/"),
 ];
 
-/// A theme's colors: the background, its border, the text, and each mood's, as the report's
-/// page has them.
+/// A theme: the border of the picture, and whether its colors are the dark ones of the page.
 struct Theme {
-    background: &'static str,
     border: &'static str,
-    text: &'static str,
-    works: &'static str,
-    waits: &'static str,
-    fails: &'static str,
+    dark: bool,
 }
 
 const LIGHT: Theme = Theme {
-    background: "#ffffff",
     border: "#d0d7de",
-    text: "#1f2328",
-    works: "#1a7f37",
-    waits: "#9a6700",
-    fails: "#cf222e",
+    dark: false,
 };
 
 const DARK: Theme = Theme {
-    background: "#0d1117",
     border: "#30363d",
-    text: "#e6edf3",
-    works: "#3fb950",
-    waits: "#d29922",
-    fails: "#f85149",
+    dark: true,
 };
+
+impl Theme {
+    /// The page's color of a class, in this theme.
+    fn color(&self, class: &str) -> &'static str {
+        ipv6ddns::report::COLORS
+            .iter()
+            .find(|(name, _, _)| *name == class)
+            .map_or("", |(_, light, dark)| if self.dark { dark } else { light })
+    }
+}
 
 /// The width of a character and the height of a line, of a 13px monospace font.
 const CHARACTER: f64 = 7.8;
 const LINE: f64 = 19.0;
 const MARGIN: f64 = 16.0;
 
-/// A line of the report: its text, and its mood's class, of none.
-fn lines(report: &str) -> Vec<(String, String)> {
+/// The text of the page as it shows: its marks read.
+fn unescaped(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// A line of the report: its indent, and its parts, each with its class, or none.
+fn lines(report: &str) -> Vec<(usize, Vec<(String, String)>)> {
     report
         .lines()
         .map(|line| {
             let indent = line.len() - line.trim_start().len();
-            let rest = line.trim_start();
-            let (class, text) = match rest.strip_prefix("<span") {
-                Some(after) => {
-                    let (open, inner) = after.split_once('>').unwrap_or(("", after));
-                    let class = open
-                        .split_once("class=\"")
-                        .and_then(|(_, value)| value.split_once('"'))
-                        .map(|(class, _)| class.to_string())
-                        .unwrap_or_default();
-                    let inner = inner.strip_suffix("</span>").unwrap_or(inner);
-                    (class, inner.to_string())
+            let mut rest = line.trim_start();
+            let mut parts = Vec::new();
+            while !rest.is_empty() {
+                match rest.find("<span") {
+                    Some(0) => {
+                        let after = &rest["<span".len()..];
+                        let (open, inner) = after.split_once('>').unwrap_or(("", after));
+                        let class = open
+                            .split_once("class=\"")
+                            .and_then(|(_, value)| value.split_once('"'))
+                            .map(|(class, _)| class.to_string())
+                            .unwrap_or_default();
+                        let (text, after) = inner.split_once("</span>").unwrap_or((inner, ""));
+                        parts.push((class, unescaped(text)));
+                        rest = after;
+                    }
+                    Some(at) => {
+                        parts.push((String::new(), unescaped(&rest[..at])));
+                        rest = &rest[at..];
+                    }
+                    None => {
+                        parts.push((String::new(), unescaped(rest)));
+                        rest = "";
+                    }
                 }
-                None => (String::new(), rest.to_string()),
-            };
-            let text = text
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&amp;", "&");
-            (format!("{}{text}", " ".repeat(indent)), class)
+            }
+            (indent, parts)
         })
         .collect()
 }
@@ -80,12 +92,42 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// The runs of a text that two spaces or more part, each with the character it starts at.
+fn runs(text: &str) -> Vec<(usize, &str)> {
+    let mut runs = Vec::new();
+    let mut start: Option<(usize, usize)> = None;
+    let mut spaces = 0;
+    for (column, (byte, c)) in text.char_indices().enumerate() {
+        if c == ' ' {
+            spaces += 1;
+            continue;
+        }
+        if let Some((run_column, run_byte)) = start
+            && spaces >= 2
+        {
+            runs.push((run_column, text[run_byte..byte].trim_end()));
+            start = None;
+        }
+        if start.is_none() {
+            start = Some((column, byte));
+        }
+        spaces = 0;
+    }
+    if let Some((column, byte)) = start {
+        runs.push((column, text[byte..].trim_end()));
+    }
+    runs
+}
+
 /// A picture of the report, in a theme.
 fn svg(report: &str, theme: &Theme) -> String {
     let lines = lines(report);
+    let length = |parts: &[(String, String)]| -> usize {
+        parts.iter().map(|(_, text)| text.chars().count()).sum()
+    };
     let widest = lines
         .iter()
-        .map(|(text, _)| text.chars().count())
+        .map(|(indent, parts)| indent + length(parts))
         .max()
         .unwrap_or(0);
     let width = (widest as f64 * CHARACTER + 2.0 * MARGIN).ceil();
@@ -100,34 +142,38 @@ fn svg(report: &str, theme: &Theme) -> String {
         "<rect x=\"0.5\" y=\"0.5\" width=\"{}\" height=\"{}\" rx=\"6\" fill=\"{}\" stroke=\"{}\"/>",
         width - 1.0,
         height - 1.0,
-        theme.background,
+        theme.color("background"),
         theme.border
     );
     let _ = writeln!(
         out,
         "<g font-family=\"ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace\" font-size=\"13\" fill=\"{}\" xml:space=\"preserve\">",
-        theme.text
+        theme.color("text")
     );
-    for (i, (text, class)) in lines.iter().enumerate() {
-        let shown = text.trim_start();
-        if shown.is_empty() {
-            continue;
-        }
-        let indent = text.chars().count() - shown.chars().count();
-        let x = MARGIN + indent as f64 * CHARACTER;
+    for (i, (indent, parts)) in lines.iter().enumerate() {
         let y = MARGIN + 13.0 + i as f64 * LINE;
-        let length = shown.chars().count() as f64 * CHARACTER;
-        let color = match class.as_str() {
-            "works" => format!(" fill=\"{}\"", theme.works),
-            "waits" => format!(" fill=\"{}\"", theme.waits),
-            "fails" => format!(" fill=\"{}\" font-weight=\"600\"", theme.fails),
-            _ => String::new(),
-        };
-        let _ = writeln!(
-            out,
-            "<text x=\"{x:.1}\" y=\"{y:.0}\" textLength=\"{length:.1}\" lengthAdjust=\"spacingAndGlyphs\"{color}>{}</text>",
-            escaped(shown)
-        );
+        // Each run of words at the column it starts at, so that the columns stay whatever the
+        // font, and no renderer has to keep a run of spaces.
+        let mut at = *indent;
+        for (class, text) in parts {
+            let color = match class.as_str() {
+                "" => String::new(),
+                "fails" | "heading" => {
+                    format!(" fill=\"{}\" font-weight=\"600\"", theme.color(class))
+                }
+                _ => format!(" fill=\"{}\"", theme.color(class)),
+            };
+            for (column, run) in runs(text) {
+                let x = MARGIN + (at + column) as f64 * CHARACTER;
+                let length = run.chars().count() as f64 * CHARACTER;
+                let _ = writeln!(
+                    out,
+                    "<text x=\"{x:.1}\" y=\"{y:.0}\" textLength=\"{length:.1}\" lengthAdjust=\"spacingAndGlyphs\"{color}>{}</text>",
+                    escaped(run)
+                );
+            }
+            at += text.chars().count();
+        }
     }
     out.push_str("</g>\n</svg>\n");
     out
@@ -136,17 +182,6 @@ fn svg(report: &str, theme: &Theme) -> String {
 /// The light picture and the dark one of a report.
 pub fn draw(report: &str) -> (String, String) {
     (svg(report, &LIGHT), svg(report, &DARK))
-}
-
-/// The colors of the moods, as the report's page has them: the test holds the pictures to
-/// them.
-#[cfg(test)]
-pub fn colors() -> [(&'static str, &'static str, &'static str); 3] {
-    [
-        ("works", LIGHT.works, DARK.works),
-        ("waits", LIGHT.waits, DARK.waits),
-        ("fails", LIGHT.fails, DARK.fails),
-    ]
 }
 
 /// Each color of the drawing of how ipv6ddns works, in the light theme, and its dark one: its

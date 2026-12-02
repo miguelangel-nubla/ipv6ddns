@@ -247,6 +247,31 @@ fn seconds_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+/// What the discovery sent and received: of all protocols together, and by interface and
+/// protocol, where none is a DNS server, which is reached by no interface of its own.
+fn traffic(state: &State) -> Value {
+    let report = state.traffic.report();
+    let counts = |counts: &discovery::traffic::Counts| {
+        json!({
+            "sent": counts.sent,
+            "received": counts.received,
+            "sent_last_minute": counts.last_minute,
+            "busiest_second": counts.busiest_second,
+        })
+    };
+    let each: Vec<Value> = report
+        .each
+        .iter()
+        .map(|(on, protocol, of)| {
+            let mut value = counts(of);
+            value["interface"] = json!(on);
+            value["protocol"] = json!(protocol.name());
+            value
+        })
+        .collect();
+    json!({"all": counts(&report.all), "each": each})
+}
+
 /// Everything the program knows, as JSON. A time is said as the seconds until it, or since it:
 /// whoever reads it has another clock.
 pub fn status(state: &State) -> Value {
@@ -401,6 +426,7 @@ pub fn status(state: &State) -> Value {
             "connected": state.home_assistant.as_ref().is_some_and(|connected| *connected.borrow()),
         })),
         "certificates": certificates,
+        "traffic": traffic(state),
         "hosts": hosts,
     })
 }
