@@ -1236,4 +1236,373 @@ mod tests {
         assert_eq!(reply.metadata.response_code, ResponseCode::ServFail);
         assert!(reply.edns.is_none());
     }
+
+    /// The view of the tests, with more: a wildcard over an empty name between, several
+    /// names of one address, a PTR written, and more of the zone's sets.
+    fn fuller(now: Instant) -> View {
+        let mut view = view(now);
+        let origin = name("lan.example.com.");
+        let lines =
+            |list: &[&str]| -> Vec<String> { list.iter().map(ToString::to_string).collect() };
+        view.zones[0].records.extend(
+            parse_records(
+                &lines(&[
+                    "two A 192.168.1.30",
+                    "two A 192.168.1.31",
+                    "_http._tcp SRV 0 5 80 nas",
+                    "c1 CNAME c2",
+                    "c2 CNAME nas",
+                    "*.wild A 192.168.1.40",
+                    "deep.ent.wild TXT deep",
+                    "alias A 192.168.1.5",
+                ]),
+                Some(&origin),
+                60,
+            )
+            .unwrap(),
+        );
+        let address = |ip: &str, seconds: Option<u64>| crate::Address {
+            ip: ip.parse().unwrap(),
+            expires: seconds.map(|seconds| now + Duration::from_secs(seconds)),
+        };
+        let hosts = &mut view.zones[0].hosts;
+        hosts.insert(
+            name("given.wild.lan.example.com."),
+            vec![address("192.168.1.62", None)],
+        );
+        hosts.insert(
+            name("pc.lab.lan.example.com."),
+            vec![address("192.168.1.64", None)],
+        );
+        hosts.insert(
+            name("mixed.lan.example.com."),
+            vec![
+                address("192.168.1.10", Some(20)),
+                address("192.168.1.11", None),
+                address("fd00::10", Some(10)),
+            ],
+        );
+        hosts.insert(
+            name("box.lan.example.com."),
+            vec![address("192.168.7.5", None)],
+        );
+        view.own.extend(
+            parse_records(
+                &lines(&[
+                    "own.example.com. 120 A 192.168.1.5",
+                    "7.3.2.10.in-addr.arpa. PTR host.example.com.",
+                    "20.1.168.192.in-addr.arpa. PTR written.example.com.",
+                    "ownbad.example.com. CNAME ads.example.org.",
+                    "fwd.example.com. CNAME x.example.net.",
+                ]),
+                None,
+                60,
+            )
+            .unwrap(),
+        );
+        view.zones.push(Zone {
+            origin: name("5.10.in-addr.arpa."),
+            ttl: 60,
+            hosts: BTreeMap::new(),
+            records: parse_records(
+                &lines(&["1.2 PTR host.example.com."]),
+                Some(&name("5.10.in-addr.arpa.")),
+                60,
+            )
+            .unwrap(),
+        });
+        view
+    }
+
+    fn ask_fuller(asked: &str, kind: RecordType) -> String {
+        let now = Instant::now();
+        told(fuller(now).answer(&query(asked, kind), true, now))
+    }
+
+    #[test]
+    fn a_set_is_answered_whole_with_one_ttl_and_a_zone_below_has_its_own_soa() {
+        assert_eq!(
+            ask_fuller("two.lan.example.com.", RecordType::A),
+            "Local aa NoError [two.lan.example.com. 60 A 192.168.1.30, two.lan.example.com. 60 A 192.168.1.31] []"
+        );
+        assert_eq!(
+            ask_fuller("_http._tcp.lan.example.com.", RecordType::SRV),
+            "Local aa NoError [_http._tcp.lan.example.com. 60 SRV 0 5 80 nas.lan.example.com.] []"
+        );
+        assert_eq!(
+            ask_fuller("printer.lab.lan.example.com.", RecordType::TXT),
+            "NoData aa NoError [] [SOA lab.lan.example.com.]",
+            "the deeper zone's SOA"
+        );
+        assert_eq!(
+            ask_fuller("c1.lan.example.com.", RecordType::A),
+            "Local aa NoError [c1.lan.example.com. 60 CNAME c2.lan.example.com., c2.lan.example.com. 60 CNAME nas.lan.example.com., nas.lan.example.com. 60 A 192.168.1.5] []",
+            "a chain of two"
+        );
+        let now = Instant::now();
+        let view = fuller(now);
+        let Step::Reply(reply) =
+            view.answer(&query("nas.lan.example.com.", RecordType::TXT), true, now)
+        else {
+            panic!()
+        };
+        let soa = &reply.message.authorities[0];
+        let RData::SOA(data) = &soa.data else {
+            panic!()
+        };
+        assert_eq!((soa.ttl, data.minimum), (NO_DATA, NO_DATA));
+        assert!(
+            reply.message.metadata.recursion_available,
+            "RA, as every reply"
+        );
+
+        // One TTL for the set, the soonest of its addresses; of ANY, of all of them.
+        let ttls = |kind: RecordType| -> Vec<u32> {
+            let Step::Reply(reply) = view.answer(&query("mixed.lan.example.com.", kind), true, now)
+            else {
+                panic!()
+            };
+            reply
+                .message
+                .answers
+                .iter()
+                .map(|record| record.ttl)
+                .collect()
+        };
+        assert_eq!(ttls(RecordType::A), [20, 20]);
+        assert_eq!(ttls(RecordType::AAAA), [10]);
+        assert_eq!(ttls(RecordType::ANY), [10, 10, 10]);
+    }
+
+    #[test]
+    fn an_empty_name_between_or_a_name_given_stops_the_wildcard_above() {
+        assert_eq!(
+            ask_fuller("x.wild.lan.example.com.", RecordType::A),
+            "Local aa NoError [x.wild.lan.example.com. 60 A 192.168.1.40] []"
+        );
+        assert_eq!(
+            ask_fuller("x.ent.wild.lan.example.com.", RecordType::A),
+            "ask x.ent.wild.lan.example.com. A after []",
+            "ent.wild is, for deep.ent.wild below it"
+        );
+        assert_eq!(
+            ask_fuller("given.wild.lan.example.com.", RecordType::A),
+            "Local aa NoError [given.wild.lan.example.com. 60 A 192.168.1.62] []"
+        );
+        assert_eq!(
+            ask_fuller("below.given.wild.lan.example.com.", RecordType::A),
+            "ask below.given.wild.lan.example.com. A after []"
+        );
+        // Its addresses gone, the wildcard is for the names below it again.
+        let now = Instant::now();
+        let mut view = fuller(now);
+        view.zones[0]
+            .hosts
+            .remove(&name("given.wild.lan.example.com."));
+        assert_eq!(
+            told(view.answer(
+                &query("below.given.wild.lan.example.com.", RecordType::A),
+                true,
+                now
+            )),
+            "Local aa NoError [below.given.wild.lan.example.com. 60 A 192.168.1.40] []"
+        );
+        // A name given in a zone, but of a deeper one: neither it nor its reverse is answered.
+        let rev = |ip: &str| reverse::name_of(ip.parse().unwrap()).to_ascii();
+        assert_eq!(
+            ask_fuller("pc.lab.lan.example.com.", RecordType::A),
+            "ask pc.lab.lan.example.com. A after []"
+        );
+        assert_eq!(
+            ask_fuller(&rev("192.168.1.64"), RecordType::PTR),
+            "NoData aa NXDomain [] [SOA 168.192.in-addr.arpa.]"
+        );
+    }
+
+    #[test]
+    fn the_reverse_has_every_name_sorted_its_shortest_ttl_and_a_ptr_written_first() {
+        let rev = |ip: &str| reverse::name_of(ip.parse().unwrap()).to_ascii();
+        assert_eq!(
+            ask_fuller(&rev("192.168.1.5"), RecordType::PTR),
+            "Local aa NoError [5.1.168.192.in-addr.arpa. 60 PTR alias.lan.example.com., 5.1.168.192.in-addr.arpa. 60 PTR nas.lan.example.com., 5.1.168.192.in-addr.arpa. 60 PTR own.example.com.] []",
+            "the task's name, the zone's record and the own one, sorted, the shortest TTL"
+        );
+        assert_eq!(
+            ask_fuller(&rev("192.168.9.9"), RecordType::PTR),
+            "Local aa NoError [9.9.168.192.in-addr.arpa. 60 PTR printer.lab.lan.example.com.] []",
+            "of a deeper zone's record"
+        );
+        assert_eq!(
+            ask_fuller(&rev("192.168.1.40"), RecordType::PTR),
+            "NoData aa NXDomain [] [SOA 168.192.in-addr.arpa.]",
+            "a wildcard is no host"
+        );
+        assert_eq!(
+            ask_fuller(&rev("192.168.1.20"), RecordType::PTR),
+            "Local aa NoError [20.1.168.192.in-addr.arpa. 60 PTR written.example.com.] []",
+            "as written, before the names of the address"
+        );
+        assert_eq!(
+            ask_fuller("5.1.168.192.IN-ADDR.ARPA.", RecordType::PTR)
+                .matches("5.1.168.192.IN-ADDR.ARPA. 60 PTR")
+                .count(),
+            3,
+            "of the name as it was asked"
+        );
+    }
+
+    #[test]
+    fn a_reverse_name_above_a_ptr_written_is_there_with_no_data() {
+        for kind in [RecordType::PTR, RecordType::NS] {
+            for (asked, code) in [
+                ("7.3.2.10.in-addr.arpa.", None),
+                ("3.2.10.in-addr.arpa.", Some("NoError")),
+                ("2.10.in-addr.arpa.", Some("NoError")),
+                ("4.2.10.in-addr.arpa.", Some("NXDomain")),
+                ("1.2.5.10.in-addr.arpa.", None),
+                ("5.10.in-addr.arpa.", Some("NoError")),
+                ("2.5.10.in-addr.arpa.", Some("NoError")),
+                ("3.5.10.in-addr.arpa.", Some("NXDomain")),
+            ] {
+                let got = ask_fuller(asked, kind);
+                match code {
+                    None if kind == RecordType::PTR => {
+                        assert!(got.starts_with("Local aa NoError ["), "{asked}: {got}")
+                    }
+                    None => assert!(got.contains("aa NoError [] [SOA"), "{asked}: {got}"),
+                    Some(code) => assert!(
+                        got.contains(&format!("aa {code} [] [SOA ")),
+                        "{asked} {kind}: {got}"
+                    ),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_named_address_of_a_forwarded_reverse_zone_and_a_zone_in_a_forwarded_domain_are_local() {
+        let rev = |ip: &str| reverse::name_of(ip.parse().unwrap()).to_ascii();
+        assert_eq!(
+            ask_fuller(&rev("192.168.7.5"), RecordType::PTR),
+            "Local aa NoError [5.7.168.192.in-addr.arpa. 60 PTR box.lan.example.com.] []"
+        );
+        assert_eq!(
+            ask_fuller("7.168.192.in-addr.arpa.", RecordType::SOA),
+            "ask 7.168.192.in-addr.arpa. SOA of domain 2 after []"
+        );
+
+        let now = Instant::now();
+        let mut view = fuller(now);
+        view.forward.push(name("example.com."));
+        let ask = |asked: &str| told(view.answer(&query(asked, RecordType::A), true, now));
+        assert_eq!(
+            ask("nas.lan.example.com."),
+            "Local aa NoError [nas.lan.example.com. 60 A 192.168.1.5] []"
+        );
+        assert_eq!(
+            ask("printer.lab.lan.example.com."),
+            "Local aa NoError [printer.lab.lan.example.com. 60 A 192.168.9.9] []"
+        );
+        assert_eq!(
+            ask("other.lan.example.com."),
+            "ask other.lan.example.com. A of domain 3 after []",
+            "the domain's servers, not upstream"
+        );
+        assert_eq!(
+            ask("fwd.example.com."),
+            "ask x.example.net. A of domain 0 after [CNAME x.example.net.]",
+            "the target's domain"
+        );
+    }
+
+    #[test]
+    fn the_resolvers_own_names_and_reverse_names_are_never_blocked() {
+        let now = Instant::now();
+        let mut view = fuller(now);
+        view.block
+            .as_mut()
+            .unwrap()
+            .lists
+            .push(std::sync::Arc::new(crate::Blocklist::parse(
+                "own.example.com\n168.192.in-addr.arpa\n",
+            )));
+        let ask = |view: &View, asked: &str, kind: RecordType| {
+            told(view.answer(&query(asked, kind), true, now))
+        };
+        assert_eq!(
+            ask(&view, "own.example.com.", RecordType::A),
+            "Local aa NoError [own.example.com. 120 A 192.168.1.5] []"
+        );
+        assert!(ask(&view, "5.1.168.192.in-addr.arpa.", RecordType::PTR).starts_with("Local"));
+        assert_eq!(
+            ask(&view, "99.1.168.192.in-addr.arpa.", RecordType::PTR),
+            "NoData aa NXDomain [] [SOA 168.192.in-addr.arpa.]"
+        );
+        assert_eq!(
+            ask(&view, "ads.test.example.", RecordType::A),
+            "ask ads.test.example. A after []",
+            "a name that only shares letters"
+        );
+        assert_eq!(
+            ask(&view, "ownbad.example.com.", RecordType::A),
+            "Blocked aa NXDomain [ownbad.example.com. 60 CNAME ads.example.org.] [SOA ads.example.org.]"
+        );
+        view.block.as_mut().unwrap().answer = BlockedAnswer::Null;
+        assert_eq!(
+            ask(&view, "ownbad.example.com.", RecordType::AAAA),
+            "Blocked aa NoError [ownbad.example.com. 60 CNAME ads.example.org., ads.example.org. 60 AAAA ::] []"
+        );
+    }
+
+    #[test]
+    fn a_cached_answer_has_the_clients_edns_and_a_local_cname_keeps_its_ttl() {
+        let now = Instant::now();
+        let view = fuller(now);
+        let mut cache = crate::Cache::new(10);
+        let with_edns = |options: &[(u16, &[u8])]| {
+            let mut asked = query("out.lan.example.com.", RecordType::A);
+            let mut edns = Edns::new();
+            edns.set_max_payload(4096);
+            for (code, data) in options {
+                edns.options_mut()
+                    .insert(EdnsOption::Unknown(*code, data.to_vec()));
+            }
+            asked.set_edns(edns);
+            asked
+        };
+        let first = with_edns(&[(10, &[1u8; 8])]);
+        let Step::Ask(pending) = view.answer(&first, true, now) else {
+            panic!()
+        };
+        let sent = pending.upstream();
+        let mut upstream = Message::new(0, MessageType::Response, OpCode::Query);
+        upstream.add_query(pending.question.clone());
+        upstream.add_answer(address(
+            &name("www.example.org."),
+            300,
+            "203.0.113.9".parse().unwrap(),
+        ));
+        let mut theirs = Edns::new();
+        theirs
+            .options_mut()
+            .insert(EdnsOption::Unknown(10, vec![2u8; 24]));
+        upstream.set_edns(theirs);
+        cache.put(&sent, &upstream, now);
+
+        let later = now + Duration::from_secs(100);
+        let second = with_edns(&[(3, &[])]);
+        let Step::Ask(pending) = view.answer(&second, true, later) else {
+            panic!()
+        };
+        let cached = cache.get(&pending.upstream(), later).expect("kept");
+        let reply = pending.complete(Some(&cached), true).message;
+        let edns = reply.edns.as_ref().unwrap();
+        assert_eq!(edns.max_payload(), UDP_SIZE);
+        assert!(
+            edns.options().as_ref().is_empty(),
+            "the client's own, none of either"
+        );
+        let ttls: Vec<u32> = reply.answers.iter().map(|record| record.ttl).collect();
+        assert_eq!(ttls, [60, 200], "the CNAME whole, the target counting down");
+    }
 }
