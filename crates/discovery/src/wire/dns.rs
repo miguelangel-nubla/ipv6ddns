@@ -53,6 +53,9 @@ pub enum Data {
     A(Ipv4Addr),
     Aaaa(Ipv6Addr),
     Ptr(String),
+    /// A service's: the name of the host that offers it, in lower case, without the dot at its
+    /// end.
+    Srv(String),
     /// Of any other type.
     Other,
 }
@@ -85,6 +88,7 @@ impl Message {
                     RData::A(a) => Data::A(a.0),
                     RData::AAAA(aaaa) => Data::Aaaa(aaaa.0),
                     RData::PTR(ptr) => Data::Ptr(text(&ptr.0)),
+                    RData::SRV(srv) => Data::Srv(text(&srv.target)),
                     _ => Data::Other,
                 },
             })
@@ -213,6 +217,12 @@ pub(crate) mod testing {
                     let mut raw = Vec::new();
                     encode_name(&mut raw, target);
                     (TYPE_PTR, raw)
+                }
+                Data::Srv(target) => {
+                    // Its priority, weight and port, then its target.
+                    let mut raw = vec![0, 0, 0, 0, 0, 80];
+                    encode_name(&mut raw, target);
+                    (33, raw)
                 }
                 Data::Other => (16, vec![3, b'k', b'=', b'v']),
             };
