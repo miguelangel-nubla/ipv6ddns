@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
-use hickory_proto::rr::rdata::tsig::{TsigAlgorithm, TsigError};
+use hickory_proto::rr::rdata::tsig::{TSIG, TsigAlgorithm, TsigError, make_tsig_record};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType, TSigResponseContext, TSigner};
 
 /// How far the clocks of a client and of the resolver may be apart: five minutes.
@@ -84,13 +84,28 @@ pub fn signed(bytes: &[u8], message: &Message, keys: &[Key], now: u64) -> Signed
     let signer = keys[at].signer.clone();
     match signer.verify_message_byte(bytes, None, true) {
         Err(_) => refused(TSigResponseContext::bad_signature(id, now, signer)),
-        Ok((_, _, valid)) if !valid.contains(&now) => refused(TSigResponseContext::new(
-            id,
-            now,
-            signer,
-            signature.data.mac.clone(),
-            Some(TsigError::BadTime),
-        )),
+        Ok((_, _, valid)) if !valid.contains(&now) => {
+            // As RFC 8945, 5.2.3, has it: signed with the client's own time and fudge, which
+            // the client takes by its clock, and the resolver's time as the other data.
+            let mut reply = reply_to(message, ResponseCode::NotAuth);
+            let unsigned = reply.to_vec().unwrap_or_default();
+            let stub = TSIG::new(
+                signature.data.algorithm.clone(),
+                signature.data.time,
+                signature.data.fudge,
+                Vec::new(),
+                id,
+                Some(TsigError::BadTime),
+                (now & 0xffff_ffff_ffff).to_be_bytes()[2..].to_vec(),
+            );
+            if let Ok(tbs) = signer.encode_response_tbs(&signature.data.mac, &unsigned, &stub)
+                && let Ok(mac) = signer.sign(&tbs)
+            {
+                let record = make_tsig_record(signer.signer_name().clone(), stub.set_mac(mac));
+                reply.set_signature(Box::new(record));
+            }
+            Signed::Refused(reply.to_vec().unwrap_or(unsigned))
+        }
         Ok(_) => Signed::By(at, signature.data.mac.clone()),
     }
 }
@@ -561,4 +576,56 @@ mod tests {
         assert_eq!(error(&bytes, &keys, now - 301), "NotAuth Some(BadTime)");
         assert_eq!(error(&message.to_vec().unwrap(), &keys, now), "unsigned");
     }
+
+    /// A key of that name and secret, signing with that algorithm and fudge, as a client's.
+    fn client(name: &str, secret: &[u8], algorithm: TsigAlgorithm, fudge: u16) -> Key {
+        let name = super::testing::name(name);
+        let signer = TSigner::new(secret.to_vec(), algorithm, name.clone(), fudge).unwrap();
+        Key { name, signer }
+    }
+
+    #[test]
+    fn badtime_is_signed_with_the_clients_time_and_the_resolvers_as_other_data() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        let keys = [Key::new("nas", secret.to_vec()).unwrap()];
+        let sender = client("nas.", secret, TsigAlgorithm::HmacSha256, 123);
+        let now: u64 = 1_800_000_000;
+        for off in [-3600_i64, 3600] {
+            let at = now.checked_add_signed(off).unwrap();
+            let message = update("home.arpa.", &[], &["in x.home.arpa. TXT a"]);
+            let bytes = signed_by(&message, &sender, at);
+            let request = Message::from_vec(&bytes).unwrap();
+            let request_mac = request.signature.as_ref().unwrap().data.mac.clone();
+            let Signed::Refused(reply) = signed(&bytes, &request, &keys, now) else {
+                panic!("{off}: believed")
+            };
+            let mut reply = Message::from_vec(&reply).unwrap();
+            assert_eq!(reply.metadata.response_code, ResponseCode::NotAuth);
+            let tsig = reply.signature.take().unwrap().data;
+            assert_eq!(tsig.error, Some(TsigError::BadTime), "{off}");
+            assert_eq!(tsig.time, at, "{off}: the client's time");
+            assert_eq!(tsig.fudge, 123, "{off}: the client's fudge");
+            assert_eq!(
+                tsig.other,
+                now.to_be_bytes()[2..],
+                "{off}: the resolver's time"
+            );
+            // The MAC, made again as the client checks it: over the request's.
+            let stub = TSIG::new(
+                tsig.algorithm.clone(),
+                tsig.time,
+                tsig.fudge,
+                Vec::new(),
+                tsig.oid,
+                tsig.error,
+                tsig.other.clone(),
+            );
+            let tbs = sender
+                .signer
+                .encode_response_tbs(&request_mac, &reply.to_vec().unwrap(), &stub)
+                .unwrap();
+            assert_eq!(tsig.mac, sender.signer.sign(&tbs).unwrap(), "{off}");
+        }
+    }
+
 }
