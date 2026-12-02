@@ -4,8 +4,12 @@
 //!   resolvers answer without it meanwhile.
 //! - A download that fails, or that is no list, keeps the list as it was, on disk and in
 //!   memory, and is tried again ten minutes later.
+//! - A copy is named after its URL, as a hash: a list whose URL changed has no copy, and is
+//!   downloaded at once. A URL may have a token, so none is logged: its server's name alone.
 
 use std::path::{Path, PathBuf};
+
+use sha1::Digest;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -50,6 +54,51 @@ fn seconds_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_secs())
+}
+
+/// The name of the copy of a list of that URL, without its extension: a hash of the URL, of
+/// 16 hex digits.
+fn copy_of(url: &str) -> String {
+    let hash = sha1::Sha1::digest(url.as_bytes());
+    hash.iter()
+        .take(8)
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The server's name of a URL, which is all of it a log says: its path, its query and its
+/// user may have a token.
+fn host_of(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_string))
+        .unwrap_or_else(|| "a URL that is none".to_string())
+}
+
+/// Removes the copies, in the state folder, of the lists of URLs no list has now.
+pub fn remove_unused(state_dir: &Path, urls: &[&str]) {
+    let folder = state_dir.join("blocklists");
+    let Ok(files) = std::fs::read_dir(&folder) else {
+        return;
+    };
+    let used: Vec<String> = urls.iter().map(|url| copy_of(url)).collect();
+    for file in files.flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let stem = name.split('.').next().unwrap_or_default();
+        if used.iter().any(|used| used == stem) || !file.path().is_file() {
+            continue;
+        }
+        match std::fs::remove_file(file.path()) {
+            Ok(()) => info!(
+                "blocklists: {name} removed from {}: no list has its URL now",
+                folder.display()
+            ),
+            Err(error) => warn!(
+                "blocklists: {name} can't be removed from {}, where no list has its URL now: {error}",
+                folder.display()
+            ),
+        }
+    }
 }
 
 /// Writes a file whole, or not at all: beside it first, and then in its place.
@@ -97,7 +146,9 @@ async fn download(
     url: &str,
     told: Option<&Told>,
 ) -> Result<Downloaded, String> {
+    // An error of reqwest names the URL, which may have a token.
     let plain = |error: reqwest::Error| {
+        let error = error.without_url();
         let mut said = error.to_string();
         let mut cause = std::error::Error::source(&error);
         while let Some(inner) = cause {
@@ -180,10 +231,12 @@ pub async fn run(
     stop: CancellationToken,
 ) {
     let folder = state_dir.join("blocklists");
+    let of_url = copy_of(&settings.url);
     let (copy, beside) = (
-        folder.join(format!("{name}.txt")),
-        folder.join(format!("{name}.json")),
+        folder.join(format!("{of_url}.txt")),
+        folder.join(format!("{of_url}.json")),
     );
+    let host = host_of(&settings.url);
     let client = match client() {
         Ok(client) => client,
         Err(error) => {
@@ -271,7 +324,7 @@ pub async fn run(
                 } else {
                     "the resolvers answer without it"
                 };
-                warn!(blocklist = %name, "blocklist {name}: its download failed: {error}. It is tried again in {} minutes, and {kept} meanwhile", RETRY.as_secs() / 60);
+                warn!(blocklist = %name, "blocklist {name}: its download from {host} failed: {error}. It is tried again in {} minutes, and {kept} meanwhile", RETRY.as_secs() / 60);
                 loaded.send_modify(|loaded| {
                     loaded.last_refresh = Some(now);
                     loaded.last_error = Some(error);
@@ -401,24 +454,22 @@ mod tests {
             [""],
             "the first time, it is asked for whole"
         );
+        let copy = state.join(format!("blocklists/{}.txt", copy_of(&settings.url)));
         assert_eq!(
-            std::fs::read_to_string(state.join("blocklists/pro.txt")).unwrap(),
+            std::fs::read_to_string(&copy).unwrap(),
             "ads.example.com\ntracker.example.net\n"
         );
 
-        // The next start reads the copy, and asks no server: it is not due.
+        // The next start reads the copy, and asks no server: it is not due, and the server is
+        // gone.
         let (tx, mut loaded) = watch::channel(Loaded::default());
         let stop = CancellationToken::new();
-        let nowhere = config::dns::Blocklist {
-            url: "http://127.0.0.1:1/list.txt".into(),
-            every: Duration::from_secs(3600),
-        };
         let task = tokio::spawn(run(
             "pro".into(),
-            nowhere,
+            settings.clone(),
             state.clone(),
             tx,
-            changed,
+            Arc::clone(&changed),
             stop.clone(),
         ));
         loaded
@@ -428,7 +479,60 @@ mod tests {
         assert!(loaded.borrow().list.blocks("x.ads.example.com"));
         stop.cancel();
         task.await.unwrap();
+
+        // Another URL has no copy: it is downloaded at once, and the old copy is not served.
+        // What fails says nothing of the URL, which has a token.
+        let moved = config::dns::Blocklist {
+            url: "http://user:secret@127.0.0.1:1/other.txt?key=token".into(),
+            every: Duration::from_secs(3600),
+        };
+        let (tx, mut loaded) = watch::channel(Loaded::default());
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(run(
+            "pro".into(),
+            moved.clone(),
+            state.clone(),
+            tx,
+            changed,
+            stop.clone(),
+        ));
+        loaded
+            .wait_for(|loaded| loaded.last_refresh.is_some())
+            .await
+            .unwrap();
+        assert!(loaded.borrow().list.is_empty());
+        let error = loaded.borrow().last_error.clone().unwrap();
+        for secret in ["secret", "token", "other.txt", "user"] {
+            assert!(!error.contains(secret), "{error}");
+        }
+        stop.cancel();
+        task.await.unwrap();
+
+        // At a start, the copies no list's URL has are removed.
+        std::fs::write(
+            state.join("blocklists/0123456789abcdef.txt"),
+            "old.example.com",
+        )
+        .unwrap();
+        remove_unused(&state, &[moved.url.as_str()]);
+        assert!(!copy.exists() && !copy.with_extension("json").exists());
+        assert!(!state.join("blocklists/0123456789abcdef.txt").exists());
+        remove_unused(&state, &[]);
         let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[test]
+    fn a_log_says_a_lists_server_alone() {
+        assert_eq!(
+            host_of("https://user:pass@lists.example.com:8443/a/b.txt?key=token#x"),
+            "lists.example.com"
+        );
+        assert_eq!(host_of("not a url?key=token"), "a URL that is none");
+        assert_eq!(copy_of("https://a.example/list").len(), 16);
+        assert_ne!(
+            copy_of("https://a.example/list"),
+            copy_of("https://a.example/list2")
+        );
     }
 
     #[tokio::test]
@@ -436,15 +540,22 @@ mod tests {
         let state = folder("due");
         std::fs::create_dir_all(state.join("blocklists")).unwrap();
         let names: String = (0..10).map(|i| format!("ads{i}.example.com\n")).collect();
-        std::fs::write(state.join("blocklists/pro.txt"), &names).unwrap();
-        std::fs::write(
-            state.join("blocklists/pro.json"),
-            r#"{"etag":"\"v1\"","last_modified":"Tue, 01 Dec 2026 00:00:00 GMT","at":1}"#,
-        )
-        .unwrap();
+        // A copy of the list of a URL, and what its server said of it.
+        let file = |url: &str, extension: &str| {
+            state.join(format!("blocklists/{}.{extension}", copy_of(url)))
+        };
+        let keep = |url: &str, told: &str| {
+            std::fs::write(file(url, "txt"), &names).unwrap();
+            std::fs::write(file(url, "json"), told).unwrap();
+        };
 
         // Not changed: the copy stays, and is not due again.
         let (url, asked) = serve(vec![(304, "", "")]).await;
+        keep(
+            &url,
+            r#"{"etag":"\"v1\"","last_modified":"Tue, 01 Dec 2026 00:00:00 GMT","at":1}"#,
+        );
+        let json = file(&url, "json");
         let settings = config::dns::Blocklist {
             url,
             every: Duration::from_secs(3600),
@@ -476,10 +587,7 @@ mod tests {
             *asked.lock().unwrap(),
             ["if-none-match: \"v1\"; if-modified-since: tue, 01 dec 2026 00:00:00 gmt"]
         );
-        let told: Told = serde_json::from_str(
-            &std::fs::read_to_string(state.join("blocklists/pro.json")).unwrap(),
-        )
-        .unwrap();
+        let told: Told = serde_json::from_str(&std::fs::read_to_string(json).unwrap()).unwrap();
         assert!(told.at > 1 && told.etag.as_deref() == Some("\"v1\""));
 
         // A page in the list's place, and a server that fails: the list stays as it was.
@@ -492,8 +600,9 @@ mod tests {
             (200, "", "it is no list"),
             (503, "busy", "HTTP 503"),
         ] {
-            std::fs::write(state.join("blocklists/pro.json"), r#"{"at":1}"#).unwrap();
             let (url, _) = serve(vec![(status, "", body)]).await;
+            keep(&url, r#"{"at":1}"#);
+            let copy = file(&url, "txt");
             let settings = config::dns::Blocklist {
                 url,
                 every: Duration::from_secs(3600),
@@ -517,10 +626,7 @@ mod tests {
             assert_eq!(loaded.borrow().list.len(), 10);
             stop.cancel();
             task.await.unwrap();
-            assert_eq!(
-                std::fs::read_to_string(state.join("blocklists/pro.txt")).unwrap(),
-                names
-            );
+            assert_eq!(std::fs::read_to_string(copy).unwrap(), names);
         }
         let _ = std::fs::remove_dir_all(&state);
     }

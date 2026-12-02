@@ -831,6 +831,46 @@ fn a_name_waits_for_its_host() {
 }
 
 #[test]
+fn a_name_withdrawn_goes_at_once_unless_another_says_it() {
+    let (mut t, now) = table();
+    let dhcp = NameOrigin::Reported {
+        by: Reporter::plugin("kea", "update"),
+        from: None,
+    };
+    let unnamed = |name: &str| Event::Unnamed {
+        name: name.into(),
+        origin: dhcp.clone(),
+    };
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    t.apply(
+        named("laptop", dhcp.clone(), Whose::Address(ip("2001:db8::1"))),
+        now,
+    );
+    t.apply(named("nas", dhcp.clone(), Whose::Mac(mac(1))), now);
+    t.apply(named("nas", mdns(0), Whose::Mac(mac(1))), now);
+    assert_eq!(names(&mut t, mac(1)), ["laptop", "nas"]);
+
+    let effects = t.apply(unnamed("Laptop"), now + secs(1));
+    assert!(effects.changed);
+    assert!(
+        matches!(&effects.notices[..], [Notice::NameWithdrawn { name, .. }] if name.as_str() == "laptop")
+    );
+    let effects = t.apply(unnamed("nas"), now + secs(1));
+    assert!(effects.changed && effects.notices.is_empty());
+    assert_eq!(names(&mut t, mac(1)), ["nas"], "mDNS still says it");
+    assert!(!t.apply(unnamed("nas"), now + secs(2)).changed);
+
+    // A claim that waits for its host is withdrawn too.
+    t.apply(
+        named("phone", dhcp.clone(), Whose::Address(ip("2001:db8::2"))),
+        now + secs(3),
+    );
+    t.apply(unnamed("phone"), now + secs(4));
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + secs(5));
+    assert!(names(&mut t, mac(2)).is_empty());
+}
+
+#[test]
 fn a_name_that_waited_too_long_is_forgotten() {
     let (mut t, now) = table();
     t.apply(named("nas", mdns(0), Whose::Mac(mac(1))), now);

@@ -347,11 +347,19 @@ pub async fn run_with(
                             })?,
                         }
                     }
-                    config::Permission::Names { zone } => crate::updates::Grant::Names {
-                        origin: config::dns::name_of(zone).to_lowercase(),
-                        reports: discovery.reports.clone(),
-                        reporter: discovery::Reporter::plugin(key_name, "update"),
-                    },
+                    config::Permission::Names { zone } => {
+                        let origin = config::dns::name_of(zone).to_lowercase();
+                        crate::updates::Grant::Names {
+                            file: Some(crate::updates::names_file(
+                                &config.state_dir,
+                                key_name,
+                                &origin,
+                            )),
+                            origin,
+                            reports: discovery.reports.clone(),
+                            reporter: discovery::Reporter::plugin(key_name, "update"),
+                        }
+                    }
                 });
             }
             let allow = key.allow.clone().map(Arc::new);
@@ -366,6 +374,21 @@ pub async fn run_with(
             runtime.set_updates(crate::updates::Updates {
                 keys,
                 allow: settings.updates.allow.clone().map(Arc::new),
+            });
+            // The names of the DHCP servers, told now and again every minute: they stay as
+            // long as their servers keep them.
+            let (runtime, stop) = (Arc::clone(runtime), stop.clone());
+            tasks.spawn(async move {
+                let mut every = tokio::time::interval(crate::updates::NAMES_AGAIN);
+                loop {
+                    tokio::select! {
+                        () = stop.cancelled() => return,
+                        _ = every.tick() => {}
+                    }
+                    if let Some(updates) = runtime.updates() {
+                        updates.tell_names().await;
+                    }
+                }
             });
         }
     }
@@ -402,6 +425,13 @@ pub async fn run_with(
         ));
     }
     // The lists once the resolvers serve: the name of a list's server may be asked of them.
+    // The copies of the URLs no list has now go first.
+    let urls: Vec<&str> = config
+        .blocklists
+        .values()
+        .map(|list| list.url.as_str())
+        .collect();
+    crate::blocklists::remove_unused(&config.state_dir, &urls);
     for ((name, settings), loaded) in config.blocklists.iter().zip(list_senders) {
         tasks.spawn(crate::blocklists::run(
             name.clone(),

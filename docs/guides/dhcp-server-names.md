@@ -136,8 +136,10 @@ The web report lists the name under the device, `reported by kea`, and the resol
 - **A name goes to the device at its address.** Discovery finds the device at the address it leased, as it talks, and the name is given to it. A name whose address discovery hasn't seen yet waits, and is given once it has.
 - **Conflicts are the DHCP server's**, as RFC 4703 has them: a DHCID record of each name says which client it is of. Another client that asks for the name is refused, and the first keeps it. With `ddns-conflict-resolution-mode: no-check-without-dhcid`, Kea sends no checks, and the last client to ask gets it.
 - **The checks see the names the DHCP server sent alone.** A name a device says itself, over mDNS, or a record of the resolver's own, is not "in use" to them: two devices with one name both have it, with the addresses of both, unless the task tells them apart with `{n}`: `{n}.{hostname}` gives `1.printer` and `2.printer`.
-- **A name the server removes**, when the lease is released or expires, isn't given again, and goes when discovery's [`lifetime`](../reference/configuration.md#discovery) is over, unless the device says it otherwise.
-- **A restart forgets the names**: what a key changed is in memory alone. A name comes back when the DHCP server sends it again, and Kea doesn't send it again when a lease is only renewed.
+- **A name stays as long as the DHCP server keeps it.** It is given again every minute, so discovery's [`lifetime`](../reference/configuration.md#discovery) never ends it, and a device found later gets it too.
+- **A name the server removes**, when the lease is released or expires, goes at once, unless the device says it otherwise.
+- **A restart keeps the names**: each key's are in `state_dir`, in `names-<key>,<zone>.json`. Kea doesn't send a name again when a lease is only renewed, so a restart that forgot them would leave the devices without their names until their next lease.
+- **A name is one label below the zone**, as `printer.lan.example.com`. A name of more labels, as `a.printer.lan.example.com`, or a wildcard, is no device's: the update is answered `REFUSED`, as one outside the key's permissions, and changes nothing.
 - **The TTLs the server sends are ignored**: the zone the task writes to sets its own.
 - **Names written in the configuration win**, as always: a task that names a device by its MAC keeps that name.
 

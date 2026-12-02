@@ -295,6 +295,9 @@ pub enum Event {
     Hint(Hint),
     /// Something said a host's name.
     Name(Claim),
+    /// Something no longer says a name, of any host: it goes at once, as a DHCP server's name of
+    /// a lease released. What else says it keeps it.
+    Unnamed { name: String, origin: NameOrigin },
 }
 
 /// A host seen with an address.
@@ -534,6 +537,12 @@ pub enum Notice {
     NameExpired {
         mac: Mac,
         name: HostName,
+    },
+    /// What said the name no longer does, and nothing else does.
+    NameWithdrawn {
+        mac: Mac,
+        name: HostName,
+        origin: NameOrigin,
     },
     /// The name went with its host.
     NameRemoved {

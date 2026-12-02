@@ -154,6 +154,9 @@ fn log(notice: &Notice) {
         }
         Notice::Named { mac, name, origin } => info!(%mac, %name, %origin, "host named"),
         Notice::NameExpired { mac, name } => info!(%mac, %name, "host name expired"),
+        Notice::NameWithdrawn { mac, name, origin } => {
+            info!(%mac, %name, %origin, "host name withdrawn");
+        }
         Notice::NameRemoved { mac, name } => debug!(%mac, %name, "host name removed"),
     }
 }

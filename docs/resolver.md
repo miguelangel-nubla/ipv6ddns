@@ -658,7 +658,7 @@ Each permission is of one kind:
 |---|---|---|
 | `challenges` | The TXT records of the DNS challenge, `_acme-challenge` of each name, written at the provider of the public zone | certbot, lego or acme.sh on another machine, to get a certificate: see [certificates for other machines](guides/certificates-for-other-machines.md) |
 | `addresses` | The A and AAAA records of one name, which become the addresses of a push [source](sources.md#a-keys-updates) | A host that updates its own address with `nsupdate`, or a router's RFC 2136 client |
-| `names` | The names of the hosts of a zone, with their addresses, which go to the hosts discovery found | A DHCP server's dynamic DNS, as Kea's or ISC dhcpd's: see [names from your DHCP server](guides/dhcp-server-names.md) |
+| `names` | The names of the hosts of a zone, one label below it and no wildcard, with their addresses, which go to the hosts discovery found | A DHCP server's dynamic DNS, as Kea's or ISC dhcpd's: see [names from your DHCP server](guides/dhcp-server-names.md) |
 
 - **A key can hold several permissions.** An update goes to the first that holds all of it, so one message can't change records of two.
 - **A name can be changed by one key alone.** Two keys that could change the same name, or a challenge of a name of one of ipv6ddns's own [certificates](#a-certificate-from-lets-encrypt), are an error at start.
@@ -965,7 +965,9 @@ A blocked answer is counted as `blocked`, in the status and in [the metrics](#at
 A list is a text file. Each line is read by itself, and may be:
 
 - **A name**, as hagezi's `onlydomains` lists have them: `ads.example.com`.
-- **A hosts file's line**: `0.0.0.0 ads.example.com`, or `127.0.0.1 ads.example.com`, of any address. The names of the machine itself, such as `localhost`, are skipped.
+- **A hosts file's line**: `0.0.0.0 ads.example.com`, or `127.0.0.1 ads.example.com`, of any address, with one name or more: `0.0.0.0 a.example.com b.example.com` blocks both. The names of the machine itself, such as `localhost`, are skipped. One name that is none makes the whole line unreadable.
+
+A name of one label alone, as `com`, is a name too: it blocks every name below it, as a list may mean.
 - **An adblock rule of a domain**: `||ads.example.com^`, or `*.ads.example.com`. Each is the same as the name alone.
 - **A comment**, which is skipped: a line that starts with `#` or `!`, and what follows a `#` after a name and a space, as in `0.0.0.0 ads.example.com # ads`.
 - **An adblock header**, a line that starts with `[`, as `[Adblock Plus 2.0]`, or **a blank line**, which is skipped too.
@@ -978,9 +980,9 @@ A list takes little memory: the length of its names, and 4 bytes more each, abou
 
 ### Downloads
 
-- **At start,** each list is read from its copy in `state_dir`, in `blocklists/<name>.txt`, so a start blocks at once and needs no network. A list without a copy, as at the first start, is downloaded then. Until that succeeds, the resolvers answer without it, and the report and the log say so. The start never waits for a list.
+- **At start,** each list is read from its copy in `state_dir`, in `blocklists/`, so a start blocks at once and needs no network. A copy is named after a hash of its list's `url`: a list whose `url` changed has no copy, and is downloaded at once, rather than the old list served. The copies no list's `url` has any more are removed at start. A list without a copy, as at the first start, is downloaded then. Until that succeeds, the resolvers answer without it, and the report and the log say so. The start never waits for a list.
 - **Every `every`,** 24 hours by default and an hour at least, the list is downloaded again. The server is asked whether it changed since the copy, with `If-None-Match` and `If-Modified-Since`, so a list that didn't change isn't sent again.
-- **A download that fails** keeps the list as it was, on disk and in memory. It is tried again 10 minutes later. So does one that isn't a list: one with no name it could read, or one that looks like the error page a server or a proxy sends in the list's place. That is a download with more unreadable lines than names, and fewer than half the names of the copy.
+- **A download that fails** keeps the list as it was, on disk and in memory. It is tried again 10 minutes later. The log names the list's server alone, never its whole `url`, which may have a token. So does one that isn't a list: one with no name it could read, or one that looks like the error page a server or a proxy sends in the list's place. That is a download with more unreadable lines than names, and fewer than half the names of the copy.
 - **A list of rules made for a browser,** such as EasyList, is taken, at the first download and at every update: its rules of a domain are its names, and the rest are counted as unreadable.
 - **A copy with no names,** as one emptied by hand, is not used: the list is downloaded again at the start, whole.
 - A download has 2 minutes, and a list may be 64 MiB at most. It follows 5 redirects at most, and none of an `https://` list to `http://`, which would have it in plain text.
@@ -1040,8 +1042,6 @@ The configuration is checked at the start. A mistake stops the start, and the er
 | A blocklist's `url` not of `http://` or `https://` | `blocklists.pro.url: "ftp://lists.example/pro.txt" is not a URL of http:// or https://: write it as https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt` |
 | An `allow` given empty, or as a variable that is empty | `listeners.lan.allow: it is empty: write the clients, as - 192.168.1.0/24, or leave allow out for the default` |
 | A blocklist's `every` under an hour | `blocklists.pro.every: less than an hour is more often than a list's server takes, and lists change daily: write an hour at the least, as every: 24h` |
-| A blocklist's name that can't be a file's | `blocklists.hagezi/pro: the name of a blocklist is that of its file in state_dir: write it with letters, digits, - and _ alone, as hagezi_pro` |
-| Two blocklists' names that differ by their case alone | `blocklists.Pro: its name and that of pro differ by their case alone, and each is that of its file in state_dir, which would be one file where the system doesn't tell them apart: write another name for one of them` |
 
 ### The same address and port, written two ways
 
