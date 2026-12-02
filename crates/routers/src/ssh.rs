@@ -12,6 +12,8 @@ use values::Secret;
 
 /// How long the connection and the exchange of keys may take.
 const CONNECT: Duration = Duration::from_secs(10);
+/// How long the login and the command may take, once the keys are exchanged.
+const RUN: Duration = Duration::from_secs(120);
 /// The most output read of a command: what a router prints of its hosts is far less.
 const LONGEST: usize = 4 << 20;
 
@@ -27,6 +29,10 @@ pub struct Ssh {
     /// The fingerprint of a key of the host, as `SHA256:...`: a host that shows none with
     /// it is not spoken with. Without it, any host is.
     pub host_key: Option<String>,
+    /// How long the connection and the exchange of keys may take.
+    pub connect_timeout: Duration,
+    /// How long the login and the command may take after it.
+    pub run_timeout: Duration,
     /// The kinds of key that showed the pinned one, to ask for them first the next time.
     found: Mutex<usize>,
 }
@@ -97,6 +103,8 @@ impl Ssh {
             password,
             identity_file,
             host_key,
+            connect_timeout: CONNECT,
+            run_timeout: RUN,
             found: Mutex::new(0),
         }
     }
@@ -105,7 +113,15 @@ impl Ssh {
     /// to a host whose key is not the pinned one: no password, and no command.
     pub async fn run(&self, command: &str) -> Result<Output, String> {
         let (mut session, fingerprint) = self.connect().await?;
-        let result = self.run_on(&mut session, command).await;
+        let result = timeout(self.run_timeout, self.run_on(&mut session, command))
+            .await
+            .unwrap_or_else(|_| {
+                Err(format!(
+                    "{}: the command did not end within {} seconds",
+                    self.address,
+                    self.run_timeout.as_secs()
+                ))
+            });
         let _ = session.disconnect(Disconnect::ByApplication, "", "").await;
         result.map(|text| Output { text, fingerprint })
     }
@@ -128,7 +144,7 @@ impl Ssh {
                 shown: Arc::clone(&shown),
             };
             let connected = timeout(
-                CONNECT,
+                self.connect_timeout,
                 client::connect(Arc::new(config), self.address.as_str(), check),
             )
             .await;
@@ -161,7 +177,7 @@ impl Ssh {
                     return Err(format!(
                         "{} did not answer within {} seconds",
                         self.address,
-                        CONNECT.as_secs()
+                        self.connect_timeout.as_secs()
                     ));
                 }
             }
