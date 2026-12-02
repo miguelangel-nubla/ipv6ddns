@@ -634,6 +634,55 @@ mod tests {
     }
 
     #[test]
+    fn badkey_and_badsig_carry_no_mac_and_the_signature_is_checked_before_the_time() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        let keys = [Key::new("nas", secret.to_vec()).unwrap()];
+        let now = 1_800_000_000;
+        let message = update("example.com.", &[], &["in nas.example.com. A 192.0.2.1"]);
+        let refusal =
+            |bytes: &[u8]| match signed(bytes, &Message::from_vec(bytes).unwrap(), &keys, now) {
+                Signed::Refused(reply) => {
+                    let reply = Message::from_vec(&reply).unwrap();
+                    let tsig = reply.signature.unwrap().data;
+                    assert!(tsig.mac.is_empty(), "{:?} is signed", tsig.error);
+                    (reply.metadata.response_code, tsig.error)
+                }
+                _ => panic!("not refused"),
+            };
+        let sha512 = client("nas.", secret, TsigAlgorithm::HmacSha512, 300);
+        assert_eq!(
+            refusal(&signed_by(&message, &sha512, now)),
+            (ResponseCode::NotAuth, Some(TsigError::BadKey)),
+            "a known name of another algorithm"
+        );
+        let other = client(
+            "nas.",
+            b"another secret, of 32 bytes ....",
+            TsigAlgorithm::HmacSha256,
+            300,
+        );
+        assert_eq!(
+            refusal(&signed_by(&message, &other, now - 3600)),
+            (ResponseCode::NotAuth, Some(TsigError::BadSig)),
+            "a wrong secret an hour off"
+        );
+        assert_eq!(
+            refusal(&signed_by(&message, &other, now)),
+            (ResponseCode::NotAuth, Some(TsigError::BadSig))
+        );
+        // A MAC cut to half its length is a wrong one.
+        let mut cut = message.clone();
+        let (mut record, _) = keys[0].signer.sign_message(&cut, now).unwrap();
+        let half = record.data.mac.len() / 2;
+        record.data.mac.truncate(half);
+        cut.set_signature(record);
+        assert_eq!(
+            refusal(&cut.to_vec().unwrap()),
+            (ResponseCode::NotAuth, Some(TsigError::BadSig))
+        );
+    }
+
+    #[test]
     fn a_signed_answer_with_a_long_key_name_stays_within_the_limit() {
         let long = format!("{}.{}.{}", "k".repeat(60), "e".repeat(60), "y".repeat(60));
         let key = Key::new(&long, b"0123456789abcdef0123456789abcdef".to_vec()).unwrap();
@@ -665,4 +714,53 @@ mod tests {
         assert!(truncated[39], "forty don't");
     }
 
+    #[test]
+    fn a_zone_section_not_of_soa_is_formerr_and_changes_apply_in_order() {
+        let mut message = update("example.com.", &[], &["in x.example.com. TXT x"]);
+        message.queries[0].set_query_type(RecordType::A);
+        assert_eq!(Update::read(&message).err(), Some(ResponseCode::FormErr));
+
+        let mut store = Store::new();
+        let message = update(
+            "example.com.",
+            &[],
+            &[
+                "in x.example.com. TXT old",
+                "any x.example.com. TXT",
+                "in x.example.com. TXT new",
+            ],
+        );
+        Update::read(&message).unwrap().apply(&mut store);
+        assert_eq!(told(&store), ["x.example.com. TXT new"]);
+    }
+
+    #[test]
+    fn a_prerequisite_with_a_ttl_is_formerr_and_a_value_set_is_compared_whole() {
+        let mut store = Store::new();
+        Update::read(&update(
+            "example.com.",
+            &[],
+            &["in printer.example.com. A 192.168.1.30"],
+        ))
+        .unwrap()
+        .apply(&mut store);
+        let code = |prerequisites: &[&str]| {
+            Update::read(&update("example.com.", prerequisites, &[]))
+                .unwrap()
+                .holds(&store)
+                .err()
+        };
+        assert_eq!(code(&["in printer.example.com. A 192.168.1.30"]), None);
+        assert_eq!(
+            code(&[
+                "in printer.example.com. A 192.168.1.30",
+                "in printer.example.com. A 192.168.1.31"
+            ]),
+            Some(ResponseCode::NXRRSet),
+            "exactly those two, when one is there"
+        );
+        let mut message = update("example.com.", &["any printer.example.com. A"], &[]);
+        message.answers[0].ttl = 60;
+        assert_eq!(Update::read(&message).err(), Some(ResponseCode::FormErr));
+    }
 }
