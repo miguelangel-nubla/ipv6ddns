@@ -132,6 +132,15 @@ impl Cache {
         {
             record.ttl = record.ttl.saturating_sub(elapsed).max(1);
         }
+        // No such name, or no data, is told for as long as it is kept, as its SOA says.
+        if answer.answers.is_empty() {
+            let left = (kept.seconds - elapsed).max(1);
+            for record in &mut answer.authorities {
+                if record.record_type() == RecordType::SOA {
+                    record.ttl = left;
+                }
+            }
+        }
         Some(answer)
     }
 
@@ -321,6 +330,9 @@ mod tests {
         let mut no_rd = question("a.example.org.");
         no_rd.metadata.recursion_desired = false;
         assert!(cache.get(&no_rd, now).is_none());
+        let mut with_cd = question("a.example.org.");
+        with_cd.metadata.checking_disabled = true;
+        assert!(cache.get(&with_cd, now).is_none(), "CD is an entry of its own");
 
         cache.put(
             &question("b.example.org."),
@@ -346,5 +358,32 @@ mod tests {
         let mut none = Cache::new(0);
         none.put(&plain, &answer("a.example.org.", 300), now);
         assert!(none.is_empty());
+    }
+
+    #[test]
+    fn no_such_name_is_told_with_its_soa_at_the_time_left() {
+        let now = Instant::now();
+        let mut cache = Cache::new(10);
+        cache.put(
+            &question("x.example.org."),
+            &nothing(ResponseCode::NXDomain, Some((900, 300))),
+            now,
+        );
+        cache.put(
+            &question("y.example.org."),
+            &nothing(ResponseCode::NoError, Some((60, 300))),
+            now,
+        );
+        let mut soa_ttl = |asked: &str, seconds: u64| {
+            cache
+                .get(&question(asked), now + Duration::from_secs(seconds))
+                .map(|answer| answer.authorities[0].ttl)
+        };
+        assert_eq!(soa_ttl("x.example.org.", 0), Some(300), "the minimum, not 900");
+        assert_eq!(soa_ttl("x.example.org.", 100), Some(200));
+        assert_eq!(soa_ttl("x.example.org.", 299), Some(1), "never 0");
+        assert_eq!(soa_ttl("x.example.org.", 300), None);
+        assert_eq!(soa_ttl("y.example.org.", 0), Some(60), "no data, as kept");
+        assert_eq!(soa_ttl("y.example.org.", 59), Some(1));
     }
 }
