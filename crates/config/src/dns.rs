@@ -1547,6 +1547,8 @@ mod tests {
                 "{wrong}"
             );
         }
+        assert!(told("http://127.0.0.1:70000").is_err());
+        assert!(told("dns://[fd00::2]:65536").is_err());
     }
 
     #[test]
@@ -1623,6 +1625,29 @@ mod tests {
                 .contains("the host must be an address or a host name")
         );
         assert!(told("1.1.1.1:0").unwrap_err().contains("is not a server"));
+        assert!(
+            told("http://1.1.1.1/dns-query")
+                .unwrap_err()
+                .contains("has the scheme http")
+        );
+        for wrong in [
+            "https://me:secret@dns.example.net/dns-query",
+            "https://dns.example.net/dns-query#x",
+        ] {
+            assert!(
+                told(wrong)
+                    .unwrap_err()
+                    .contains("no user, query or fragment"),
+                "{wrong}"
+            );
+        }
+        assert!(told("tls://1.1.1.1:65536").is_err());
+        assert!(told("https://1.1.1.1:65536/dns-query").is_err());
+        // In capitals and with the dot of the root, a host name is one.
+        assert_eq!(
+            told("DNS.Example.NET.").unwrap(),
+            "Name(\"DNS.Example.NET.\") 53 Plain"
+        );
         assert!(told("1.2.3").unwrap_err().contains("is not a server"));
     }
 }

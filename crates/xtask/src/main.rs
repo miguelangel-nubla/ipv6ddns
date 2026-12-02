@@ -193,6 +193,22 @@ mod tests {
                 "{file} is not what the schema takes: {wrong:#?}"
             );
         }
+        // What the loader takes, it takes too: one value in place of a list, a time as a
+        // number of seconds, and a number in place of a list of them.
+        for right in [
+            "listeners:\n  lan:\n    listen: dns://192.168.1.2\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: dns.example.net\n    bootstrap: 9.9.9.9\n",
+            "zones:\n  home:\n    provider: cloudflare\n    token: x\n    zone: example.com\n    debounce: 10\n    retry: 60\ntasks:\n  nas:\n    hosts:\n      - mac: 00:11:22:33:44:55\n    names:\n      home:\n        - nas\n",
+            "discovery:\n  lifetime: 3600\n",
+        ] {
+            config::load(right, &config::Sources::none())
+                .unwrap_or_else(|problems| panic!("{right}\n{problems:#?}"));
+            let tree = config::yaml::tree(right).unwrap();
+            let wrong: Vec<String> = validator
+                .iter_errors(&tree)
+                .map(|error| format!("{}: {error}", error.instance_path()))
+                .collect();
+            assert!(wrong.is_empty(), "the schema refuses {right:?}: {wrong:#?}");
+        }
         // And it refuses what the loader refuses: a key of no section, a key of another
         // provider, a zone without its provider.
         for wrong in [

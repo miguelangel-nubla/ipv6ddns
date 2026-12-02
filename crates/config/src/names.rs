@@ -191,6 +191,14 @@ mod tests {
             NameSpec::parse("dev-{mac}").unwrap().expand(None, 1, mac()),
             "dev-001122aabbcc"
         );
+        let make = |text: &str| {
+            NameSpec::parse(text)
+                .unwrap()
+                .expand(Some("printer"), 1, mac())
+        };
+        assert_eq!(make("*.{hostname}"), "*.printer");
+        assert_eq!(make("{hostname}.{hostname}"), "printer.printer");
+        assert_eq!(make("{mac}.{hostname}.lan"), "001122aabbcc.printer.lan");
     }
 
     #[test]
@@ -205,6 +213,17 @@ mod tests {
         ] {
             let error = NameSpec::parse(text).unwrap_err().to_string();
             assert!(error.contains(wrong), "{text:?}: {error}");
+        }
+        // Whatever the words, each of these is refused.
+        for text in [
+            "hostname}",
+            "nas}",
+            "{}",
+            "{Hostname}",
+            "{{hostname}}",
+            "{n}.{mac}",
+        ] {
+            assert!(NameSpec::parse(text).is_err(), "{text:?}");
         }
     }
 

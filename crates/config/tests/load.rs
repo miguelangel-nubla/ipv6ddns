@@ -1520,11 +1520,297 @@ resolvers:
             .any(|p| p.contains("has a CNAME and other records")),
         "{problems:#?}"
 
+
+/// Whether a problem is said at `key`, of the configuration written in `text`.
+fn said_at(text: &str, key: &str) -> bool {
+    let said = problems(text);
+    let found = said.iter().any(|p| p.starts_with(&format!("{key}: ")));
+    assert!(found, "nothing at {key}: {said:#?}");
+    found
+}
+
 /// A resolver of the listener lan, which asks 192.168.1.1, and then `more` of its keys.
 fn resolver(more: &str) -> String {
     format!(
         "listeners:\n  lan:\n    listen: dns://192.168.1.2\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: 192.168.1.1\n{more}"
     )
+}
+
+fn loads(text: &str) -> Config {
+    load(text, &sources()).unwrap_or_else(|problems| panic!("{text}\n{problems:#?}"))
+}
+
+#[test]
+fn a_device_of_home_assistant_has_its_key_one_way() {
+    let device = "listeners:\n  device:\n    listen: esphome://192.168.1.0/24\nhomeassistant:\n  listeners:\n    - device\n";
+    let key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+    let config = loads(&format!("{device}  key: {key}\n"));
+    let home = config.homeassistant.unwrap();
+    assert_eq!(
+        (
+            home.name.as_str(),
+            home.friendly_name.as_str(),
+            home.announce
+        ),
+        ("ipv6ddns", "ipv6ddns", true)
+    );
+    assert_eq!(home.key, Some([1; 32]));
+    let provisioned = loads(&format!("{device}  key_provisioning: true\n"));
+    assert_eq!(provisioned.homeassistant.unwrap().key, None);
+
+    // Read from a file, with the end of its line.
+    let name = format!("ipv6ddns-homeassistant-key-{}", std::process::id());
+    let file = std::env::temp_dir().join(&name);
+    std::fs::write(&file, format!("{key}\n")).unwrap();
+    let from_file = load(&format!("{device}  key: ${{file:{name}}}\n"), &sources());
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(from_file.unwrap().homeassistant.unwrap().key, Some([1; 32]));
+
+    for (more, key) in [
+        (
+            format!("  key: {key}\n  key_provisioning: true\n"),
+            "homeassistant.key",
+        ),
+        (String::new(), "homeassistant.key"),
+        ("  key: c2hvcnQ=\n".to_string(), "homeassistant.key"),
+        (
+            "  key_provisioning: true\n  name: IPv6DDNS\n".to_string(),
+            "homeassistant.name",
+        ),
+    ] {
+        said_at(&format!("{device}{more}"), key);
+    }
+    said_at(
+        "listeners:\n  device:\n    listen: esphome://192.168.1.0/24\nhomeassistant:\n  listeners: []\n  key_provisioning: true\n",
+        "homeassistant.listeners",
+    );
+    said_at(
+        "homeassistant:\n  listeners:\n    - device\n  key_provisioning: true\n",
+        "homeassistant.listeners[0]",
+    );
+}
+
+#[test]
+fn a_source_of_home_assistant_needs_its_device() {
+    said_at(
+        "sources:\n  wan:\n    type: homeassistant\n    entity: sensor.router_wan_ip\n",
+        "sources.wan",
+    );
+}
+
+#[test]
+fn an_entry_of_home_assistant_is_in_a_listener_of_the_device_alone() {
+    // The device's listener without an entry of its own.
+    said_at(
+        "listeners:\n  device:\n    listen: http://8053\nweb:\n  listeners:\n    - device\nhomeassistant:\n  listeners:\n    - device\n  key_provisioning: true\n",
+        "listeners.device.listen",
+    );
+    // An entry of the device's in a listener it doesn't use.
+    said_at(
+        "listeners:\n  web:\n    listen:\n      - http://8053\n      - esphome://192.168.1.0/24\nweb:\n  listeners:\n    - web\n",
+        "listeners.web.listen[1]",
+    );
+}
+
+#[test]
+fn an_empty_allow_is_refused_wherever_it_is_written() {
+    let empty = Sources {
+        variable: Box::new(|name| (name == "EMPTY").then(String::new)),
+        folder: std::env::temp_dir(),
+    };
+    let key = "    updates:\n      keys:\n        nas:\n          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\n          permissions:\n            - names:\n                zone: lan.example.com\n";
+    for value in ["[]", "\"\"", "\"  \"", "${EMPTY}"] {
+        for (text, at) in [
+            (
+                resolver(&format!("    allow: {value}\n")),
+                "resolvers.lan.allow",
+            ),
+            (
+                resolver(&format!("{key}      allow: {value}\n")),
+                "resolvers.lan.updates.allow",
+            ),
+            (
+                resolver(&format!("{key}          allow: {value}\n")),
+                "resolvers.lan.updates.keys.nas.allow",
+            ),
+        ] {
+            let said: Vec<String> = match load(&text, &empty) {
+                Ok(_) => panic!("{value} loads at {at}"),
+                Err(problems) => problems.iter().map(ToString::to_string).collect(),
+            };
+            assert!(
+                said.iter().any(|p| p.starts_with(&format!("{at}: "))),
+                "{value} at {at}: {said:#?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_address_of_allow_is_that_address_alone() {
+    let key = "    updates:\n      keys:\n        nas:\n          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\n          permissions:\n            - names:\n                zone: lan.example.com\n";
+    let config = loads(&resolver(&format!(
+        "    allow:\n      - 10.0.0.7\n      - fd00::7\n{key}          allow:\n            - 192.168.1.1\n"
+    )));
+    let resolver_ = &config.resolvers["lan"];
+    assert_eq!(
+        format!("{:?}", resolver_.allow.as_ref().unwrap()),
+        "[10.0.0.7/32, fd00::7/128]"
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            resolver_.updates.keys["nas"].allow.as_ref().unwrap()
+        ),
+        "[192.168.1.1/32]"
+    );
+    said_at(
+        &resolver("    allow:\n      - 10.0.0.0/8\n      - lan\n"),
+        "resolvers.lan.allow[1]",
+    );
+    said_at(
+        &resolver(&format!("{key}          allow:\n            - lan\n")),
+        "resolvers.lan.updates.keys.nas.allow[0]",
+    );
+}
+
+#[test]
+fn a_cache_of_no_size_is_none() {
+    assert_eq!(
+        loads(&resolver("    cache_size: 0\n")).resolvers["lan"].cache_size,
+        0
+    );
+    assert_eq!(
+        loads(&resolver("    cache_size: 500\n")).resolvers["lan"].cache_size,
+        500
+    );
+}
+
+#[test]
+fn a_zone_of_resolvers_is_answered_by_those_it_names() {
+    let two = "listeners:\n  a:\n    listen: dns://192.168.1.2\n  b:\n    listen: dns://192.168.1.3\nresolvers:\n  a:\n    listeners:\n      - a\n    upstream: 192.168.1.1\n  b:\n    listeners:\n      - b\n    upstream: 192.168.1.1\nzones:\n  home:\n    provider: resolver\n    zone: lan.example.com\n";
+    let config = loads(&format!("{two}    resolvers:\n      - a\n      - b\n"));
+    let home = &config.local_zones["home"];
+    assert_eq!(home.resolvers, ["a", "b"]);
+    assert_eq!(home.ttl, Duration::from_secs(60), "a minute, without ttl");
+
+    said_at(
+        "zones:\n  home:\n    provider: resolver\n    zone: lan.example.com\n",
+        "zones.home",
+    );
+    assert!(
+        problems(&format!(
+            "{two}    resolvers:\n      - a\n      - A\n      - a\n"
+        ))
+        .iter()
+        .any(|p| p.starts_with("zones.home.resolvers")),
+    );
+    said_at(&format!("{two}    resolvers: []\n"), "zones.home.resolvers");
+}
+
+#[test]
+fn a_bootstrap_and_the_upstream_servers_it_looks_up() {
+    let named = |upstream: &str, more: &str| {
+        format!(
+            "listeners:\n  lan:\n    listen: dns://192.168.1.2\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: {upstream}\n{more}"
+        )
+    };
+    said_at(
+        &named("dns.example.net", "    bootstrap:\n      - dns.quad9.net\n"),
+        "resolvers.lan.bootstrap[0]",
+    );
+    // Encrypted or not, a host name is looked up.
+    said_at(
+        &named("tls://dns.example.net", ""),
+        "resolvers.lan.upstream",
+    );
+    said_at(
+        &named("https://dns.example.net/dns-query", ""),
+        "resolvers.lan.upstream",
+    );
+    let at_addresses = "\n      - tls://1.1.1.1\n      - https://1.1.1.1/dns-query";
+    said_at(
+        &named(at_addresses, "    bootstrap: 9.9.9.9\n"),
+        "resolvers.lan.bootstrap",
+    );
+    loads(&named(at_addresses, ""));
+
+    let config = loads(&named(
+        "DNS.Example.NET.",
+        "    bootstrap:\n      - 9.9.9.9\n      - \"[2620:fe::fe]:53\"\n",
+    ));
+    assert_eq!(
+        config.resolvers["lan"].bootstrap,
+        [
+            "9.9.9.9:53".parse().unwrap(),
+            "[2620:fe::fe]:53".parse().unwrap()
+        ]
+    );
+}
+
+#[test]
+fn what_is_no_domain_to_forward_is_said_at_its_key() {
+    let forward = |entries: &str| resolver(&format!("    forward:\n{entries}"));
+    said_at(
+        &forward("      - domain: \".\"\n        upstream: 10.0.0.1\n"),
+        "resolvers.lan.forward[0].domain",
+    );
+    said_at(
+        &forward("      - domain: lan..example.com\n        upstream: 10.0.0.1\n"),
+        "resolvers.lan.forward[0].domain",
+    );
+    said_at(
+        &forward(
+            "      - domain: lan.example.com\n        upstream: 10.0.0.1\n      - domain: LAN.example.com.\n        upstream: 10.0.0.2\n",
+        ),
+        "resolvers.lan.forward[1].domain",
+    );
+    said_at(
+        &forward("      - domain: lan.example.com\n        upstream: []\n"),
+        "resolvers.lan.forward[0].upstream",
+    );
+    said_at(
+        &forward(
+            "      - domain: lan.example.com\n        upstream:\n          - 10.0.0.1\n          - maas dns\n",
+        ),
+        "resolvers.lan.forward[0].upstream[1]",
+    );
+    // A server given by host name is looked up by the bootstrap, which it makes of use.
+    let by_name = forward("      - domain: lan.example.com\n        upstream: maas.example.net\n");
+    assert!(
+        problems(&by_name)
+            .iter()
+            .any(|p| p.starts_with("resolvers.lan.") && p.contains("bootstrap")),
+        "{:#?}",
+        problems(&by_name)
+    );
+    loads(&format!("{by_name}    bootstrap: 9.9.9.9\n"));
+}
+
+#[test]
+fn a_blocked_answer_is_nxdomain_for_a_minute_without_more() {
+    let lists = "blocklists:\n  pro:\n    url: https://lists.example/pro.txt\n";
+    let block = |more: &str| {
+        format!(
+            "{lists}{}",
+            resolver(&format!("    block:\n      lists:\n        - pro\n{more}"))
+        )
+    };
+    let config = loads(&block("      allow:\n        - School.Example.com.\n"));
+    let blocked = config.resolvers["lan"].block.as_ref().unwrap();
+    assert_eq!(blocked.answer, resolver::BlockedAnswer::NxDomain);
+    assert_eq!(blocked.ttl, Duration::from_secs(60));
+    assert_eq!(blocked.allow[0].to_string(), "school.example.com.");
+    for ttl in ["0s", "500ms"] {
+        said_at(
+            &block(&format!("      ttl: {ttl}\n")),
+            "resolvers.lan.block.ttl",
+        );
+    }
+    said_at(
+        &block("      allow:\n        - bücher.example\n"),
+        "resolvers.lan.block.allow[0]",
+    );
 }
 
 #[test]
@@ -1546,4 +1832,260 @@ fn a_loop_of_cnames_is_found_through_the_resolver_and_a_wildcard() {
             .any(|p| p.contains("are a loop")),
         "through a wildcard"
     );
+}
+
+#[test]
+fn a_certificate_of_acme_with_its_files_and_one_without() {
+    let text = r#"
+state_dir: /var/lib/ipv6ddns
+listeners:
+  lan:
+    listen:
+      - dns://192.168.1.2
+      - tls://192.168.1.2
+    tls: home
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+certificates:
+  home:
+    certificate: home.pem
+    key: home.key
+    acme:
+      names:
+        - dns.lan
+      zone: public
+zones:
+  public:
+    provider: cloudflare
+    token: abc
+    zone: example.com
+  near:
+    provider: resolver
+    zone: lan.example.com
+"#;
+    let config = loads(text);
+    let home = &config.certificates["home"];
+    assert_eq!(
+        (home.certificate.clone(), home.key.clone()),
+        (
+            absolute("/var/lib/ipv6ddns").join("home.pem"),
+            absolute("/var/lib/ipv6ddns").join("home.key")
+        ),
+        "where what is got is written"
+    );
+    said_at(
+        &text.replace("    key: home.key\n", ""),
+        "certificates.home",
+    );
+    said_at(
+        &text.replace("      zone: public\n", "      zone: near\n"),
+        "certificates.home.acme.zone",
+    );
+}
+
+/// A resolver of keys of updates, for the zone public of example.com and the push source vps.
+fn updates(keys: &str) -> String {
+    format!(
+        "sources:\n  vps:\n    type: push\n    password: x\nzones:\n  public:\n    provider: cloudflare\n    token: abc\n    zone: example.com\n{}",
+        resolver(&format!("    updates:\n      keys:\n{keys}"))
+    )
+}
+
+const SECRET: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
+
+#[test]
+fn what_keys_of_updates_may_change_is_one_key_s() {
+    // A name, its wildcard and its full spelling are one challenge of one permission.
+    loads(&updates(&format!(
+        "        nas:\n          secret: {SECRET}\n          permissions:\n            - challenges:\n                zone: public\n                names:\n                  - apps\n                  - \"*.apps\"\n                  - apps.example.com\n"
+    )));
+    let addresses = "          permissions:\n            - addresses:\n                source: vps\n                zone: example.com\n";
+    said_at(
+        &updates(&format!(
+            "        a:\n          secret: {SECRET}\n{addresses}        b:\n          secret: {SECRET}\n{addresses}"
+        )),
+        "resolvers.lan.updates.keys.b.permissions[0]",
+    );
+    // Of two resolvers.
+    let challenge = |name: &str| {
+        format!(
+            "    updates:\n      keys:\n        {name}:\n          secret: {SECRET}\n          permissions:\n            - challenges:\n                zone: public\n                names:\n                  - nas\n"
+        )
+    };
+    let two = format!(
+        "zones:\n  public:\n    provider: cloudflare\n    token: abc\n    zone: example.com\nlisteners:\n  a:\n    listen: dns://192.168.1.2\n  b:\n    listen: dns://192.168.1.3\nresolvers:\n  a:\n    listeners:\n      - a\n    upstream: 192.168.1.1\n{}  b:\n    listeners:\n      - b\n    upstream: 192.168.1.1\n{}",
+        challenge("one"),
+        challenge("two")
+    );
+    said_at(&two, "resolvers.b.updates.keys.two.permissions[0]");
+
+    said_at(
+        &resolver("    updates:\n      keys: {}\n"),
+        "resolvers.lan.updates.keys",
+    );
+    said_at(
+        &updates(&format!(
+            "        a:\n          secret: {SECRET}\n          permissions:\n            - addresses:\n                source: vps\n                zone: example.com\n                name: nas.example.org.\n"
+        )),
+        "resolvers.lan.updates.keys.a.permissions[0].addresses.name",
+    );
+    said_at(
+        &updates(&format!(
+            "        a:\n          secret: {SECRET}\n          permissions:\n            - challenges:\n                zone: public\n                names: []\n"
+        )),
+        "resolvers.lan.updates.keys.a.permissions[0].challenges.names",
+    );
+}
+
+#[test]
+fn the_times_of_a_zone_and_of_the_discovery() {
+    let zone = |more: &str| {
+        format!(
+            "zones:\n  public:\n    provider: cloudflare\n    token: abc\n    zone: example.com\n{more}"
+        )
+    };
+    let public = &loads(&zone("")).zones["public"];
+    assert_eq!(
+        (public.debounce, public.retry),
+        (Duration::from_secs(10), Duration::from_secs(60))
+    );
+    assert_eq!(
+        loads(&zone("    debounce: 0\n")).zones["public"].debounce,
+        Duration::ZERO
+    );
+    assert_eq!(
+        loads(&zone("    retry: 1s\n")).zones["public"].retry,
+        Duration::from_secs(1)
+    );
+    said_at(&zone("    retry: 500ms\n"), "zones.public.retry");
+
+    let discovery = loads("discovery:\n  lifetime: 30m\n  rediscover: 5m\n").discovery;
+    assert_eq!(
+        discovery.rediscover,
+        Duration::from_secs(300),
+        "not a third of the lifetime"
+    );
+    said_at("discovery:\n  rediscover: 500ms\n", "discovery.rediscover");
+}
+
+#[test]
+fn a_plugin_is_asked_every_5_seconds_at_the_most() {
+    let plugin = |every: &str| {
+        format!(
+            "plugins:\n  router:\n    type: linux\n    address: 192.168.1.1\n    username: root\n    password: x\n    every: {every}\n"
+        )
+    };
+    for every in ["4s", "0"] {
+        said_at(&plugin(every), "plugins.router.every");
+    }
+    assert_eq!(
+        loads(&plugin("5s")).plugins["router"].every,
+        Duration::from_secs(5)
+    );
+}
+
+#[test]
+fn a_section_or_an_entry_that_is_no_mapping_is_said_at_its_key() {
+    said_at("discovery: all\n", "discovery");
+    said_at("discovery:\n  solicit: true\n", "discovery.solicit");
+    for (section, what) in [
+        ("plugins", "plugin"),
+        ("sources", "source"),
+        ("zones", "zone"),
+    ] {
+        let said = problems(&format!("{section}:\n  r: true\n"));
+        assert!(
+            said.iter().any(|p| p.starts_with(&format!("{section}.r: "))
+                && p.contains(&format!("not the settings of a {what}"))),
+            "{said:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_push_source_is_named_as_its_router_sends_it() {
+    let push = |name: &str| format!("sources:\n  \"{name}\":\n    type: push\n    password: x\n");
+    for name in ["a/b", " wan", "wan "] {
+        said_at(&push(name), &format!("sources.{name}"));
+    }
+    for name in ["home router", "wan.example.com", "casa-ñ"] {
+        assert!(loads(&push(name)).sources.contains_key(name), "{name}");
+    }
+    let other =
+        loads("sources:\n  \"a,b\":\n    type: static\n    addresses:\n      - 203.0.113.5\n");
+    assert!(other.sources.contains_key("a,b"));
+}
+
+#[test]
+fn two_listeners_have_two_server_names_whatever_their_spelling() {
+    let text = r#"
+listeners:
+  adults:
+    listen:
+      - tls://192.168.1.2
+    tls: home
+    server_name: kids.dns.local.example.com
+  kids:
+    listen:
+      - tls://192.168.1.2
+    tls: home
+    server_name: KIDS.dns.local.example.com.
+resolvers:
+  adults:
+    listeners:
+      - adults
+    upstream: 192.168.1.1
+  kids:
+    listeners:
+      - kids
+    upstream: 192.168.1.1
+certificates:
+  home:
+    certificate: fullchain.pem
+    key: privkey.pem
+"#;
+    said_at(text, "listeners.kids.server_name");
+}
+
+#[test]
+fn a_web_server_without_listeners_is_refused() {
+    said_at("web:\n  listeners: []\n", "web.listeners");
+}
+
+#[test]
+fn the_defaults_the_reference_states_are_the_loader_s() {
+    let schema = config::schema::schema().to_string();
+    for stated in [
+        "How long a change waits for others, to send them to the provider together. Default: 10s.",
+        "How long after an update that failed it is tried again. Default: 1m.",
+        "How long a client keeps a blocked answer, from a second to a day. Default: 1m.",
+        "The TTL of its records. Default: 1m.",
+        "How often it is downloaded again, an hour at the least. Default: 24h.",
+        "How many answers of its upstream servers it keeps. Default: 10000.",
+    ] {
+        assert!(
+            schema.contains(stated),
+            "the schema no longer says {stated:?}"
+        );
+    }
+    let public = &loads(
+        "zones:\n  public:\n    provider: cloudflare\n    token: abc\n    zone: example.com\n",
+    )
+    .zones["public"];
+    assert_eq!(
+        (public.debounce, public.retry),
+        (Duration::from_secs(10), Duration::from_secs(60))
+    );
+    let config = loads(&format!(
+        "blocklists:\n  pro:\n    url: https://lists.example/pro.txt\n{}zones:\n  home:\n    provider: resolver\n    zone: lan.example.com\n",
+        resolver("    block:\n      lists:\n        - pro\n")
+    ));
+    let lan = &config.resolvers["lan"];
+    assert_eq!(lan.block.as_ref().unwrap().ttl, Duration::from_secs(60));
+    assert_eq!(lan.cache_size, 10000);
+    assert_eq!(config.local_zones["home"].ttl, Duration::from_secs(60));
+    assert_eq!(config.blocklists["pro"].every, Duration::from_secs(86400));
 }

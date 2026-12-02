@@ -69,6 +69,15 @@ mod tests {
     }
 
     #[test]
+    fn a_name_written_as_a_number_is_that_name_in_the_order_written() {
+        let value = tree("sources:\n  7: {}\n  2001: {}\nlisteners:\n  10: {}\n  2: {}\n").unwrap();
+        let keys =
+            |of: &str| -> Vec<String> { value[of].as_object().unwrap().keys().cloned().collect() };
+        assert_eq!(keys("sources"), ["7", "2001"]);
+        assert_eq!(keys("listeners"), ["10", "2"]);
+    }
+
+    #[test]
     fn the_words_of_yaml_1_1_are_words() {
         let value =
             tree("a: yes\nb: no\nc: on\nd: off\ne: y\nf: true\ng: False\nyes: 1\n").unwrap();

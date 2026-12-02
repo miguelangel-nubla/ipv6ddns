@@ -172,6 +172,10 @@ mod tests {
         );
         assert!(serde_json::from_str::<Span>("-1").is_err());
         assert!(serde_json::from_str::<Span>("1.5").is_err());
+        // Too large for a time, or below zero: refused, not wrapped.
+        for number in ["1e300", "1e15", "-1e12", "18446744073709551616"] {
+            assert!(serde_json::from_str::<Span>(number).is_err(), "{number}");
+        }
         assert!(
             serde_json::from_str::<Span>("true")
                 .unwrap_err()
