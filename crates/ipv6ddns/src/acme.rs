@@ -54,10 +54,16 @@ pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut written = options.open(&beside)?;
-    written.write_all(text.as_bytes())?;
-    written.sync_all()?;
-    std::fs::rename(&beside, file)
+    let written = options.open(&beside).and_then(|mut written| {
+        written.write_all(text.as_bytes())?;
+        written.sync_all()
+    });
+    let result = written.and_then(|()| std::fs::rename(&beside, file));
+    // What failed leaves nothing beside.
+    if result.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    result
 }
 
 /// A private key in PEM, as `openssl` writes one.

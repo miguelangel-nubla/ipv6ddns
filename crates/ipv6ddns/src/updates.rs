@@ -866,6 +866,8 @@ fn save_names(file: &Path, names: &Names) -> Result<(), String> {
     std::fs::write(&beside, text)
         .and_then(|()| std::fs::rename(&beside, file))
         .map_err(|error| {
+            // What failed leaves nothing beside.
+            let _ = std::fs::remove_file(&beside);
             format!(
                 "the names can't be kept in {}: {error}. Is state_dir a folder ipv6ddns can write?",
                 file.display()
