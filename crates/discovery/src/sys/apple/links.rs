@@ -250,17 +250,23 @@ fn changes(before: &State, now: &State) -> Vec<Change> {
     changes
 }
 
-/// Tells every link and address the system has, and then each change it is seen to have made,
-/// until the receiver is dropped. It returns with an error when the system can't be asked.
+/// Tells every link and address the system has, [`Change::Whole`] once it told them all, and
+/// then each change it is seen to have made, until the receiver is dropped. It returns with an
+/// error when the system can't be asked.
 pub async fn watch_links(tell: mpsc::Sender<Change>) -> io::Result<()> {
     let mut before = State::default();
+    let mut whole = false;
     loop {
         let now = read()?;
-        for change in changes(&before, &now) {
+        let told = changes(&before, &now)
+            .into_iter()
+            .chain((!whole).then_some(Change::Whole));
+        for change in told {
             if tell.send(change).await.is_err() {
                 return Ok(());
             }
         }
+        whole = true;
         // An address the system still checks is usable within a second or two: it is
         // asked again soon, to ask the hosts from it as soon as it can be.
         let checking = now.addresses.values().any(|address| address.tentative);

@@ -22,7 +22,8 @@ use crate::links::Change;
 /// The kernel counts a neighbor's times in these parts of a second.
 const TICKS: u32 = 100;
 
-/// Tells every link, address and neighbor the kernel has, and then each change, until the
+/// Tells every link, address and neighbor the kernel has, [`Change::Whole`] once it told them
+/// all, and then each change, until the
 /// receiver is dropped. It returns with an error when the kernel can't be asked, or stops
 /// telling.
 pub async fn watch_links(changes: mpsc::Sender<Change>) -> io::Result<()> {
@@ -59,6 +60,9 @@ pub async fn watch_links(changes: mpsc::Sender<Change>) -> io::Result<()> {
         if !tell(neighbor_change(&neighbor)).await {
             return Ok(());
         }
+    }
+    if !tell(Some(Change::Whole)).await {
+        return Ok(());
     }
 
     while let Some((message, _)) = messages.next().await {

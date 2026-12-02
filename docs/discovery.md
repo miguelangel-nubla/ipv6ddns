@@ -177,6 +177,8 @@ Discovery asks the network, so it sends. It keeps that small, and spread out, so
 
 Whatever each of these paces itself to, an interface is sent at most 80 of the ARP requests, pings, checks and solicitations a second together, after a first 16 at once: past that they wait their turn.
 
+When the system's interfaces can't be read, discovery keeps those it had and reads them again after 5 seconds, then twice as long after each failure in a row, up to 5 minutes. Read again, they change only what differs, so nothing is asked of the network again for the failure alone.
+
 The rest it only hears. On a network of 150 hosts, after the first few seconds, it sends two or three packets a second. When many checks fall due together, as when the hosts all came at the start, they wait their turn, up to 4096, and the rest are dropped: an address that is not checked expires at its time.
 
 The report's `Traffic:` section shows what it sent and received, by interface and protocol, in all and in the last minute, and the most it sent in one second. `/metrics` has the same counts, as `ipv6ddns_discovery_packets_sent_total` and `ipv6ddns_discovery_packets_received_total`, and `ipv6ddns_discovery_busiest_second_packets`.

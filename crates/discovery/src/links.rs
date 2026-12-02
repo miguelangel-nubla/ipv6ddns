@@ -43,6 +43,8 @@ pub enum Change {
         mac: Mac,
         age: Duration,
     },
+    /// Everything the system had was told: what follows are changes of it.
+    Whole,
 }
 
 /// Which interfaces the discovery runs on, each a name or a pattern of names, as [`of`] reads
@@ -354,16 +356,54 @@ impl Links {
                     age,
                 })]
             }
+            Change::Whole => Vec::new(),
         }
     }
 
-    /// Forgets every interface, and returns what that means for the table of hosts.
-    pub fn clear(&mut self) -> Vec<Event> {
+    /// Takes the interfaces as `now` has them, told again from nothing, and returns what that
+    /// means for the table of hosts: only what differs from what it had.
+    pub fn replace(&mut self, now: Links) -> Vec<Event> {
+        let mut events = Vec::new();
         let indices: Vec<u32> = self.links.keys().copied().collect();
-        indices
-            .into_iter()
-            .flat_map(|index| self.apply(Change::LinkGone { index }))
-            .collect()
+        for index in indices {
+            let Some(after) = now.links.get(&index) else {
+                events.extend(self.apply(Change::LinkGone { index }));
+                continue;
+            };
+            let gone: Vec<IpAddr> = self.links[&index]
+                .addresses
+                .keys()
+                .filter(|ip| !after.addresses.contains_key(ip))
+                .copied()
+                .collect();
+            for ip in gone {
+                events.extend(self.apply(Change::AddressGone { index, ip }));
+            }
+        }
+        for (index, link) in now.links {
+            events.extend(self.apply(Change::Link {
+                index,
+                name: link.name,
+                mac: link.mac,
+                up: link.up,
+                loopback: link.loopback,
+            }));
+            for (ip, address) in link.addresses {
+                events.extend(self.apply(Change::Address {
+                    index,
+                    ip,
+                    prefix_len: address.prefix_len,
+                    tentative: address.tentative,
+                    temporary: address.temporary,
+                }));
+            }
+        }
+        events
+    }
+
+    /// A new, empty set of interfaces, of the same selection.
+    pub fn empty(&self) -> Links {
+        Links::new(self.selection.clone())
     }
 
     /// The interfaces the discovery runs on, now.
@@ -809,5 +849,45 @@ mod tests {
         assert!(!link.on_link(ip("2001:db8:2::1")));
         assert!(!link.on_link(ip("192.168.2.1")));
         assert!(!link.on_link(ip("2606:4700::1111")));
+    }
+
+    #[test]
+    fn links_told_again_from_nothing_change_only_what_differs() {
+        let mut links = Links::default();
+        links.apply(link(2, "eth0", true));
+        links.apply(address(2, "2001:db8::1", false));
+        links.apply(address(2, "2001:db8::2", false));
+        links.apply(link(3, "eth1", true));
+        links.apply(address(3, "2001:db8:3::1", false));
+        let before = links.usable_links();
+
+        let mut same = links.empty();
+        same.apply(link(3, "eth1", true));
+        same.apply(address(3, "2001:db8:3::1", false));
+        same.apply(link(2, "eth0", true));
+        same.apply(address(2, "2001:db8::2", false));
+        same.apply(address(2, "2001:db8::1", false));
+        assert!(links.replace(same).is_empty());
+        assert_eq!(links.usable_links(), before);
+
+        let mut now = links.empty();
+        now.apply(link(2, "eth0", true));
+        now.apply(address(2, "2001:db8::1", false));
+        now.apply(address(2, "2001:db8::9", false));
+        now.apply(link(4, "eth2", true));
+        assert_eq!(
+            told(&links.replace(now)),
+            [
+                "gone 2001:db8::2 on eth0",
+                "gone 2001:db8:3::1 on eth1",
+                "own 2001:db8::9 on eth0",
+            ]
+        );
+        let names: Vec<String> = links
+            .usable_links()
+            .iter()
+            .map(|l| l.interface.to_string())
+            .collect();
+        assert_eq!(names, ["eth0", "eth2"]);
     }
 }

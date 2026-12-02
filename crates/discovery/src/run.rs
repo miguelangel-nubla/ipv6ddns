@@ -28,6 +28,13 @@ impl Reports {
     pub async fn tell(&self, event: Event) {
         let _ = self.0.send(event).await;
     }
+
+    /// Reports whose events are read from the receiver, for a test.
+    #[cfg(test)]
+    pub(crate) fn channel(size: usize) -> (Self, mpsc::Receiver<Event>) {
+        let (tx, rx) = mpsc::channel(size);
+        (Self(tx), rx)
+    }
 }
 
 /// The hosts, for whoever reads them.
