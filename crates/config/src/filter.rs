@@ -49,11 +49,12 @@ pub struct AddressFilter {
     /// passes, and every address until the router sends one.
     #[serde(default)]
     pub prefix_source: Option<String>,
-    /// Its bits are those of one of these, where the mask has a one: as
-    /// `::1/::ffff:ffff:ffff:ffff`, for the addresses that end in `::1` in any network.
+    /// Its bits are those of every one of these, where the mask has a one: as
+    /// `::1/::ffff:ffff:ffff:ffff`, for the addresses that end in `::1` in any network. For one
+    /// mask or another, write a filter for each.
     #[serde(default)]
     pub mask: Vec<MaskedAddress>,
-    /// It was seen in one of these ways.
+    /// It was seen in each of these ways. For one way or another, write a filter for each.
     #[serde(default)]
     pub seen: Vec<SeenBy>,
     /// It was seen in none of these ways.
@@ -123,7 +124,8 @@ pub enum MacType {
 pub enum Kind {
     /// One the whole internet reaches: not private, nor of one link.
     Global,
-    /// An IPv4 address of a private network: 10/8, 172.16/12 or 192.168/16.
+    /// An address of a private network: of IPv4, 10/8, 172.16/12 or 192.168/16, and of IPv6, a
+    /// unique local one, fc00::/7.
     Private,
     /// A unique local IPv6 address: fc00::/7.
     Ula,
@@ -438,12 +440,14 @@ impl AddressFilter {
                 .iter()
                 .all(|rule| is_kind(rule.kind, mac, address) != rule.not)
             && self.prefix.is_none_or(|prefix| prefix.contains(ip))
-            && (self.mask.is_empty() || self.mask.iter().any(|masked| masked.matches(ip)))
-            && (self.seen.is_empty()
-                || address
+            // Every rule of a filter must hold: one or another is a filter for each.
+            && self.mask.iter().all(|masked| masked.matches(ip))
+            && self.seen.iter().all(|seen| {
+                address
                     .records
                     .iter()
-                    .any(|r| self.seen.iter().any(|seen| seen.matches(&r.origin))))
+                    .any(|record| seen.matches(&record.origin))
+            })
             && !address
                 .records
                 .iter()
@@ -458,6 +462,7 @@ pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
         (Kind::LinkLocal, IpAddr::V4(v4)) => v4.is_link_local(),
         (Kind::Ula, IpAddr::V6(v6)) => v6.is_unique_local(),
         (Kind::Private, IpAddr::V4(v4)) => v4.is_private(),
+        (Kind::Private, IpAddr::V6(v6)) => v6.is_unique_local(),
         (Kind::Cgnat, IpAddr::V4(v4)) => v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64,
         // What every network routes: 2000::/3 of IPv6, and of IPv4 what is of no network set apart.
         (Kind::Global, IpAddr::V6(v6)) => v6.octets()[0] & 0xe0 == 0x20,

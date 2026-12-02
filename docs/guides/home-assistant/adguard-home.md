@@ -24,7 +24,8 @@ tasks:
             - 6
     names:
       adguard:
-        - "{hostname}-{n}" # printer.lan.example.com, and printer-2.lan.example.com when two say printer
+        - "{hostname}"     # printer.lan.example.com
+        - "{n}.{hostname}" # 1.printer.lan.example.com, 2.printer.lan.example.com when two say printer
   homeassistant:
     hosts:
       - self: true         # this machine: Home Assistant, and the apps on its network

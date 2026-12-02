@@ -75,16 +75,9 @@ In a filter:
 | `ip` | `address`, with the same keys under it |
 | `ip.seen[].interfaces` | `address.seen[].on` |
 
-Some rules of a filter mean something else now. A configuration that uses them loads, and takes other addresses, so check each:
-
-- **`seen` takes an address seen in any one of its ways.** 0.31 wanted one of each. For an address seen in two ways, write two filters.
-- **`mask` takes an address that matches any one of its masks.** 0.31 wanted every one.
-- **`private` is IPv4's alone**: `10/8`, `172.16/12` and `192.168/16`. 0.31 took IPv6's unique local addresses too, which are `ula`: write both, for both.
-
 In the names:
 
 - **`@` is the zone itself**, where 0.31 took an empty name.
-- **`{n}` leaves the first host of a name without a number**: `"{hostname}-{n}"` is `printer`, and then `printer-2`. 0.31 numbered from 1, as `1.printer`. `"{n}.{hostname}"` is refused: write `"{hostname}-{n}"`.
 - **A name with a dot at its end is in full**, and must be of the zone.
 - **A link-local address is in no record** unless a filter asks for it, with `link_local` in its `type`.
 

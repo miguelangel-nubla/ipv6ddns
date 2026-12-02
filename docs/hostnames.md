@@ -29,7 +29,7 @@ tasks:
     names:
       home:
         - "{hostname}"
-        - "{hostname}-{n}"
+        - "{n}.{hostname}"
 ```
 
 How the parts fit together:
@@ -47,20 +47,20 @@ For a complete setup, see the guide [every machine on the network by name](guide
 | In the name | It is | The name's addresses |
 |---|---|---|
 | `{hostname}` | A name of the host | Those of every host with that name that the filters match |
-| `{n}` | The host's number among hosts with the same name, ordered by MAC: none for the first, then 2, 3 and on. Needs `{hostname}` | The host's own |
+| `{n}` | The host's position among hosts with the same name, from 1, ordered by MAC. Needs `{hostname}` | The host's own |
 | `{mac}` | The host's MAC, as twelve digits: `001122334455` | The host's own |
 
-Write a template in quotes, because YAML gives a bare `{` a meaning of its own. You can add text around the placeholders: `"{hostname}.lan"`, `"{hostname}-{n}"`, `"dev-{mac}"`, or `"*.{hostname}"` for a wildcard.
+Write a template in quotes, because YAML gives a bare `{` a meaning of its own. You can add text around the placeholders: `"{hostname}.lan"`, `"{n}.{hostname}"`, `"dev-{mac}"`, or `"*.{hostname}"` for a wildcard.
 
 - **`{hostname}` on its own** is one name shared by every host called that. If two devices both say `printer`, `printer` has the addresses of both. A host with several names, say one from mDNS and another from the router's leases, gets each of them.
-- **`{hostname}-{n}`** tells hosts with the same name apart: `printer`, then `printer-2`, in MAC order. The first host has no number, and the `-` or `_` before it goes with it. The number is only the host's place among the hosts present right now: when `printer` leaves, `printer-2` becomes `printer`.
+- **`{n}.{hostname}`** tells hosts with the same name apart: `1.printer`, `2.printer`, in MAC order. The number is only the host's position among the hosts present right now: when `1.printer` leaves, the other one becomes `1.printer`. A host that is alone with its name is `1.printer`, beside `printer` of `{hostname}`.
 - **`{mac}`** stays the same whichever hosts come and go, and whatever the host calls itself. It needs no name at all, so `"dev-{mac}"` names every host the filters match.
 
 ## A name written wins
 
 Any device on the network can claim to be called `nas` or `router`. So a name written in the configuration always beats a template:
 
-- **A task's fixed name** keeps only its own tasks' addresses. A host that calls itself the same, and would get that name from a template in the same zone, is left out of it. The log says so once.
+- **A task's fixed name** keeps only its own tasks' addresses. A host that calls itself the same, and would get that name from a template in the same zone, is left out of it. At a provider, the log says so once.
 - **A resolver zone's record** stays as written. A host with the same name doesn't change its answer.
 
 A name that isn't in the configuration has no such protection. Say you created a record by hand at a provider, `www`. A template `"{hostname}"` takes it over as soon as a host on the network says it's called `www`. The record gets that host's addresses, and the addresses you gave it are removed. To keep the hosts' names apart from your own records, put something around the placeholder, such as `"{hostname}.lan"` or `"{hostname}.hosts"`.
@@ -87,5 +87,5 @@ ipv6ddns can't know about the names it created before it was last started. If a 
 | The mistake | The error |
 |---|---|
 | A placeholder that doesn't exist | `tasks.lan.names.home[0]: "{host}" has {host}, which is nothing a name is made of: write {hostname}, {mac} or {n}` |
-| `{n}` without `{hostname}` | `tasks.lan.names.home[0]: "{n}.lan" has {n} without {hostname}: {n} tells apart the hosts of one name, as {hostname}-{n}` |
+| `{n}` without `{hostname}` | `tasks.lan.names.home[0]: "{n}.lan" has {n} without {hostname}: {n} tells apart the hosts of one name, as {n}.{hostname}` |
 | A brace on its own | `tasks.lan.names.home[0]: "nas}" is not a name: the character '}' can't be in a DNS name: a name has letters, digits, hyphens and underscores, with dots between its parts` |

@@ -237,6 +237,7 @@ mod tests {
                     addresses: addresses.iter().map(|a| a.parse().unwrap()).collect(),
                     written: *written,
                     tasks: BTreeSet::new(),
+                    shadowed: false,
                 };
                 ((*name).to_string(), wanted)
             })

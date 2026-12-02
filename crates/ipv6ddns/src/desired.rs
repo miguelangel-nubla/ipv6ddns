@@ -30,6 +30,9 @@ pub struct Wanted {
     /// Whether a task writes the name as it is. One a template makes is there only while a host
     /// has it, and gives way to one written.
     pub written: bool,
+    /// Whether a template gave a host this name, written in a task, and the host was left out
+    /// of it: for the log.
+    pub shadowed: bool,
     /// The tasks that give it addresses.
     pub tasks: BTreeSet<String>,
 }
@@ -80,6 +83,7 @@ pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
                 let mut give = |name: String, addresses: &BTreeSet<IpAddr>, is_written: bool| {
                     let name = name.to_ascii_lowercase();
                     if !is_written && written_here.is_some_and(|names| names.contains(&name)) {
+                        names.entry(name).or_default().shadowed = true;
                         return;
                     }
                     let wanted = names.entry(name).or_default();
@@ -191,7 +195,7 @@ tasks:
       - address:
           type: [ula]
     names:
-      lan: ["{hostname}-{n}", "dev-{mac}"]
+      lan: ["{hostname}", "{n}.{hostname}", "dev-{mac}"]
 "#;
 
     /// The same, with two sources, and a task that takes one beside a host's addresses.
@@ -334,16 +338,19 @@ tasks:
             of(&desired, "lan"),
             [
                 "*.nas = ",
+                "1.cam (template) = fd00::3",
+                "1.camera (template) = fd00::3",
+                "1.printer (template) = fd00::1",
+                "2.printer (template) = fd00::2",
                 "cam (template) = fd00::3",
                 "camera (template) = fd00::3",
                 "dev-001122334401 (template) = fd00::1",
                 "dev-001122334402 (template) = fd00::2",
                 "dev-001122334403 (template) = fd00::3",
                 "nas = ",
-                "printer (template) = fd00::1",
-                "printer-2 (template) = fd00::2",
+                "printer (template) = fd00::1 fd00::2",
             ],
-            "two hosts of one name are told apart by their number, and a host the task takes no address of has no name"
+            "two hosts of one name share it, and are told apart by their number; a host the task takes no address of has no name"
         );
         // The host gone, its names are gone: not left with no address.
         let fewer = super::desired(
@@ -355,6 +362,7 @@ tasks:
             of(&fewer, "lan"),
             [
                 "*.nas = ",
+                "1.printer (template) = fd00::1",
                 "dev-001122334401 (template) = fd00::1",
                 "nas = ",
                 "printer (template) = fd00::1"
@@ -372,6 +380,7 @@ tasks:
             of(&desired, "lan"),
             [
                 "*.nas = 2001:db8::55",
+                "1.nas (template) = fd00::9",
                 "dev-001122334409 (template) = fd00::9",
                 "nas = 2001:db8::55",
             ],

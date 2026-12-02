@@ -66,7 +66,7 @@ See the example [this machine](#6-this-machine-ipv6ddns-runs-on).
 | `type` | A list of kinds | An address of every kind in the list, and of none written with a `!` |
 | `prefix` | One network | An address inside it |
 | `prefix_source` | A push source | An address inside the IPv6 prefix that source's router sent last |
-| `mask` | A list of `VALUE/MASK` | An address that matches one of them |
+| `mask` | A list of `VALUE/MASK` | An address that matches every one of them |
 | `seen`, `not_seen` | Lists of ways | An address by how it was seen: see [`seen`](#seen-and-not_seen) |
 
 **`family`** is IPv6 alone by default. That way, a filter that names a device's MAC doesn't also send the device's private IPv4 addresses to a public DNS once IPv4 discovery finds them. Give `4`, or both, for IPv4. For example, `family` `4` with `type` `private` takes a device's `192.168.x.x` address, for a local DNS.
@@ -80,7 +80,7 @@ See the example [this machine](#6-this-machine-ipv6ddns-runs-on).
 | Kind | Means |
 |---|---|
 | `global` | One the whole internet routes: an IPv6 address of `2000::/3`, or an IPv4 address of no network set apart |
-| `private` | An IPv4 address of a private network: `10/8`, `172.16/12` or `192.168/16` |
+| `private` | An address of a private network: of IPv4, `10/8`, `172.16/12` or `192.168/16`, and of IPv6, a unique local address, `fc00::/7` |
 | `ula` | A unique local IPv6 address: `fc00::/7` |
 | `cgnat` | An IPv4 address a provider shares among its customers: `100.64.0.0/10` |
 | `link_local` | One that works on its own link alone: `fe80::/10`, or `169.254.0.0/16` |
@@ -111,7 +111,7 @@ A link-local address goes to no name unless a filter asks for it, with `link_loc
 
 Discovery keeps a record of each way it saw an address. Each record has its own lifetime, and the address stays as long as any of its records does. A way matches only a record that is still there.
 
-- **`seen`** is a list of ways. The address must have a record that one of them matches.
+- **`seen`** is a list of ways. The address must have a record that matches each of them: one record for each way, or one for several.
 - **`not_seen`** is a list of ways. The address must have no record that any of them matches.
 
 There are two kinds of way.

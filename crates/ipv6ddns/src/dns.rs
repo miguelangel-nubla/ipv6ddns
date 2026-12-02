@@ -426,14 +426,24 @@ pub fn view_of(
         .filter(|(_, zone)| zone.resolvers.iter().any(|name| name == resolver))
     {
         let mut hosts: BTreeMap<resolver::Name, Vec<Address>> = BTreeMap::new();
-        for (spelled, wanted) in desired.zones.get(key).into_iter().flatten() {
-            // Two spellings of one name are one name.
+        // Two spellings of one name are one name. A name written in a task keeps its own
+        // addresses: a template's of the same name is left out of it, as at a provider. So the
+        // names written go first.
+        let mut written: std::collections::BTreeSet<resolver::Name> = Default::default();
+        let mut spellings: Vec<(&String, &crate::desired::Wanted)> =
+            desired.zones.get(key).into_iter().flatten().collect();
+        spellings.sort_by_key(|(_, wanted)| !wanted.written);
+        for (spelled, wanted) in spellings {
             let Ok(full) = config::names::in_zone(spelled, &zone.zone) else {
                 continue;
             };
-            let addresses = hosts
-                .entry(config::dns::name_of(&full).to_lowercase())
-                .or_default();
+            let name = config::dns::name_of(&full).to_lowercase();
+            if wanted.written {
+                written.insert(name.clone());
+            } else if written.contains(&name) {
+                continue;
+            }
+            let addresses = hosts.entry(name).or_default();
             for ip in &wanted.addresses {
                 if !addresses.iter().any(|address| address.ip == *ip) {
                     addresses.push(Address {
@@ -707,6 +717,29 @@ tasks:
             ["scanner.lan.example.com."],
             "printer has an address of its own, which a host called printer doesn't change; scanner has a TXT record alone, beside its addresses"
         );
+    }
+
+    #[test]
+    fn a_name_written_keeps_its_own_addresses_in_a_resolver_zone() {
+        let config = config::load(CONFIG, &config::Sources::none()).unwrap();
+        let mut desired = Desired::default();
+        let names = desired.zones.entry("home".into()).or_default();
+        // Written in full, and a template's of the same name, spelled short.
+        let written = names.entry("nas.lan.example.com.".into()).or_default();
+        written.written = true;
+        written.addresses.insert("2001:db8::55".parse().unwrap());
+        names
+            .entry("nas".into())
+            .or_default()
+            .addresses
+            .insert("fd00::9".parse().unwrap());
+        let view = view_of(&config, "lan", &desired, &BTreeMap::new(), &|_| None);
+        let nas: Vec<String> = view.zones[0].hosts
+            [&"nas.lan.example.com.".parse::<resolver::Name>().unwrap()]
+            .iter()
+            .map(|address| address.ip.to_string())
+            .collect();
+        assert_eq!(nas, ["2001:db8::55"]);
     }
 
     fn told(reply: &[u8]) -> String {

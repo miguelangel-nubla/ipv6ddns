@@ -4057,14 +4057,14 @@
           "items": {
             "$ref": "#/$defs/MaskedAddress"
           },
-          "description": "Its bits are those of one of these, where the mask has a one: as\n`::1/::ffff:ffff:ffff:ffff`, for the addresses that end in `::1` in any network."
+          "description": "Its bits are those of every one of these, where the mask has a one: as\n`::1/::ffff:ffff:ffff:ffff`, for the addresses that end in `::1` in any network. For one\nmask or another, write a filter for each."
         },
         "seen": {
           "type": "array",
           "items": {
             "$ref": "#/$defs/SeenBy"
           },
-          "description": "It was seen in one of these ways."
+          "description": "It was seen in each of these ways. For one way or another, write a filter for each."
         },
         "not_seen": {
           "type": "array",
