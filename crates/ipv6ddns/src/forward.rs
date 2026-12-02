@@ -205,7 +205,7 @@ impl Forwarder {
                 })
                 .collect(),
             bootstrap: bootstrap.to_vec(),
-            tls: routers::tls::client(None).ok(),
+            tls: Some(routers::tls::trusted()),
         }
     }
 

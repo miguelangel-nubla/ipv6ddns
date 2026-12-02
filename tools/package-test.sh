@@ -23,9 +23,12 @@ trap 'exit 1' INT TERM
 cd "$(dirname "$0")/.."
 
 if [ -z "${PACKAGES_BUILT:-}" ]; then
-	docker run --rm -v "$PWD":/src -w /src -e GOFLAGS=-buildvcs=false \
-		-v ipv6ddns-go-cache:/go/pkg/mod -v ipv6ddns-go-build:/root/.cache/go-build \
-		"goreleaser/goreleaser:${GORELEASER_VERSION:-latest}" release --snapshot --clean --skip=docker,archive
+	# The binaries of the packages' processors, and the packages, as a release makes them.
+	docker run --rm -v "$PWD":/src -w /src -v ipv6ddns-zig-target:/target -v ipv6ddns-zig-registry:/usr/local/cargo/registry \
+		-e CARGO_TARGET_DIR=/target "${ZIGBUILD_IMAGE:-ghcr.io/rust-cross/cargo-zigbuild:0.24.1}" \
+		tools/build-rust.sh x86_64-unknown-linux-musl aarch64-unknown-linux-musl arm-unknown-linux-musleabihf \
+		armv7-unknown-linux-musleabihf riscv64gc-unknown-linux-musl
+	SNAPSHOT=1 tools/release-rust.sh files
 fi
 
 # package_of is the one package of an architecture and a format that dist/ has.
@@ -126,7 +129,7 @@ inside='
 
 	# The service, with the configuration the package brings, and IPv4, which it leaves off. And
 	# with the state_dir the documentation gives, which the service must be let to make and write.
-	printf "\ndiscovery:\n  ipv4:\n    enabled: true\nstate_dir: /var/lib/ipv6ddns\n" >>"$config"
+	printf "\ndiscovery:\n  ipv4: true\nstate_dir: /var/lib/ipv6ddns\n" >>"$config"
 	service_start
 	healthy || fail "the service does not answer"
 	[ -d /var/lib/ipv6ddns ] || fail "the service did not make its state_dir, /var/lib/ipv6ddns"

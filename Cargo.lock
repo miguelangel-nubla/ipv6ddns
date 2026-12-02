@@ -2684,6 +2684,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-rustls",
+ "tracing",
  "values",
 ]
 
@@ -3298,6 +3299,7 @@ dependencies = [
  "hickory-proto",
  "nix 0.32.0",
  "reqwest",
+ "routers",
  "rustls",
  "serde",
  "serde_json",

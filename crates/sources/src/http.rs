@@ -44,6 +44,7 @@ impl Http {
             let client = Client::builder()
                 .local_address(local)
                 .redirect(reqwest::redirect::Policy::none())
+                .tls_backend_preconfigured(routers::tls::for_http())
                 .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .map_err(|error| format!("the HTTP client can't be made: {error}"))?;

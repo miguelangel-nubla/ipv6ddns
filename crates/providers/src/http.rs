@@ -32,6 +32,7 @@ impl Http {
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")))
+            .tls_backend_preconfigured(routers::tls::for_http())
             .build()
             .map(Self)
             .map_err(|error| format!("the HTTP client can't be made: {error}"))

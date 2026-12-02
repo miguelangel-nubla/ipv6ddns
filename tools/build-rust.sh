@@ -1,6 +1,6 @@
 #!/bin/sh
-# The binaries of a release, each target's built whole by cargo-zigbuild from this one machine,
-# and laid out as goreleaser takes them prebuilt: dist-rust/<goreleaser's target>/ipv6ddns.
+# The binaries of a release, each target's built whole by cargo-zigbuild from this one machine:
+# dist-rust/<target>/ipv6ddns, which tools/release-rust.sh packages.
 #
 #   tools/build-rust.sh [target ...]       every target of the release, without one
 #
@@ -9,30 +9,30 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-# Each target of Rust, and goreleaser's name of it.
+# REWRITE.md's release targets.
 targets="
-x86_64-unknown-linux-musl linux_amd64_v1
-i686-unknown-linux-musl linux_386_sse2
-aarch64-unknown-linux-musl linux_arm64_v8.0
-armv5te-unknown-linux-musleabi linux_arm_5
-arm-unknown-linux-musleabihf linux_arm_6
-armv7-unknown-linux-musleabihf linux_arm_7
-riscv64gc-unknown-linux-musl linux_riscv64_rva20u64
-powerpc64-unknown-linux-musl linux_ppc64_power8
-powerpc64le-unknown-linux-musl linux_ppc64le_power8
-loongarch64-unknown-linux-musl linux_loong64
-aarch64-apple-darwin darwin_arm64_v8.0
-x86_64-apple-darwin darwin_amd64_v1
-x86_64-pc-windows-gnu windows_amd64_v1
-i686-pc-windows-gnu windows_386_sse2
-aarch64-pc-windows-gnullvm windows_arm64_v8.0
-x86_64-unknown-freebsd freebsd_amd64_v1
-i686-unknown-freebsd freebsd_386_sse2
-x86_64-unknown-netbsd netbsd_amd64_v1
+x86_64-unknown-linux-musl
+i686-unknown-linux-musl
+aarch64-unknown-linux-musl
+armv5te-unknown-linux-musleabi
+arm-unknown-linux-musleabihf
+armv7-unknown-linux-musleabihf
+riscv64gc-unknown-linux-musl
+powerpc64-unknown-linux-musl
+powerpc64le-unknown-linux-musl
+loongarch64-unknown-linux-musl
+aarch64-apple-darwin
+x86_64-apple-darwin
+x86_64-pc-windows-gnu
+i686-pc-windows-gnu
+aarch64-pc-windows-gnullvm
+x86_64-unknown-freebsd
+i686-unknown-freebsd
+x86_64-unknown-netbsd
 "
 wanted=" $* "
 target_dir=${CARGO_TARGET_DIR:-target}
-printf '%s\n' "$targets" | while read -r rust release; do
+printf '%s\n' "$targets" | while read -r rust; do
 	[ -n "$rust" ] || continue
 	if [ "$wanted" != "  " ] && ! printf '%s' "$wanted" | grep -q " $rust "; then
 		continue
@@ -42,6 +42,6 @@ printf '%s\n' "$targets" | while read -r rust release; do
 	cargo zigbuild --locked --release -p ipv6ddns --target "$rust"
 	extension=
 	case $rust in *windows*) extension=.exe ;; esac
-	mkdir -p "dist-rust/$release"
-	cp "$target_dir/$rust/release/ipv6ddns$extension" "dist-rust/$release/ipv6ddns$extension"
+	mkdir -p "dist-rust/$rust"
+	cp "$target_dir/$rust/release/ipv6ddns$extension" "dist-rust/$rust/ipv6ddns$extension"
 done

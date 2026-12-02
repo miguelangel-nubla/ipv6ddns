@@ -86,6 +86,7 @@ fn client() -> Result<reqwest::Client, String> {
     });
     reqwest::Client::builder()
         .redirect(policy)
+        .tls_backend_preconfigured(routers::tls::for_http())
         .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|error| format!("the HTTP client can't be made: {error}"))
