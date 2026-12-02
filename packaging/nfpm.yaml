@@ -1,0 +1,75 @@
+# The packages of Linux, by nfpm: tools/release-rust.sh makes each of an architecture and a
+# format, with ARCH, VERSION and BINARY written in for each.
+name: ipv6ddns
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+vendor: Miguel Angel Nubla
+maintainer: Miguel Angel Nubla <miguelangel.nubla@gmail.com>
+homepage: https://github.com/miguelangel-nubla/ipv6ddns
+description: |-
+  DNS names for every device on your network, on the LAN and on the internet, wherever its addresses move
+  ipv6ddns discovers the hosts of the network and keeps their addresses,
+  IPv6 and IPv4, in the records of a DNS provider, or answers them from its own DNS server.
+license: Apache-2.0
+section: net
+# The certificates of authorities, which every server of HTTPS is checked against: each
+# system's package has this name.
+depends:
+  - ca-certificates
+contents:
+  - src: ${BINARY}
+    dst: /usr/bin/ipv6ddns
+    file_info:
+      mode: 0755
+  - src: packaging/ipv6ddns.service
+    dst: /usr/lib/systemd/system/ipv6ddns.service
+    packager: deb
+  - src: packaging/ipv6ddns.service
+    dst: /usr/lib/systemd/system/ipv6ddns.service
+    packager: rpm
+  - src: packaging/ipv6ddns.service
+    dst: /usr/lib/systemd/system/ipv6ddns.service
+    packager: archlinux
+  - src: packaging/ipv6ddns.openrc
+    dst: /etc/init.d/ipv6ddns
+    packager: apk
+    file_info:
+      mode: 0755
+  # The credentials are in it: root's alone to read. Written once, and never replaced.
+  - src: packaging/config.yaml
+    dst: /etc/ipv6ddns/config.yaml
+    type: config|noreplace
+    file_info:
+      mode: 0600
+  - dst: /etc/ipv6ddns
+    type: dir
+    file_info:
+      mode: 0755
+  - src: packaging/ipv6ddns.1.gz
+    dst: /usr/share/man/man1/ipv6ddns.1.gz
+  - src: packaging/example.config.yaml
+    dst: /usr/share/doc/ipv6ddns/example.config.yaml
+  - src: LICENSE.txt
+    dst: /usr/share/doc/ipv6ddns/copyright
+scripts:
+  postinstall: packaging/postinstall.sh
+  preremove: packaging/preremove.sh
+  postremove: packaging/postremove.sh
+overrides:
+  apk:
+    scripts:
+      postinstall: packaging/apk-postinstall.sh
+      preremove: packaging/apk-preremove.sh
+  archlinux:
+    scripts:
+      postinstall: packaging/arch-postinstall.sh
+      preremove: packaging/arch-preremove.sh
+      postremove: packaging/arch-postremove.sh
+apk:
+  scripts:
+    postupgrade: packaging/apk-postupgrade.sh
+archlinux:
+  scripts:
+    postupgrade: packaging/arch-postupgrade.sh
+  packager: Miguel Angel Nubla <miguelangel.nubla@gmail.com>

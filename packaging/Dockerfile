@@ -1,5 +1,6 @@
-# Two images from one: ipv6ddns, and the Home Assistant add-on, which is the same started with the
-# configuration of the add-on's folder. goreleaser builds each with its --target.
+# Two images from one: ipv6ddns, and the Home Assistant app, which is the same started with the
+# configuration of the app's folder. tools/release-rust.sh builds each with its --target, of a
+# context it lays out: each platform's binary at <platform>/ipv6ddns, and the app's two files.
 
 FROM alpine:3.22 AS ipv6ddns
 

@@ -1,61 +1,46 @@
-# The command, built from this source, with its manual page.
 {
   lib,
-  buildGoModule,
+  rustPlatform,
   installShellFiles,
   version,
 }:
 
-buildGoModule {
+rustPlatform.buildRustPackage {
   pname = "ipv6ddns";
   inherit version;
 
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
-      ../go.mod
-      ../go.sum
-      ../cmd
-      ../config
-      ../ddns
-      ../internal
-      ../pkg
-      ../source
+      ../Cargo.toml
+      ../Cargo.lock
+      ../crates
       ../packaging/ipv6ddns.1
       ../packaging/ipv6ddns.service
-      (lib.fileset.fileFilter (file: file.hasExt "go") ../.)
+      ../packaging/example.config.yaml
     ];
   };
 
-  # The hash of the modules go.sum names: tools/nix-test.sh --update writes it, after a change
-  # of them, and nix flake check fails while it is behind.
-  vendorHash = "sha256-ZO0EA4X3jEg3aFV5C+IKQgEYTU43XBzJ+dNdi9R6P7k=";
+  # The dependencies' hash, of Cargo.lock: tools/nix-test.sh --update writes the one it is, after
+  # a change of the lock file.
+  cargoHash = "sha256-KerCK2HJh0O4eDHwjJyqjSHMIaD0bQ2jXZHkRZokfbg=";
 
-  subPackages = [ "cmd/ipv6ddns" ];
-
-  env.CGO_ENABLED = 0;
-
-  ldflags = [
-    "-s"
-    "-w"
-    "-X main.version=${version}"
-    "-X main.commit=${version}"
-    "-X main.date=1970-01-01T00:00:00Z"
+  cargoBuildFlags = [
+    "--package"
+    "ipv6ddns"
   ];
 
-  # The tests are CI's, which runs them where they have what they need: a network, and Python.
+  # The tests are CI's, with what they need: some ask the network, and some listen on it.
   doCheck = false;
 
   nativeBuildInputs = [ installShellFiles ];
 
-  # The unit is the packages' own, with the command where Nix has it: the NixOS module runs it,
-  # so that the limits of the service are written once.
   postInstall = ''
     installManPage packaging/ipv6ddns.1
     install -Dm644 packaging/ipv6ddns.service $out/lib/systemd/system/ipv6ddns.service
     substituteInPlace $out/lib/systemd/system/ipv6ddns.service \
       --replace-fail /usr/bin/ipv6ddns $out/bin/ipv6ddns
-    install -Dm644 cmd/ipv6ddns/example.config.yaml $out/share/ipv6ddns/example.config.yaml
+    install -Dm644 packaging/example.config.yaml $out/share/ipv6ddns/example.config.yaml
   '';
 
   meta = {

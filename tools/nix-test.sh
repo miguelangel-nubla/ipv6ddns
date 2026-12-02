@@ -3,8 +3,8 @@
 # Nix's, thrown away, with its store kept in a volume. The package builds, and on Linux the
 # module's service runs in a machine of NixOS, and discovers another on its network.
 #
-# The package has the hash of the Go modules, which is behind after any change of go.sum: the
-# check fails then, and this writes the one that is:
+# The package has the hash of the crates of Cargo.lock, which is behind after any change of it:
+# the check fails then, and this writes the one that is:
 #
 #	tools/nix-test.sh --update
 #
@@ -28,18 +28,18 @@ nix() {
 }
 
 if [ "${1:-}" = --update ]; then
-	# With no hash it can have, the build of the modules tells the one they have.
+	# With no hash it can have, the build of the crates tells the one they have.
 	# The file as it was is kept until the hash is known, and put back without one.
-	sed -i.bak -E 's|^  vendorHash = .*;$|  vendorHash = lib.fakeHash;|' nix/package.nix
+	sed -i.bak -E 's|^  cargoHash = .*;$|  cargoHash = lib.fakeHash;|' nix/package.nix
 	hash=$(nix build --no-link .#default 2>&1 | sed -n 's/^ *got: *\(sha256-[A-Za-z0-9+/=]*\)$/\1/p' | tail -1)
 	[ -n "$hash" ] || {
 		mv nix/package.nix.bak nix/package.nix
-		echo "nix-test: the build told no hash of the modules" >&2
+		echo "nix-test: the build told no hash of the crates" >&2
 		exit 1
 	}
-	sed -i.bak -E "s|^  vendorHash = .*;\$|  vendorHash = \"$hash\";|" nix/package.nix
+	sed -i.bak -E "s|^  cargoHash = .*;\$|  cargoHash = \"$hash\";|" nix/package.nix
 	rm -f nix/package.nix.bak
-	echo "nix-test: the modules are $hash"
+	echo "nix-test: the crates are $hash"
 	exit 0
 fi
 

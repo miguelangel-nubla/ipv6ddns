@@ -11,8 +11,8 @@ pkgs.testers.runNixOSTest {
       enable = true;
       settings = {
         listeners.web.listen = [ "http://127.0.0.1:8053" ];
-        webservers.main.listeners = [ "web" ];
-        discovery.ipv4.enabled = true;
+        web.listeners = [ "web" ];
+        discovery.ipv4 = true;
       };
     };
     environment.systemPackages = [ pkgs.curl ];

@@ -1,4 +1,4 @@
-name: goreleaser
+name: release
 
 on:
   push:
@@ -10,13 +10,13 @@ on:
 permissions:
   contents: write
   packages: write
+  actions: read
 
 jobs:
-  goreleaser:
+  release:
     runs-on: ubuntu-latest
     steps:
       -
-        # Run by hand, it releases the tag it is run on: a branch has no version to release.
         name: A tag
         if: github.event_name == 'workflow_dispatch' && github.ref_type != 'tag'
         run: |
@@ -29,19 +29,51 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       -
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 'stable'
-          check-latest: true
+        # The version is in the source, so that a build from it says it too, as Homebrew's and
+        # Nix's: the tag is to be the same.
+        name: The tag is Cargo.toml's version
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, and Cargo.toml's version $version: tag v$version, or set the version in Cargo.toml and tag that commit."
+            exit 1
+          fi
       -
-        name: Test
-        run: go test ./...
+        # The tests are not run again here: CI ran them on this commit. Run again under this
+        # runner's load, a test once failed where CI had passed, and that tag was never released.
+        name: CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow rust.yaml --commit "$GITHUB_SHA" --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')
+          if [ "$conclusion" = 0 ]; then
+            echo "::error::CI has not passed on $GITHUB_SHA: wait for it, or run it, and then run this again on the tag."
+            exit 1
+          fi
+      -
+        name: Set up Rust
+        run: |
+          rustup toolchain install
+          rustup target add $TARGETS
+        env:
+          TARGETS: >-
+            x86_64-unknown-linux-musl i686-unknown-linux-musl aarch64-unknown-linux-musl
+            armv5te-unknown-linux-musleabi arm-unknown-linux-musleabihf armv7-unknown-linux-musleabihf
+            riscv64gc-unknown-linux-musl powerpc64-unknown-linux-musl powerpc64le-unknown-linux-musl
+            loongarch64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin
+            x86_64-pc-windows-gnu i686-pc-windows-gnu aarch64-pc-windows-gnullvm
+            x86_64-unknown-freebsd i686-unknown-freebsd x86_64-unknown-netbsd
+      -
+        # As CI's job targets has them.
+        name: Set up zig
+        run: pip install cargo-zigbuild==0.24.1 ziglang==0.16.0
+      -
+        name: The binaries, of every target
+        run: tools/build-rust.sh
       -
         name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       -
-        # dockers_v2 builds every platform's image at once.
         name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       -
@@ -52,20 +84,34 @@ jobs:
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
       -
-        name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: release --clean
+        name: The archives, the packages and the checksums
+        run: tools/release-rust.sh files
+      -
+        name: The images
+        run: tools/release-rust.sh images push
+      -
+        # The notes are the commits since the tag before, but those of the documentation and of
+        # the tests alone. A tag with a prerelease part, as v1.0.0-rc.1, is a prerelease on
+        # GitHub: not the latest release.
+        name: The release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          before=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
+          {
+            echo "## Changelog"
+            echo
+            git log --reverse --format='* %h %s' ${before:+"$before.."}"$GITHUB_REF_NAME" | grep -Ev '^\* [0-9a-f]+ (docs|test):' || true
+          } >notes.md
+          prerelease=
+          case $GITHUB_REF_NAME in *-*) prerelease=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md $prerelease
 
   addon-repository:
     # Tell the add-on repository that a version exists, once its images do: it publishes it to Home
     # Assistant. Needs the secret DISPATCH_TOKEN, a token allowed to dispatch to that repository;
     # without it, nothing is told. Not for a prerelease, as v1.0.0-rc.1.
-    needs: goreleaser
+    needs: release
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
     permissions: {}

@@ -29,22 +29,20 @@ in
       example = lib.literalExpression ''
         {
           listeners.web.listen = [ "http://127.0.0.1:8053" ];
-          webservers.main.listeners = [ "web" ];
+          web.listeners = [ "web" ];
           tasks.server = {
-            filter = [
+            hosts = [
               {
                 self = true;
-                ip.type = [ "global" ];
+                address.type = [ "global" ];
               }
             ];
-            endpoints.cloudflare = [ "server" ];
+            names.public = [ "server" ];
           };
-          credentials.cloudflare = {
+          zones.public = {
             provider = "cloudflare";
-            settings = {
-              api_token = "''${CLOUDFLARE_TOKEN}";
-              zone = "example.com";
-            };
+            token = "''${CLOUDFLARE_TOKEN}";
+            zone = "example.com";
           };
         }
       '';
@@ -85,10 +83,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    # The two blocks a configuration must have, empty until given.
     services.ipv6ddns.settings = {
-      tasks = lib.mkDefault { };
-      credentials = lib.mkDefault { };
       # What it writes goes to the service's state directory: its default is beside the
       # configuration, which is in the store.
       state_dir = lib.mkDefault "/var/lib/ipv6ddns";

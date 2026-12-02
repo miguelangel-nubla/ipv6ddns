@@ -102,6 +102,38 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
+/// How a client checks a server, as the system trusts certificates: the same for every client,
+/// made once.
+///
+/// A system that trusts none, as a router or a container without its bundle of certificates,
+/// is said once in the log, and the program runs all the same: a server of HTTPS is then
+/// believed by none, and each request to one fails, but nothing else does.
+pub fn trusted() -> Arc<ClientConfig> {
+    static TRUSTED: std::sync::OnceLock<Arc<ClientConfig>> = std::sync::OnceLock::new();
+    Arc::clone(TRUSTED.get_or_init(|| match client(None) {
+        Ok(config) => config,
+        Err(error) => {
+            tracing::warn!("{error}: this machine trusts no certificate, so no server of HTTPS is believed, and each request to one fails. Install its certificates of authorities, as the package ca-certificates");
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            let config = ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .map(|builder| builder.with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth());
+            match config {
+                Ok(config) => Arc::new(config),
+                // The provider's own versions are always there: a config is always made.
+                Err(_) => Arc::new(ClientConfig::builder().with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth()),
+            }
+        }
+    }))
+}
+
+/// The same, for a client of HTTP: with the protocols it offers, HTTP/2 first.
+pub fn for_http() -> ClientConfig {
+    let mut config = (*trusted()).clone();
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config
+}
+
 /// How a client checks the server it speaks with: by the pinned fingerprint, or else as the
 /// system trusts certificates.
 pub fn client(pinned: Option<Fingerprint>) -> Result<Arc<ClientConfig>, String> {
