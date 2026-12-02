@@ -193,20 +193,35 @@ async fn download(
         last_modified: header("last-modified"),
         at: seconds_now(),
     };
-    let mut body = Vec::new();
+    let longer = || format!("it is longer than {} MiB, which no list is", LONGEST >> 20);
+    // The length its server says it has, taken at once: no more than any list.
+    let said = response.content_length();
+    if said.is_some_and(|said| said > LONGEST as u64) {
+        return Err(longer());
+    }
+    let mut body = Vec::with_capacity(capacity(said));
     while let Some(chunk) = response.chunk().await.map_err(plain)? {
         body.extend_from_slice(&chunk);
         if body.len() > LONGEST {
-            return Err(format!(
-                "it is longer than {} MiB, which no list is",
-                LONGEST >> 20
-            ));
+            return Err(longer());
         }
     }
-    Ok(Downloaded::List(
-        String::from_utf8_lossy(&body).into_owned(),
-        told,
-    ))
+    Ok(Downloaded::List(text_of(body), told))
+}
+
+/// The room to take for a download its server says the length of, at most the longest list:
+/// any more it sends is refused as it comes.
+fn capacity(said: Option<u64>) -> usize {
+    said.map_or(0, |said| {
+        usize::try_from(said).unwrap_or(LONGEST).min(LONGEST)
+    })
+}
+
+/// The text of a download, in the bytes it came in, held once: copied only when it has bytes
+/// that are no UTF-8, each made a replacement character, so that only their lines are lost.
+fn text_of(body: Vec<u8>) -> String {
+    String::from_utf8(body)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
 /// Whether what was downloaded is a list: not one without names, nor what looks like the
@@ -223,6 +238,11 @@ fn is_a_list(list: &Blocklist, before: usize) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Reads a list away from the tasks that answer: None, if it panicked.
+async fn parse_one<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(read).await.ok()
 }
 
 /// Keeps a list: read from its copy, and downloaded when it is due, until `stop`.
@@ -252,13 +272,12 @@ pub async fn run(
     let mut told: Option<Told> = None;
     let read = {
         let copy = copy.clone();
-        tokio::task::spawn_blocking(move || {
+        parse_one(move || {
             std::fs::read_to_string(copy)
                 .ok()
                 .map(|text| Blocklist::parse(&text))
         })
         .await
-        .ok()
         .flatten()
     };
     let mut due = Duration::ZERO;
@@ -306,17 +325,24 @@ pub async fn run(
                 Ok(None)
             }
             Ok(Downloaded::List(text, of_it)) => {
-                let parsed = tokio::task::spawn_blocking(move || {
+                // The text is kept as the copy once it is found a list, and let go before the
+                // list is taken.
+                let (folder, copy) = (folder.clone(), copy.clone());
+                let parsed = parse_one(move || {
                     let list = Blocklist::parse(&text);
-                    (list, text)
+                    is_a_list(&list, before)?;
+                    let kept = std::fs::create_dir_all(&folder)
+                        .and_then(|()| write_whole(&copy, text.as_bytes()));
+                    Ok((list, kept))
                 })
                 .await;
                 match parsed {
-                    Err(_) => Err("it could not be read".to_string()),
-                    Ok((list, text)) => is_a_list(&list, before).map(|()| {
+                    None => Err("it could not be read".to_string()),
+                    Some(Err(error)) => Err(error),
+                    Some(Ok((list, kept))) => {
                         told = Some(of_it);
-                        Some((list, text))
-                    }),
+                        Ok(Some((list, kept)))
+                    }
                 }
             }
         };
@@ -338,25 +364,26 @@ pub async fn run(
             Ok(new) => {
                 due = settings.every;
                 // The copy, and what its server said of it: a start reads them.
-                let kept = std::fs::create_dir_all(&folder)
-                    .and_then(|()| match &new {
-                        Some((_, text)) => write_whole(&copy, text.as_bytes()),
-                        None => Ok(()),
-                    })
-                    .and_then(|()| {
-                        write_whole(
-                            &beside,
-                            serde_json::to_string(told.as_ref().unwrap_or(&Told::default()))
-                                .unwrap_or_default()
-                                .as_bytes(),
-                        )
-                    });
+                let new = new.map(|(list, kept)| {
+                    if let Err(error) = kept {
+                        warn!(blocklist = %name, "blocklist {name}: its copy can't be kept in {}: {error}. The next start downloads it again: is state_dir a folder ipv6ddns can write?", folder.display());
+                    }
+                    list
+                });
+                let kept = std::fs::create_dir_all(&folder).and_then(|()| {
+                    write_whole(
+                        &beside,
+                        serde_json::to_string(told.as_ref().unwrap_or(&Told::default()))
+                            .unwrap_or_default()
+                            .as_bytes(),
+                    )
+                });
                 if let Err(error) = kept {
                     warn!(blocklist = %name, "blocklist {name}: its copy can't be kept in {}: {error}. The next start downloads it again: is state_dir a folder ipv6ddns can write?", folder.display());
                 }
                 let differs = new.is_some();
                 loaded.send_modify(|loaded| {
-                    if let Some((list, _)) = new {
+                    if let Some(list) = new {
                         info!(blocklist = %name, names = list.len(), unreadable = list.unreadable, "blocklist {name}: {} names, downloaded", list.len());
                         loaded.list = Arc::new(list);
                     }
@@ -790,8 +817,10 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = [0u8; 4096];
             let _ = stream.read(&mut request).await;
+            // No length said: the body ends as the connection does, and is counted as it
+            // comes.
             let length = LONGEST + (1 << 20);
-            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n");
+            let head = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
             let _ = stream.write_all(head.as_bytes()).await;
             let line = "ads.example.com\n".repeat(1 << 16);
             let mut sent = 0;
@@ -806,6 +835,48 @@ mod tests {
             panic!("taken");
         };
         assert!(error.contains("64 MiB"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_download_said_longer_than_any_list_is_refused_before_its_body() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/list.txt", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).await;
+            // The length alone, and the connection closed: a body read would fail otherwise.
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\nads.example.com\n",
+                LONGEST + 1
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+        });
+        let Err(error) = download(&client().unwrap(), &url, None).await else {
+            panic!("taken");
+        };
+        assert!(error.contains("64 MiB"), "{error}");
+    }
+
+    #[test]
+    fn a_download_is_held_once_and_its_bytes_that_are_no_utf8_lose_their_lines_alone() {
+        let body = b"ads.example.com\n".to_vec();
+        let at = body.as_ptr();
+        let text = text_of(body);
+        assert_eq!(text.as_ptr(), at, "not copied");
+        let text = text_of(b"bad\xff.example\nads.example.com\n".to_vec());
+        assert_eq!(text, "bad\u{fffd}.example\nads.example.com\n");
+        let list = Blocklist::parse(&text);
+        assert_eq!((list.len(), list.unreadable), (1, 1));
+        assert!(list.blocks("ads.example.com"));
+    }
+
+    #[test]
+    fn the_room_taken_for_a_download_is_its_length_said_and_never_more_than_any_list() {
+        assert_eq!(capacity(None), 0);
+        assert_eq!(capacity(Some(16)), 16);
+        assert_eq!(capacity(Some(LONGEST as u64)), LONGEST);
+        assert_eq!(capacity(Some(u64::MAX)), LONGEST);
     }
 
     #[tokio::test]
