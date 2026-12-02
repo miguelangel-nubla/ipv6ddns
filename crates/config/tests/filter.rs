@@ -159,11 +159,12 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
         taken("address:\n  family: [4]\n  type: [private]"),
         ["192.168.1.5"]
     );
-    // Of both families: IPv6's unique local ones too, as 0.31 had it.
+    // IPv4's alone: IPv6's unique local ones are ula.
     assert_eq!(
         taken("address:\n  family: [4, 6]\n  type: [private]"),
-        ["192.168.1.5", "fd00::5"]
+        ["192.168.1.5"]
     );
+    assert_eq!(taken("address:\n  family: [4, 6]\n  type: [ula]"), ["fd00::5"]);
     assert_eq!(
         taken("address:\n  family: [4]\n  type: [cgnat]"),
         ["100.64.0.9"]

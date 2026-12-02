@@ -75,6 +75,30 @@ In a filter:
 | `ip` | `address`, with the same keys under it |
 | `ip.seen[].interfaces` | `address.seen[].on` |
 
+One kind of a filter means less now, which a configuration doesn't show:
+
+- **`private` is IPv4's alone**: `10/8`, `172.16/12` and `192.168/16`. 0.31's took IPv6's unique local addresses too, which are `ula`. The kinds of one filter must all hold, so for both, write a filter for each:
+
+<!-- part -->
+```yaml
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          family:
+            - 4
+          type:
+            - private
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - ula
+    names:
+      home:
+        - nas
+```
+
 In the names:
 
 - **`@` is the zone itself**, where 0.31 took an empty name.
