@@ -14,7 +14,7 @@ discovery:
 The IPv4 addresses told otherwise are kept either way: those of the kernel's neighbor table, of a [plugin](#plugins)'s neighbors and leases, and of a DHCP server's [dynamic updates](guides/dhcp-server-names.md). `discovery.ipv4` only turns on what this machine sends and hears of IPv4 itself: ARP, and the questions for the names over IPv4.
 
 - **IPv6:** a ping to every host of each link at once, every `rediscover`, and neighbor discovery, which tells each address's MAC. Before an address expires, its host is asked for it again.
-- **IPv4, when on:** the ARP messages the hosts send, heard as they ask for each other, and a sweep of each link's networks every `rediscover`: an ARP request for each address, a hundred a second, of the whole network up to a /22, and in a larger one of the /24 around this machine's address.
+- **IPv4, when on:** the ARP messages the hosts send, heard as they ask for each other, and a sweep of each link's networks every `rediscover`: an ARP request for each address, spread over a tenth of `rediscover` and no faster than a hundred a second, of the whole network up to a /22, and in a larger one of the /24 around this machine's address.
 - **On both:** this machine's own addresses, and the kernel's neighbor table, and the [plugins](#plugins), which read the routers' tables.
 
 The protocols have no switches: each runs where the system has it. What they need:
@@ -168,7 +168,7 @@ Discovery asks the network, so it sends. It keeps that small, and spread out, so
 
 | What | When | How much |
 |---|---|---|
-| An ARP request for each address of a network | At the start, then every `rediscover` | 100 a second: a /24 in two and a half seconds |
+| An ARP request for each address of a network | At the start, then every `rediscover` | Spread over a tenth of `rediscover`, between one a second and 100 a second: a /24 in two minutes of the default 20 |
 | A ping to all hosts | At the start, then every `rediscover` | One from each of this machine's IPv6 addresses |
 | A check of an address that nothing showed again | Three times, near the end of its lifetime | With the questions for an address heard without its MAC: 100 a second together |
 | A question for a host's name | While it has none, by each protocol in turn, then again every `rediscover`; and twice before a name expires, unless it is said again | 10 a second, with the documents asked for again |
