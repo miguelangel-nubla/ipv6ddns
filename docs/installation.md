@@ -280,7 +280,7 @@ The keys of `acme` are in [a certificate from Let's Encrypt](resolver.md#a-certi
 | `/metrics` | Prometheus metrics: of each name, its addresses, its updates by result and its last success; of the sources, the resolvers, the blocklists, the certificates and the discovered hosts; the packets discovery sent and received, by interface and protocol, and the most it sent in one second; and on Linux, the program's `process_resident_memory_bytes` and `process_open_fds` |
 | `/nic/update` | Where a router sends a [push source](sources.md#a-routers-updates) its addresses |
 
-The report's configuration has nothing of it that is a secret.
+The report's configuration has nothing of it that is a secret. What fails has its last error on a line under it, in the report and in `--live` alike, as the provider, the service or the program said it. Limit who reads it with the listener's `allow`, as above.
 
 ## Several instances
 

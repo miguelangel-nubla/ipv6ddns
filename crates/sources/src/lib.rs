@@ -2,8 +2,9 @@
 //! address of a connection. Each is asked every so often, and what it answers is given to the
 //! names of the tasks that name it.
 //!
-//! What a source last answered stays for its lifetime, so that a service that fails for a
-//! while doesn't remove a name's records: see [`Kept`].
+//! What a source that is asked last answered stays for its lifetime, so that a service that
+//! fails for a while doesn't remove a name's records: see [`Kept`]. A source of Home
+//! Assistant's has no lifetime: see [`homeassistant`].
 
 mod command;
 mod dns;
@@ -22,7 +23,7 @@ use tokio::time::Instant;
 use values::Span;
 
 pub use push::Push;
-pub use run::{Status, run};
+pub use run::{Status, Waiting, run};
 
 /// What asking a source gave: the addresses it told, and what went wrong, if something did.
 /// Both, of one that told some and failed for others, as for one family of two.
@@ -148,7 +149,8 @@ pub struct Command {
     pub lifetime: Option<Span>,
 }
 
-/// The addresses in the state of an entity of Home Assistant's, or of its attribute.
+/// The addresses in the state of an entity of Home Assistant's, or of its attribute. They
+/// stay until a new state takes their place, however long Home Assistant is away.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HomeAssistant {
@@ -157,9 +159,6 @@ pub struct HomeAssistant {
     /// Its attribute that has the addresses: its state, without it.
     #[serde(default)]
     pub attribute: Option<String>,
-    /// How long what it told stays while Home Assistant is away, or the entity has no value.
-    #[serde(default)]
-    pub lifetime: Option<Span>,
 }
 
 /// Addresses written here.
@@ -234,8 +233,7 @@ impl Settings {
 
     fn times(&self) -> (Option<Span>, Option<Span>) {
         match self {
-            Self::Static(_) | Self::Push(_) => (None, None),
-            Self::HomeAssistant(s) => (None, s.lifetime),
+            Self::Static(_) | Self::Push(_) | Self::HomeAssistant(_) => (None, None),
             Self::Http(s) => (s.every, s.lifetime),
             Self::Dns(s) => (s.every, s.lifetime),
             Self::Command(s) => (s.every, s.lifetime),

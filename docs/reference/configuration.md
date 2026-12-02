@@ -41,8 +41,8 @@ How the hosts of the network are found: on which interfaces, by which protocols,
 
 | Key | Takes | |
 |---|---|---|
-| `interfaces` | list of string | The interfaces the discovery runs on: all of them, without it. |
-| `exclude_interfaces` | list of string | The interfaces it doesn't run on. |
+| `interfaces` | list of string | The interfaces the discovery runs on: all of them, without it. Each is a name, or a pattern of names, as `eth*` or `wlan[0-9]`. |
+| `exclude_interfaces` | list of string | The interfaces it doesn't run on, each a name or a pattern of names, as `docker*`. |
 | `lifetime` | duration | How long an address stays after it was last seen. |
 | `rediscover` | duration | How often every host is asked for again: a third of the lifetime, without it. |
 | `ipv4` | boolean | Whether the IPv4 addresses of the hosts are found too: not without it. |
@@ -186,14 +186,13 @@ The addresses a router sends, as it would to a DynDNS service, to the web server
 
 ### type: homeassistant
 
-The addresses in the state of an entity of Home Assistant's, or of its attribute.
+The addresses in the state of an entity of Home Assistant's, or of its attribute. They stay until a new state takes their place, however long Home Assistant is away.
 
 | Key | Takes | |
 |---|---|---|
 | `type` | string | **Required:** `homeassistant`. |
 | `entity` | string | **Required.** The entity, as `sensor.router_wan_ip`. |
 | `attribute` | string | Its attribute that has the addresses: its state, without it. |
-| `lifetime` | duration | How long what it told stays while Home Assistant is away, or the entity has no value. |
 
 ## zones
 

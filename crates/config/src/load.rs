@@ -369,10 +369,11 @@ pub(crate) struct LogSection {
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DiscoverySection {
-    /// The interfaces the discovery runs on: all of them, without it.
+    /// The interfaces the discovery runs on: all of them, without it. Each is a name, or a
+    /// pattern of names, as `eth*` or `wlan[0-9]`.
     #[serde(default)]
     interfaces: Vec<String>,
-    /// The interfaces it doesn't run on.
+    /// The interfaces it doesn't run on, each a name or a pattern of names, as `docker*`.
     #[serde(default)]
     exclude_interfaces: Vec<String>,
     /// How long an address stays after it was last seen.
@@ -438,6 +439,19 @@ impl DiscoverySection {
                     &format!("discovery.name_servers[{at}]"),
                     format!("{server} is not the address of a server: write an IP address, with a port or without, as 192.168.1.1 or [fd00::1]:5353"),
                 )),
+            }
+        }
+        for (key, patterns) in [
+            ("interfaces", &self.interfaces),
+            ("exclude_interfaces", &self.exclude_interfaces),
+        ] {
+            for (at, pattern) in patterns.iter().enumerate() {
+                if let Err(wrong) = discovery::links::check(pattern) {
+                    problems.push(Problem::at(
+                        &format!("discovery.{key}[{at}]"),
+                        format!("{pattern} is not a name or a pattern of names: {wrong}"),
+                    ));
+                }
             }
         }
         for name in self

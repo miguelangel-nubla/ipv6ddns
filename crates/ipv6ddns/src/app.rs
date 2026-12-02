@@ -235,7 +235,6 @@ pub async fn run_with(
                 watched.push(sources::homeassistant::Entity::new(
                     name,
                     settings,
-                    source.settings.lifetime(),
                     status_tx,
                     Arc::clone(&given_changed),
                 ));

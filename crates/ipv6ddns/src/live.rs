@@ -18,17 +18,52 @@ const AGAIN: Duration = Duration::from_secs(1);
 /// A line of the screen: its parts, each with how it is drawn.
 pub type Shown = Vec<(Paint, String)>;
 
-/// The lines of the report, each with how far in it is, in parts.
-fn lines(sections: &[Line]) -> Vec<(usize, Shown)> {
-    fn walk(line: &Line, depth: usize, out: &mut Vec<(usize, Shown)>) {
-        let pieces = line
+/// A text in lines of `room` characters at the most, broken between words where it can be.
+fn wrapped(text: &str, room: usize) -> Vec<String> {
+    let room = room.max(10);
+    let mut out: Vec<String> = Vec::new();
+    let mut now = String::new();
+    for word in text.split_whitespace() {
+        let mut word: Vec<char> = word.chars().collect();
+        if !now.is_empty() && now.chars().count() + 1 + word.len() > room {
+            out.push(std::mem::take(&mut now));
+        }
+        if !now.is_empty() {
+            now.push(' ');
+        }
+        // A word longer than a line is broken where the line ends.
+        while now.chars().count() + word.len() > room {
+            let fits = room - now.chars().count();
+            now.extend(word.drain(..fits));
+            out.push(std::mem::take(&mut now));
+        }
+        now.extend(word);
+    }
+    if !now.is_empty() || out.is_empty() {
+        out.push(now);
+    }
+    out
+}
+
+/// The lines of the report, each with how far in it is, in parts. A line that wraps is shown
+/// on as many lines as the screen's `width` needs, all in the paint of its first part.
+fn lines(sections: &[Line], width: usize) -> Vec<(usize, Shown)> {
+    fn walk(line: &Line, depth: usize, width: usize, out: &mut Vec<(usize, Shown)>) {
+        let pieces: Shown = line
             .pieces()
             .into_iter()
             .map(|(paint, piece)| (paint, piece.to_string()))
             .collect();
-        out.push((depth, pieces));
+        match pieces.first() {
+            Some((paint, _)) if line.wraps => {
+                for part in wrapped(line.text.trim_end(), width.saturating_sub(4 * depth)) {
+                    out.push((depth, vec![(*paint, part)]));
+                }
+            }
+            _ => out.push((depth, pieces)),
+        }
         for under in &line.under {
-            walk(under, depth + 1, out);
+            walk(under, depth + 1, width, out);
         }
     }
     let mut out = Vec::new();
@@ -36,7 +71,7 @@ fn lines(sections: &[Line]) -> Vec<(usize, Shown)> {
         if i > 0 {
             out.push((0, Vec::new()));
         }
-        walk(section, 0, &mut out);
+        walk(section, 0, width, &mut out);
     }
     out
 }
@@ -65,7 +100,7 @@ fn cut(depth: usize, pieces: &[(Paint, String)], width: usize) -> Shown {
 /// cut at its width, with a last line that tells where one is and how to leave. It returns
 /// the lines, and where the view really starts: never past the end.
 pub fn frame(sections: &[Line], width: usize, height: usize, from: usize) -> (Vec<Shown>, usize) {
-    let all = lines(sections);
+    let all = lines(sections, width);
     let room = height.saturating_sub(1).max(1);
     let from = from.min(all.len().saturating_sub(room));
     let mut shown: Vec<Shown> = all
@@ -277,5 +312,31 @@ mod tests {
         let (shown, _) = frame(&sections(), 14, 10, 0);
         assert_eq!(text(&shown[2]), "        nas: a");
         assert!(shown.iter().all(|line| text(line).chars().count() <= 14));
+    }
+
+    #[test]
+    fn an_error_is_wrapped_at_the_screens_width_and_not_cut() {
+        let mut error = Line::new("the server answered 401 Unauthorized: a_token_that_is_long");
+        error.wraps = true;
+        let sections = vec![Line::new("Sources:").with(vec![
+                Line::new("wan (http): it failed").mood(Mood::Fails).with(vec![error]),
+            ])];
+        let (shown, _) = frame(&sections, 30, 10, 0);
+        let texts: Vec<String> = shown.iter().map(text).collect();
+        assert_eq!(
+            texts[..6],
+            [
+                "Sources:",
+                "    wan (http): it failed",
+                "        the server answered",
+                "        401 Unauthorized:",
+                "        a_token_that_is_long",
+                "lines 1-5 of 5   arrows and pa",
+            ]
+        );
+        assert_eq!(
+            wrapped("abcdefghijklmnopqrstuvwxy z", 10),
+            ["abcdefghij", "klmnopqrst", "uvwxy z"]
+        );
     }
 }

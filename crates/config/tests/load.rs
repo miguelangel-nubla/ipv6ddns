@@ -141,6 +141,32 @@ fn a_configuration_is_read_into_its_types() {
         "discovery.name_servers[0]: router.lan is not the address of a server: write an IP address, with a port or without, as 192.168.1.1 or [fd00::1]:5353"
     );
 
+    let interfaces = load(
+        "discovery:\n  interfaces:\n    - eth[01]\n    - \"wlan?\"\n  exclude_interfaces:\n    - \"*[!0-9]\"\n",
+        &sources(),
+    )
+    .unwrap_or_else(|problems| panic!("{problems:#?}"))
+    .discovery
+    .interfaces;
+    assert_eq!(
+        (interfaces.only, interfaces.except),
+        (
+            vec!["eth[01]".into(), "wlan?".into()],
+            vec!["*[!0-9]".into()]
+        )
+    );
+    let problems = load(
+        "discovery:\n  interfaces:\n    - eth0\n  exclude_interfaces:\n    - docker*\n    - veth[0-\n",
+        &sources(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        problems.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        [
+            "discovery.exclude_interfaces[1]: veth[0- is not a name or a pattern of names: a [ is not closed by a ]: close it, as eth[01], or write \\[ for the [ itself"
+        ]
+    );
+
     assert_eq!(config.zones.keys().collect::<Vec<_>>(), ["lan", "public"]);
     let lan = &config.zones["lan"];
     assert_eq!(

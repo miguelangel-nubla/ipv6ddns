@@ -494,7 +494,7 @@
           },
           {
             "title": "homeassistant",
-            "description": "The addresses in the state of an entity of Home Assistant's, or of its attribute.",
+            "description": "The addresses in the state of an entity of Home Assistant's, or of its attribute. They\nstay until a new state takes their place, however long Home Assistant is away.",
             "type": "object",
             "properties": {
               "type": {
@@ -511,17 +511,6 @@
                   "null"
                 ],
                 "default": null
-              },
-              "lifetime": {
-                "description": "How long what it told stays while Home Assistant is away, or the entity has no value.",
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Duration"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
               }
             },
             "additionalProperties": false,
@@ -2078,7 +2067,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The interfaces the discovery runs on: all of them, without it.",
+          "description": "The interfaces the discovery runs on: all of them, without it. Each is a name, or a\npattern of names, as `eth*` or `wlan[0-9]`.",
           "default": []
         },
         "exclude_interfaces": {
@@ -2086,7 +2075,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The interfaces it doesn't run on.",
+          "description": "The interfaces it doesn't run on, each a name or a pattern of names, as `docker*`.",
           "default": []
         },
         "lifetime": {
@@ -2516,23 +2505,12 @@
           ],
           "description": "Its attribute that has the addresses: its state, without it.",
           "default": null
-        },
-        "lifetime": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How long what it told stays while Home Assistant is away, or the entity has no value."
         }
       },
       "required": [
         "entity"
       ],
-      "description": "The addresses in the state of an entity of Home Assistant's, or of its attribute."
+      "description": "The addresses in the state of an entity of Home Assistant's, or of its attribute. They\nstay until a new state takes their place, however long Home Assistant is away."
     },
     "ZoneCommon": {
       "type": "object",

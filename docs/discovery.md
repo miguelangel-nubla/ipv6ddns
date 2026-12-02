@@ -91,7 +91,20 @@ Local discovery runs on every interface that is up, isn't a loopback, and has a 
 - `interfaces` limits discovery to the interfaces you name.
 - `exclude_interfaces` leaves some out.
 
-Each is a name, or the start of names with a `*` after it, as `docker*`. On a machine that runs containers, leave their bridges out. Otherwise the containers count as hosts, and the probes go onto their networks:
+Each entry is a name, or a pattern of names, as a shell has them:
+
+| In a pattern | Stands for | Example |
+|---|---|---|
+| `*` | any characters, or none | `docker*`, `*.100` |
+| `?` | any one character | `eth?` |
+| `[abc]` | one of those characters | `eth[01]` |
+| `[a-z]` | one character of the range | `wlan[0-9]` |
+| `[!a-z]` or `[^a-z]` | one character outside the range | `en[!0-9]*` |
+| `\` | the character after it, as it is | `eth\*` |
+
+A pattern that can't be read, as `eth[0` with its `[` not closed, is an error at its key, which `--check` shows.
+
+On a machine that runs containers, leave their bridges out. Otherwise the containers count as hosts, and the probes go onto their networks:
 
 ```yaml
 discovery:
