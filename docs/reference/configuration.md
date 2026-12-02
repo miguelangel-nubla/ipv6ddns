@@ -47,6 +47,17 @@ How the hosts of the network are found: on which interfaces, by which protocols,
 | `rediscover` | duration | How often every host is asked for again: a third of the lifetime, without it. |
 | `ipv4` | boolean | Whether the IPv4 addresses of the hosts are found too: not without it. |
 | `name_servers` | list of string | The DNS servers asked for the name of an address: each an address, with a port or without, as `192.168.1.1` or `[fd00::1]:5353`. |
+| `solicit` | object | Asking for addresses that no traffic shows. |
+
+### solicit
+
+`discovery.solicit`
+
+Asking for addresses that no traffic shows.
+
+| Key | Takes | |
+|---|---|---|
+| `ipv6` | boolean | Whether each host's stable IPv6 address, the one made of its MAC, is asked for every minute, in each network: of the hosts of each filter that names a MAC and asks for the kind `eui64`. A host that sends from its privacy addresses alone never shows it, and no router lists it. Off by default. (IPv4 has no switch: the discovery asks every address of a local network of a /22 or smaller, and in a larger one the 256 around this machine's own.) |
 
 ## plugins
 

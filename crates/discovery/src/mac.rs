@@ -27,6 +27,13 @@ impl Mac {
         self.0[0] & 0x02 != 0
     }
 
+    /// The last half of the IPv6 address a host makes of this MAC, its stable one in a network
+    /// without privacy addresses (RFC 4291, appendix A).
+    pub const fn eui64(self) -> [u8; 8] {
+        let m = self.0;
+        [m[0] ^ 0x02, m[1], m[2], 0xff, 0xfe, m[3], m[4], m[5]]
+    }
+
     /// Whether it is no address at all: all zeros.
     pub fn is_zero(self) -> bool {
         self.0 == [0; 6]

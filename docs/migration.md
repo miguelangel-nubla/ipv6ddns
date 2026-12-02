@@ -94,7 +94,7 @@ In the names:
 
 The protocols have no switches now: each runs where the system has it. So `discovery.protocols`, and each family's `active` and `listen`, are gone. `discovery.interfaces` and `discovery.exclude_interfaces` choose where it runs.
 
-`discovery.solicit` is gone too, with what it did: an address a host never uses, as the one its MAC makes in each network, isn't asked for, and so isn't found.
+`discovery.solicit.ipv6` is as it was. `discovery.solicit.ipv4` is gone: the discovery asks by ARP every address of a local network of a /22 or smaller, and in a larger one the 256 around this machine's own. 0.31 asked, for the MACs the filters named, within their `prefix` up to 4096 addresses.
 
 ### Sources
 

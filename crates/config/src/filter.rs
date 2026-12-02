@@ -412,9 +412,18 @@ impl Filter {
             && self.address.matches(mac, address)
     }
 
-    /// The MACs the filter names one by one: those whose addresses can be asked for by name.
-    pub fn exact_macs(&self) -> impl Iterator<Item = Mac> {
-        self.mac.iter().filter_map(MacPattern::exact)
+    /// The MACs whose stable IPv6 address, the one made of the MAC, the filter asks for: those
+    /// it names one by one, when it asks for the kind `eui64`. Solicitation asks for them.
+    pub fn solicited(&self) -> impl Iterator<Item = Mac> {
+        let eui64 = self
+            .address
+            .kinds
+            .iter()
+            .any(|rule| rule.kind == Kind::Eui64 && !rule.not);
+        self.mac
+            .iter()
+            .filter_map(MacPattern::exact)
+            .filter(move |_| eui64)
     }
 }
 
@@ -478,17 +487,11 @@ pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
                 || o[0] >= 240
                 || (o[0] == 100 && o[1] & 0xc0 == 64))
         }
-        (Kind::Eui64, IpAddr::V6(v6)) => v6.octets()[8..] == eui64(mac),
-        (Kind::Random, IpAddr::V6(v6)) => v6.octets()[8..] != eui64(mac),
+        (Kind::Eui64, IpAddr::V6(v6)) => v6.octets()[8..] == mac.eui64(),
+        (Kind::Random, IpAddr::V6(v6)) => v6.octets()[8..] != mac.eui64(),
         (Kind::Temporary, _) => address.temporary,
         _ => false,
     }
-}
-
-/// The last half of the IPv6 address a host makes from its MAC (RFC 4291, appendix A).
-fn eui64(mac: Mac) -> [u8; 8] {
-    let m = mac.bytes();
-    [m[0] ^ 0x02, m[1], m[2], 0xff, 0xfe, m[3], m[4], m[5]]
 }
 
 /// A list, or one value alone, which is the list of it.

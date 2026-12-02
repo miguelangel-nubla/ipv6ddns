@@ -21,6 +21,9 @@ pub struct Settings {
     pub rediscover: Duration,
     /// The DNS servers asked for the name of an address: none, without any.
     pub name_servers: Vec<std::net::SocketAddr>,
+    /// The MACs whose stable IPv6 address, the one made of the MAC, is asked for in each
+    /// network every minute: none, without solicitation.
+    pub solicit: Vec<crate::Mac>,
 }
 
 impl Default for Settings {
@@ -31,6 +34,7 @@ impl Default for Settings {
             interfaces: Selection::default(),
             rediscover: Duration::from_secs(1200),
             name_servers: Vec::new(),
+            solicit: Vec::new(),
         }
     }
 }
@@ -115,6 +119,14 @@ mod system {
         ));
         let (ndp_tx, ndp_requests) = mpsc::channel(REQUESTS);
         let (arp_tx, arp_requests) = mpsc::channel(REQUESTS);
+        if !settings.solicit.is_empty() {
+            tasks.spawn(crate::solicit::running::run(
+                settings.solicit.clone(),
+                links_rx.clone(),
+                ndp_tx.clone(),
+                stop.clone(),
+            ));
+        }
         tasks.spawn(by_family(requests, ndp_tx, arp_tx, stop.clone()));
         tasks.spawn(crate::ndp::run(
             socket,
