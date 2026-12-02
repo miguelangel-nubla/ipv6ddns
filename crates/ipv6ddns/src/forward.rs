@@ -1097,4 +1097,410 @@ mod tests {
         assert!(status[0].2.is_empty() && !asked.is_finished());
         asked.abort();
     }
+
+    /// The answer to a question with that code: of one of A, the address 192.0.2.1.
+    fn answered(question: &Message, code: ResponseCode) -> Message {
+        use hickory_proto::op::{MessageType, OpCode};
+        use hickory_proto::rr::{RData, Record, rdata::A};
+        let mut answer = Message::new(question.metadata.id, MessageType::Response, OpCode::Query);
+        answer.metadata.response_code = code;
+        answer.add_query(question.queries[0].clone());
+        if code == ResponseCode::NoError {
+            answer.add_answer(Record::from_rdata(
+                question.queries[0].name().clone(),
+                300,
+                RData::A(A("192.0.2.1".parse().unwrap())),
+            ));
+        }
+        answer
+    }
+
+    /// A certificate for 127.0.0.1, as a server shows it, and a client that believes it.
+    fn certificate(of: &str) -> (Arc<rustls::sign::CertifiedKey>, Arc<rustls::ClientConfig>) {
+        use crate::certs::testing::{folder, write};
+        let folder = folder(of);
+        let certificate =
+            crate::certs::Cert::new("up", &write(&folder, "up", &["127.0.0.1"])).unwrap();
+        let key = Arc::clone(&certificate.shown().unwrap().key);
+        let _ = std::fs::remove_dir_all(&folder);
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(key.cert[0].clone()).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let believed = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        (key, Arc::new(believed))
+    }
+
+    /// How many connections a server took, and how many questions it read.
+    #[derive(Clone, Default)]
+    struct Counted {
+        connections: Arc<std::sync::atomic::AtomicUsize>,
+        questions: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    /// A server of DNS over TLS at 127.0.0.1, which answers the question it reads on a
+    /// connection when `answers(connection, question)`, each counted from 0, and is silent
+    /// otherwise: a client that believes it, and what it counted.
+    async fn dot_server(
+        of: &str,
+        answers: impl Fn(usize, usize) -> bool + Send + Sync + 'static,
+    ) -> (SocketAddr, Arc<rustls::ClientConfig>, Counted) {
+        let (key, believed) = certificate(of);
+        let config = crate::encrypted::tls_config(key, config::Scheme::Tls).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let counted = Counted::default();
+        let (answers, counting) = (Arc::new(answers), counted.clone());
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                let connection = counting.connections.fetch_add(1, Ordering::Relaxed);
+                let (config, answers, counting) =
+                    (Arc::clone(&config), Arc::clone(&answers), counting.clone());
+                tokio::spawn(async move {
+                    let Ok(mut stream) = tokio_rustls::TlsAcceptor::from(config).accept(tcp).await
+                    else {
+                        return;
+                    };
+                    for n in 0.. {
+                        let mut length = [0u8; 2];
+                        if stream.read_exact(&mut length).await.is_err() {
+                            return;
+                        }
+                        let mut bytes = vec![0u8; usize::from(u16::from_be_bytes(length))];
+                        if stream.read_exact(&mut bytes).await.is_err() {
+                            return;
+                        }
+                        counting.questions.fetch_add(1, Ordering::Relaxed);
+                        if !answers(connection, n) {
+                            continue;
+                        }
+                        let question = Message::from_vec(&bytes).unwrap();
+                        let reply = answered(&question, ResponseCode::NoError).to_vec().unwrap();
+                        let mut framed = (reply.len() as u16).to_be_bytes().to_vec();
+                        framed.extend_from_slice(&reply);
+                        if stream.write_all(&framed).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        (at, believed, counted)
+    }
+
+    /// A server of DNS over HTTPS at 127.0.0.1, of HTTP/2, whose every response is made by
+    /// `respond` of the question it was posted: a client that believes it, and what it counted.
+    async fn doh_server(
+        of: &str,
+        respond: impl Fn(Message) -> hyper::Response<http_body_util::Full<hyper::body::Bytes>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> (SocketAddr, Arc<rustls::ClientConfig>, Counted) {
+        use http_body_util::BodyExt;
+        let (key, believed) = certificate(of);
+        let config = crate::encrypted::tls_config(key, config::Scheme::Https).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let counted = Counted::default();
+        let (respond, counting) = (Arc::new(respond), counted.clone());
+        tokio::spawn(async move {
+            while let Ok((tcp, _)) = listener.accept().await {
+                counting.connections.fetch_add(1, Ordering::Relaxed);
+                let (config, respond, counting) =
+                    (Arc::clone(&config), Arc::clone(&respond), counting.clone());
+                tokio::spawn(async move {
+                    let Ok(stream) = tokio_rustls::TlsAcceptor::from(config).accept(tcp).await
+                    else {
+                        return;
+                    };
+                    let service = hyper::service::service_fn(
+                        move |request: hyper::Request<hyper::body::Incoming>| {
+                            let (respond, counting) = (Arc::clone(&respond), counting.clone());
+                            async move {
+                                let body = request.into_body().collect().await.unwrap().to_bytes();
+                                counting.questions.fetch_add(1, Ordering::Relaxed);
+                                Ok::<_, std::convert::Infallible>(respond(
+                                    Message::from_vec(&body).unwrap(),
+                                ))
+                            }
+                        },
+                    );
+                    let _ = hyper_util::server::conn::auto::Builder::new(
+                        hyper_util::rt::TokioExecutor::new(),
+                    )
+                    .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+                    .await;
+                });
+            }
+        });
+        (at, believed, counted)
+    }
+
+    fn of_bytes(
+        status: u16,
+        body: Vec<u8>,
+    ) -> hyper::Response<http_body_util::Full<hyper::body::Bytes>> {
+        let mut response = hyper::Response::new(http_body_util::Full::new(body.into()));
+        *response.status_mut() = hyper::StatusCode::from_u16(status).unwrap();
+        response.headers_mut().insert(
+            "content-type",
+            hyper::header::HeaderValue::from_static("application/dns-message"),
+        );
+        response
+    }
+
+    fn at_address(at: SocketAddr, transport: Transport) -> Upstream {
+        let written = match &transport {
+            Transport::Https(path) => format!("https://{at}{path}"),
+            _ => format!("tls://{at}"),
+        };
+        written_as(&written, at, transport)
+    }
+
+    fn written_as(text: &str, at: SocketAddr, transport: Transport) -> Upstream {
+        written(text, UpstreamHost::Address(at.ip()), at.port(), transport)
+    }
+
+    #[tokio::test]
+    async fn a_server_of_https_that_answers_an_error_or_a_redirect_failed_and_the_next_is_asked() {
+        let good = serve("203.0.113.2", 0, ResponseCode::NoError).await;
+        let (failing, believed, _) =
+            doh_server("doh-500", |_| of_bytes(500, b"broken".to_vec())).await;
+        let (moved, moved_believed, moved_counted) = doh_server("doh-302", |question| {
+            let mut response = of_bytes(
+                302,
+                answered(&question, ResponseCode::NoError).to_vec().unwrap(),
+            );
+            response.headers_mut().insert(
+                "location",
+                hyper::header::HeaderValue::from_static("/elsewhere"),
+            );
+            response
+        })
+        .await;
+        let https = || Transport::Https("/dns-query".into());
+        for (server, believed) in [(failing, believed), (moved, moved_believed)] {
+            let forwarder = Forwarder::new(&[at_address(server, https()), upstream(good)], &[])
+                .checked_by(believed);
+            let answer = forwarder
+                .ask(&question("www.example.org.", RecordType::A))
+                .await
+                .unwrap();
+            assert_eq!(answer.answers[0].data.to_string(), "203.0.113.2");
+            let failures: Vec<u64> = forwarder.status().iter().map(|of| of.1).collect();
+            assert_eq!(failures, [1, 0]);
+        }
+        assert_eq!(
+            moved_counted.questions.load(Ordering::Relaxed),
+            1,
+            "the redirect is not followed"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_server_of_tls_that_stays_silent_gets_its_time_and_no_more() {
+        let good = serve("203.0.113.2", 0, ResponseCode::NoError).await;
+        let (silent, believed, counted) = dot_server("dot-silent", |_, _| false).await;
+        let forwarder = Forwarder::new(&[at_address(silent, Transport::Tls), upstream(good)], &[])
+            .checked_by(believed);
+        let start = std::time::Instant::now();
+        let answer = forwarder
+            .ask(&question("www.example.org.", RecordType::A))
+            .await
+            .unwrap();
+        assert_eq!(answer.answers[0].data.to_string(), "203.0.113.2");
+        assert!(
+            start.elapsed() >= EACH && start.elapsed() < EACH + Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(counted.questions.load(Ordering::Relaxed), 1);
+        assert_eq!(forwarder.status()[0].1, 1);
+    }
+
+    #[tokio::test]
+    async fn a_certificate_of_an_authority_not_trusted_is_a_failure_and_no_question_is_sent() {
+        let (tls, _, tls_counted) = dot_server("dot-untrusted", |_, _| true).await;
+        let (https, _, https_counted) = doh_server("doh-untrusted", |question| {
+            of_bytes(
+                200,
+                answered(&question, ResponseCode::NoError).to_vec().unwrap(),
+            )
+        })
+        .await;
+        // A client that believes another certificate.
+        let (_, other) = certificate("other-authority");
+        for server in [
+            at_address(tls, Transport::Tls),
+            at_address(https, Transport::Https("/dns-query".into())),
+        ] {
+            let forwarder =
+                Forwarder::new(std::slice::from_ref(&server), &[]).checked_by(Arc::clone(&other));
+            assert!(
+                forwarder
+                    .ask(&question("www.example.org.", RecordType::A))
+                    .await
+                    .is_none(),
+                "{}",
+                server.written
+            );
+            assert_eq!(forwarder.status()[0].1, 1, "{}", server.written);
+        }
+        assert_eq!(
+            (
+                tls_counted.questions.load(Ordering::Relaxed),
+                https_counted.questions.load(Ordering::Relaxed)
+            ),
+            (0, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_kept_connection_of_tls_gone_silent_is_asked_again_on_a_new_one_in_time() {
+        // The first connection answers its first question, and is silent after.
+        let (server, believed, counted) =
+            dot_server("dot-kept-silent", |connection, n| connection > 0 || n == 0).await;
+        let forwarder =
+            Forwarder::new(&[at_address(server, Transport::Tls)], &[]).checked_by(believed);
+        assert!(
+            forwarder
+                .ask(&question("a.example.org.", RecordType::A))
+                .await
+                .is_some()
+        );
+        let answer = forwarder
+            .ask(&question("b.example.org.", RecordType::A))
+            .await
+            .expect("answered on a new connection, past the kept one gone silent");
+        assert_eq!(answer.answers.len(), 1);
+        assert_eq!(counted.connections.load(Ordering::Relaxed), 2);
+        assert_eq!(forwarder.status()[0].1, 0, "no failure is counted");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_never_finishes_the_tls_handshake_is_given_up_in_its_time() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = listener.accept().await {
+                held.push(stream);
+            }
+        });
+        let (_, believed) = certificate("dot-handshake");
+        let forwarder = Forwarder::new(&[at_address(at, Transport::Tls)], &[]).checked_by(believed);
+        let start = std::time::Instant::now();
+        assert!(
+            forwarder
+                .ask(&question("www.example.org.", RecordType::A))
+                .await
+                .is_none()
+        );
+        assert!(
+            start.elapsed() < EACH + Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
+        assert_eq!(forwarder.status()[0].1, 1);
+    }
+
+    #[tokio::test]
+    async fn questions_over_https_share_a_connection_and_no_such_name_is_relayed() {
+        let (server, believed, counted) = doh_server("doh-reuse", |question| {
+            let code = if question.queries[0].name().to_string().starts_with("none.") {
+                ResponseCode::NXDomain
+            } else {
+                ResponseCode::NoError
+            };
+            of_bytes(200, answered(&question, code).to_vec().unwrap())
+        })
+        .await;
+        let forwarder = Forwarder::new(
+            &[at_address(server, Transport::Https("/dns-query".into()))],
+            &[],
+        )
+        .checked_by(believed);
+        for name in ["a.example.org.", "b.example.org.", "c.example.org."] {
+            let answer = forwarder.ask(&question(name, RecordType::A)).await.unwrap();
+            assert_eq!(answer.answers.len(), 1, "{name}");
+        }
+        let answer = forwarder
+            .ask(&question("none.example.org.", RecordType::A))
+            .await
+            .unwrap();
+        assert_eq!(answer.metadata.response_code, ResponseCode::NXDomain);
+        assert_eq!(
+            (
+                counted.connections.load(Ordering::Relaxed),
+                counted.questions.load(Ordering::Relaxed)
+            ),
+            (1, 4)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_over_https_larger_than_a_message_is_a_failure() {
+        let (server, believed, _) = doh_server("doh-large", |question| {
+            let mut body = answered(&question, ResponseCode::NoError).to_vec().unwrap();
+            body.extend_from_slice(&[0; 65535]);
+            of_bytes(200, body)
+        })
+        .await;
+        let forwarder = Forwarder::new(
+            &[at_address(server, Transport::Https("/dns-query".into()))],
+            &[],
+        )
+        .checked_by(believed);
+        assert!(
+            forwarder
+                .ask(&question("www.example.org.", RecordType::A))
+                .await
+                .is_none()
+        );
+        assert_eq!(forwarder.status()[0].1, 1);
+    }
+
+    #[tokio::test]
+    async fn an_extended_code_upstream_is_counted_a_failure_and_its_client_told_servfail() {
+        let bad = serve("203.0.113.1", 0, ResponseCode::BADCOOKIE).await;
+        let good = serve("203.0.113.2", 0, ResponseCode::NoError).await;
+        for edns in [false, true] {
+            let mut asked = question("www.example.org.", RecordType::A);
+            if edns {
+                asked.set_edns(hickory_proto::op::Edns::new());
+            }
+            let bytes = asked.to_vec().unwrap();
+            for (servers, told) in [
+                (vec![bad], ResponseCode::ServFail),
+                (vec![bad, good], ResponseCode::NoError),
+            ] {
+                let text = format!(
+                    "listeners:\n  l:\n    listen: dns://127.0.0.1\nresolvers:\n  r:\n    listeners: [l]\n    upstream: [{}]\n",
+                    servers
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                let config = config::load(&text, &config::Sources::none()).unwrap();
+                let runtime = crate::dns::Runtime::new("r", &config.resolvers["r"]);
+                let reply = runtime.answer(&bytes, true, true).await.unwrap();
+                assert_eq!(
+                    Message::from_vec(&reply).unwrap().metadata.response_code,
+                    told,
+                    "EDNS {edns}, {} servers",
+                    servers.len()
+                );
+                let status = runtime.status();
+                assert_eq!(status["upstream"][0]["failures"], 1, "EDNS {edns}");
+                if told == ResponseCode::ServFail {
+                    assert_eq!(status["queries"]["servfail"], 1, "EDNS {edns}");
+                }
+            }
+        }
+    }
 }

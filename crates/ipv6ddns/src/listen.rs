@@ -1112,4 +1112,77 @@ mod tests {
         std::net::TcpListener::bind(("127.0.0.1", free))
             .expect("the socket opened before is let go");
     }
+
+    /// A port no one has now.
+    fn free_port() -> u16 {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        socket.local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn an_address_the_machine_does_not_have_stops_the_start_and_a_network_without_one_does_not()
+     {
+        let port = free_port();
+        let web = |at: &str| {
+            format!(
+                "listeners:\n  web:\n    listen:\n      - http://{at}:{port}\nweb:\n  listeners:\n    - web\n"
+            )
+        };
+        let config = config::load(&web("192.0.2.77"), &config::Sources::none()).unwrap();
+        let error = bind(&config, &IndexMap::new()).await.err().unwrap();
+        assert_eq!(
+            error,
+            format!(
+                "listeners: http://192.0.2.77:{port} can't be listened on: the machine has no such address"
+            )
+        );
+        let config = config::load(&web("198.51.100.0/24"), &config::Sources::none()).unwrap();
+        let bound = bind(&config, &IndexMap::new())
+            .await
+            .expect("a network with no address of the machine yet only warns");
+        assert!(bound.open.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_resolvers_own_allow_replaces_the_listeners_for_dns_and_not_for_the_web() {
+        let port = free_port();
+        let text = |listener: &str, resolver: &str| {
+            format!(
+                "listeners:\n  lan:\n    listen:\n      - dns://127.0.0.1:{port}\n{listener}resolvers:\n  lan:\n    listeners: [lan]\n    upstream: 127.0.0.1:1\n{resolver}"
+            )
+        };
+        let listener = "    allow:\n      - 10.0.0.0/8\n";
+        let resolver = "    allow:\n      - 127.0.0.0/8\n";
+        for (listener, resolver, dns, web) in [
+            ("", "", None, None),
+            (listener, "", Some("10.0.0.0/8"), Some("10.0.0.0/8")),
+            ("", resolver, Some("127.0.0.0/8"), None),
+            (listener, resolver, Some("127.0.0.0/8"), Some("10.0.0.0/8")),
+        ] {
+            let config = config::load(&text(listener, resolver), &config::Sources::none()).unwrap();
+            let runtimes: IndexMap<String, Arc<Runtime>> =
+                [("lan".to_string(), resolver_of(&config))]
+                    .into_iter()
+                    .collect();
+            let bound = bind(&config, &runtimes).await.unwrap();
+            let plan = &bound.plans[0];
+            let of = |allow: &Option<Vec<Prefix>>| {
+                allow
+                    .as_ref()
+                    .map(|allow| allow.iter().map(ToString::to_string).collect::<Vec<_>>())
+            };
+            assert_eq!(
+                (of(&plan.dns_allow), of(&plan.web_allow)),
+                (
+                    dns.map(|net: &str| vec![net.to_string()]),
+                    web.map(|net: &str| vec![net.to_string()])
+                ),
+                "{listener:?} {resolver:?}"
+            );
+        }
+    }
+
+    fn resolver_of(config: &Config) -> Arc<Runtime> {
+        Runtime::new("lan", &config.resolvers["lan"])
+    }
 }
