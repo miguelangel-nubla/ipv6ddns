@@ -434,7 +434,29 @@ pub fn status(state: &State) -> Value {
                     })
                 })
                 .collect();
-            json!({"mac": host.mac.to_string(), "names": names, "addresses": addresses})
+            let services: Vec<Value> = host
+                .services
+                .iter()
+                .map(|s| {
+                    let txt: serde_json::Map<String, Value> = s
+                        .service
+                        .txt
+                        .iter()
+                        .map(|(key, value)| (key.clone(), json!(value)))
+                        .collect();
+                    json!({
+                        "type": s.service.kind,
+                        "instance": s.service.instance,
+                        "port": s.service.port,
+                        "host": s.service.target,
+                        "txt": txt,
+                        "on": s.on.iter().map(|on| on.name()).collect::<Vec<_>>(),
+                        "first_seen_seconds_ago": since(s.first_seen),
+                        "expires_in_seconds": until(s.expires),
+                    })
+                })
+                .collect();
+            json!({"mac": host.mac.to_string(), "names": names, "addresses": addresses, "services": services})
         })
         .collect();
     let warnings: Vec<Value> = state

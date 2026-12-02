@@ -777,6 +777,28 @@ fn discovery(state: &State, now: Instant) -> Line {
                     .collect();
                 lines.push(Line::quiet("names:").with(names));
             }
+            if !host.services.is_empty() {
+                let services = host
+                    .services
+                    .iter()
+                    .map(|service| {
+                        let said = &service.service;
+                        let label = format!("{} {}", said.instance, said.kind);
+                        let at = format!("{}:{}", said.target, said.port);
+                        Line::named(
+                            &said.instance,
+                            format!(
+                                " {} {at:<pad$} {}",
+                                said.kind,
+                                seen(service.first_seen, Some(service.expires)),
+                                pad = 47usize.saturating_sub(label.chars().count())
+                            ),
+                        )
+                        .quiet_from(said.instance.len())
+                    })
+                    .collect();
+                lines.push(Line::quiet("services:").with(services));
+            }
             let of_host = host
                 .addresses
                 .values()
@@ -1801,6 +1823,20 @@ blocklists:
                 .await;
         }
         reports
+            .tell(discovery::Event::Service(discovery::Offer {
+                on: eth0.clone(),
+                from: "fd00::55".parse().unwrap(),
+                service: discovery::Announced {
+                    kind: "_ssh._tcp".into(),
+                    instance: "Laptop".into(),
+                    port: 22,
+                    target: "laptop.local".into(),
+                    txt: vec![("v".into(), Some("1".into()))],
+                },
+                lifetime: None,
+            }))
+            .await;
+        reports
             .tell(discovery::Event::Name(discovery::Claim {
                 name: "laptop".into(),
                 origin: discovery::NameOrigin::Protocol {
@@ -1814,11 +1850,9 @@ blocklists:
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 let now = hosts.now();
-                if now
-                    .hosts
-                    .get(&mac)
-                    .is_some_and(|host| !host.names.is_empty() && host.addresses.len() == 2)
-                {
+                if now.hosts.get(&mac).is_some_and(|host| {
+                    !host.names.is_empty() && host.addresses.len() == 2 && !host.services.is_empty()
+                }) {
                     return;
                 }
                 hosts.next().await;
@@ -1842,8 +1876,27 @@ blocklists:
         );
         assert_eq!(words(3), ["laptop", "0s", "1m59s"]);
         assert_eq!(words(4), ["mdns", "on", "eth0", "0s", "1m59s"]);
-        assert_eq!(lines[5], "        addresses:");
-        for (at, ip) in [(6, "192.168.1.55"), (8, "fd00::55")] {
+        assert_eq!(lines[5], "        services:", "{drawn}");
+        assert_eq!(
+            words(6),
+            ["Laptop", "_ssh._tcp", "laptop.local:22", "0s", "59m59s"]
+        );
+        assert_eq!(lines[7], "        addresses:");
+        let json = crate::web::status(&state);
+        assert_eq!(
+            json["hosts"][0]["services"],
+            serde_json::json!([{
+                "type": "_ssh._tcp",
+                "instance": "Laptop",
+                "port": 22,
+                "host": "laptop.local",
+                "txt": {"v": "1"},
+                "on": ["eth0"],
+                "first_seen_seconds_ago": 0,
+                "expires_in_seconds": 3599,
+            }])
+        );
+        for (at, ip) in [(8, "192.168.1.55"), (10, "fd00::55")] {
             assert_eq!(words(at), [ip, "0s", "59m59s"]);
             assert_eq!(
                 words(at + 1),
@@ -1851,7 +1904,7 @@ blocklists:
             );
         }
         // In columns: each time ends where the one above it does.
-        for at in [4, 6, 7, 8, 9] {
+        for at in [4, 6, 8, 9, 10, 11] {
             assert_eq!(lines[at].len(), lines[3].len(), "{drawn}");
         }
         stop.cancel();
