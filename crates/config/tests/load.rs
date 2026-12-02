@@ -1131,6 +1131,50 @@ web:
     assert_eq!(problems, expected, "{problems:#?}");
 }
 
+/// The names a key keeps of a zone are in one file of the key's name and the zone: a key of
+/// that name in another resolver, with the names of that zone, would rewrite it with its own.
+#[test]
+fn a_key_s_names_of_a_zone_are_of_one_resolver() {
+    let text = r#"
+listeners:
+  home:
+    listen: dns://192.168.1.2
+  guest:
+    listen: dns://192.168.2.2
+resolvers:
+  home:
+    listeners:
+      - home
+    upstream: 1.1.1.1
+    updates:
+      keys:
+        kea:
+          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          permissions:
+            - names:
+                zone: lan.example.com
+            - names:
+                zone: LAN.example.com.
+  guest:
+    listeners:
+      - guest
+    upstream: 1.1.1.1
+    updates:
+      keys:
+        kea:
+          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          permissions:
+            - names:
+                zone: Lan.Example.com
+"#;
+    assert_eq!(
+        problems(text),
+        [
+            "resolvers.guest.updates.keys.kea.permissions[0].names.zone: the key kea of the resolver home keeps the names of lan.example.com already: give this key another name"
+        ]
+    );
+}
+
 #[test]
 fn a_key_of_updates_may_change_what_its_permissions_say() {
     let text = r#"

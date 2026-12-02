@@ -1312,6 +1312,9 @@ pub(crate) fn permissions(
             }
         }
     }
+    // The names of a zone a key keeps, by the key's name: they are kept in one file of the
+    // key and the zone, which two resolvers would each rewrite with their own names.
+    let mut kept: BTreeMap<(String, String), String> = BTreeMap::new();
     for (resolver_name, resolver) in resolvers {
         for (key_name, key) in &resolver.updates.keys {
             for (i, permission) in key.permissions.iter().enumerate() {
@@ -1364,7 +1367,15 @@ pub(crate) fn permissions(
                             }
                         }
                     }
-                    Permission::Names { .. } => {}
+                    Permission::Names { zone } => {
+                        let of = zone.as_str().trim_end_matches('.').to_ascii_lowercase();
+                        match kept.get(&(key_name.clone(), of.clone())) {
+                            Some(other) if other != resolver_name => problems.push(Problem::at(&format!("{at}.names.zone"), format!("the key {key_name} of the resolver {other} keeps the names of {zone} already: give this key another name"))),
+                            _ => {
+                                kept.insert((key_name.clone(), of), resolver_name.clone());
+                            }
+                        }
+                    }
                 }
                 for name in names {
                     let lower = name.to_ascii_lowercase();

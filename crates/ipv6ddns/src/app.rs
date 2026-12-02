@@ -322,7 +322,15 @@ pub async fn run_with(
         let mut keys = Vec::new();
         for (key_name, key) in &settings.updates.keys {
             let mut grants = Vec::new();
+            // The zones of its permissions of names: a zone written twice is one grant, of
+            // one file, which two would each rewrite with their own names.
+            let mut names_of = std::collections::BTreeSet::new();
             for permission in &key.permissions {
+                if let config::Permission::Names { zone } = permission
+                    && !names_of.insert(config::dns::name_of(zone).to_lowercase())
+                {
+                    continue;
+                }
                 grants.push(match permission {
                     config::Permission::Challenges { zone, names } => {
                         // Of its key, its zone and its names, and a number after a second
