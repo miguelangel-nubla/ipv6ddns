@@ -16,8 +16,8 @@ use serde_json::Value;
 use tokio::time::timeout;
 use values::{Fqdn, Secret, Span};
 
-use crate::records::relative;
-use crate::{Error, Provider, Values, parse_address};
+use crate::records::{relative, verify};
+use crate::{Error, Provider, Values, parse_address, record_type};
 
 /// What a script prints last when every part of it worked.
 const DONE: &str = "ipv6ddns-done";
@@ -288,17 +288,38 @@ impl Provider for Windows {
         if delete.is_empty() && add.is_empty() {
             return Ok(());
         }
+        // The records are read back after the line that says the write is done, in the same
+        // script.
+        let script = format!(
+            "{}; {}",
+            write_script(&self.zone, &node, &delete, &add, self.ttl),
+            read_script(&self.zone, &node)
+        );
         let printed = self
-            .run(&write_script(&self.zone, &node, &delete, &add, self.ttl))
+            .run(&script)
             .await
             .map_err(|e| e.while_doing(format_args!("writing the records of {name}")))?;
-        if !printed.lines().any(|line| line.trim() == DONE) {
+        let mut lines = printed.lines();
+        if !lines.any(|line| line.trim() == DONE) {
             return Err(Error::new(format!(
                 "writing the records of {name}: a cmdlet failed on the server: {}",
                 printed.trim().chars().take(300).collect::<String>()
             )));
         }
-        Ok(())
+        let after = records(&lines.collect::<Vec<_>>().join("\n")).map_err(|e| {
+            e.while_doing(format_args!(
+                "reading the records of {name} after the update"
+            ))
+        })?;
+        let found: Vec<(&str, String)> = after
+            .keys()
+            .map(|ip| (record_type(*ip), ip.to_string()))
+            .collect();
+        verify(
+            name,
+            values,
+            found.iter().map(|(kind, ip)| (*kind, ip.as_str())),
+        )
     }
 }
 

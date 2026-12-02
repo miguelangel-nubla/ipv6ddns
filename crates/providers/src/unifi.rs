@@ -12,6 +12,7 @@ use serde_json::json;
 use tokio::sync::Mutex;
 use values::{Fqdn, Secret, Span};
 
+use crate::records::verify_on;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
 /// The longest TTL a record of UniFi's takes.
@@ -76,6 +77,28 @@ fn enabled() -> bool {
     true
 }
 
+/// The address records of the name, each with its address. One of another type, as an alias,
+/// is whoever made it's.
+async fn records(client: &mut Client, name: &Fqdn) -> Result<Vec<(IpAddr, Record)>, Error> {
+    let listed = client
+        .call(Method::GET, "/static-dns", None)
+        .await
+        .map_err(Error::new)?;
+    let all: Vec<Record> = serde_json::from_slice(&listed)
+        .map_err(|error| Error::new(format!("{} answered what is not the list of its DNS records: {error}. A UniFi Network older than 8.2.93 has none", client.base())))?;
+    Ok(all
+        .into_iter()
+        .filter(|record| {
+            record
+                .key
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(name.as_str())
+                && ["A", "AAAA"].contains(&record.record_type.as_str())
+        })
+        .filter_map(|record| Some((parse_address(&record.value)?, record)))
+        .collect())
+}
+
 impl Unifi {
     pub fn new(settings: Settings) -> Result<Self, String> {
         let access = Access {
@@ -112,27 +135,13 @@ impl Provider for Unifi {
             return Err(Error::new("the TXT records of UniFi are not written"));
         };
         let mut client = self.client.lock().await;
-        let listed = client
-            .call(Method::GET, "/static-dns", None)
+        let all = records(&mut client, name)
             .await
-            .map_err(|e| {
-                Error::new(e).while_doing(format_args!("reading the records of {name}"))
-            })?;
-        let all: Vec<Record> = serde_json::from_slice(&listed)
-            .map_err(|error| Error::new(format!("{} answered what is not the list of its DNS records: {error}. A UniFi Network older than 8.2.93 has none", client.base())))?;
-        // The address records of the name, by the address. One of another type, as an alias,
-        // is whoever made it's.
+            .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?;
+        // The address records of the name, by the address.
         let mut has: BTreeMap<IpAddr, Vec<&Record>> = BTreeMap::new();
-        for record in &all {
-            if record
-                .key
-                .trim_end_matches('.')
-                .eq_ignore_ascii_case(name.as_str())
-                && ["A", "AAAA"].contains(&record.record_type.as_str())
-                && let Some(ip) = parse_address(&record.value)
-            {
-                has.entry(ip).or_default().push(record);
-            }
+        for (ip, record) in &all {
+            has.entry(*ip).or_default().push(record);
         }
         let body = |ip: &IpAddr| json!({"enabled": true, "key": name.as_str(), "record_type": record_type(*ip), "value": ip.to_string(), "ttl": self.ttl});
         let mut missing: Vec<IpAddr> = wanted
@@ -140,6 +149,7 @@ impl Provider for Unifi {
             .filter(|ip| !has.contains_key(ip))
             .copied()
             .collect();
+        let mut changed = !missing.is_empty();
         for (ip, records) in &has {
             // One that is turned off is left as it is, and its address is not written again.
             if records.iter().any(|record| !record.enabled) {
@@ -166,6 +176,7 @@ impl Provider for Unifi {
             }
             // Twice, or of the wrong type, or not wanted: all of it goes, and it is written
             // again once when it is wanted.
+            changed = true;
             for record in records {
                 client
                     .call(Method::DELETE, &format!("/static-dns/{}", record.id), None)
@@ -187,7 +198,20 @@ impl Provider for Unifi {
                     Error::new(e).while_doing(format_args!("making the record {ip} of {name}"))
                 })?;
         }
-        Ok(())
+        if !changed {
+            return Ok(());
+        }
+        // Read back: the gateway lists what it wrote at once.
+        let after = records(&mut client, name).await.map_err(|e| {
+            e.while_doing(format_args!(
+                "reading the records of {name} after the update"
+            ))
+        })?;
+        let has: Vec<(IpAddr, bool)> = after
+            .iter()
+            .map(|(ip, record)| (*ip, record.enabled))
+            .collect();
+        verify_on(name, wanted, &has)
     }
 }
 

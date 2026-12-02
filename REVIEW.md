@@ -176,6 +176,7 @@ Every test above was seen failing against the old `hostname.go`, `worker.go`, `u
 - **Concurrency.** `go test -race ./ddns/...` is clean; OVH's `pending` is read and set under its mutex, as SetTXT and Update can run at once.
 - **Schemas match the structs.** Recorded by `TestSettingsSchemasMatchProviders`, `TestUnknownSettingsAreRefused`.
 - **CONTRIBUTING's "returns nil only once the change is applied and served", against Route 53.** See *Route 53's `Update` returns while the change is PENDING*, above.
+- **The rewrite reads back what a provider wrote, at once, also of Route 53.** `ListResourceRecordSets` lists a change as soon as `ChangeResourceRecordSets` took it: PENDING is of the name servers, not of the API. So the read right after the write needs no wait, at any provider whose API reads. Recorded by the comment at the read back in `crates/providers/src/route53.rs`, and by `what_is_written_is_read_back` in `records.rs`.
 
 ### Open questions
 

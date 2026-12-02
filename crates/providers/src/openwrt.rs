@@ -18,7 +18,8 @@ use tokio::time::{Instant, sleep};
 use tracing::warn;
 use values::{Fqdn, Secret};
 
-use crate::{Error, Provider, Values, parse_address};
+use crate::records::verify;
+use crate::{Error, Provider, Values, parse_address, record_type};
 
 /// One update at a time, at any OpenWrt: a commit takes in every change that waits, also
 /// the half of another update's.
@@ -157,7 +158,8 @@ fn changes(
 }
 
 /// The command that makes the changes, commits them and has dnsmasq read them: all of it or
-/// none, so that a connection that drops leaves no half.
+/// none, so that a connection that drops leaves no half. What it committed is shown after
+/// the line that says it is done.
 fn command(name: &Fqdn, delete: &[String], add: &[IpAddr]) -> String {
     let mut parts: Vec<String> = delete
         .iter()
@@ -172,6 +174,7 @@ fn command(name: &Fqdn, delete: &[String], add: &[IpAddr]) -> String {
     parts.push("uci commit dhcp".to_string());
     parts.push("/etc/init.d/dnsmasq reload".to_string());
     parts.push(format!("echo {DONE}"));
+    parts.push("uci -X show dhcp".to_string());
     parts.join(" && ")
 }
 
@@ -193,6 +196,26 @@ fn looked_up(output: &str) -> (bool, BTreeSet<IpAddr>) {
         }
     }
     (answered, addresses)
+}
+
+/// Whether the sections of the name that uci shows after a commit are exactly the wanted
+/// addresses.
+fn committed_is(name: &Fqdn, wanted: &BTreeSet<IpAddr>, shown: &str) -> Result<(), Error> {
+    let found: Vec<(&str, String)> = sections(shown)
+        .iter()
+        .filter(|s| {
+            s.name
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(name.as_str())
+        })
+        .filter_map(|s| s.ip)
+        .map(|ip| (record_type(ip), ip.to_string()))
+        .collect();
+    verify(
+        name,
+        &Values::Addresses(wanted.clone()),
+        found.iter().map(|(kind, ip)| (*kind, ip.as_str())),
+    )
 }
 
 impl OpenWrt {
@@ -259,11 +282,12 @@ impl OpenWrt {
             .run(&command(name, &delete, &add))
             .await
             .map_err(|e| e.while_doing(format_args!("writing the sections of {name}")))?;
-        if !output.lines().any(|line| line.trim() == DONE) {
+        let Some((_, committed)) = output.split_once(DONE) else {
             return Err(Error::new(format!(
                 "writing the sections of {name}: a command of uci failed on the router: logread tells why"
             )));
-        }
+        };
+        committed_is(name, wanted, committed)?;
         // The reload only signals dnsmasq: it is asked until it serves what it was told.
         let gone: BTreeSet<IpAddr> = sections(&shown)
             .iter()
@@ -392,10 +416,22 @@ dhcp.cfg0df37d.ip='it's broken'
         assert_eq!(
             text,
             format!(
-                "uci delete dhcp.cfg0c && uci set dhcp.{id}=domain && uci set dhcp.{id}.name='nas.lan' && uci set dhcp.{id}.ip='2001:db8::2' && uci commit dhcp && /etc/init.d/dnsmasq reload && echo ipv6ddns-done"
+                "uci delete dhcp.cfg0c && uci set dhcp.{id}=domain && uci set dhcp.{id}.name='nas.lan' && uci set dhcp.{id}.ip='2001:db8::2' && uci commit dhcp && /etc/init.d/dnsmasq reload && echo ipv6ddns-done && uci -X show dhcp"
             )
         );
         assert_eq!(quoted("it's; rm -rf /"), r"'it'\''s; rm -rf /'");
+
+        // What uci shows after the commit is read back.
+        assert!(committed_is(&name, &set(&["2001:db8::f"]), "").is_err());
+        let error = committed_is(&name, &set(&["2001:db8::1"]), SHOWN)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "after the update, the provider has 2001:db8::1, 2001:db8::1, 2001:db8::9 for nas.lan AAAA, not 2001:db8::1"
+        );
+        let shown = "dhcp.a=domain\ndhcp.a.name='nas.lan'\ndhcp.a.ip='2001:db8::1'\n";
+        assert!(committed_is(&name, &set(&["2001:db8::1"]), shown).is_ok());
     }
 
     #[test]

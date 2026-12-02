@@ -18,7 +18,7 @@ use tokio::net::TcpStream;
 use tokio::time::{Instant, sleep, timeout};
 use values::{Fqdn, Secret, Span};
 
-use crate::records::kinds;
+use crate::records::{check, kinds};
 use crate::{Error, Provider, Values};
 
 const DEFAULT_TTL: u64 = 300;
@@ -338,7 +338,9 @@ impl Provider for Rfc2136 {
                 writing(Error::new("the server's answer is not signed with the key: check tsig_key, tsig_secret and tsig_algorithm"))
             })?;
         }
-        // The server took it: it is asked until it serves it.
+        // The server took it: it is asked until it serves it, with a question of the name's
+        // records of each type, as any client asks. A transfer of the zone would show the
+        // same, and a server may refuse it.
         let end = Instant::now() + SERVED;
         loop {
             let mut served = true;
@@ -352,6 +354,26 @@ impl Provider for Rfc2136 {
                 return Ok(());
             }
             if Instant::now() >= end {
+                let late = |what: String| {
+                    format!(
+                        "{what}, {} seconds after {} took it: is it the zone's primary?",
+                        SERVED.as_secs(),
+                        self.server
+                    )
+                };
+                for (kind, wanted) in &kinds {
+                    let has = self
+                        .records(&owner, record_type(kind))
+                        .await
+                        .map_err(writing)?;
+                    check(
+                        name,
+                        kind,
+                        has.iter().map(|(value, _)| value.as_str()),
+                        wanted,
+                    )
+                    .map_err(|error| Error::new(late(error.to_string())))?;
+                }
                 return Err(writing(Error::new(format!(
                     "{} took the update and doesn't serve it after {} seconds: is it the zone's primary?",
                     self.server,
@@ -379,7 +401,8 @@ mod tests {
     type Zone = Arc<Mutex<Vec<Record>>>;
 
     /// A primary of `example.com` that takes updates signed with the key, or any when it has
-    /// none, and answers from what it took.
+    /// none, and answers from what it took. An update of `ignored.example.com` it answers as
+    /// taken, and takes nothing of.
     async fn primary(zone: &Zone, signer: Option<TSigner>) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap().to_string();
@@ -416,7 +439,11 @@ mod tests {
                             .any(|record| !record.name.to_ascii().ends_with("example.com."))
                         {
                             answer.metadata.response_code = ResponseCode::NotZone;
-                        } else {
+                        } else if asked
+                            .authorities
+                            .iter()
+                            .all(|record| record.name.to_ascii() != "ignored.example.com.")
+                        {
                             let mut zone = zone.lock().unwrap();
                             for record in &asked.authorities {
                                 if record.dns_class == DNSClass::ANY {
@@ -554,6 +581,25 @@ mod tests {
             .unwrap();
         dns.set(&name, &addresses(&[])).await.unwrap();
         assert!(stored(&zone).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_update_the_server_answers_and_does_not_make_is_an_error() {
+        let zone: Zone = Arc::default();
+        let server = primary(&zone, None).await;
+        let dns = provider(&server, None);
+        let name: Fqdn = "ignored.example.com".parse().unwrap();
+        let error = dns
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            format!(
+                "after the update, the provider has none for ignored.example.com AAAA, not 2001:db8::1, 5 seconds after {server} took it: is it the zone's primary?"
+            )
+        );
     }
 
     #[tokio::test]

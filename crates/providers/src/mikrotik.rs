@@ -12,6 +12,7 @@ use serde::Deserialize;
 use tokio::time::timeout;
 use values::{Fqdn, Secret, Span};
 
+use crate::records::verify_on;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
 const DEFAULT_TTL: u64 = 300;
@@ -95,6 +96,20 @@ fn seconds(text: &str) -> Option<u64> {
     (any && number.is_empty()).then_some(total)
 }
 
+/// The address records of a name's rows, each with its address. Without a type it is an A
+/// record, which RouterOS leaves unsaid. One of another type is whoever made it's.
+fn addresses(rows: &[Row]) -> Vec<(IpAddr, &Row)> {
+    rows.iter()
+        .filter(|row| ["A", "AAAA"].contains(&row.get("type").map_or("A", String::as_str)))
+        .filter_map(|row| Some((parse_address(row.get("address")?)?, row)))
+        .collect()
+}
+
+/// Whether a row is turned off.
+fn off(row: &Row) -> bool {
+    row.get("disabled").is_some_and(|d| d == "true")
+}
+
 /// A time as RouterOS takes one, of whole seconds.
 fn written(seconds: u64) -> String {
     format!(
@@ -149,21 +164,15 @@ impl Mikrotik {
             .map_err(|e| {
                 Error::new(e).while_doing(format_args!("reading the records of {name}"))
             })?;
-        // The address records of the name, by the address. Without a type it is an A record,
-        // which RouterOS leaves unsaid. One of another type is whoever made it's.
+        // The address records of the name, by the address.
         let mut has: BTreeMap<IpAddr, Vec<&Row>> = BTreeMap::new();
-        for row in &rows {
-            let kind = row.get("type").map_or("A", String::as_str);
-            if ["A", "AAAA"].contains(&kind)
-                && let Some(ip) = row
-                    .get("address")
-                    .and_then(|address| parse_address(address))
-            {
-                has.entry(ip).or_default().push(row);
-            }
+        for (ip, row) in addresses(&rows) {
+            has.entry(ip).or_default().push(row);
         }
         let ttl = written(self.ttl);
+        let mut changed = false;
         for ip in wanted.iter().filter(|ip| !has.contains_key(ip)) {
+            changed = true;
             let words = [
                 "/ip/dns/static/add".to_string(),
                 format!("=name={name}"),
@@ -178,15 +187,13 @@ impl Mikrotik {
         }
         for (ip, rows) in &has {
             // One that is turned off is left as it is, and its address is not written again.
-            if rows
-                .iter()
-                .any(|row| row.get("disabled").is_some_and(|d| d == "true"))
-            {
+            if rows.iter().any(|row| off(row)) {
                 continue;
             }
             let keep = usize::from(wanted.contains(ip));
             for row in &rows[keep..] {
                 let Some(id) = row.get(".id") else { continue };
+                changed = true;
                 router
                     .ask(&["/ip/dns/static/remove", &format!("=.id={id}")])
                     .await
@@ -214,7 +221,23 @@ impl Mikrotik {
                     })?;
             }
         }
-        Ok(())
+        if !changed {
+            return Ok(());
+        }
+        // Read back: the router lists what it wrote at once.
+        let after = router
+            .ask(&["/ip/dns/static/print", &format!("?name={name}")])
+            .await
+            .map_err(|e| {
+                Error::new(e).while_doing(format_args!(
+                    "reading the records of {name} after the update"
+                ))
+            })?;
+        let has: Vec<(IpAddr, bool)> = addresses(&after)
+            .into_iter()
+            .map(|(ip, row)| (ip, !off(row)))
+            .collect();
+        verify_on(name, wanted, &has)
     }
 }
 
