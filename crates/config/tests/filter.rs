@@ -5,6 +5,7 @@
 use std::net::IpAddr;
 
 use config::Filter;
+use config::filter::{Kind, MacType, MaskedAddress};
 use discovery::{
     Config, Event, Interface, Listing, Mac, Origin, Protocol, Reporter, Sighting, Snapshot, Table,
     Way,
@@ -28,6 +29,8 @@ fn ndp(on: &str) -> Origin {
 }
 
 /// A network with a NAS, a phone with a random MAC, and the machine itself.
+///
+/// The phone has an IPv4 link-local address too, which no filter takes unless it asks for one.
 fn hosts() -> Snapshot {
     let hour = std::time::Duration::from_secs(3600);
     let mut table = Table::new(Config {
@@ -60,6 +63,7 @@ fn hosts() -> Snapshot {
         seen(PHONE, "2001:db8:1::abcd", router),
         seen(PHONE, "100.64.0.9", ndp("eth0")),
         seen(PHONE, "93.184.216.9", ndp("eth0")),
+        seen(PHONE, "169.254.1.1", ndp("eth0")),
         Event::Own {
             mac: mac(SELF),
             ip: "2001:db8:1::1".parse().unwrap(),
@@ -137,14 +141,42 @@ fn a_host_is_told_by_its_mac() {
     assert_eq!(taken("mac_type: [\"!global\"]").len(), 3);
     assert_eq!(taken("mac_type: [unicast, \"!local\"]").len(), 6);
     assert!(taken("mac_type: [multicast]").is_empty());
+    // In capitals or with hyphens, a MAC and its mask are the same.
+    assert_eq!(taken("mac: 00:11:22:33:44:55").len(), 4);
+    assert_eq!(
+        taken("mac: 02:AA:BB:CC:DD:EE"),
+        taken(&format!("mac: {PHONE}"))
+    );
+    assert_eq!(
+        taken("mac: 00:11:22:33:44:55"),
+        taken("mac: 00-11-22-33-44-55")
+    );
+    assert_eq!(
+        taken("mac: 00-11-22-00-00-00/ff-ff-ff-00-00-00"),
+        taken("mac: 00:11:22:00:00:00/ff:ff:ff:00:00:00")
+    );
+    // A MAC of a group is multicast, and no unicast one.
+    let group = mac("01:00:5e:00:00:01");
+    assert!(MacType::Multicast.of(group));
+    assert!(!MacType::Unicast.of(group));
+    assert!(!MacType::Multicast.of(mac(NAS)));
 }
 
 #[test]
 fn a_link_local_address_is_taken_only_when_asked_for() {
     assert_eq!(
         taken("address:\n  type: [link_local]"),
-        ["fe80::211:22ff:fe33:4455"]
+        ["169.254.1.1", "fe80::211:22ff:fe33:4455"]
     );
+    assert_eq!(
+        taken("address:\n  family: [4]\n  type: [link_local]"),
+        ["169.254.1.1"]
+    );
+    assert!(
+        !taken("address:\n  family: [4]\n  type: [global]").contains(&"169.254.1.1".to_string()),
+        "an IPv4 link-local address is no global one"
+    );
+    assert!(!taken("address:\n  family: [4]").contains(&"169.254.1.1".to_string()));
     assert!(
         !taken("address:\n  type: [eui64]")
             .iter()
@@ -187,6 +219,24 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
         ["93.184.216.9"]
     );
     assert_eq!(taken("address:\n  type: [ula]"), ["fd00::5"]);
+    // Every range of RFC 1918, not 192.168/16 alone.
+    let private = |ip: &str| {
+        let address = discovery::Address {
+            ip: ip.parse().unwrap(),
+            records: Vec::new(),
+            expires: None,
+            own: false,
+            temporary: false,
+        };
+        config::filter::is_kind(Kind::Private, mac(NAS), &address)
+    };
+    assert!(private("10.1.2.3"));
+    assert!(private("172.16.0.1"));
+    assert!(private("172.31.255.1"));
+    assert!(!private("172.32.0.1"));
+    // The kinds of an interface ID are IPv6's: no IPv4 address is random nor of its MAC.
+    assert!(taken("address:\n  family: [4]\n  type: [random]").is_empty());
+    assert!(taken("address:\n  family: [4]\n  type: [eui64]").is_empty());
     // For a public zone: of both families, what the internet reaches alone, and no private
     // IPv4, shared one, ULA or link-local one.
     assert_eq!(
@@ -255,6 +305,25 @@ fn an_address_is_told_by_its_network_and_its_bits() {
         Vec::<String>::new(),
         "no address ends in both"
     );
+    // A mask compares bits, not text.
+    let masked = |text: &str| serde_json::from_value::<MaskedAddress>(text.into()).unwrap();
+    let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+    let host = ip("2001:db8:1:1:2:0:0:5");
+    assert!(!masked("::5/::ffff:ffff:ffff:ffff").matches(host));
+    assert!(masked("::5/::ffff:ffff").matches(host));
+    assert!(!masked("::5/::ffff").matches(ip("::15")));
+    assert!(masked("::5/::ffff").matches(ip("::5")));
+    // Written in IPv6, with an IPv4 tail or not, a pair is IPv6's.
+    for pair in [
+        "::ffff:192.168.1.5/::ffff:ffff:ffff",
+        "::ffff:c0a8:105/::ffff:ffff:ffff",
+    ] {
+        assert!(
+            masked(pair).matches(ip("2001:db8::ffff:c0a8:105")),
+            "{pair}"
+        );
+        assert!(!masked(pair).matches(ip("192.168.1.5")), "{pair}");
+    }
 }
 
 #[test]
@@ -367,4 +436,38 @@ fn a_filter_says_what_is_wrong_in_its_own_words() {
     assert!(read("address:\n  mask: ['::1/255.0.0.0']").contains("of one family"));
     assert!(read("mac: [zz]").contains("is not a MAC address"));
     assert!(read("ip:\n  type: [global]").contains("unknown field `ip`"));
+    for mac in [
+        "00:11:22:00:00:00/ff:ff:ff",
+        "00:11:22:00:00:00/ff:ff:ff:00:00:00/ff:ff:ff:00:00:00",
+        "nope/ff:ff:ff:00:00:00",
+        "00:11:22:33:44:55:66:77",
+        "00:11-22:33-44:55",
+        "001122334455",
+    ] {
+        assert!(
+            read(&format!("mac: ['{mac}']")).contains("is not a MAC address"),
+            "{mac}"
+        );
+    }
+    for mask in [
+        "::1/64",
+        "::1/128",
+        "::1/::ffff/::1",
+        "one/::ffff",
+        "fe80::1%eth0/::ffff",
+        "::ffff:192.168.1.5/255.255.255.255",
+    ] {
+        assert!(
+            read(&format!("address:\n  mask: ['{mask}']")).contains("is not an address and a mask"),
+            "{mask}"
+        );
+    }
+    assert!(
+        read("address:\n  seen:\n    - protocol: bonjour").contains("unknown variant `bonjour`")
+    );
+    assert!(read("address:\n  seen:\n    - way: shouted").contains("unknown variant `shouted`"));
+    assert!(
+        read("address:\n  seen:\n    - reported:\n        from: arp")
+            .contains("unknown variant `arp`")
+    );
 }
