@@ -2034,7 +2034,7 @@
           "items": {
             "type": "string"
           },
-          "description": "The interfaces the discovery runs on: all of them, without it. Each is a name, or a\npattern of names, as `eth*` or `wlan[0-9]`.",
+          "description": "The interfaces the discovery runs on, each a name or a pattern of names, as `eth*` or\n`wlan[0-9]`. Without it, all of them but the bridges and virtual cables of containers\nand virtual machines, as `docker*`, `br-` and twelve hex digits, `veth*`, `cni*`,\n`podman*` and `virbr*`: name one here to have it.",
           "default": []
         },
         "exclude_interfaces": {
