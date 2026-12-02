@@ -7,8 +7,8 @@ use std::net::IpAddr;
 use config::Filter;
 use config::filter::{Kind, MacType, MaskedAddress};
 use discovery::{
-    Config, Event, Interface, Listing, Mac, Origin, Protocol, Reporter, Sighting, Snapshot, Table,
-    Way,
+    Announced, Config, Event, Interface, Listing, Mac, Offer, Origin, Protocol, Reporter, Sighting,
+    Snapshot, Table, Way,
 };
 use tokio::time::Instant;
 
@@ -76,6 +76,28 @@ fn hosts() -> Snapshot {
             on: Interface::new("eth0"),
             temporary: true,
         },
+    ] {
+        table.apply(event, now);
+    }
+    // The services each says over mDNS: the NAS an ESPHome node's, and the phone AirPlay's.
+    let offer = |from: &str, kind: &str, instance: &str| {
+        Event::Service(Offer {
+            on: Interface::new("eth0"),
+            from: from.parse().unwrap(),
+            service: Announced {
+                kind: kind.into(),
+                instance: instance.into(),
+                port: 1,
+                target: String::new(),
+                txt: Vec::new(),
+            },
+            lifetime: None,
+        })
+    };
+    for event in [
+        offer("2001:db8:1::5", "_esphomelib._tcp", "Kitchen"),
+        offer("100.64.0.9", "_airplay._tcp", "Living Room"),
+        offer("100.64.0.9", "_raop._tcp", "AABBCC@Living Room"),
     ] {
         table.apply(event, now);
     }
@@ -425,6 +447,48 @@ fn a_report_is_taken_by_its_plugin_s_name_or_by_its_type() {
 }
 
 #[test]
+fn a_host_is_told_by_the_services_it_offers() {
+    let nas = [
+        "192.168.1.5",
+        "2001:db8:1::5",
+        "2001:db8:1:0:211:22ff:fe33:4455",
+        "fd00::5",
+    ];
+    let phone = ["93.184.216.9", "100.64.0.9", "2001:db8:1::abcd"];
+    assert_eq!(taken("service: _esphomelib._tcp"), nas);
+    assert_eq!(
+        taken("service: _ESPHomeLib._tcp.local."),
+        nas,
+        "as written in full"
+    );
+    assert_eq!(
+        taken("service:\n  - _airplay._tcp\n  - _ipp._tcp"),
+        phone,
+        "of one type or another"
+    );
+    assert!(taken("service: _ipp._tcp").is_empty());
+    assert_eq!(
+        taken("service:\n  type: _airplay._tcp\n  instance: living*"),
+        phone
+    );
+    assert_eq!(
+        taken("service:\n  type:\n    - _raop._tcp\n  instance: '*@living ?oom'"),
+        phone
+    );
+    assert!(
+        taken("service:\n  type: _airplay._tcp\n  instance: Kitchen").is_empty(),
+        "the instance is of a service of the type"
+    );
+    assert!(taken("service:\n  type: _esphomelib._tcp\n  instance: Living*").is_empty());
+    // With the other keys, every one holds.
+    assert_eq!(
+        taken("service: _airplay._tcp\naddress:\n  family:\n    - 6"),
+        ["2001:db8:1::abcd"]
+    );
+    assert!(taken(&format!("service: _airplay._tcp\nmac: {NAS}")).is_empty());
+}
+
+#[test]
 fn a_filter_says_what_is_wrong_in_its_own_words() {
     let read = |yaml: &str| {
         serde_json::from_value::<Filter>(config::yaml::tree(yaml).unwrap())
@@ -435,6 +499,29 @@ fn a_filter_says_what_is_wrong_in_its_own_words() {
     assert!(read("address:\n  mask: ['::1']").contains("is not an address and a mask"));
     assert!(read("address:\n  mask: ['::1/255.0.0.0']").contains("of one family"));
     assert!(read("mac: [zz]").contains("is not a MAC address"));
+    for kind in [
+        "esphomelib",
+        "_esphomelib",
+        "_esphomelib._sctp",
+        "esphomelib._tcp",
+        "_a_b._tcp",
+        "_a-name-too-long1._tcp",
+    ] {
+        assert!(
+            read(&format!("service: {kind}")).contains(&format!(
+                "{kind:?} is not a type of service: write it as DNS-SD names it"
+            )),
+            "{kind}"
+        );
+    }
+    assert!(read("service:\n  - _ipp._tcp\n  - ipp").contains("\"ipp\" is not a type of service"));
+    assert!(read("service: []").contains("a service filter has no type"));
+    assert!(read("service:\n  instance: tv").contains("missing field `type`"));
+    assert!(
+        read("service:\n  type: _ipp._tcp\n  instance: ''")
+            .contains("is no pattern of an instance's name")
+    );
+    assert!(read("service:\n  type: _ipp._tcp\n  name: tv").contains("unknown field `name`"));
     assert!(read("ip:\n  type: [global]").contains("unknown field `ip`"));
     for mac in [
         "00:11:22:00:00:00/ff:ff:ff",

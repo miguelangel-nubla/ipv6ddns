@@ -3950,6 +3950,17 @@
         "address": {
           "$ref": "#/$defs/AddressFilter",
           "description": "What the address is."
+        },
+        "service": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceFilter"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The host offers a DNS-SD service of one of these types, as it announces over mDNS: a\ntype, as `_esphomelib._tcp`, a list of them, or `type` and an `instance` whose name the\nservice's matches."
         }
       },
       "description": "One filter of a task."
@@ -4192,6 +4203,73 @@
         "neighbors",
         "leases"
       ]
+    },
+    "ServiceFilter": {
+      "description": "A type of service, a list of them, or `type` and `instance`.",
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceType"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ServiceType"
+              }
+            }
+          ]
+        },
+        {
+          "$ref": "#/$defs/ServiceWritten"
+        }
+      ]
+    },
+    "ServiceType": {
+      "description": "A type of DNS-SD service, as `_esphomelib._tcp`.",
+      "type": "string",
+      "pattern": "^_[A-Za-z0-9-]{1,15}\\._(tcp|udp|TCP|UDP)(\\.local)?\\.?$"
+    },
+    "ServiceWritten": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServiceType"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ServiceType"
+              }
+            }
+          ],
+          "description": "The service is of one of these types, as `_googlecast._tcp`."
+        },
+        "instance": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InstancePattern"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Its instance's name matches this, whatever its case: `*` stands for any characters, and\n`?` for one, as `Living*`."
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "description": "A filter of services written out, with its instance."
+    },
+    "InstancePattern": {
+      "description": "A pattern of a service's instance's name, whatever its case: `*` for any characters, `?` for one.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
     },
     "NameOfTask": {
       "description": "A name of the zone, as `nas` or `nas.example.com`, `@` for the zone itself, or a template of `{hostname}`, `{mac}` and `{n}`.",

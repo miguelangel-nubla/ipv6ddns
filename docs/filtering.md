@@ -40,7 +40,7 @@ tasks:
         - nas
 ```
 
-A filter can have rules about the machine itself (`self`), the host's MAC (`mac`, `mac_type`), and the address (`address`).
+A filter can have rules about the machine itself (`self`), the host's MAC (`mac`, `mac_type`), the services the host offers (`service`), and the address (`address`).
 
 ## `self`
 
@@ -57,6 +57,41 @@ See the example [this machine](#6-this-machine-ipv6ddns-runs-on).
 
 - **`mac`** is a MAC, or a list of them: the host's MAC is one of these. `00-11-22-33-44-55` and `00:11:22:33:44:55` are the same MAC. A MAC can have a mask after a `/`, for a maker's MACs, or a range: `00:11:22:00:00:00/ff:ff:ff:00:00:00` takes every MAC that starts with 00:11:22. Anything that isn't a MAC is an error at start.
 - **`mac_type`** is a list of kinds the MAC is of, every one: `global`, given by the maker of the hardware; `local`, given by software, such as a random MAC or a virtual machine's; `unicast`, of one interface; or `multicast`, of a group. A kind with a `!` before it is one the MAC must not be: `"!local"` takes only MACs from the maker. Quote it, since YAML reads a bare `!` as a tag.
+
+## `service`
+
+`service` takes a host by the [services](discovery.md#services) it announces over mDNS, as DNS-SD names them: every address of a host that offers one.
+
+- **One type, or a list of them.** The host offers a service of one of these types. A type is an underscore, a name of up to 15 letters, digits or hyphens, then `._tcp` or `._udp`, as `_esphomelib._tcp`, whatever its case. `.local` after it is allowed.
+- **`type` and `instance`.** `type` is the same, one or a list, and `instance` a pattern the service's instance's name matches, whatever its case: `*` for any characters, `?` for one. The instance is of a service of one of the types.
+
+<!-- part -->
+```yaml
+tasks:
+  esphome:
+    hosts:
+      # Every ESPHome device
+      - service: _esphomelib._tcp
+        address:
+          type:
+            - ula
+    names:
+      home:
+        - "{hostname}"
+  living-room:
+    hosts:
+      # The Apple TV whose AirPlay is called Living Room
+      - service:
+          type: _airplay._tcp
+          instance: Living*
+    names:
+      home:
+        - tv
+```
+
+A service is the host's, not an address's: `service` takes or leaves all the host's addresses, and the other rules of the filter choose among them. A host that hasn't announced the service yet, or whose service went, is not taken. The report's discovery section, and `/status.json`, show each host's services, with their types and instances as written here.
+
+A name template has no placeholder of a host's services: `{hostname}`, `{mac}` and `{n}` are of the host alone.
 
 ## `address`
 
