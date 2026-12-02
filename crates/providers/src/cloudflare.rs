@@ -7,10 +7,10 @@ use async_trait::async_trait;
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Http, send};
+use crate::records::verify;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
 const API: &str = "https://api.cloudflare.com/client/v4";
@@ -46,8 +46,6 @@ pub struct Cloudflare {
     settings: Settings,
     ttl: u64,
     http: Http,
-    /// The zone's identifier, once Cloudflare told it.
-    zone_id: Mutex<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -104,7 +102,6 @@ impl Cloudflare {
             settings,
             ttl,
             http,
-            zone_id: Mutex::new(None),
         })
     }
 
@@ -146,12 +143,9 @@ impl Cloudflare {
         Ok(envelope)
     }
 
-    /// The zone's identifier: asked once, and kept.
+    /// The zone's identifier: asked at each update, as a zone deleted and made again has
+    /// another.
     async fn zone_id(&self) -> Result<String, Error> {
-        let mut known = self.zone_id.lock().await;
-        if let Some(id) = &*known {
-            return Ok(id.clone());
-        }
         let zone = &self.settings.zone;
         let envelope = self
             .call(Method::GET, "/zones", &[("name", zone.to_string())], None)
@@ -170,7 +164,6 @@ impl Cloudflare {
                 ids.len()
             )));
         };
-        *known = Some((*id).to_string());
         Ok((*id).to_string())
     }
 
@@ -333,9 +326,24 @@ impl Provider for Cloudflare {
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let zone_id = self.zone_id().await?;
         match values {
-            Values::Addresses(wanted) => self.set_addresses(&zone_id, name, wanted).await,
-            Values::Text(wanted) => self.set_text(&zone_id, name, wanted).await,
+            Values::Addresses(wanted) => self.set_addresses(&zone_id, name, wanted).await?,
+            Values::Text(wanted) => self.set_text(&zone_id, name, wanted).await?,
         }
+        // Read back, so that a change Cloudflare took and didn't make is an error. Its API
+        // lists what it wrote at once.
+        let after = self
+            .records(&zone_id, name, &["A", "AAAA", "TXT"])
+            .await
+            .map_err(|e| {
+                e.while_doing(format_args!(
+                    "reading the records of {name} after the update"
+                ))
+            })?;
+        verify(
+            name,
+            values,
+            after.iter().map(|r| (r.kind.as_str(), r.content.as_str())),
+        )
     }
 
     fn writes_text(&self) -> bool {
@@ -367,6 +375,8 @@ mod tests {
         next: u32,
         calls: Vec<String>,
         fail: Option<&'static str>,
+        /// Whether it answers a new record as made, and makes none.
+        ignores: bool,
         zone_lookups: u32,
     }
 
@@ -434,6 +444,7 @@ mod tests {
                         json!({"success": true, "errors": [], "result": listed, "result_info": {"total_pages": all.len().div_ceil(2)}}),
                     )
                 }
+                ("POST", ["zones", "zone1", "dns_records"]) if server.ignores => ok(json!({})),
                 ("POST", ["zones", "zone1", "dns_records"]) => {
                     let body = request.json();
                     server.next += 1;
@@ -560,8 +571,8 @@ mod tests {
         );
         assert_eq!(
             server.lock().unwrap().zone_lookups,
-            1,
-            "the zone is asked for once"
+            2,
+            "the zone is asked for at each update"
         );
 
         server.lock().unwrap().calls.clear();
@@ -674,6 +685,29 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stored(&server), ["nas.example.com AAAA 2001:db8::2 300"]);
+    }
+
+    #[tokio::test]
+    async fn a_record_cloudflare_says_it_made_and_did_not_is_an_error() {
+        let server = Arc::new(Mutex::new(Server::default()));
+        put(&server, "AAAA", "nas.example.com", "2001:db8::1", 300);
+        server.lock().unwrap().ignores = true;
+        let fake = serve(&server);
+        let cloudflare = provider(&fake, settings());
+        let error = cloudflare
+            .set(&name(), &addresses(&["2001:db8::1", "2001:db8::2"]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "after the update, the provider has 2001:db8::1 for nas.example.com AAAA, not 2001:db8::1, 2001:db8::2"
+        );
+
+        server.lock().unwrap().ignores = false;
+        cloudflare
+            .set(&name(), &addresses(&["2001:db8::1", "2001:db8::2"]))
+            .await
+            .unwrap();
     }
 
     #[tokio::test]

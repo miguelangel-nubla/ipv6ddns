@@ -134,6 +134,8 @@ Many messages are quoted in the pages and the tests, so search for the old text 
 4. **Write its update.** It makes a name's records exactly the addresses given: it adds the missing ones and removes the others, for both A and AAAA.
    - It runs when the addresses change, and again after an error. It never runs periodically.
    - It returns success only once the change is applied and served. That holds even when the previous update failed halfway.
+   - It reads the name's records back after it changed them, and returns the error of `records::check` or `records::verify` when they are not exactly the values: what the provider has, and what was written. A name it found as it should be needs no second read. A provider whose API can't read says so in its doc comment. A provider of one record for each value does this through `records::apply`.
+   - It looks up what it needs of the provider's, as a zone's identifier, at each update: a zone deleted and made again has another.
    - Every wait for the provider has a timeout.
 5. **Write TXT records too, whenever its API can.** That makes its zone one that writes the DNS challenge, for ipv6ddns's own certificates and for the [challenges of other machines](docs/guides/certificates-for-other-machines.md). When you change a provider whose API has TXT records, and it can't write them yet, add it.
 6. **Test it against a fake of the provider's API**, as the other providers do. Cover prefix changes, and an update that fails halfway. Where the real server runs in a container, add it to `tools/live-providers.sh` and `crates/providers/tests/live.rs`.

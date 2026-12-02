@@ -8,6 +8,7 @@ use serde::Deserialize;
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Http, send};
+use crate::records::verify;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
 /// Technitium DNS Server, by its HTTP API.
@@ -130,6 +131,26 @@ impl Technitium {
         }
         Ok(envelope.response)
     }
+
+    /// The address records of the name, each with its address.
+    async fn addresses(&self, name: &Fqdn) -> Result<Vec<(IpAddr, Current)>, Error> {
+        let listed = self.call("get", name, &[]).await?;
+        Ok(listed
+            .records
+            .into_iter()
+            .filter(|record| record.kind == "A" || record.kind == "AAAA")
+            .filter_map(|record| {
+                let address = record.data.get("ipAddress")?.as_str()?;
+                Some((
+                    parse_address(address)?,
+                    Current {
+                        ttl: record.ttl,
+                        disabled: record.disabled,
+                    },
+                ))
+            })
+            .collect())
+    }
 }
 
 #[async_trait]
@@ -144,30 +165,13 @@ impl Provider for Technitium {
         };
         let ttl = self.settings.ttl.map(|span| span.0.as_secs());
 
-        let listed = self
-            .call("get", name, &[])
+        let current: BTreeMap<IpAddr, Current> = self
+            .addresses(name)
             .await
-            .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?;
-        let mut current: BTreeMap<IpAddr, Current> = BTreeMap::new();
-        for record in listed.records {
-            if record.kind != "A" && record.kind != "AAAA" {
-                continue;
-            }
-            if let Some(address) = record
-                .data
-                .get("ipAddress")
-                .and_then(|v| v.as_str())
-                .and_then(parse_address)
-            {
-                current.insert(
-                    address,
-                    Current {
-                        ttl: record.ttl,
-                        disabled: record.disabled,
-                    },
-                );
-            }
-        }
+            .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?
+            .into_iter()
+            .collect();
+        let mut changed = false;
 
         // The missing ones first, so that the name is at no moment without an address.
         for address in wanted
@@ -182,6 +186,7 @@ impl Provider for Technitium {
             if let Some(ttl) = ttl {
                 parameters.push(("ttl", ttl.to_string()));
             }
+            changed = true;
             self.call("add", name, &parameters)
                 .await
                 .map_err(|e| e.while_doing(format_args!("adding {address} to {name}")))?;
@@ -192,6 +197,7 @@ impl Provider for Technitium {
                     ("type", record_type(*address).to_string()),
                     ("ipAddress", address.to_string()),
                 ];
+                changed = true;
                 self.call("delete", name, &parameters)
                     .await
                     .map_err(|e| e.while_doing(format_args!("removing {address} from {name}")))?;
@@ -204,12 +210,32 @@ impl Provider for Technitium {
                     ("ttl", ttl.unwrap_or(record.ttl).to_string()),
                     ("disable", "false".to_string()),
                 ];
+                changed |= record.disabled;
                 self.call("update", name, &parameters)
                     .await
                     .map_err(|e| e.while_doing(format_args!("updating {address} of {name}")))?;
             }
         }
-        Ok(())
+        if !changed {
+            return Ok(());
+        }
+        // Read back: the server lists what it wrote at once. A record turned off is not
+        // served, so it is not counted.
+        let after = self.addresses(name).await.map_err(|e| {
+            e.while_doing(format_args!(
+                "reading the records of {name} after the update"
+            ))
+        })?;
+        let served: Vec<(&str, String)> = after
+            .iter()
+            .filter(|(_, record)| !record.disabled)
+            .map(|(ip, _)| (record_type(*ip), ip.to_string()))
+            .collect();
+        verify(
+            name,
+            values,
+            served.iter().map(|(kind, ip)| (*kind, ip.as_str())),
+        )
     }
 }
 
@@ -383,8 +409,10 @@ mod tests {
             [
                 "get nas.lan",
                 "add nas.lan 2001:db8:1::1",
-                "delete nas.lan 2001:db8::1"
-            ]
+                "delete nas.lan 2001:db8::1",
+                "get nas.lan"
+            ],
+            "and what it wrote is read back"
         );
 
         // The same again changes nothing, and none removes them all.

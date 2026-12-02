@@ -2,8 +2,9 @@
 //!
 //! A [`Provider`] is one zone at one provider, with the access to it. It makes a name's records
 //! exactly the set it is given, from what the server has now, and returns once the server
-//! answers with them: so an update that failed halfway is finished by the next, and the caller
-//! needs to remember nothing of what the server has.
+//! answers with them, and reads them back: so an update that failed halfway is finished by the
+//! next, a server that took a change and didn't make it is an error, and the caller needs to
+//! remember nothing of what the server has.
 
 pub mod adguardhome;
 pub mod cloudflare;
@@ -94,7 +95,9 @@ pub trait Provider: Send + Sync {
 
     /// Makes the records of `name`, of the kind of `values`, exactly `values`: it adds the
     /// missing ones and removes the others. It returns once the change is applied, also when
-    /// the update before it failed halfway.
+    /// the update before it failed halfway. What it changed is read back: records other than
+    /// `values` after it are an error, as of a write that failed, which says what the provider
+    /// has.
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error>;
 
     /// Whether [`Provider::set`] takes [`Values::Text`]: only where the provider's API has TXT

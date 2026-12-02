@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, kinds, quoted, relative};
+use crate::records::{canonical, check, kinds, quoted, relative};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://api.gandi.net/v5";
@@ -108,6 +108,14 @@ impl Gandi {
         };
         Err(answer.refused(&format!("{said}{hint}")))
     }
+
+    /// The records of one name and type: none, when it has none.
+    async fn rrset(&self, sub: &str, kind: &str) -> Result<Option<Rrset>, Error> {
+        match self.call(Method::GET, sub, kind, None).await? {
+            Some(answer) => Ok(Some(answer.json("Gandi's API")?)),
+            None => Ok(None),
+        }
+    }
 }
 
 #[async_trait]
@@ -123,14 +131,10 @@ impl Provider for Gandi {
             Values::Text(_) => LEAST_TTL,
         };
         for (kind, wanted) in kinds(values) {
-            let current: Option<Rrset> = match self
-                .call(Method::GET, &sub, kind, None)
+            let current = self
+                .rrset(&sub, kind)
                 .await
-                .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?
-            {
-                Some(answer) => Some(answer.json("Gandi's API")?),
-                None => None,
-            };
+                .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?;
             let mut has = BTreeSet::new();
             for value in current.iter().flat_map(|set| &set.rrset_values) {
                 has.insert(canonical(kind, value).ok_or_else(|| {
@@ -139,13 +143,19 @@ impl Provider for Gandi {
             }
             let writing =
                 |e: Error| e.while_doing(format_args!("writing the {kind} records of {name}"));
+            let changes = if wanted.is_empty() {
+                current.is_some()
+            } else {
+                has != wanted || current.is_none_or(|set| set.rrset_ttl != ttl)
+            };
+            if !changes {
+                continue;
+            }
             if wanted.is_empty() {
-                if current.is_some() {
-                    self.call(Method::DELETE, &sub, kind, None)
-                        .await
-                        .map_err(writing)?;
-                }
-            } else if has != wanted || current.is_none_or(|set| set.rrset_ttl != ttl) {
+                self.call(Method::DELETE, &sub, kind, None)
+                    .await
+                    .map_err(writing)?;
+            } else {
                 let values: Vec<String> = wanted
                     .iter()
                     .map(|value| {
@@ -161,6 +171,14 @@ impl Provider for Gandi {
                     .await
                     .map_err(writing)?;
             }
+            // Read back: Gandi's API lists what it wrote at once.
+            let after = self.rrset(&sub, kind).await.map_err(|e| {
+                e.while_doing(format_args!(
+                    "reading the {kind} records of {name} after the update"
+                ))
+            })?;
+            let values = after.iter().flat_map(|set| &set.rrset_values);
+            check(name, kind, values.map(String::as_str), &wanted)?;
         }
         Ok(())
     }

@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
+use crate::records::verify_on;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
 const DEFAULT_TTL: u64 = 300;
@@ -117,37 +118,48 @@ impl Opnsense {
         Ok(())
     }
 
+    /// The address overrides of the name, each with its address.
+    async fn overrides(&self, host: &str, domain: &str) -> Result<Vec<(IpAddr, Row)>, Error> {
+        let listed: Value = self
+            .call("settings/searchHostOverride", None)
+            .await?
+            .json("OPNsense's API")?;
+        let rows: Vec<Row> = serde_json::from_value(listed["rows"].clone())
+            .map_err(|error| Error::new(format!("not a list of overrides: {error}")))?;
+        Ok(rows
+            .into_iter()
+            .filter(|row| {
+                // The type is `AAAA`, or `AAAA (IPv6 address)` of an older version.
+                let kind = row
+                    .rr
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_ascii_uppercase();
+                row.hostname.eq_ignore_ascii_case(host)
+                    && row.domain.eq_ignore_ascii_case(domain)
+                    && ["A", "AAAA"].contains(&kind.as_str())
+            })
+            .filter_map(|row| Some((parse_address(&row.server)?, row)))
+            .collect())
+    }
+
     async fn reconcile(
         &self,
         name: &Fqdn,
         wanted: &std::collections::BTreeSet<IpAddr>,
     ) -> Result<(), Error> {
         let (host, domain) = split(name)?;
-        let listed: Value = self
-            .call("settings/searchHostOverride", None)
+        let rows = self
+            .overrides(host, domain)
             .await
-            .map_err(|e| e.while_doing(format_args!("reading the overrides of {name}")))?
-            .json("OPNsense's API")?;
-        let rows: Vec<Row> = serde_json::from_value(listed["rows"].clone())
-            .map_err(|error| Error::new(format!("not a list of overrides: {error}")))?;
+            .map_err(|e| e.while_doing(format_args!("reading the overrides of {name}")))?;
         // The address overrides of the name, by the address.
         let mut has: BTreeMap<IpAddr, Vec<&Row>> = BTreeMap::new();
-        for row in &rows {
-            // The type is `AAAA`, or `AAAA (IPv6 address)` of an older version.
-            let kind = row
-                .rr
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-                .to_ascii_uppercase();
-            if row.hostname.eq_ignore_ascii_case(host)
-                && row.domain.eq_ignore_ascii_case(domain)
-                && ["A", "AAAA"].contains(&kind.as_str())
-                && let Some(ip) = parse_address(&row.server)
-            {
-                has.entry(ip).or_default().push(row);
-            }
+        for (ip, row) in &rows {
+            has.entry(*ip).or_default().push(row);
         }
+        let mut changed = false;
         let body = |ip: &IpAddr| {
             json!({"host": {
                 "enabled": "1", "hostname": host, "domain": domain, "rr": record_type(*ip),
@@ -161,6 +173,7 @@ impl Opnsense {
                 .map_err(|e| e.while_doing(format_args!("{what} the override {ip} of {name}")))
         };
         for ip in wanted.iter().filter(|ip| !has.contains_key(ip)) {
+            changed = true;
             change("settings/addHostOverride".into(), body(ip), "making", *ip).await?;
         }
         for (ip, rows) in &has {
@@ -170,6 +183,7 @@ impl Opnsense {
             }
             let keep = usize::from(wanted.contains(ip));
             for row in &rows[keep..] {
+                changed = true;
                 change(
                     format!("settings/delHostOverride/{}", row.uuid),
                     json!({}),
@@ -191,7 +205,20 @@ impl Opnsense {
                 .await?;
             }
         }
-        Ok(())
+        if !changed {
+            return Ok(());
+        }
+        // Read back: the API lists what it saved at once, before Unbound takes it in.
+        let after = self.overrides(host, domain).await.map_err(|e| {
+            e.while_doing(format_args!(
+                "reading the overrides of {name} after the update"
+            ))
+        })?;
+        let has: Vec<(IpAddr, bool)> = after
+            .iter()
+            .map(|(ip, row)| (*ip, row.enabled != "0"))
+            .collect();
+        verify_on(name, wanted, &has)
     }
 }
 

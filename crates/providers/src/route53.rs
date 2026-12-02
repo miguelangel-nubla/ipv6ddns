@@ -12,11 +12,10 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 use reqwest::Method;
 use serde::Deserialize;
-use tokio::sync::Mutex;
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, kinds, quoted};
+use crate::records::{canonical, check, kinds, quoted};
 use crate::{Error, Provider, Values};
 
 const VERSION: &str = "2013-04-01";
@@ -55,8 +54,6 @@ pub struct Route53 {
     signed_for: &'static str,
     ttl: u64,
     http: Http,
-    /// The zone's name, once Route 53 told it.
-    zone: Mutex<Option<Fqdn>>,
 }
 
 /// A set of records, as Route 53 lists it.
@@ -221,8 +218,23 @@ impl Route53 {
             signed_for,
             settings,
             http,
-            zone: Mutex::new(None),
         })
+    }
+
+    /// The sets of records of the name of that type: one, or none, but of one Route 53
+    /// chooses among.
+    async fn sets(&self, name: &Fqdn, kind: &str) -> Result<Vec<RecordSet>, Error> {
+        let query = [
+            ("name", name.with_dot()),
+            ("type", kind.to_string()),
+            ("maxitems", "10".to_string()),
+        ];
+        let listed = self.call(Method::GET, "/rrset", &query, None).await?;
+        // The list starts at the name asked, and goes on to those after it.
+        Ok(record_sets(&String::from_utf8_lossy(&listed.body))
+            .into_iter()
+            .filter(|set| plain(&set.name) == name.as_str() && set.kind == kind)
+            .collect())
     }
 
     /// Asks the API about the hosted zone: `path` is what follows the zone in the URL.
@@ -324,11 +336,10 @@ impl Route53 {
 
 #[async_trait]
 impl Provider for Route53 {
+    /// Asked each time: the zone's name is read once at the start, and the names are of it. A
+    /// hosted zone's name doesn't change, so an update doesn't ask it again: it writes by the
+    /// identifier, and a zone deleted is an error of that.
     async fn zone(&self) -> Result<Fqdn, Error> {
-        let mut known = self.zone.lock().await;
-        if let Some(zone) = &*known {
-            return Ok(zone.clone());
-        }
         let id = self.settings.hosted_zone_id.trim();
         let answer = self
             .call(Method::GET, "", &[], None)
@@ -345,7 +356,6 @@ impl Provider for Route53 {
                 "Route 53 told no name of the hosted zone {id}: {name:?}"
             ))
         })?;
-        *known = Some(zone.clone());
         Ok(zone)
     }
 
@@ -356,21 +366,12 @@ impl Provider for Route53 {
         };
         let owner = name.with_dot();
         let mut changes = String::new();
+        let mut changed = Vec::new();
         for (kind, wanted) in kinds(values) {
-            let query = [
-                ("name", owner.clone()),
-                ("type", kind.to_string()),
-                ("maxitems", "10".to_string()),
-            ];
-            let listed = self
-                .call(Method::GET, "/rrset", &query, None)
+            let sets = self
+                .sets(name, kind)
                 .await
                 .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?;
-            // The list starts at the name asked, and goes on to those after it.
-            let sets: Vec<RecordSet> = record_sets(&String::from_utf8_lossy(&listed.body))
-                .into_iter()
-                .filter(|set| plain(&set.name) == name.as_str() && set.kind == kind)
-                .collect();
             if sets.iter().any(|set| set.chosen_by) {
                 return Err(Error::new(format!(
                     "{name} has several sets of {kind} records that Route 53 chooses among, as weighted ones: such a name is not kept by ipv6ddns"
@@ -383,6 +384,7 @@ impl Provider for Route53 {
                     Error::new(format!("{name} has a record of the type {kind} that is {value:?}, which is not of its type"))
                 })?);
             }
+            let before = changes.len();
             match current {
                 Some(current) if wanted.is_empty() => {
                     // A set is deleted as it is, value for value.
@@ -410,6 +412,9 @@ impl Provider for Route53 {
                     changes.push_str(&change("UPSERT", &owner, kind, ttl, &values));
                 }
             }
+            if changes.len() > before {
+                changed.push((kind, wanted));
+            }
         }
         if changes.is_empty() {
             return Ok(());
@@ -421,6 +426,17 @@ impl Provider for Route53 {
         self.call(Method::POST, "/rrset", &[], Some(batch))
             .await
             .map_err(|e| e.while_doing(format_args!("writing the records of {name}")))?;
+        // What was changed is read back. The API lists a change as soon as it took it: PENDING
+        // is of its name servers, which have it within a minute.
+        for (kind, wanted) in changed {
+            let sets = self.sets(name, kind).await.map_err(|e| {
+                e.while_doing(format_args!(
+                    "reading the {kind} records of {name} after the update"
+                ))
+            })?;
+            let values = sets.iter().flat_map(|set| &set.values);
+            check(name, kind, values.map(String::as_str), &wanted)?;
+        }
         Ok(())
     }
 

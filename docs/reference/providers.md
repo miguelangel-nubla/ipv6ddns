@@ -2,7 +2,7 @@
 
 <!-- Made of the code by `cargo xtask reference`: edit the configuration's types and their comments, not this page. -->
 
-A zone's `provider` is one of these, and its other keys are the provider's, with `debounce` and `retry`, which [every zone](configuration.md#zones) takes. A key that is not here is an error. Adding a provider: see [CONTRIBUTING](../../CONTRIBUTING.md).
+A zone's `provider` is one of these, and its other keys are the provider's, with `debounce` and `retry`, which [every zone](configuration.md#zones) takes. A key that is not here is an error. Adding a provider: see [CONTRIBUTING](../../CONTRIBUTING.md). After each update, the name's records are read back from the provider: records other than those written are a failed update, which the zone's `retry` runs again.
 
 - [`adguardhome`](#adguardhome)
 - [`cloudflare`](#cloudflare)
@@ -75,7 +75,7 @@ DigitalOcean, by its API: version 2, with a personal access token.
 
 ## duckdns
 
-Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone of one's own and no TTL.
+Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone of one's own and no TTL. It has no way to read a name's records: the addresses are checked against the answer of the update, and the TXT record is not read back.
 
 | Key | Takes | |
 |---|---|---|

@@ -47,6 +47,7 @@ discovery:      # how hosts are found: IPv6, and IPv4 when asked
 - **A zone** is a DNS zone at a provider, with the provider's keys beside `provider`. Each provider's keys are in the [providers reference](reference/providers.md). A zone also has two timings:
   - `debounce` is a short wait that gathers several changes into one update.
   - `retry` is how long to wait after a failed update. Until then, ipv6ddns leaves the provider alone. Addresses that change in the meantime are sent with the retry, not before it.
+  - After an update, ipv6ddns reads the name's records back from the provider. Records other than those it wrote make the update a failed one, whose error says what the provider has, as `after the update, the provider has 2001:db8::1, 2001:db8::2 for nas.example.com AAAA, not 2001:db8::1`, and the retry runs it again. So a provider that answers a change as made and doesn't make it shows up. Duck DNS has no way to read a name but the answer of an update, which is checked in its place, and its TXT record is not read back.
 - **Sources** and **discovery** are where the addresses come from.
 - **A resolver**, under `resolvers`, is ipv6ddns's own DNS server for the clients on the network. It answers the zones of the provider `resolver`: see the [resolver](resolver.md).
 

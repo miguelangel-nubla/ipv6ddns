@@ -14,7 +14,8 @@ const API: &str = "https://www.duckdns.org/update";
 const ZONE: &str = "duckdns.org";
 
 /// Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone
-/// of one's own and no TTL.
+/// of one's own and no TTL. It has no way to read a name's records: the addresses are checked
+/// against the answer of the update, and the TXT record is not read back.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -94,6 +95,8 @@ impl Provider for DuckDns {
         Ok(self.zone.clone())
     }
 
+    /// Duck DNS has no way to read a name's records but the answer of an update: the addresses
+    /// are checked against that answer, and a TXT record is not read back.
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let subdomain = self.subdomain(name)?;
         let writing = |e: Error| e.while_doing(format_args!("writing the records of {name}"));

@@ -745,7 +745,7 @@
           },
           {
             "title": "duckdns",
-            "description": "Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone\nof one's own and no TTL.",
+            "description": "Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone\nof one's own and no TTL. It has no way to read a name's records: the addresses are checked\nagainst the answer of the update, and the TXT record is not read back.",
             "type": "object",
             "properties": {
               "provider": {
@@ -2631,7 +2631,7 @@
       "required": [
         "token"
       ],
-      "description": "Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone\nof one's own and no TTL."
+      "description": "Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone\nof one's own and no TTL. It has no way to read a name's records: the addresses are checked\nagainst the answer of the update, and the TXT record is not read back."
     },
     "Settings10": {
       "type": "object",

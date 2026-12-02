@@ -1,6 +1,8 @@
 //! Pi-hole, by its API: version 6. The names are its local DNS records, which have no zone
 //! and no TTL.
 
+use std::net::IpAddr;
+
 use async_trait::async_trait;
 use reqwest::Method;
 use serde::Deserialize;
@@ -9,7 +11,8 @@ use tokio::sync::Mutex;
 use values::{Fqdn, Secret};
 
 use crate::http::{Answer, Http, send};
-use crate::{Error, Provider, Values, parse_address};
+use crate::records::verify;
+use crate::{Error, Provider, Values, parse_address, record_type};
 
 /// Pi-hole, by its API: version 6. The names are its local DNS records, which have no zone and no
 /// TTL.
@@ -135,6 +138,32 @@ impl PiHole {
         }
         Err(answer.refused(&self.said(&answer)))
     }
+
+    /// The entries of the list that are an address and this name alone, with the address: a
+    /// line with more names is whoever wrote it's.
+    async fn entries(&self, name: &Fqdn) -> Result<Vec<(String, IpAddr)>, Error> {
+        let listed: Value = self
+            .call(Method::GET, &self.hosts(None)?)
+            .await?
+            .json("Pi-hole's API")?;
+        let entries = listed["config"]["dns"]["hosts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str);
+        Ok(entries
+            .filter_map(|entry| {
+                let fields: Vec<&str> = entry.split_whitespace().collect();
+                let [address, host] = fields.as_slice() else {
+                    return None;
+                };
+                let ip = parse_address(address)?;
+                host.trim_end_matches('.')
+                    .eq_ignore_ascii_case(name.as_str())
+                    .then(|| (entry.to_string(), ip))
+            })
+            .collect())
+    }
 }
 
 #[async_trait]
@@ -147,48 +176,47 @@ impl Provider for PiHole {
         let Values::Addresses(wanted) = values else {
             return Err(Error::new("Pi-hole's API writes no TXT records"));
         };
-        let listed: Value = self
-            .call(Method::GET, &self.hosts(None)?)
+        let entries = self
+            .entries(name)
             .await
-            .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?
-            .json("Pi-hole's API")?;
-        let entries: Vec<&str> = listed["config"]["dns"]["hosts"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
+            .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?;
         let mut kept = Vec::new();
-        for entry in entries {
-            // An address and this name alone: a line with more names is whoever wrote it's.
-            let fields: Vec<&str> = entry.split_whitespace().collect();
-            let [address, host] = fields.as_slice() else {
-                continue;
-            };
-            let (true, Some(ip)) = (
-                host.trim_end_matches('.')
-                    .eq_ignore_ascii_case(name.as_str()),
-                parse_address(address),
-            ) else {
-                continue;
-            };
+        let mut changed = false;
+        for (entry, ip) in &entries {
             // The first of a wanted address stays: the same written another way goes.
-            if wanted.contains(&ip) && !kept.contains(&ip) {
-                kept.push(ip);
+            if wanted.contains(ip) && !kept.contains(ip) {
+                kept.push(*ip);
                 continue;
             }
+            changed = true;
             self.call(Method::DELETE, &self.hosts(Some(entry))?)
                 .await
-                .map_err(|e| {
-                    e.while_doing(format_args!("deleting the record {address} of {name}"))
-                })?;
+                .map_err(|e| e.while_doing(format_args!("deleting the record {ip} of {name}")))?;
         }
         for ip in wanted.iter().filter(|ip| !kept.contains(ip)) {
+            changed = true;
             self.call(Method::PUT, &self.hosts(Some(&format!("{ip} {name}")))?)
                 .await
                 .map_err(|e| e.while_doing(format_args!("making the record {ip} of {name}")))?;
         }
-        Ok(())
+        if !changed {
+            return Ok(());
+        }
+        // Read back: Pi-hole's API lists what it wrote at once.
+        let after = self.entries(name).await.map_err(|e| {
+            e.while_doing(format_args!(
+                "reading the records of {name} after the update"
+            ))
+        })?;
+        let after: Vec<(&str, String)> = after
+            .iter()
+            .map(|(_, ip)| (record_type(*ip), ip.to_string()))
+            .collect();
+        verify(
+            name,
+            values,
+            after.iter().map(|(kind, ip)| (*kind, ip.as_str())),
+        )
     }
 }
 

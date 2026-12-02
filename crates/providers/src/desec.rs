@@ -11,7 +11,7 @@ use tracing::warn;
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, kinds, quoted, relative};
+use crate::records::{canonical, kinds, quoted, relative, verify};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://desec.io/api/v1";
@@ -39,8 +39,9 @@ pub struct Settings {
 pub struct Desec {
     settings: Settings,
     http: Http,
-    /// The least TTL the domain takes, once deSEC told it.
-    least_ttl: Mutex<Option<u64>>,
+    /// The least TTL the domain took when it was last said to be over `ttl`, so that it is
+    /// said once.
+    warned: Mutex<Option<u64>>,
 }
 
 #[derive(Deserialize)]
@@ -60,7 +61,7 @@ impl Desec {
         Ok(Self {
             settings,
             http,
-            least_ttl: Mutex::new(None),
+            warned: Mutex::new(None),
         })
     }
 
@@ -102,12 +103,8 @@ impl Desec {
         Err(answer.refused(&format!("{said}{hint}")))
     }
 
-    /// The least TTL the domain takes: asked once, and kept.
+    /// The least TTL the domain takes: asked at each update, as deSEC may lower it.
     async fn least_ttl(&self) -> Result<u64, Error> {
-        let mut known = self.least_ttl.lock().await;
-        if let Some(least) = *known {
-            return Ok(least);
-        }
         let zone = &self.settings.zone;
         let domain: Value = self
             .call(Method::GET, "/", &[], None)
@@ -117,13 +114,25 @@ impl Desec {
         let least = domain["minimum_ttl"].as_u64().unwrap_or(3600).max(1);
         if let Some(wanted) = self.settings.ttl.map(|span| span.0.as_secs())
             && wanted < least
+            && self.warned.lock().await.replace(least) != Some(least)
         {
             warn!(
                 "the zone {zone} at deSEC takes no TTL under {least} seconds: its records get that, and not the {wanted} seconds of ttl"
             );
         }
-        *known = Some(least);
         Ok(least)
+    }
+
+    /// The sets of records of the name, of every type.
+    async fn rrsets(&self, sub: &str) -> Result<Vec<Rrset>, Error> {
+        self.call(
+            Method::GET,
+            "/rrsets/",
+            &[("subname", sub.to_string())],
+            None,
+        )
+        .await?
+        .json("deSEC's API")
     }
 }
 
@@ -144,11 +153,10 @@ impl Provider for Desec {
                 .max(least),
             Values::Text(_) => TEXT_TTL.max(least),
         };
-        let has: Vec<Rrset> = self
-            .call(Method::GET, "/rrsets/", &[("subname", sub.clone())], None)
+        let has = self
+            .rrsets(&sub)
             .await
-            .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?
-            .json("deSEC's API")?;
+            .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?;
         // Every type that differs, in one request: deSEC takes all of it, or none.
         let mut changes = Vec::new();
         for (kind, wanted) in kinds(values) {
@@ -183,7 +191,22 @@ impl Provider for Desec {
         self.call(Method::PATCH, "/rrsets/", &[], Some(Value::Array(changes)))
             .await
             .map_err(|e| e.while_doing(format_args!("writing the records of {name}")))?;
-        Ok(())
+        // Read back: deSEC's API lists what it wrote at once.
+        let after = self.rrsets(&sub).await.map_err(|e| {
+            e.while_doing(format_args!(
+                "reading the records of {name} after the update"
+            ))
+        })?;
+        let after = after.iter().filter(|set| set.subname == sub);
+        verify(
+            name,
+            values,
+            after.flat_map(|set| {
+                set.records
+                    .iter()
+                    .map(|value| (set.kind.as_str(), value.as_str()))
+            }),
+        )
     }
 
     fn writes_text(&self) -> bool {

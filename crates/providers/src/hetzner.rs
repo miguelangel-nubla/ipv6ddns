@@ -7,12 +7,11 @@ use async_trait::async_trait;
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 use tokio::time::sleep;
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, kinds, quoted, relative};
+use crate::records::{canonical, check, kinds, quoted, relative};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://api.hetzner.cloud/v1";
@@ -41,8 +40,6 @@ pub struct Settings {
 pub struct Hetzner {
     settings: Settings,
     http: Http,
-    /// The zone's identifier, once Hetzner told it.
-    zone_id: Mutex<Option<String>>,
     /// How long a change is waited for between two questions: a second, but in the tests.
     pause: Duration,
 }
@@ -68,7 +65,6 @@ impl Hetzner {
         Ok(Self {
             settings,
             http,
-            zone_id: Mutex::new(None),
             pause: Duration::from_secs(1),
         })
     }
@@ -107,12 +103,9 @@ impl Hetzner {
         Err(answer.refused(&format!("{code}: {said}{hint}")))
     }
 
-    /// The zone's identifier: asked once, and kept.
+    /// The zone's identifier: asked at each update, as a zone deleted and made again has
+    /// another.
     async fn zone_id(&self) -> Result<String, Error> {
-        let mut known = self.zone_id.lock().await;
-        if let Some(id) = &*known {
-            return Ok(id.clone());
-        }
         let zone = &self.settings.zone;
         let listed: Value = self
             .call(Method::GET, "/zones", &[("name", zone.to_string())], None)
@@ -131,8 +124,20 @@ impl Hetzner {
             .ok_or_else(|| {
                 Error::new(format!("the token's project has no zone {zone}: make it in Hetzner's console, under DNS, or give the token of the project that has it"))
             })?;
-        *known = Some(id.clone());
         Ok(id)
+    }
+
+    /// The set of records of that type the name has, if it has one.
+    async fn rrset(&self, zone: &str, sub: &str, kind: &str) -> Result<Option<Rrset>, Error> {
+        let query = [("name", sub.to_string()), ("type", kind.to_string())];
+        let listed: Value = self
+            .call(Method::GET, &format!("/zones/{zone}/rrsets"), &query, None)
+            .await?
+            .json("Hetzner's API")?;
+        let sets: Vec<Rrset> = serde_json::from_value(listed["rrsets"].clone()).unwrap_or_default();
+        Ok(sets
+            .into_iter()
+            .find(|set| set.name.eq_ignore_ascii_case(sub)))
     }
 
     /// Asks for a change, and waits until Hetzner says it is done: each is an action that
@@ -194,17 +199,10 @@ impl Provider for Hetzner {
             Values::Text(_) => Some(TEXT_TTL),
         };
         for (kind, wanted) in kinds(values) {
-            let query = [("name", sub.clone()), ("type", kind.to_string())];
-            let listed: Value = self
-                .call(Method::GET, &format!("/zones/{zone}/rrsets"), &query, None)
+            let current = self
+                .rrset(&zone, &sub, kind)
                 .await
-                .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?
-                .json("Hetzner's API")?;
-            let sets: Vec<Rrset> =
-                serde_json::from_value(listed["rrsets"].clone()).unwrap_or_default();
-            let current = sets
-                .into_iter()
-                .find(|set| set.name.eq_ignore_ascii_case(&sub));
+                .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?;
             let mut has = BTreeSet::new();
             for record in current.iter().flat_map(|set| &set.records) {
                 has.insert(canonical(kind, &record.value).ok_or_else(|| {
@@ -218,8 +216,9 @@ impl Provider for Hetzner {
             let set = format!("/zones/{zone}/rrsets/{sub}/{kind}");
             let writing =
                 |e: Error| e.while_doing(format_args!("writing the {kind} records of {name}"));
+            let mut changed = true;
             match &current {
-                None if wanted.is_empty() => {}
+                None if wanted.is_empty() => changed = false,
                 None => {
                     let new = json!({"name": sub, "type": kind, "ttl": ttl, "records": records});
                     self.change(Method::POST, &format!("/zones/{zone}/rrsets"), Some(new))
@@ -232,7 +231,8 @@ impl Provider for Hetzner {
                         .map_err(writing)?;
                 }
                 Some(current) => {
-                    if has != wanted {
+                    changed = has != wanted;
+                    if changed {
                         let records = json!({"records": records});
                         self.change(
                             Method::POST,
@@ -253,6 +253,16 @@ impl Provider for Hetzner {
                         .map_err(writing)?;
                     }
                 }
+            }
+            // What was changed is read back, once Hetzner said the change is done.
+            if changed {
+                let after = self.rrset(&zone, &sub, kind).await.map_err(|e| {
+                    e.while_doing(format_args!(
+                        "reading the {kind} records of {name} after the update"
+                    ))
+                })?;
+                let values = after.iter().flat_map(|set| &set.records);
+                check(name, kind, values.map(|r| r.value.as_str()), &wanted)?;
             }
         }
         Ok(())

@@ -14,7 +14,8 @@ use tokio::sync::Mutex;
 use values::{Fqdn, Secret};
 
 use crate::http::{Answer, Http, send};
-use crate::{Error, Provider, Values, parse_address};
+use crate::records::verify;
+use crate::{Error, Provider, Values, parse_address, record_type};
 
 /// One update at a time, at any pfSense: an override is told by its place in the list, which
 /// moves when one before it is deleted.
@@ -111,6 +112,16 @@ impl Pfsense {
         Ok(())
     }
 
+    /// The overrides, of every name.
+    async fn overrides(&self) -> Result<Vec<Override>, Error> {
+        let listed: Value = self
+            .call(Method::GET, "host_overrides", &[], None)
+            .await?
+            .json("pfSense's API")?;
+        serde_json::from_value(listed["data"].clone())
+            .map_err(|error| Error::new(format!("not a list of overrides: {error}")))
+    }
+
     async fn reconcile(&self, name: &Fqdn, wanted: &BTreeSet<IpAddr>) -> Result<(), Error> {
         if name.is_wildcard() {
             return Err(Error::new(format!(
@@ -120,16 +131,14 @@ impl Pfsense {
         let (host, domain) = name.as_str().split_once('.').ok_or_else(|| {
             Error::new(format!("{name} has one part alone, and an override of pfSense is a host and a domain: write a name with both, as nas.lan"))
         })?;
-        let listed: Value = self
-            .call(Method::GET, "host_overrides", &[], None)
+        let all = self
+            .overrides()
             .await
-            .map_err(|e| e.while_doing(format_args!("reading the overrides of {name}")))?
-            .json("pfSense's API")?;
-        let all: Vec<Override> = serde_json::from_value(listed["data"].clone())
-            .map_err(|error| Error::new(format!("not a list of overrides: {error}")))?;
-        let current = all
-            .iter()
-            .find(|o| o.host.eq_ignore_ascii_case(host) && o.domain.eq_ignore_ascii_case(domain));
+            .map_err(|e| e.while_doing(format_args!("reading the overrides of {name}")))?;
+        let of_name = |o: &&Override| {
+            o.host.eq_ignore_ascii_case(host) && o.domain.eq_ignore_ascii_case(domain)
+        };
+        let current = all.iter().find(of_name);
         let has: BTreeSet<IpAddr> = current
             .iter()
             .flat_map(|o| &o.ip)
@@ -164,7 +173,23 @@ impl Pfsense {
                     .map_err(writing)?
             }
         };
-        Ok(())
+        // Read back: the API lists what it saved at once, before the resolver takes it in.
+        let after = self.overrides().await.map_err(|e| {
+            e.while_doing(format_args!(
+                "reading the overrides of {name} after the update"
+            ))
+        })?;
+        let found: Vec<(&str, &str)> = after
+            .iter()
+            .find(of_name)
+            .iter()
+            .flat_map(|o| &o.ip)
+            .map(|ip| {
+                let kind = parse_address(ip).map_or("A", record_type);
+                (kind, ip.as_str())
+            })
+            .collect();
+        verify(name, &Values::Addresses(wanted.clone()), found)
     }
 }
 

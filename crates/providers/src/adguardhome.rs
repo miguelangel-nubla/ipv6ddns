@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use values::{Fqdn, Secret};
 
 use crate::http::{Answer, Http, send};
+use crate::records::verify_on;
 use crate::{Error, Provider, Values, parse_address};
 
 /// AdGuard Home, by the API of its web interface: the names are DNS rewrites, which have no zone
@@ -86,6 +87,26 @@ impl AdGuardHome {
         };
         Err(answer.refused(&said))
     }
+
+    /// The rewrites of the name to an address, with the address. One to another name, or to
+    /// nothing, is whoever made it's.
+    async fn rewrites(&self, name: &Fqdn) -> Result<Vec<(Rewrite, IpAddr)>, Error> {
+        let all: Vec<Rewrite> = self.call("list", None).await?.json("AdGuard Home's API")?;
+        Ok(all
+            .into_iter()
+            .filter(|rewrite| {
+                rewrite
+                    .domain
+                    .trim()
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case(name.as_str())
+            })
+            .filter_map(|rewrite| {
+                let ip = parse_address(&rewrite.answer)?;
+                Some((rewrite, ip))
+            })
+            .collect())
+    }
 }
 
 #[async_trait]
@@ -98,24 +119,14 @@ impl Provider for AdGuardHome {
         let Values::Addresses(wanted) = values else {
             return Err(Error::new("AdGuard Home has no TXT records"));
         };
-        let all: Vec<Rewrite> = self
-            .call("list", None)
+        let all = self
+            .rewrites(name)
             .await
-            .map_err(|e| e.while_doing(format_args!("reading the rewrites of {name}")))?
-            .json("AdGuard Home's API")?;
-        // The rewrites of the name to an address, by the address, each as it is written. One
-        // to another name, or to nothing, is whoever made it's.
+            .map_err(|e| e.while_doing(format_args!("reading the rewrites of {name}")))?;
+        // The rewrites of the name, by the address, each as it is written.
         let mut has: BTreeMap<IpAddr, Vec<&Rewrite>> = BTreeMap::new();
-        for rewrite in &all {
-            if rewrite
-                .domain
-                .trim()
-                .trim_end_matches('.')
-                .eq_ignore_ascii_case(name.as_str())
-                && let Some(ip) = parse_address(&rewrite.answer)
-            {
-                has.entry(ip).or_default().push(rewrite);
-            }
+        for (rewrite, ip) in &all {
+            has.entry(*ip).or_default().push(rewrite);
         }
         let change = |what: &'static str, domain: &str, answer: &str| {
             let body = json!({"domain": domain, "answer": answer});
@@ -131,6 +142,7 @@ impl Provider for AdGuardHome {
             .filter(|ip| !has.contains_key(ip))
             .copied()
             .collect();
+        let mut changed = !missing.is_empty();
         for (ip, rewrites) in &has {
             // One that is turned off is left as it is, and its address is not written again.
             if rewrites
@@ -150,6 +162,7 @@ impl Provider for AdGuardHome {
                 .collect();
             written.sort_unstable();
             written.dedup();
+            changed = true;
             for (domain, answer) in written {
                 change("delete", domain, answer).await?;
             }
@@ -160,7 +173,20 @@ impl Provider for AdGuardHome {
         for ip in missing {
             change("add", name.as_str(), &ip.to_string()).await?;
         }
-        Ok(())
+        if !changed {
+            return Ok(());
+        }
+        // Read back: the rewrites are listed as they are at once.
+        let after = self.rewrites(name).await.map_err(|e| {
+            e.while_doing(format_args!(
+                "reading the rewrites of {name} after the update"
+            ))
+        })?;
+        let has: Vec<(IpAddr, bool)> = after
+            .iter()
+            .map(|(rewrite, ip)| (*ip, rewrite.enabled != Some(false)))
+            .collect();
+        verify_on(name, wanted, &has)
     }
 }
 

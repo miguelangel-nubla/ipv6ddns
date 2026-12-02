@@ -37,6 +37,82 @@ pub(crate) fn canonical(kind: &str, value: &str) -> Option<String> {
     }
 }
 
+/// Whether the values a server has of a name after an update, of the record type `kind`, as
+/// it tells them, are exactly `wanted`, as [`kinds`] gives them: an error that says what it
+/// has otherwise, as of an update that failed, so that a server that took a change and didn't
+/// make it, or a mistake of ours, is tried again.
+pub(crate) fn check<'a>(
+    name: &Fqdn,
+    kind: &str,
+    has: impl IntoIterator<Item = &'a str>,
+    wanted: &BTreeSet<String>,
+) -> Result<(), Error> {
+    let mut found: Vec<String> = has
+        .into_iter()
+        .map(|value| canonical(kind, value).unwrap_or_else(|| value.to_string()))
+        .collect();
+    found.sort();
+    if found.iter().eq(wanted.iter()) {
+        return Ok(());
+    }
+    let said = |list: Vec<&str>| {
+        if list.is_empty() {
+            "none".to_string()
+        } else {
+            list.join(", ")
+        }
+    };
+    Err(Error::new(format!(
+        "after the update, the provider has {} for {name} {kind}, not {}",
+        said(found.iter().map(String::as_str).collect()),
+        said(wanted.iter().map(String::as_str).collect())
+    )))
+}
+
+/// [`check`] of each record type of `values`, of what a server has of the name: each record's
+/// type and value, of whatever types. One of another type is not looked at.
+pub(crate) fn verify<'a>(
+    name: &Fqdn,
+    values: &Values,
+    has: impl IntoIterator<Item = (&'a str, &'a str)> + Clone,
+) -> Result<(), Error> {
+    for (kind, wanted) in kinds(values) {
+        let of_kind = has
+            .clone()
+            .into_iter()
+            .filter(|(of, _)| of.eq_ignore_ascii_case(kind))
+            .map(|(_, value)| value);
+        check(name, kind, of_kind, &wanted)?;
+    }
+    Ok(())
+}
+
+/// [`verify`] of the addresses of a server whose records can be turned off, each with whether
+/// it is on: an address with a record turned off is left as it is, so it is left out of both
+/// sides.
+pub(crate) fn verify_on(
+    name: &Fqdn,
+    wanted: &BTreeSet<IpAddr>,
+    has: &[(IpAddr, bool)],
+) -> Result<(), Error> {
+    let off: BTreeSet<IpAddr> = has
+        .iter()
+        .filter(|(_, on)| !on)
+        .map(|(ip, _)| *ip)
+        .collect();
+    let expected = Values::Addresses(wanted.difference(&off).copied().collect());
+    let served: Vec<(&str, String)> = has
+        .iter()
+        .filter(|(ip, _)| !off.contains(ip))
+        .map(|(ip, _)| (crate::record_type(*ip), ip.to_string()))
+        .collect();
+    verify(
+        name,
+        &expected,
+        served.iter().map(|(kind, ip)| (*kind, ip.as_str())),
+    )
+}
+
 /// A text as a zone file writes it: in quotes, with those inside it and the backslashes
 /// escaped.
 pub(crate) fn quoted(text: &str) -> String {
@@ -191,6 +267,20 @@ pub(crate) async fn apply<P: PerRecord>(
                 ))
             })?;
         }
+        // What was changed is read back: a type nothing was done to is as it was just read.
+        if !changes.is_empty() {
+            let after = api.list(name, kind).await.map_err(|e| {
+                e.while_doing(format_args!(
+                    "reading the {kind} records of {name} after the update"
+                ))
+            })?;
+            check(
+                name,
+                kind,
+                after.iter().map(|record| record.value.as_str()),
+                &wanted,
+            )?;
+        }
     }
     Ok(changed)
 }
@@ -234,6 +324,96 @@ mod tests {
         let none = super::changes("AAAA", &has, &set(&[]), None).unwrap();
         assert_eq!(none.delete, [1, 2, 3, 4]);
         assert!(super::changes("A", &[kept(1, "router", 300)], &set(&[]), None).is_err());
+    }
+
+    /// A server of one record for each value, which takes a new record as made, and makes it
+    /// alone when it doesn't `ignore` it.
+    #[derive(Default)]
+    struct Server {
+        records: std::sync::Mutex<Vec<(String, Kept<u32>)>>,
+        ignores: bool,
+    }
+
+    #[async_trait]
+    impl PerRecord for Server {
+        type Id = u32;
+
+        async fn list(&self, _: &Fqdn, kind: &str) -> Result<Vec<Kept<u32>>, Error> {
+            let records = self.records.lock().unwrap();
+            let of_kind = records.iter().filter(|(of, _)| of == kind);
+            Ok(of_kind.map(|(_, record)| record.clone()).collect())
+        }
+
+        async fn create(&self, _: &Fqdn, kind: &str, value: &str, ttl: u64) -> Result<(), Error> {
+            if !self.ignores {
+                let mut records = self.records.lock().unwrap();
+                let id = u32::try_from(records.len()).unwrap() + 100;
+                records.push((kind.to_string(), kept(id, value, ttl)));
+            }
+            Ok(())
+        }
+
+        async fn delete(&self, id: &u32) -> Result<(), Error> {
+            self.records.lock().unwrap().retain(|(_, r)| r.id != *id);
+            Ok(())
+        }
+
+        async fn retime(&self, _: &Fqdn, _: &str, _: &Kept<u32>, _: u64) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn what_is_written_is_read_back() {
+        let name: Fqdn = "nas.example.com".parse().unwrap();
+        let wanted = Values::Addresses(
+            ["2001:db8::1".parse().unwrap(), "192.0.2.1".parse().unwrap()].into(),
+        );
+        let server = Server::default();
+        assert!(apply(&server, &name, &wanted, 300).await.unwrap());
+        assert!(!apply(&server, &name, &wanted, 300).await.unwrap());
+
+        // A server that answers a write as done, and does nothing.
+        let server = Server {
+            ignores: true,
+            ..Server::default()
+        };
+        server
+            .records
+            .lock()
+            .unwrap()
+            .push(("AAAA".into(), kept(1, "2001:db8::9", 300)));
+        let error = apply(&server, &name, &wanted, 300).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "after the update, the provider has none for nas.example.com A, not 192.0.2.1"
+        );
+
+        let has = [("A", "192.0.2.1"), ("AAAA", "2001:0db8::1"), ("MX", "mail")];
+        assert!(verify(&name, &wanted, has).is_ok());
+        let error = verify(
+            &name,
+            &wanted,
+            [
+                ("A", "192.0.2.1"),
+                ("AAAA", "2001:db8::1"),
+                ("AAAA", "2001:db8::2"),
+            ],
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "after the update, the provider has 2001:db8::1, 2001:db8::2 for nas.example.com AAAA, not 2001:db8::1"
+        );
+        let on = [
+            ("2001:db8::1".parse().unwrap(), true),
+            ("192.0.2.1".parse().unwrap(), false),
+            ("192.0.2.1".parse().unwrap(), true),
+        ];
+        assert!(
+            verify_on(&name, &["2001:db8::1".parse().unwrap()].into(), &on).is_ok(),
+            "an address with a record turned off is left as it is"
+        );
     }
 
     #[test]

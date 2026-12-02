@@ -393,7 +393,7 @@ pub fn providers() -> String {
     let mut out = String::new();
     out.push_str("# DNS providers\n\n");
     out.push_str(MADE);
-    out.push_str("\n\nA zone's `provider` is one of these, and its other keys are the provider's, with `debounce` and `retry`, which [every zone](configuration.md#zones) takes. A key that is not here is an error. Adding a provider: see [CONTRIBUTING](../../CONTRIBUTING.md).\n\n");
+    out.push_str("\n\nA zone's `provider` is one of these, and its other keys are the provider's, with `debounce` and `retry`, which [every zone](configuration.md#zones) takes. A key that is not here is an error. Adding a provider: see [CONTRIBUTING](../../CONTRIBUTING.md). After each update, the name's records are read back from the provider: records other than those written are a failed update, which the zone's `retry` runs again.\n\n");
     let kinds = schema.root["properties"]["zones"]["additionalProperties"]["oneOf"]
         .as_array()
         .cloned()
