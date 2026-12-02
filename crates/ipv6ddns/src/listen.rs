@@ -747,8 +747,16 @@ mod tests {
     #[test]
     fn a_resolver_without_an_allow_answers_every_client_that_reaches_it() {
         let all = everyone();
-        for client in ["192.168.1.9", "203.0.113.7", "2001:db8::9", "::ffff:198.51.100.1"] {
-            assert!(crate::dns::allows(&all, client.parse().unwrap()), "{client}");
+        for client in [
+            "192.168.1.9",
+            "203.0.113.7",
+            "2001:db8::9",
+            "::ffff:198.51.100.1",
+        ] {
+            assert!(
+                crate::dns::allows(&all, client.parse().unwrap()),
+                "{client}"
+            );
         }
     }
 
