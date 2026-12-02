@@ -53,6 +53,11 @@ jobs:
   # them have ring, which needs a C compiler for each target: that is the release's to set up.
   targets:
     runs-on: ubuntu-latest
+    # zig is the C compiler and the linker of every target, macOS's and Windows' among them:
+    # ring builds C for each, and macOS's frameworks are linked from the SDK this image has.
+    # The release builds in it too.
+    container:
+      image: ghcr.io/rust-cross/cargo-zigbuild:0.24.1@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a
     steps:
       -
         name: Checkout
@@ -64,11 +69,6 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add $TARGETS
-      -
-        # zig is the C compiler and the linker of every target, macOS's and Windows' among them:
-        # ring builds C for each. The versions are those the targets were first built with.
-        name: Set up zig
-        run: pip install cargo-zigbuild==0.24.1 ziglang==0.16.0
       -
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -91,8 +91,8 @@ jobs:
       -
         name: Each Linux binary starts, on its own processor
         run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q qemu-user
+          apt-get update -q
+          apt-get install -y -q qemu-user
           tools/qemu-check.sh
     env:
       # Built as a release is, but faster: the binaries are not kept.
