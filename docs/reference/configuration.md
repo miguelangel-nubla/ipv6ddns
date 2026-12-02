@@ -213,7 +213,7 @@ Where the resolvers, the web server and Home Assistant's device listen: each a l
 | Key | Takes | |
 |---|---|---|
 | `listen` | one or a list | **Required.** The addresses, each a URL of its scheme: `dns://`, `tls://`, `https://` and `quic://` for a resolver, `http://` and `https://` for the web server, `esphome://` for Home Assistant's device. Each at an address, a network, as `dns://192.168.1.0/24` for the machine's address in it, a host name, or none, as `dns://:53` for every address; with the scheme's port without one: 53, 853, 443, 8053 and 6053. |
-| `allow` | one or a list | The clients its servers answer, each a network, as `192.168.1.0/24`: a server's own replaces it. Without either, every client that reaches it: `listen` says where that is. |
+| `allow` | one or a list | The clients its servers answer, each a network, as `192.168.1.0/24`: the web server's, Home Assistant's device's and the resolver's. A resolver's own `allow` replaces it for DNS. Without any, every client that reaches it: `listen` says where that is. |
 | `tls` | string | The certificate its encrypted addresses show, one of `certificates`. |
 | `server_name` | DNS name | The name its clients ask for in the TLS handshake, which tells it from the other listeners on the same address and port. |
 
@@ -226,7 +226,7 @@ DNS servers for the clients of the network: each answers the zones of the provid
 | Key | Takes | |
 |---|---|---|
 | `listeners` | list of string | The listeners it answers on, each one of `listeners`. |
-| `allow` | one or a list | The clients it answers, on all its listeners, each a network, as `192.168.1.0/24`: without it, each listener's. |
+| `allow` | one or a list | The clients it answers with DNS, on all its listeners, each a network, as `192.168.1.0/24`: without it, each listener's. It replaces theirs, wider or narrower; the web server keeps the listener's. |
 | `upstream` | one or a list | The servers it asks for every name outside its zones, in order: each an address, as `1.1.1.1`, or a URL, as `tls://one.one.one.one` or `https://dns.google/dns-query`. |
 | `bootstrap` | one or a list | The servers that look up an upstream given by host name, and nothing else: each an address. |
 | `cache_size` | number | How many answers of its upstream servers it keeps. Default: 10000. |
@@ -268,7 +268,7 @@ The dynamic updates a resolver takes.
 
 | Key | Takes | |
 |---|---|---|
-| `allow` | one or a list | Where the keys may be used from, each a network: a key's own replaces it. Without either, the resolver's clients. |
+| `allow` | one or a list | Where the keys may be used from, each a network: a key's own replaces it. Without either, the clients the resolver answers. It may be wider than those: a client outside them can use a key, and is refused every other query. |
 | `keys` | by name | The TSIG keys, by their name, which the client signs with. |
 
 #### keys
@@ -280,7 +280,7 @@ A TSIG key, of HMAC-SHA256, and what it may change.
 | Key | Takes | |
 |---|---|---|
 | `secret` | secret | **Required.** The key, in base64, as `tsig-keygen` or `openssl rand -base64 32` makes it. |
-| `allow` | one or a list | Where it may be used from, each a network. |
+| `allow` | one or a list | Where it may be used from, each a network, wider or narrower than that of `updates`: without it, that of `updates`. |
 | `permissions` | list of `challenges`, `addresses`, `names` | What it may change: each one of `challenges`, `addresses` and `names`. |
 
 #### permissions: challenges

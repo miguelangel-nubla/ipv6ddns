@@ -60,9 +60,57 @@ The [listeners](#listeners) the resolver answers on, by name: their `dns://` ent
 
 ### `allow`
 
-The networks or addresses of the clients the resolver answers. Any other client gets `REFUSED`. It replaces the `allow` of its listeners.
+The networks or addresses of the clients the resolver answers. Any other client gets `REFUSED`.
 
-By default, `allow` is each listener's, on that listener's entries. Without one, the resolver answers every client that reaches it. Where it can be reached is what its listeners' `listen` says: `dns://192.168.1.0/24` is the machine's address in that network alone, and a port alone is every address of the machine, its public ones too.
+Each level of `allow` takes its parent's when it is left out, and replaces it when it is written, wider or narrower:
+
+1. **A listener's `allow`** is the clients its servers answer there: the web server's, Home Assistant's device's, and the resolver's.
+2. **A resolver's `allow`** replaces it for DNS, on all the resolver's listeners. The web server and the device keep the listener's.
+3. **The `allow` of `updates`** is where the resolver's keys may be used from. Without it, the clients the resolver answers.
+4. **A key's `allow`** is where that key may be used from. Without it, that of `updates`.
+
+At the top, without any `allow`, every client that reaches the server is answered. Where it can be reached is what the listeners' `listen` says: `dns://192.168.1.0/24` is the machine's address in that network alone, and a port alone is every address of the machine, its public ones too.
+
+<!-- part -->
+```yaml
+listeners:
+  lan:
+    listen:
+      - dns://192.168.1.2
+      - http://192.168.1.2
+    allow:                      # the LAN: the web report's clients
+      - 192.168.1.0/24
+
+resolvers:
+  lan:
+    listeners:
+      - lan
+    allow:                      # wider, for DNS: the LAN and the VPN
+      - 192.168.1.0/24
+      - 10.8.0.0/24
+    upstream:
+      - 192.168.1.1
+    updates:
+      keys:
+        dhcp:
+          secret: ${file:tsig_dhcp}
+          allow:                # narrower: the DHCP server alone
+            - 192.168.1.1
+          permissions:
+            - names:
+                zone: lan.example.com
+```
+
+Here:
+
+| Clients | Of | Their `allow` |
+|---|---|---|
+| The web report | `listeners.lan` | `192.168.1.0/24` |
+| DNS | `resolvers.lan` | `192.168.1.0/24` and `10.8.0.0/24` |
+| The key `dhcp` | `resolvers.lan.updates.keys.dhcp` | `192.168.1.1` |
+| A key without its own | `resolvers.lan`, through `updates` | `192.168.1.0/24` and `10.8.0.0/24` |
+
+A key's `allow`, or that of `updates`, can be wider than the resolver's: a client outside the resolver's `allow` can then use the key, and gets `REFUSED` for every other query.
 
 ### `upstream` (required)
 
@@ -149,7 +197,7 @@ After the scheme, an entry is one of:
 
 - a network, such as `dns://192.168.1.0/24`, which means each of the machine's addresses in that network;
 - an address, such as `dns://192.168.1.2` or `dns://[fd00::2]:5353`;
-- a host name, which means each address it resolves to at the start;
+- a host name, which means each of the machine's addresses it resolves to: it is looked up again every 10 seconds, as the machine's addresses are read again, and one that isn't found keeps the addresses it had;
 - a port alone, such as `http://8053`, which means every address of the machine.
 
 On a router, a port alone includes the router's public address. Give the clients' network there instead.
@@ -157,7 +205,7 @@ On a router, a port alone includes the router's public address. Give the clients
 The listener's keys besides `listen`:
 
 - **`tls`** is the certificate of its encrypted entries, `tls://`, `quic://` and `https://`, whichever server answers them: the name of one of [`certificates`](#the-certificate-it-shows). It is required with an encrypted entry, and only then.
-- **`allow`** is the clients its servers answer there. A resolver's own `allow` replaces it, on all its listeners. Without either, the resolver and the web server answer everyone that reaches them. An `allow` given empty, as `allow: ${ALLOWED}` of a variable that is empty, is an error rather than that default. The web server's clients outside the listener's `allow` get `403`.
+- **`allow`** is the clients its servers answer there. A resolver's own `allow` replaces it for DNS, on all its listeners, as [`allow`](#allow) says. Without either, the resolver and the web server answer everyone that reaches them. An `allow` given empty, as `allow: ${ALLOWED}` of a variable that is empty, is an error rather than that default. The web server's clients outside the listener's `allow` get `403`.
 
 The rules:
 
@@ -666,7 +714,7 @@ Each permission is of one kind:
 
 ### Where updates may come from
 
-A key is used only from its `allow`. A key without one uses the `allow` of `updates`, and without that, the resolver's. So a key for a machine on the internet can be let in from its network alone:
+A key is used only from its `allow`. A key without one uses the `allow` of `updates`, and without that, the clients the resolver answers: its own `allow`, or else its listener's, or else everyone that reaches it. Each replaces the one above it, wider or narrower, as [`allow`](#allow) says. So a key for a machine on the internet can be let in from its network alone:
 
 <!-- part -->
 ```yaml
