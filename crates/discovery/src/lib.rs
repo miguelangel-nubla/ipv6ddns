@@ -14,6 +14,7 @@ mod model;
 pub mod names;
 pub mod ndp;
 mod run;
+pub mod solicit;
 pub mod sys;
 mod table;
 pub mod tables;

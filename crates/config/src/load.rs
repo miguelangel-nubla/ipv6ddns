@@ -310,7 +310,20 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
             }
         }
     }
-    let discovery = discovery.settings(&mut problems);
+    let solicit = discovery.solicit.ipv6;
+    let mut discovery = discovery.settings(&mut problems);
+    if solicit {
+        let mut macs: Vec<discovery::Mac> = tasks
+            .values()
+            .flat_map(|task| task.hosts.iter().flat_map(Filter::solicited))
+            .collect();
+        macs.sort_unstable();
+        macs.dedup();
+        if macs.is_empty() {
+            problems.push(Problem::at("discovery.solicit.ipv6", "no filter asks for a stable address to solicit: name a MAC and the kind eui64 in a task's filter, as - mac: 00:11:22:33:44:55 with address: type: [eui64], or leave it out"));
+        }
+        discovery.solicit = macs;
+    }
 
     if !problems.is_empty() {
         return Err(problems);
@@ -369,6 +382,23 @@ pub(crate) struct DiscoverySection {
     /// without, as `192.168.1.1` or `[fd00::1]:5353`.
     #[serde(default)]
     name_servers: Vec<String>,
+    /// Asking for addresses that no traffic shows.
+    #[serde(default)]
+    solicit: SolicitSection,
+}
+
+/// Asking for addresses that no traffic shows.
+#[derive(Default, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SolicitSection {
+    /// Whether each host's stable IPv6 address, the one made of its MAC, is asked for every
+    /// minute, in each network: of the hosts of each filter that names a MAC and asks for the
+    /// kind `eui64`. A host that sends from its privacy addresses alone never shows it, and no
+    /// router lists it. Off by default. (IPv4 has no switch: the discovery asks every address
+    /// of a local network of a /22 or smaller, and in a larger one the 256 around this
+    /// machine's own.)
+    #[serde(default)]
+    ipv6: bool,
 }
 
 impl DiscoverySection {

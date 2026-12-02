@@ -64,11 +64,14 @@ A device often has more than one global address: a stable one, and temporary one
 
 That works, since each of them reaches the device. For a server, you may want the stable address alone. Which filter gives it depends on the device:
 
-- **The stable address is made from the MAC.** Many NAS units, cameras and other appliances do this. Add `eui64` to the filter's types. ipv6ddns finds the addresses a device uses: one it makes and never uses is not found.
+- **The stable address is made from the MAC.** Many NAS units, cameras and other appliances do this. Add `eui64` to the filter's types. To have ipv6ddns ask for that address when the device never uses it by itself, turn on [solicitation](../discovery.md#solicitation).
 
   <!-- part -->
   ```yaml
   # In place of the task above: the stable address of the NAS alone.
+  discovery:
+    solicit:
+      ipv6: true
   tasks:
     nas:
       hosts:
@@ -109,7 +112,7 @@ It gives the device's global address. To check from outside, use a connection th
 
 ## Common problems
 
-- **The name has no address.** The web report says so under `DNS`. Look for the device under `Discovery`: its MAC must be the one in the filter, and it must have a global address there. An address the device never uses is not found.
+- **The name has no address.** The web report says so under `DNS`. Look for the device under `Discovery`: its MAC must be the one in the filter, and it must have a global address there. A stable address the device never uses isn't found until you turn on [solicitation](../discovery.md#solicitation).
 - **The name is right, and the device doesn't answer.** The router's firewall doesn't let the port in, or the device's own firewall doesn't. From inside the network the same name works, because nothing crosses the router's firewall.
 - **It works from some places only.** The place you connect from has no IPv6. The name has only an IPv6 address, so such a client can't reach it. [IPv4 too](#ipv4-too) adds an address for those.
 - **The update fails.** The web report and the log give the provider's answer. With Cloudflare, check that the token may edit DNS in this zone, and that `zone` is the zone's own name, not a subdomain of it.

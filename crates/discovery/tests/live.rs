@@ -336,6 +336,70 @@ async fn it_finds_an_address_the_host_takes_later() {
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 
+/// A host's stable address, which it never sends from, as one with privacy addresses: a
+/// deprecated one, which the kernel chooses for nothing it sends. It is found when asked for,
+/// and only then.
+#[tokio::test]
+async fn it_finds_a_stable_address_that_no_traffic_shows_when_asked_for_it() {
+    let lan = Lan::new();
+    let mut octets = match lan.address(0) {
+        IpAddr::V6(v6) => v6.octets(),
+        IpAddr::V4(_) => unreachable!(),
+    };
+    octets[8..].copy_from_slice(&lan.their_mac().eui64());
+    let stable = IpAddr::V6(std::net::Ipv6Addr::from(octets));
+    lan.peer(&[
+        "addr",
+        "add",
+        &format!("{stable}/64"),
+        "dev",
+        &lan.theirs,
+        "nodad",
+        "preferred_lft",
+        "0",
+    ]);
+
+    // Without asking for it: the host is found, at its other address alone.
+    let stop = CancellationToken::new();
+    let quick = Settings {
+        rediscover: Duration::from_secs(2),
+        ..lan.settings()
+    };
+    let mut discovery = Discovery::start(quick.clone(), stop.clone()).unwrap();
+    until(&mut discovery.hosts, SOON, "the other host", |s| {
+        has(s, lan.their_mac(), lan.address(2))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    assert!(
+        !has(&discovery.hosts.now(), lan.their_mac(), stable),
+        "nothing showed the stable address: it was found all the same, so this test shows nothing"
+    );
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+
+    // Asked for by its MAC: found, and seen as answered.
+    let stop = CancellationToken::new();
+    let settings = Settings {
+        solicit: vec![lan.their_mac()],
+        ..quick
+    };
+    let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
+    let found = until(&mut discovery.hosts, SOON, "the stable address", |s| {
+        has(s, lan.their_mac(), stable)
+    })
+    .await;
+    assert!(
+        origins(&found, lan.their_mac(), stable)
+            .iter()
+            .any(|origin| origin.starts_with("ndp:answered")),
+        "{:?}",
+        origins(&found, lan.their_mac(), stable)
+    );
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
+
 #[tokio::test]
 async fn a_host_stays_while_it_answers_and_expires_once_it_is_gone() {
     let lan = Lan::new();

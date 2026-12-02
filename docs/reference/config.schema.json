@@ -2107,6 +2107,10 @@
           },
           "description": "The DNS servers asked for the name of an address: each an address, with a port or\nwithout, as `192.168.1.1` or `[fd00::1]:5353`.",
           "default": []
+        },
+        "solicit": {
+          "$ref": "#/$defs/SolicitSection",
+          "description": "Asking for addresses that no traffic shows."
         }
       }
     },
@@ -2122,6 +2126,18 @@
           "minimum": 0
         }
       ]
+    },
+    "SolicitSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ipv6": {
+          "type": "boolean",
+          "description": "Whether each host's stable IPv6 address, the one made of its MAC, is asked for every\nminute, in each network: of the hosts of each filter that names a MAC and asks for the\nkind `eui64`. A host that sends from its privacy addresses alone never shows it, and no\nrouter lists it. Off by default. (IPv4 has no switch: the discovery asks every address\nof a local network of a /22 or smaller, and in a larger one the 256 around this\nmachine's own.)",
+          "default": false
+        }
+      },
+      "description": "Asking for addresses that no traffic shows."
     },
     "PluginCommon": {
       "type": "object",

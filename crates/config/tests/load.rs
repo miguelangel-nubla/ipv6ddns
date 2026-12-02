@@ -1209,3 +1209,38 @@ zones:
         ]
     );
 }
+
+#[test]
+fn solicitation_asks_for_the_stable_addresses_the_filters_name() {
+    let text = "discovery:\n  solicit:\n    ipv6: true\nzones:\n  home:\n    provider: resolver\n    zone: lan.example.com\nresolvers:\n  lan:\n    listeners: [lan]\n    upstream: 192.168.1.1\nlisteners:\n  lan:\n    listen: dns://127.0.0.1:5300\ntasks:\n  nas:\n    hosts:\n      - mac: [00:11:22:33:44:55, 00:11:22:00:00:00/ff:ff:ff:00:00:00]\n        address:\n          type: [eui64]\n      - mac: 00:11:22:33:44:66\n    names:\n      home: [nas]\n";
+    let config = load(text, &sources()).unwrap();
+    let asked: Vec<String> = config
+        .discovery
+        .solicit
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        asked,
+        ["00:11:22:33:44:55"],
+        "a MAC named one by one, of a filter that asks for eui64: not one of a mask, nor of another filter"
+    );
+    let without = text.replace("          type: [eui64]\n", "          type: [global]\n");
+    assert!(
+        problems(&without)
+            .iter()
+            .any(|p| p.starts_with("discovery.solicit.ipv6: no filter asks for a stable address")),
+        "{:?}",
+        problems(&without)
+    );
+    assert!(
+        load(
+            &text.replace("    ipv6: true\n", "    ipv6: false\n"),
+            &sources()
+        )
+        .unwrap()
+        .discovery
+        .solicit
+        .is_empty()
+    );
+}

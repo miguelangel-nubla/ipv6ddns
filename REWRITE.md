@@ -534,7 +534,7 @@ Each phase starts with the design of its part, shown for review, and ends with i
 
 What the cutover has left, beside the merges and the tag: the Go removed, with `config/`, `internal/`, `.goreleaser.yaml`, `ci.yaml` and the pictures' `.txt` sources; `rust.yaml` named `ci.yaml`, which the README's badge names; the tools' `-rust` names, as `tools/live-test-rust.sh`, without it; and the formula and `update.sh` of `packaging/homebrew/` moved to the tap.
 
-What 0.32 does otherwise than 0.31, which the migration page tells: what a key's dynamic updates change is in memory alone. A filter's `seen` and `mask` had become "any one of them", `private` IPv4's alone, and `{n}` without a number for the first host: each is 0.31's again, by decision, as a change of meaning that a configuration doesn't show gains nothing.
+What 0.32 does otherwise than 0.31, which the migration page tells: what a key's dynamic updates change is in memory alone. A filter's `seen` and `mask` had become "any one of them", `private` IPv4's alone, and `{n}` without a number for the first host: each is 0.31's again, by decision, as a change of meaning that a configuration doesn't show gains nothing. Solicitation is back too, of IPv6, as `discovery.solicit.ipv6`, tested on a real kernel with a host whose stable address no traffic shows; IPv4's is not, as the sweep asks every address of a /22 or smaller.
 
 **Put off, by decision:** the discovery on FreeBSD, NetBSD, Windows and Solaris. It runs nothing of its own there yet, and the plugins work: each of the four needs code of its own and a real kernel to test it against, which is a virtual machine for three of them and a runner of CI for Windows. FreeBSD comes first when it is taken up, as it shares most of macOS's.
 

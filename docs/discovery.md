@@ -103,6 +103,33 @@ Interfaces without a MAC are left out, along with their own addresses. PPP links
 
 None of this affects plugins, which read other hosts' tables.
 
+## Solicitation
+
+Some addresses are never seen unless you ask for them. A host that sends from its temporary privacy addresses may keep a stable one, made from its MAC, that it never uses, and that no router lists. Solicitation asks for it, for the hosts your filters want:
+
+<!-- part -->
+```yaml
+discovery:
+  solicit:
+    ipv6: true
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - eui64
+    names:
+      home:
+        - nas
+```
+
+- **Which addresses:** for each filter that names a MAC, without a mask, and the kind `eui64`, ipv6ddns works out that MAC's address in each /64 of each interface, and asks for it with a neighbor solicitation.
+- **When:** every minute, and as soon as an interface has a new network, as at the start.
+- **Off by default.** With it on and no filter that asks for such an address, the configuration is refused, as it would ask for nothing.
+
+An address that answers is discovered like any other, as answered by NDP. One that doesn't answer is never published. IPv4 has no switch: the discovery asks by ARP every address of a local network of a /22 or smaller, 1024 addresses, and in a larger one the 256 around this machine's own address. A quiet host past those, in a larger network, is found by a [plugin](#plugins) that reads the router's table.
+
 ## Lifetimes
 
 An address stays for its lifetime after it was last seen. Then it goes, and its records are updated without it. The lifetime is `discovery.lifetime`, one hour by default, and it is that of the names too:
