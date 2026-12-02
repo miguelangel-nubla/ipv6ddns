@@ -51,25 +51,12 @@ jobs:
             exit 1
           fi
       -
-        name: Set up Rust
-        run: |
-          rustup toolchain install
-          rustup target add $TARGETS
-        env:
-          TARGETS: >-
-            x86_64-unknown-linux-musl i686-unknown-linux-musl aarch64-unknown-linux-musl
-            armv5te-unknown-linux-musleabi arm-unknown-linux-musleabihf armv7-unknown-linux-musleabihf
-            riscv64gc-unknown-linux-musl powerpc64-unknown-linux-musl powerpc64le-unknown-linux-musl
-            loongarch64-unknown-linux-musl aarch64-apple-darwin x86_64-apple-darwin
-            x86_64-pc-windows-gnu i686-pc-windows-gnu aarch64-pc-windows-gnullvm
-            x86_64-unknown-freebsd i686-unknown-freebsd x86_64-unknown-netbsd
-      -
-        # As CI's job targets has them.
-        name: Set up zig
-        run: pip install cargo-zigbuild==0.24.1 ziglang==0.16.0
-      -
+        # In the image CI's job targets builds in: zig, cargo-zigbuild, and macOS's SDK.
         name: The binaries, of every target
-        run: tools/build.sh
+        run: |
+          docker run --rm -v "$PWD":/src -w /src -e CARGO_TARGET_DIR=/src/target \
+            ghcr.io/rust-cross/cargo-zigbuild:0.24.1@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a tools/build.sh
+          sudo chown -R "$(id -u):$(id -g)" binaries target
       -
         name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0

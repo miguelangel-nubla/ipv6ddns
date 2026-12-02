@@ -25,7 +25,7 @@ cd "$(dirname "$0")/.."
 if [ -z "${PACKAGES_BUILT:-}" ]; then
 	# The binaries of the packages' processors, and the packages, as a release makes them.
 	docker run --rm -v "$PWD":/src -w /src -v ipv6ddns-zig-target:/target -v ipv6ddns-zig-registry:/usr/local/cargo/registry \
-		-e CARGO_TARGET_DIR=/target "${ZIGBUILD_IMAGE:-ghcr.io/rust-cross/cargo-zigbuild:0.24.1}" \
+		-e CARGO_TARGET_DIR=/target "${ZIGBUILD_IMAGE:-ghcr.io/rust-cross/cargo-zigbuild:0.24.1@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a}" \
 		tools/build.sh x86_64-unknown-linux-musl aarch64-unknown-linux-musl arm-unknown-linux-musleabihf \
 		armv7-unknown-linux-musleabihf riscv64gc-unknown-linux-musl
 	SNAPSHOT=1 tools/release.sh files

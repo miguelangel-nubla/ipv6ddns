@@ -4,8 +4,9 @@
 #
 #   tools/build.sh [target ...]       every target of the release, without one
 #
-# It needs cargo-zigbuild and zig, as CI's job targets has them: or run it in their image,
-# ghcr.io/rust-cross/cargo-zigbuild. Each target's standard library is added by rustup.
+# It runs in cargo-zigbuild's image, ghcr.io/rust-cross/cargo-zigbuild, as CI and the release
+# run it: zig, cargo-zigbuild, and macOS's SDK, whose frameworks macOS's binaries link. Each
+# target's standard library is added by rustup.
 set -eu
 cd "$(dirname "$0")/.."
 
