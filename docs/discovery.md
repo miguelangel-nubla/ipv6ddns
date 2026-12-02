@@ -171,7 +171,7 @@ Discovery asks the network, so it sends. It keeps that small, and spread out, so
 | An ARP request for each address of a network | At the start, then every `rediscover` | Spread over a tenth of `rediscover`, between one a second and 100 a second: a /24 in two minutes of the default 20 |
 | A ping to all hosts | At the start, then every `rediscover` | One on each interface, from a global address of it, or else a unique local one, or else its link-local one |
 | A check of an address that nothing showed again | Three times, near the end of its lifetime | With the questions for an address heard without its MAC: 100 a second together |
-| A question for a host's name | While it has none, by each protocol in turn, then again every `rediscover`; and twice before a name expires, unless it is said again | 10 a second, with the documents asked for again |
+| A question for a host's name | While it has none, by each protocol in turn, then again every `rediscover`; and twice before a name expires, unless it is said again. A protocol a host doesn't answer asks it four times less often each round, up to every six hours, until it answers or its addresses change; one nobody on a link ever answered, after three rounds, asks each host there every six hours | 10 a second, with the documents asked for again |
 | A request of a device's document, of SSDP and WS-Discovery | When it answers a search and has no name, and twice before the name it told expires | 4 at once |
 | A [solicitation](#solicitation) | Every minute, when on, and for a new network | One for each MAC in each network, with the checks: 100 a second together |
 
