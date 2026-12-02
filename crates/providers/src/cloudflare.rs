@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Http, send};
-use crate::records::verify;
+use crate::records::{unquoted, verify};
 use crate::{Error, Provider, Values, parse_address, record_type};
 
 const API: &str = "https://api.cloudflare.com/client/v4";
@@ -348,6 +348,15 @@ impl Provider for Cloudflare {
 
     fn writes_text(&self) -> bool {
         true
+    }
+
+    async fn texts(&self, name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
+        let zone_id = self.zone_id().await?;
+        let records = self
+            .records(&zone_id, name, &["TXT"])
+            .await
+            .map_err(|e| e.while_doing(format_args!("reading the TXT records of {name}")))?;
+        Ok(Some(records.iter().map(|r| unquoted(&r.content)).collect()))
     }
 }
 
@@ -740,6 +749,10 @@ mod tests {
         let challenge: Fqdn = "_acme-challenge.nas.example.com".parse().unwrap();
         let wanted = Values::Text(["kept".to_string(), "new".to_string()].into());
         cloudflare.set(&challenge, &wanted).await.unwrap();
+        assert_eq!(
+            cloudflare.texts(&challenge).await.unwrap(),
+            Some(["kept".to_string(), "new".to_string()].into())
+        );
         assert_eq!(
             stored(&server),
             [

@@ -1,5 +1,6 @@
 //! OVH, by its API: each request signed with the keys of an application and of its user.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -297,6 +298,11 @@ impl Provider for Ovh {
     fn writes_text(&self) -> bool {
         true
     }
+
+    async fn texts(&self, name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
+        relative(name, &self.settings.zone, "")?;
+        crate::records::texts(self, name).await.map(Some)
+    }
 }
 
 #[cfg(test)]
@@ -538,6 +544,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stored(&server), [r#""_acme-challenge" TXT token 60"#]);
+        assert_eq!(
+            ovh.texts(&challenge).await.unwrap(),
+            Some(["token".to_string()].into())
+        );
 
         let settings: Settings = serde_json::from_value(json!({
             "endpoint": fake.url(), "application_key": "app-key", "application_secret": "other-secret",

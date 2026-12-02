@@ -11,7 +11,7 @@ use tokio::time::sleep;
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, check, kinds, quoted, relative};
+use crate::records::{canonical, check, kinds, quoted, relative, unquoted};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://api.hetzner.cloud/v1";
@@ -271,6 +271,22 @@ impl Provider for Hetzner {
     fn writes_text(&self) -> bool {
         true
     }
+
+    async fn texts(&self, name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
+        let sub = relative(name, &self.settings.zone, "@")?;
+        let zone = self.zone_id().await?;
+        let current = self
+            .rrset(&zone, &sub, "TXT")
+            .await
+            .map_err(|e| e.while_doing(format_args!("reading the TXT records of {name}")))?;
+        Ok(Some(
+            current
+                .iter()
+                .flat_map(|set| &set.records)
+                .map(|record| unquoted(&record.value))
+                .collect(),
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -454,6 +470,10 @@ mod tests {
         assert_eq!(
             server.lock().unwrap().sets[&("@".into(), "TXT".into())],
             (Some(60), vec!["\"token\"".to_string()])
+        );
+        assert_eq!(
+            hetzner.texts(&zone).await.unwrap(),
+            Some(["token".to_string()].into())
         );
         hetzner.set(&name, &addresses(&[])).await.unwrap();
         assert_eq!(

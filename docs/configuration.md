@@ -76,12 +76,12 @@ ipv6ddns writes a few files of its own, and reads them back at start, so that a 
 | What | File |
 |---|---|
 | The addresses a [push source](sources.md#a-routers-updates) was sent last | `push-<source>.json` |
-| The certificates of [ACME](resolver.md#a-certificate-from-lets-encrypt), their keys, and the account's key beside them | `tls/<certificate>/`, or its `certificate` and `key` |
+| The certificates of [ACME](resolver.md#a-certificate-from-lets-encrypt), their keys, the account's key, `acme-account.key`, and the directory each certificate was got from, `<certificate>.directory`, beside them | `tls/<certificate>/`, or its `certificate` and `key` |
 | The [blocklists](resolver.md#blocking), and what their servers said of them, each named after a hash of its `url` | `blocklists/<hash>.txt` and `blocklists/<hash>.json` |
 | The names a DHCP server sent a key of a resolver's [dynamic updates](guides/dhcp-server-names.md) | `names-<key>,<zone>.json` |
 | The key Home Assistant gave the [device](home-assistant-integration.md) | `homeassistant.state` |
 | The challenges of an ACME certificate, while they may be at the zone, so that the next start removes them | `<certificate>.challenges`, beside its `certificate`, as `tls/<certificate>/fullchain.pem.challenges` |
-| The challenges a key's [`challenges`](guides/certificates-for-other-machines.md) permission wrote, with when each last changed | `challenges-<resolver>,<key>,<zone>.json` |
+| The values a key's [`challenges`](guides/certificates-for-other-machines.md) permission added, with when each was added, for the hour after which one its client left is removed. The hash is of the permission's `names`, and a file no permission uses is removed at the start | `challenges-<resolver>,<key>,<zone>,<hash>.json` |
 
 The addresses a key of a resolver's [dynamic updates](resolver.md) changed are kept in memory alone: after a restart, its client sends them again.
 

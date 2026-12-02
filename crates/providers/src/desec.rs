@@ -11,7 +11,7 @@ use tracing::warn;
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, kinds, quoted, relative, verify};
+use crate::records::{canonical, kinds, quoted, relative, unquoted, verify};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://desec.io/api/v1";
@@ -212,6 +212,21 @@ impl Provider for Desec {
     fn writes_text(&self) -> bool {
         true
     }
+
+    async fn texts(&self, name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
+        let sub = relative(name, &self.settings.zone, "")?;
+        let has = self
+            .rrsets(&sub)
+            .await
+            .map_err(|e| e.while_doing(format_args!("reading the TXT records of {name}")))?;
+        Ok(Some(
+            has.iter()
+                .filter(|set| set.kind == "TXT" && set.subname == sub)
+                .flat_map(|set| &set.records)
+                .map(|value| unquoted(value))
+                .collect(),
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -357,6 +372,10 @@ mod tests {
             server.lock().unwrap().writes,
             3,
             "the same text is not written again"
+        );
+        assert_eq!(
+            desec.texts(&zone).await.unwrap(),
+            Some(["to\"ken".to_string()].into())
         );
     }
 

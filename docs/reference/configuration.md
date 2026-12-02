@@ -350,7 +350,7 @@ A certificate got from an authority that speaks ACME, as Let's Encrypt, by the D
 | `names` | list of string | **Required.** The names it is for, relative to the zone: a wildcard is one too. |
 | `zone` | string | **Required.** The zone that writes the challenge's record, one of `zones`, of a provider that writes TXT records. |
 | `email` | string | An address the authority may write to about the account. |
-| `directory` | string | The authority: Let's Encrypt, without it. |
+| `directory` | string | The authority: Let's Encrypt, without it. A certificate got from another directory, as the staging one, is asked for again at the start. |
 | `root` | string | The certificate that signs the directory's own, of an authority of your own: as the system trusts certificates, without it. |
 
 ## tasks

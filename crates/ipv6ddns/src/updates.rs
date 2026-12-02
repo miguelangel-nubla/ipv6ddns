@@ -1,6 +1,7 @@
 //! Dynamic updates at work: each key's permissions, and where what it changes goes.
 //!
-//! - A challenge goes to the provider of its zone, as TXT records.
+//! - A challenge goes to the provider of its zone, as TXT records: each value added to, or
+//!   removed from, what the name has there, so that another writer's values stay.
 //! - The addresses of a name go to a push source.
 //! - The names of the hosts of a zone go to the discovery, each to the host of its address.
 //!   A name stays until its DHCP server deletes it, kept in a file for a restart, and is told
@@ -9,8 +10,8 @@
 //! An update is of one permission, whole: the first of its key that holds all of it. What it
 //! changes is written before it is answered, and one that can't be written changes nothing.
 //!
-//! What a key's challenges wrote is kept in a file, and removed an hour after it last
-//! changed, when its client did not: a restart between, or not.
+//! Each value a key's challenges added is kept in a file, with when, and removed an hour
+//! after, when its client did not: a restart between, or not.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::IpAddr;
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use hickory_proto::op::{Message, OpCode, ResponseCode};
 use hickory_proto::rr::rdata::TXT;
-use hickory_proto::rr::{Name, RData, Record, RecordType};
+use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinEncodable};
 use providers::{Provider, Values};
 use resolver::update::{Key, Signed, Store, Update};
@@ -59,7 +60,7 @@ pub enum Grant {
         spelled: Vec<String>,
         provider: Arc<dyn Provider>,
         resolved: tokio::sync::OnceCell<(Name, Vec<Name>)>,
-        /// When each name it wrote last changed, kept in its file.
+        /// The values it added, each with when, kept in its file.
         written: Arc<Written>,
     },
     Addresses {
@@ -139,13 +140,17 @@ impl Grant {
     }
 }
 
-/// What a permission of challenges wrote at its zone: when each name last changed, and the
-/// file that keeps it with the records, so that a restart still removes, at its time, what a
-/// client left.
+/// What a permission of challenges added at its zone: each value, with when, kept in its file,
+/// so that a restart still removes, at its time, what a client left. What the name has besides
+/// is not the permission's, and only the provider knows it.
 pub struct Written {
     file: PathBuf,
+    /// The zone, as the configuration calls it: kept in the file too, so that one no
+    /// permission uses any more has its values removed there.
+    zone: String,
     expiry: Duration,
-    changed: std::sync::Mutex<BTreeMap<Name, u64>>,
+    /// Each name's values, each with the second, of the clock of the wall, it was added.
+    added: std::sync::Mutex<BTreeMap<Name, BTreeMap<String, u64>>>,
     /// Told at each change, for the next removal to be counted again.
     wake: Notify,
 }
@@ -153,116 +158,142 @@ pub struct Written {
 /// The file of a permission of challenges.
 #[derive(Default, Serialize, Deserialize)]
 struct WrittenFile {
-    names: BTreeMap<String, WrittenName>,
+    zone: String,
+    /// Each name's values, each with the second it was added.
+    names: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct WrittenName {
-    values: Vec<String>,
-    /// The second, of the clock of the wall, it last changed.
-    changed: u64,
-}
-
-/// The values of TXT records.
-fn texts(records: &[Record]) -> BTreeSet<String> {
-    records
+/// The value of a TXT record: its strings are one text.
+fn text_of(text: &TXT) -> String {
+    text.txt_data
         .iter()
-        .filter_map(|record| match &record.data {
-            RData::TXT(text) => Some(
-                text.txt_data
-                    .iter()
-                    .map(|part| String::from_utf8_lossy(part))
-                    .collect::<String>(),
-            ),
-            _ => None,
-        })
+        .map(|part| String::from_utf8_lossy(part))
         .collect()
 }
 
+/// The TXT records of those values, as a store has them.
+fn records_of(owner: &Name, values: &BTreeSet<String>) -> Vec<Record> {
+    values
+        .iter()
+        .filter_map(|value| TXT::try_new([value.as_bytes().to_vec()].into_iter()).ok())
+        .map(|text| Record::from_rdata(owner.clone(), 0, RData::TXT(text)))
+        .collect()
+}
+
+/// One change of TXT records at a time, in the whole process: a key's challenges and
+/// ipv6ddns's own certificates may write one name, and each reads what it has before it writes.
+static TEXTS: Mutex<()> = Mutex::const_new(());
+
+/// The TXT values a name has at the provider, and whether they were read there: of one that
+/// can't read them, as Duck DNS, they are `known`, what the caller wrote.
+async fn texts_at(
+    provider: &dyn Provider,
+    name: &Fqdn,
+    known: &BTreeSet<String>,
+) -> Result<(BTreeSet<String>, bool), String> {
+    match provider.texts(name).await {
+        Ok(Some(values)) => Ok((values, true)),
+        Ok(None) => Ok((known.clone(), false)),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Adds `add` to the TXT values of a name, and takes `remove` out, keeping the others the
+/// provider has: two writers of one name keep each other's values. Of a provider that can't
+/// read them, `known` is taken as what the name has.
+pub(crate) async fn change_texts(
+    provider: &dyn Provider,
+    name: &Fqdn,
+    known: &BTreeSet<String>,
+    add: &BTreeSet<String>,
+    remove: &BTreeSet<String>,
+) -> Result<(), String> {
+    let _one = TEXTS.lock().await;
+    let (had, read) = texts_at(provider, name, known).await?;
+    let has: BTreeSet<String> = had
+        .union(add)
+        .filter(|value| !remove.contains(*value))
+        .cloned()
+        .collect();
+    if read && has == had {
+        return Ok(());
+    }
+    provider
+        .set(name, &Values::Text(has))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Why an update of challenges changed nothing.
+enum Failed {
+    Prerequisite(ResponseCode),
+    Write(String),
+}
+
 impl Written {
-    /// Of that file, whose challenges are removed `expiry` after they last changed.
-    pub fn new(file: PathBuf, expiry: Duration) -> Arc<Self> {
+    /// Of that file, of the zone of that name, whose values are removed `expiry` after they
+    /// were added.
+    pub fn new(file: PathBuf, zone: &str, expiry: Duration) -> Arc<Self> {
         Arc::new(Self {
             file,
+            zone: zone.to_string(),
             expiry,
-            changed: std::sync::Mutex::default(),
+            added: std::sync::Mutex::default(),
             wake: Notify::new(),
         })
     }
 
-    fn changed(&self) -> std::sync::MutexGuard<'_, BTreeMap<Name, u64>> {
-        self.changed.lock().unwrap_or_else(PoisonError::into_inner)
+    fn added(&self) -> std::sync::MutexGuard<'_, BTreeMap<Name, BTreeMap<String, u64>>> {
+        self.added.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The records of its file: none, without one.
-    fn load(&self) -> Result<Store, String> {
-        let text = match std::fs::read_to_string(&self.file) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Store::new());
-            }
-            Err(error) => {
-                return Err(format!("{} can't be read: {error}", self.file.display()));
-            }
-        };
-        let remove =
-            "Remove it, and the TXT records of _acme-challenge its client left at the zone";
-        let read: WrittenFile = serde_json::from_str(&text).map_err(|error| {
-            format!(
-                "{} is not the challenges as ipv6ddns writes them: {error}. {remove}",
-                self.file.display()
-            )
-        })?;
-        let mut store = Store::new();
-        let mut changed = self.changed();
-        for (name, kept) in read.names {
-            let owner = Name::from_ascii(&name)
-                .ok()
-                .map(|owner| owner.to_lowercase())
-                .filter(|owner| owner.to_ascii().starts_with("_acme-challenge."))
-                .ok_or_else(|| {
-                    format!(
-                        "{}: {name} is no challenge's name. {remove}",
-                        self.file.display()
-                    )
-                })?;
-            let records: Vec<Record> = kept
-                .values
-                .iter()
-                .filter_map(|value| TXT::try_new([value.as_bytes().to_vec()].into_iter()).ok())
-                .map(|text| Record::from_rdata(owner.clone(), 0, RData::TXT(text)))
-                .collect();
-            if !records.is_empty() {
-                store.insert(owner.clone(), records);
-                changed.insert(owner, kept.changed);
+    /// The values of a name that it added.
+    fn values(&self, name: &Name) -> BTreeSet<String> {
+        self.added()
+            .get(name)
+            .map(|values| values.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Reads its file: none is nothing added.
+    fn load(&self) -> Result<(), String> {
+        let read = read_written(&self.file)?;
+        let mut added = self.added();
+        for (name, values) in read.names {
+            if let Some(owner) = challenge_name(&name) {
+                if !values.is_empty() {
+                    added.insert(owner, values);
+                }
+            } else {
+                return Err(format!(
+                    "{}: {name} is no challenge's name. Remove it, and the TXT records of _acme-challenge its client left at the zone",
+                    self.file.display()
+                ));
             }
         }
-        Ok(store)
+        Ok(())
     }
 
-    /// Writes the records to the file, and tells of an error: what the zone has is the
-    /// update's, whatever the file.
-    fn save(&self, store: &Store) {
-        let changed = self.changed();
-        let names: BTreeMap<String, WrittenName> = store
+    /// Writes its file, and tells of an error: what the zone has is the update's, whatever the
+    /// file.
+    fn save(&self) {
+        let names: BTreeMap<String, BTreeMap<String, u64>> = self
+            .added()
             .iter()
-            .filter(|(_, records)| !records.is_empty())
-            .map(|(name, records)| {
-                let kept = WrittenName {
-                    values: texts(records).into_iter().collect(),
-                    changed: changed.get(name).copied().unwrap_or_else(seconds_now),
-                };
-                (name.to_ascii(), kept)
-            })
+            .filter(|(_, values)| !values.is_empty())
+            .map(|(name, values)| (name.to_ascii(), values.clone()))
             .collect();
-        drop(changed);
         let done = if names.is_empty() {
             match std::fs::remove_file(&self.file) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
             }
         } else {
-            serde_json::to_string_pretty(&WrittenFile { names })
+            let kept = WrittenFile {
+                zone: self.zone.clone(),
+                names,
+            };
+            serde_json::to_string_pretty(&kept)
                 .map_err(std::io::Error::other)
                 .and_then(|text| crate::acme::write_whole(&self.file, &text))
         };
@@ -274,19 +305,49 @@ impl Written {
         }
     }
 
-    /// When the first of its names is to be removed.
-    fn next(&self) -> Option<u64> {
-        let expiry = self.expiry.as_secs();
-        self.changed().values().map(|at| at + expiry).min()
+    /// Notes what an update made of a name, from `had` to `has`: the values added, at `now`,
+    /// and those removed out. A value the provider was `read` not to have any more is out too.
+    fn note(
+        &self,
+        name: &Name,
+        had: &BTreeSet<String>,
+        has: &BTreeSet<String>,
+        read: bool,
+        now: u64,
+    ) {
+        let mut added = self.added();
+        let values = added.entry(name.clone()).or_default();
+        if read {
+            values.retain(|value, _| had.contains(value));
+        }
+        for value in has.difference(had) {
+            values.insert(value.clone(), now);
+        }
+        for value in had.difference(has) {
+            values.remove(value);
+        }
+        if values.is_empty() {
+            added.remove(name);
+        }
     }
 
-    /// Removes what clients left, `expiry` after it last changed, until `stop`. A removal that
-    /// fails is tried again a minute later: nothing else would remove it.
+    /// When the first of its values is to be removed.
+    fn next(&self) -> Option<u64> {
+        let expiry = self.expiry.as_secs();
+        self.added()
+            .values()
+            .flat_map(BTreeMap::values)
+            .map(|at| at + expiry)
+            .min()
+    }
+
+    /// Removes what clients left, `expiry` after it was added, until `stop`: those values
+    /// alone, from what the name has. A removal that fails is tried again a minute later:
+    /// nothing else would remove it.
     async fn expire(
         self: Arc<Self>,
         key: String,
         provider: Arc<dyn Provider>,
-        store: Arc<Mutex<Store>>,
         stop: CancellationToken,
     ) {
         loop {
@@ -303,38 +364,190 @@ impl Written {
                     }
                 } => {}
             }
-            let mut store = store.lock().await;
             let now = seconds_now();
             let expiry = self.expiry.as_secs();
-            let due: Vec<Name> = self
-                .changed()
+            let due: Vec<(Name, BTreeSet<String>)> = self
+                .added()
                 .iter()
-                .filter(|(_, at)| **at + expiry <= now)
-                .map(|(name, _)| name.clone())
+                .map(|(name, values)| {
+                    let due = values
+                        .iter()
+                        .filter(|(_, at)| **at + expiry <= now)
+                        .map(|(value, _)| value.clone())
+                        .collect();
+                    (name.clone(), due)
+                })
+                .filter(|(_, due): &(Name, BTreeSet<String>)| !due.is_empty())
                 .collect();
-            for name in due {
-                let full = fqdn(&name);
-                let result = match &full {
-                    Some(full) => provider
-                        .set(full, &Values::Text(BTreeSet::new()))
+            for (name, due) in due {
+                let result = match fqdn(&name) {
+                    Some(full) => {
+                        change_texts(
+                            provider.as_ref(),
+                            &full,
+                            &self.values(&name),
+                            &BTreeSet::new(),
+                            &due,
+                        )
                         .await
-                        .map_err(|error| error.to_string()),
+                    }
                     None => Ok(()),
+                };
+                let mut added = self.added();
+                let Some(values) = added.get_mut(&name) else {
+                    continue;
                 };
                 match result {
                     Ok(()) => {
-                        store.remove(&name);
-                        self.changed().remove(&name);
-                        info!(key = %key, "key {key}: the challenge of {name}, which its client left, is removed, an hour after it last changed");
+                        values.retain(|value, _| !due.contains(value));
+                        if values.is_empty() {
+                            added.remove(&name);
+                        }
+                        info!(key = %key, "key {key}: the challenge of {name}, which its client left, is removed, an hour after it was written");
                     }
                     Err(error) => {
+                        for value in &due {
+                            values.insert(
+                                value.clone(),
+                                (now + RETRY.as_secs()).saturating_sub(expiry),
+                            );
+                        }
+                        drop(added);
                         warn!(key = %key, "key {key}: the challenge of {name}, which its client left, could not be removed: {error}. It is tried again in a minute");
-                        self.changed()
-                            .insert(name, (now + RETRY.as_secs()).saturating_sub(expiry));
                     }
                 }
             }
-            self.save(&store);
+            self.save();
+        }
+    }
+}
+
+/// A challenge's name of a file, in lower case: none, of another name.
+fn challenge_name(name: &str) -> Option<Name> {
+    Name::from_ascii(name)
+        .ok()
+        .map(|owner| owner.to_lowercase())
+        .filter(|owner| owner.to_ascii().starts_with("_acme-challenge."))
+}
+
+/// A file of challenges: none is one with nothing added.
+fn read_written(file: &Path) -> Result<WrittenFile, String> {
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(WrittenFile::default());
+        }
+        Err(error) => return Err(format!("{} can't be read: {error}", file.display())),
+    };
+    serde_json::from_str(&text).map_err(|error| {
+        format!(
+            "{} is not the challenges as ipv6ddns writes them: {error}. Remove it, and the TXT records of _acme-challenge its client left at the zone",
+            file.display()
+        )
+    })
+}
+
+/// A name as a file's name has it: what a file can't have is `_`.
+fn plain(text: &str) -> String {
+    text.trim_end_matches('.')
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// The file of a permission of challenges: of its resolver, its key, its zone and its names,
+/// which a short hash stands for. Another order of the permissions is the same file, and
+/// other names another.
+pub fn challenges_file(
+    state_dir: &Path,
+    resolver: &str,
+    key: &str,
+    zone: &str,
+    names: &[String],
+) -> PathBuf {
+    use sha1::Digest;
+    let names: BTreeSet<String> = names
+        .iter()
+        .map(|name| name.trim_end_matches('.').to_ascii_lowercase())
+        .collect();
+    let digest = sha1::Sha1::digest(names.into_iter().collect::<Vec<_>>().join(",").as_bytes());
+    let hash: String = digest[..4]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    state_dir.join(format!(
+        "challenges-{},{},{},{hash}.json",
+        plain(resolver),
+        plain(key),
+        plain(zone)
+    ))
+}
+
+/// Removes the files of challenges in `state_dir` that no permission uses: of a key or a
+/// permission removed, or whose names changed. The values one lists are removed from its
+/// zone first, when that is still one of `zones`; one that can't be is said, and its file kept
+/// for the next start.
+pub async fn remove_unused(
+    state_dir: PathBuf,
+    used: BTreeSet<PathBuf>,
+    zones: indexmap::IndexMap<String, Arc<dyn Provider>>,
+) {
+    let Ok(entries) = std::fs::read_dir(&state_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with("challenges-") || !name.ends_with(".json") || used.contains(&file) {
+            continue;
+        }
+        let mut removed = true;
+        match read_written(&file) {
+            Ok(read) => {
+                for (name, values) in &read.names {
+                    let values: BTreeSet<String> = values.keys().cloned().collect();
+                    let Some(full) = challenge_name(name).as_ref().and_then(fqdn) else {
+                        continue;
+                    };
+                    let Some(provider) = zones.get(&read.zone) else {
+                        warn!(
+                            "{}: no permission uses it, and its zone {} is not in zones any more: the TXT records of {full} it lists stay there, {}",
+                            file.display(),
+                            read.zone,
+                            values.into_iter().collect::<Vec<_>>().join(", ")
+                        );
+                        continue;
+                    };
+                    if let Err(error) =
+                        change_texts(provider.as_ref(), &full, &values, &BTreeSet::new(), &values)
+                            .await
+                    {
+                        warn!(
+                            "{}: no permission uses it, and the TXT records of {full} it lists could not be removed from the zone {}: {error}. It is tried again at the next start",
+                            file.display(),
+                            read.zone
+                        );
+                        removed = false;
+                    }
+                }
+            }
+            // One of another shape, as an older version wrote: what it lists is not known.
+            Err(_) => info!(
+                "{}: no permission uses it, and it is removed",
+                file.display()
+            ),
+        }
+        if removed && let Err(error) = std::fs::remove_file(&file) {
+            warn!(
+                "{} can't be removed: {error}. Is state_dir a folder ipv6ddns can write?",
+                file.display()
+            );
         }
     }
 }
@@ -344,7 +557,8 @@ pub struct KeyAtWork {
     key: Key,
     /// Where it may be used from: none, of one that is used from where the resolver answers.
     allow: Option<Allow>,
-    /// Each permission, with the records the key changed by it.
+    /// Each permission, with the records the key changed by it: none of challenges, whose
+    /// records are the provider's.
     grants: Vec<(Grant, Arc<Mutex<Store>>)>,
     applied: AtomicU64,
     refused: AtomicU64,
@@ -363,7 +577,10 @@ impl KeyAtWork {
         let mut with_stores = Vec::new();
         for grant in grants {
             let store = match &grant {
-                Grant::Challenges { written, .. } => written.load()?,
+                Grant::Challenges { written, .. } => {
+                    written.load()?;
+                    Store::new()
+                }
                 Grant::Names {
                     origin,
                     file: Some(file),
@@ -393,13 +610,12 @@ impl KeyAtWork {
     ) -> Vec<impl Future<Output = ()> + Send + 'static> {
         self.grants
             .iter()
-            .filter_map(|(grant, store)| match grant {
+            .filter_map(|(grant, _)| match grant {
                 Grant::Challenges {
                     provider, written, ..
                 } => Some(Arc::clone(written).expire(
                     self.name.clone(),
                     Arc::clone(provider),
-                    Arc::clone(store),
                     stop.clone(),
                 )),
                 _ => None,
@@ -457,18 +673,6 @@ fn host_of(name: &Name) -> String {
 
 /// The file of a permission of names: of its key and its zone.
 pub fn names_file(state_dir: &Path, key: &str, zone: &Name) -> PathBuf {
-    let plain = |text: &str| -> String {
-        text.trim_end_matches('.')
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect()
-    };
     state_dir.join(format!(
         "names-{},{}.json",
         plain(key),
@@ -700,33 +904,41 @@ impl Updates {
             }
             recent.push_back(now);
         }
-        // One update of a permission at a time: what it changes is written before the next.
-        let mut store = store.lock().await;
-        if let Err(code) = read.holds(&store) {
-            info!(key = %key.name, %client, "key {}: an update whose prerequisite doesn't hold: {code}", key.name);
-            return signed(&resolver::update::replied(message, code));
-        }
-        let mut after = store.clone();
-        let changed = read.apply(&mut after);
-        if let Err(error) = write(grant, &store, &after, &changed).await {
-            warn!(key = %key.name, %client, "key {}: an update could not be written, and changed nothing: {error}", key.name);
-            return signed(&resolver::update::replied(message, ResponseCode::ServFail));
-        }
-        if let Grant::Challenges { written, .. } = grant {
-            let now = seconds_now();
-            let mut times = written.changed();
-            for name in &changed {
-                if after.contains_key(name) {
-                    times.insert(name.clone(), now);
-                } else {
-                    times.remove(name);
+        let changed = match grant {
+            Grant::Challenges {
+                provider, written, ..
+            } => change_challenges(provider.as_ref(), written, &read).await,
+            _ => {
+                // One update of a permission at a time: what it changes is written before the
+                // next.
+                let mut store = store.lock().await;
+                match read.holds(&store) {
+                    Err(code) => Err(Failed::Prerequisite(code)),
+                    Ok(()) => {
+                        let mut after = store.clone();
+                        let changed = read.apply(&mut after);
+                        match write(grant, &store, &after, &changed).await {
+                            Ok(()) => {
+                                *store = after;
+                                Ok(changed)
+                            }
+                            Err(error) => Err(Failed::Write(error)),
+                        }
+                    }
                 }
             }
-            drop(times);
-            written.save(&after);
-            written.wake.notify_one();
-        }
-        *store = after;
+        };
+        let changed = match changed {
+            Ok(changed) => changed,
+            Err(Failed::Prerequisite(code)) => {
+                info!(key = %key.name, %client, "key {}: an update whose prerequisite doesn't hold: {code}", key.name);
+                return signed(&resolver::update::replied(message, code));
+            }
+            Err(Failed::Write(error)) => {
+                warn!(key = %key.name, %client, "key {}: an update could not be written, and changed nothing: {error}", key.name);
+                return signed(&resolver::update::replied(message, ResponseCode::ServFail));
+            }
+        };
         key.applied.fetch_add(1, Ordering::Relaxed);
         key.last.store(now, Ordering::Relaxed);
         let names: Vec<String> = changed.iter().map(ToString::to_string).collect();
@@ -773,14 +985,35 @@ impl Updates {
             if !own || asked == origin {
                 continue;
             }
-            let store = store.lock().await;
-            let records: Vec<Record> = store
-                .get(&asked)
-                .into_iter()
-                .flatten()
-                .filter(|record| record.record_type() == kind)
-                .cloned()
-                .collect();
+            let records: Vec<Record> = match grant {
+                // What the name has at the provider, whoever wrote it.
+                Grant::Challenges {
+                    provider, written, ..
+                } => match fqdn(&asked) {
+                    Some(full) if kind == RecordType::TXT => {
+                        match texts_at(provider.as_ref(), &full, &written.values(&asked)).await {
+                            Ok((values, _)) => records_of(&asked, &values),
+                            Err(error) => {
+                                warn!(key = %key.name, "key {}: the TXT records of {full} can't be read: {error}", key.name);
+                                return Some(resolver::update::replied(
+                                    message,
+                                    ResponseCode::ServFail,
+                                ));
+                            }
+                        }
+                    }
+                    _ => Vec::new(),
+                },
+                _ => store
+                    .lock()
+                    .await
+                    .get(&asked)
+                    .into_iter()
+                    .flatten()
+                    .filter(|record| record.record_type() == kind)
+                    .cloned()
+                    .collect(),
+            };
             if records.is_empty() {
                 reply.authorities.push(soa);
             }
@@ -838,9 +1071,90 @@ impl Updates {
     }
 }
 
-/// Writes what an update changed where it belongs: `before` is what the key had. Challenges
-/// of several names, of which one fails, put back those written before it, so that nothing is
-/// changed, as far as the provider lets.
+/// An update of challenges, made of what the provider has of each name it touches: its
+/// prerequisites are checked against that, and each value it adds or deletes is added to it or
+/// taken out of it, so that the values of another writer of the name stay. A deletion of all
+/// of a name's TXT records, or of all its records, takes out the values this permission added:
+/// the others are not the key's. Several names, of which one fails, put back those written
+/// before it, so that nothing is changed, as far as the provider lets.
+async fn change_challenges(
+    provider: &dyn Provider,
+    written: &Written,
+    read: &Update<'_>,
+) -> Result<BTreeSet<Name>, Failed> {
+    let _one = TEXTS.lock().await;
+    let mut had: BTreeMap<Name, (Fqdn, BTreeSet<String>, bool)> = BTreeMap::new();
+    for (name, _) in read.touched() {
+        if had.contains_key(&name) {
+            continue;
+        }
+        let full = fqdn(&name)
+            .ok_or_else(|| Failed::Write(format!("{name} is no name a provider takes")))?;
+        let (values, was_read) = texts_at(provider, &full, &written.values(&name))
+            .await
+            .map_err(|error| Failed::Write(format!("the challenge of {full}: {error}")))?;
+        had.insert(name, (full, values, was_read));
+    }
+    let store: Store = had
+        .iter()
+        .filter(|(_, (_, values, _))| !values.is_empty())
+        .map(|(name, (_, values, _))| (name.clone(), records_of(name, values)))
+        .collect();
+    read.holds(&store).map_err(Failed::Prerequisite)?;
+    let mut has: BTreeMap<Name, BTreeSet<String>> = had
+        .iter()
+        .map(|(name, (_, values, _))| (name.clone(), values.clone()))
+        .collect();
+    for record in read.changes {
+        let name = record.name.to_lowercase();
+        let Some(values) = has.get_mut(&name) else {
+            continue;
+        };
+        match (record.dns_class, &record.data) {
+            (DNSClass::IN, RData::TXT(text)) => {
+                values.insert(text_of(text));
+            }
+            (DNSClass::NONE, RData::TXT(text)) => {
+                values.remove(&text_of(text));
+            }
+            (DNSClass::ANY, _) => {
+                let own = written.values(&name);
+                values.retain(|value| !own.contains(value));
+            }
+            _ => {}
+        }
+    }
+    let changed: BTreeSet<Name> = has
+        .iter()
+        .filter(|(name, values)| had[*name].1 != **values)
+        .map(|(name, _)| name.clone())
+        .collect();
+    let mut done: Vec<&Name> = Vec::new();
+    for name in &changed {
+        let full = &had[name].0;
+        if let Err(error) = provider.set(full, &Values::Text(has[name].clone())).await {
+            for name in done {
+                let (full, was, _) = &had[name];
+                if let Err(error) = provider.set(full, &Values::Text(was.clone())).await {
+                    warn!(
+                        "the challenge of {full} could not be put back as it was before an update that failed: {error}. Its client is told the update failed, and removes it, or sends it again"
+                    );
+                }
+            }
+            return Err(Failed::Write(format!("the challenge of {full}: {error}")));
+        }
+        done.push(name);
+    }
+    let now = seconds_now();
+    for (name, (_, was, was_read)) in &had {
+        written.note(name, was, &has[name], *was_read, now);
+    }
+    written.save();
+    written.wake.notify_one();
+    Ok(changed)
+}
+
+/// Writes what an update changed where it belongs: `before` is what the key had.
 async fn write(
     grant: &Grant,
     before: &Store,
@@ -849,41 +1163,8 @@ async fn write(
 ) -> Result<(), String> {
     let of = |store: &Store, name: &Name| store.get(name).cloned().unwrap_or_default();
     match grant {
-        Grant::Challenges { provider, .. } => {
-            let mut written: Vec<Fqdn> = Vec::new();
-            for name in changed {
-                let done = match fqdn(name) {
-                    Some(full) => {
-                        match provider
-                            .set(&full, &Values::Text(texts(&of(after, name))))
-                            .await
-                        {
-                            Ok(()) => Ok(full),
-                            Err(error) => Err(format!("the challenge of {full}: {error}")),
-                        }
-                    }
-                    None => Err(format!("{name} is no name a provider takes")),
-                };
-                match done {
-                    Ok(full) => written.push(full),
-                    Err(error) => {
-                        for full in written {
-                            let was = Name::from_ascii(full.with_dot())
-                                .ok()
-                                .and_then(|name| before.get(&name.to_lowercase()))
-                                .map(|records| texts(records))
-                                .unwrap_or_default();
-                            if let Err(error) = provider.set(&full, &Values::Text(was)).await {
-                                warn!(
-                                    "the challenge of {full} could not be put back as it was before an update that failed: {error}. Its client is told the update failed, and removes it, or sends it again"
-                                );
-                            }
-                        }
-                        return Err(error);
-                    }
-                }
-            }
-        }
+        // Written by change_challenges, from what the provider has.
+        Grant::Challenges { .. } => {}
         Grant::Addresses { name, push, .. } => {
             if changed.contains(name) {
                 push.replace(&addresses(&of(after, name)));
@@ -934,12 +1215,13 @@ pub(crate) mod testing {
     use values::Fqdn;
 
     /// A provider of the zone example.com that keeps the TXT records it is told, and fails
-    /// when told to: at every name, or at one.
+    /// when told to: at every name, or at one. A `blind` one can't read them, as Duck DNS.
     #[derive(Default)]
     pub struct Kept {
         pub texts: Mutex<BTreeMap<String, BTreeSet<String>>>,
         pub fails: Mutex<bool>,
         pub fails_at: Mutex<Option<String>>,
+        pub blind: bool,
     }
 
     impl Kept {
@@ -978,6 +1260,17 @@ pub(crate) mod testing {
 
         fn writes_text(&self) -> bool {
             true
+        }
+
+        async fn texts(&self, name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
+            Ok((!self.blind).then(|| {
+                self.texts
+                    .lock()
+                    .unwrap()
+                    .get(name.as_str())
+                    .cloned()
+                    .unwrap_or_default()
+            }))
         }
     }
 }
@@ -1080,7 +1373,7 @@ mod tests {
     }
 
     fn challenges(provider: &Arc<Kept>, of: &str) -> Updates {
-        challenges_kept(provider, Written::new(kept_in(of), EXPIRY))
+        challenges_kept(provider, Written::new(kept_in(of), "public", EXPIRY))
     }
 
     fn challenges_kept(provider: &Arc<Kept>, written: Arc<Written>) -> Updates {
@@ -1289,7 +1582,7 @@ mod tests {
     async fn challenges_of_two_names_of_which_one_fails_put_back_the_other() {
         let provider = Arc::new(Kept::default());
         let file = kept_in("rollback");
-        let updates = challenges_kept(&provider, Written::new(file.clone(), EXPIRY));
+        let updates = challenges_kept(&provider, Written::new(file.clone(), "public", EXPIRY));
         let (lan, nas) = (
             "_acme-challenge.lan.example.com",
             "_acme-challenge.nas.lan.example.com",
@@ -1341,7 +1634,7 @@ mod tests {
         let nas = "_acme-challenge.nas.lan.example.com";
         let stop = CancellationToken::new();
         let start = |expiry: Duration| {
-            let updates = challenges_kept(&provider, Written::new(file.clone(), expiry));
+            let updates = challenges_kept(&provider, Written::new(file.clone(), "public", expiry));
             for task in updates.keys[0].expiries(&stop) {
                 tokio::spawn(task);
             }
@@ -1392,22 +1685,11 @@ mod tests {
             "NoError signed []"
         );
         drop(updates);
-        let kept = std::fs::read_to_string(&file).unwrap();
-        let hours_ago = seconds_now() - 7200;
-        let changed = format!("\"changed\": {hours_ago}");
-        let kept = kept
-            .lines()
-            .map(|line| {
-                if line.trim_start().starts_with("\"changed\"") {
-                    changed.clone()
-                } else {
-                    line.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        std::fs::write(&file, kept).unwrap();
-        let updates = challenges_kept(&provider, Written::new(file.clone(), EXPIRY));
+        let mut kept: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        kept["names"][&format!("{nas}.")]["token"] = json!(seconds_now() - 7200);
+        std::fs::write(&file, kept.to_string()).unwrap();
+        let updates = challenges_kept(&provider, Written::new(file.clone(), "public", EXPIRY));
         assert_eq!(
             send(&updates, &txt, "192.168.1.9", true).await,
             format!("NoError signed [TXT {nas}.]"),
@@ -1428,21 +1710,222 @@ mod tests {
         let file = kept_in("broken");
         std::fs::write(
             &file,
-            r#"{"names": {"www.example.com.": {"values": ["t"], "changed": 1}}}"#,
+            r#"{"zone": "public", "names": {"www.example.com.": {"t": 1}}}"#,
         )
         .unwrap();
-        let error = Written::new(file.clone(), EXPIRY).load().err().unwrap();
+        let error = Written::new(file.clone(), "public", EXPIRY)
+            .load()
+            .err()
+            .unwrap();
         assert!(
             error.contains("www.example.com. is no challenge's name. Remove it"),
             "{error}"
         );
         std::fs::write(&file, "not json").unwrap();
-        let error = Written::new(file.clone(), EXPIRY).load().err().unwrap();
+        let error = Written::new(file.clone(), "public", EXPIRY)
+            .load()
+            .err()
+            .unwrap();
         assert!(
             error.contains("is not the challenges as ipv6ddns writes them"),
             "{error}"
         );
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    fn remove_value(owner: &str, value: &str) -> Record {
+        let mut record = add(owner, text(value));
+        record.dns_class = DNSClass::NONE;
+        record.ttl = 0;
+        record
+    }
+
+    #[tokio::test]
+    async fn two_writers_of_one_name_keep_each_others_values() {
+        let provider = Arc::new(Kept::default());
+        let nas = "_acme-challenge.nas.lan.example.com";
+        let nas_dot = format!("{nas}.");
+        let lan = "192.168.1.9";
+        // Another writer's value, as ipv6ddns's own certificate's, and one a run before wrote
+        // whose file is lost.
+        provider.texts.lock().unwrap().insert(
+            nas.to_string(),
+            ["other".to_string(), "lost".to_string()].into(),
+        );
+        let updates = challenges(&provider, "two-writers");
+        assert_eq!(
+            send(
+                &updates,
+                &update_of(vec![add(&nas_dot, text("token"))]),
+                lan,
+                true
+            )
+            .await,
+            "NoError signed []"
+        );
+        assert_eq!(provider.of(nas), ["lost", "other", "token"]);
+
+        // The other writer adds and removes its own, as the built-in ACME does.
+        let full: Fqdn = nas.parse().unwrap();
+        let none = BTreeSet::new();
+        let mine = BTreeSet::from(["mine".to_string()]);
+        change_texts(provider.as_ref(), &full, &none, &mine, &none)
+            .await
+            .unwrap();
+        assert_eq!(provider.of(nas), ["lost", "mine", "other", "token"]);
+        change_texts(provider.as_ref(), &full, &none, &none, &mine)
+            .await
+            .unwrap();
+
+        // A client's deletion of one value takes that one out.
+        assert_eq!(
+            send(
+                &updates,
+                &update_of(vec![remove_value(&nas_dot, "lost")]),
+                lan,
+                true
+            )
+            .await,
+            "NoError signed []"
+        );
+        assert_eq!(provider.of(nas), ["other", "token"]);
+        // A deletion of all of the name's TXT records takes out those the key added alone.
+        assert_eq!(
+            send(
+                &updates,
+                &update_of(vec![delete(&nas_dot, RecordType::TXT)]),
+                lan,
+                true
+            )
+            .await,
+            "NoError signed []"
+        );
+        assert_eq!(provider.of(nas), ["other"]);
+        assert!(
+            !kept_in("two-writers").exists(),
+            "nothing the key added is left"
+        );
+
+        // A prerequisite is of what the provider has: the other's value is there.
+        let mut prerequisite = Record::from_rdata(name(&nas_dot), 0, text("other"));
+        prerequisite.dns_class = DNSClass::IN;
+        let mut message = Message::from_vec(&update_of(vec![add(&nas_dot, text("t2"))])).unwrap();
+        message.signature = None;
+        message.answers = vec![prerequisite];
+        let signer = TSigner::new(
+            SECRET.to_vec(),
+            hickory_proto::rr::rdata::tsig::TsigAlgorithm::HmacSha256,
+            name("nas."),
+            300,
+        )
+        .unwrap();
+        let (record, _) = signer.sign_message(&message, seconds_now()).unwrap();
+        message.set_signature(record);
+        assert_eq!(
+            send(&updates, &message.to_vec().unwrap(), lan, true).await,
+            "NoError signed []"
+        );
+        assert_eq!(provider.of(nas), ["other", "t2"]);
+        let _ = std::fs::remove_dir_all(kept_in("two-writers").parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_provider_that_cant_read_has_what_the_key_wrote() {
+        let provider = Arc::new(Kept {
+            blind: true,
+            ..Kept::default()
+        });
+        let nas = "_acme-challenge.nas.lan.example.com";
+        let nas_dot = format!("{nas}.");
+        let updates = challenges(&provider, "blind");
+        for value in ["a", "b"] {
+            assert_eq!(
+                send(
+                    &updates,
+                    &update_of(vec![add(&nas_dot, text(value))]),
+                    "192.168.1.9",
+                    true
+                )
+                .await,
+                "NoError signed []"
+            );
+        }
+        assert_eq!(provider.of(nas), ["a", "b"]);
+        assert_eq!(
+            send(
+                &updates,
+                &update_of(vec![remove_value(&nas_dot, "a")]),
+                "192.168.1.9",
+                true
+            )
+            .await,
+            "NoError signed []"
+        );
+        assert_eq!(provider.of(nas), ["b"]);
+        let _ = std::fs::remove_dir_all(kept_in("blind").parent().unwrap());
+    }
+
+    #[test]
+    fn a_permissions_file_is_of_its_names_and_not_of_its_place() {
+        let state = Path::new("/var/lib/ipv6ddns");
+        let names = |of: &[&str]| of.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let file = challenges_file(state, "lan", "nas", "public", &names(&["nas.lan", "*.lan"]));
+        assert_eq!(
+            file,
+            challenges_file(
+                state,
+                "lan",
+                "nas",
+                "public",
+                &names(&["*.lan", "NAS.lan."])
+            ),
+            "the same names, in another order or spelling"
+        );
+        assert_ne!(
+            file,
+            challenges_file(state, "lan", "nas", "public", &names(&["nas.lan"]))
+        );
+        let file = file.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(file.starts_with("challenges-lan,nas,public,"), "{file}");
+        assert_eq!(
+            file.len(),
+            "challenges-lan,nas,public,".len() + 8 + ".json".len()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_files_no_permission_uses_are_removed_with_their_values() {
+        let folder = kept_in("unused").parent().unwrap().to_path_buf();
+        let provider = Arc::new(Kept::default());
+        let nas = "_acme-challenge.nas.lan.example.com";
+        provider.texts.lock().unwrap().insert(
+            nas.to_string(),
+            ["left".to_string(), "other".to_string()].into(),
+        );
+        let used = folder.join("challenges-lan,nas,public,00000000.json");
+        let unused = folder.join("challenges-lan,old,public,11111111.json");
+        let gone = folder.join("challenges-lan,old,removed,22222222.json");
+        let older = folder.join("challenges-lan,nas,public.json");
+        let shape = |zone: &str| {
+            json!({"zone": zone, "names": {format!("{nas}."): {"left": 1}}}).to_string()
+        };
+        for file in [&used, &unused] {
+            std::fs::write(file, shape("public")).unwrap();
+        }
+        std::fs::write(&gone, shape("removed")).unwrap();
+        std::fs::write(&older, r#"{"names": {}}"#).unwrap();
+        std::fs::write(folder.join("names-kea,lan.example.com.json"), "{}").unwrap();
+
+        let zones = indexmap::IndexMap::from([(
+            "public".to_string(),
+            Arc::clone(&provider) as Arc<dyn Provider>,
+        )]);
+        remove_unused(folder.clone(), BTreeSet::from([used.clone()]), zones).await;
+        assert!(used.exists());
+        assert!(!unused.exists() && !gone.exists() && !older.exists());
+        assert!(folder.join("names-kea,lan.example.com.json").exists());
+        assert_eq!(provider.of(nas), ["other"], "its values alone are removed");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[tokio::test]

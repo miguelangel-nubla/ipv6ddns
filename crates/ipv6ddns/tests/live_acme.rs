@@ -76,6 +76,14 @@ async fn a_certificate_is_got_written_and_shown_and_its_challenges_are_removed()
         acme: Some(serde_json::from_value(acme).unwrap()),
     };
 
+    // Another writer's value at the challenge's name, which stays.
+    let challenge: values::Fqdn = format!("_acme-challenge.acme.{origin}").parse().unwrap();
+    let other = std::collections::BTreeSet::from(["another writer's".to_string()]);
+    provider
+        .set(&challenge, &providers::Values::Text(other.clone()))
+        .await
+        .unwrap();
+
     // None yet: its encrypted entries would refuse their connections.
     let certificate = Cert::new("home", &files).unwrap();
     assert!(certificate.shown().is_none());
@@ -127,23 +135,36 @@ async fn a_certificate_is_got_written_and_shown_and_its_challenges_are_removed()
         );
         assert!(metadata.len() > 0);
     }
-    // The challenges are removed.
+    // The challenges are removed, and the other writer's value stays.
     assert_eq!(
         texts(&dns, &format!("_acme-challenge.acme.{origin}")).await,
-        Vec::<String>::new()
+        ["another writer's"]
     );
+    assert_eq!(
+        provider.texts(&challenge).await.unwrap(),
+        Some(other.clone())
+    );
+    // The account's key alone is kept, in PEM, and the directory beside the certificate.
+    let account = std::fs::read_to_string(folder.join("tls/home/acme-account.key")).unwrap();
+    assert!(
+        account.starts_with("-----BEGIN PRIVATE KEY-----\n"),
+        "{account}"
+    );
+    let directory = files.acme.as_ref().unwrap().directory.clone();
+    let directory_file = folder.join("tls/home/fullchain.pem.directory");
+    assert_eq!(std::fs::read_to_string(&directory_file).unwrap(), directory);
 
     // The next start reads it from its files, and asks for none: it is not due.
     stop.cancel();
     task.await.unwrap();
     let again = Cert::new("home", &files).unwrap();
     assert_eq!(again.shown().unwrap().not_after, shown.not_after);
-    let account = std::fs::read_to_string(folder.join("tls/home/acme-account.key")).unwrap();
+    let chain = std::fs::read_to_string(&files.certificate).unwrap();
     let stop = CancellationToken::new();
     let task = tokio::spawn(ipv6ddns::acme::run(
         Arc::clone(&again),
         files.clone(),
-        provider,
+        Arc::clone(&provider),
         stop.clone(),
     ));
     tokio::time::sleep(Duration::from_secs(3)).await;
@@ -155,5 +176,46 @@ async fn a_certificate_is_got_written_and_shown_and_its_challenges_are_removed()
         "the account is the same"
     );
     assert_eq!(again.getting.lock().unwrap().error, None);
+    assert_eq!(
+        std::fs::read_to_string(&files.certificate).unwrap(),
+        chain,
+        "none was asked for"
+    );
+
+    // One got from another directory, as the staging one, is asked for again at the start,
+    // by the same account's key.
+    std::fs::write(&directory_file, "https://staging.example/directory").unwrap();
+    let staged = Cert::new("home", &files).unwrap();
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(ipv6ddns::acme::run(
+        Arc::clone(&staged),
+        files.clone(),
+        Arc::clone(&provider),
+        stop.clone(),
+    ));
+    let replaced = tokio::time::timeout(Duration::from_secs(120), async {
+        while std::fs::read_to_string(&directory_file).unwrap() != directory {
+            let failed = staged.getting.lock().unwrap().error.clone();
+            assert_eq!(failed, None, "it could not be got");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+    assert!(replaced.is_ok(), "no certificate within two minutes");
+    stop.cancel();
+    task.await.unwrap();
+    assert_ne!(std::fs::read_to_string(&files.certificate).unwrap(), chain);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("tls/home/acme-account.key")).unwrap(),
+        account
+    );
+    assert_eq!(
+        provider.texts(&challenge).await.unwrap(),
+        Some(other.clone())
+    );
+    provider
+        .set(&challenge, &providers::Values::Text(Default::default()))
+        .await
+        .unwrap();
     let _ = std::fs::remove_dir_all(&folder);
 }

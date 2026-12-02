@@ -1,5 +1,7 @@
 //! DigitalOcean, by its API: version 2, with a personal access token.
 
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use reqwest::Method;
 use serde::Deserialize;
@@ -181,6 +183,11 @@ impl Provider for DigitalOcean {
 
     fn writes_text(&self) -> bool {
         true
+    }
+
+    async fn texts(&self, name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
+        relative(name, &self.settings.zone, "@")?;
+        crate::records::texts(self, name).await.map(Some)
     }
 }
 
@@ -402,6 +409,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stored(&server), ["_acme-challenge.nas TXT token-1 60"]);
+        assert_eq!(
+            ocean.texts(&challenge).await.unwrap(),
+            Some(["token-1".to_string()].into())
+        );
         ocean
             .set(&challenge, &Values::Text(Default::default()))
             .await

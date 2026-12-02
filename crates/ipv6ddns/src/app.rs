@@ -303,6 +303,7 @@ pub async fn run_with(
         }
     }
     // The keys of dynamic updates, now that what they write to is there.
+    let mut challenge_files = std::collections::BTreeSet::new();
     for (name, settings) in &config.resolvers {
         if settings.updates.keys.is_empty() {
             continue;
@@ -311,20 +312,31 @@ pub async fn run_with(
         let mut keys = Vec::new();
         for (key_name, key) in &settings.updates.keys {
             let mut grants = Vec::new();
-            let mut files = std::collections::BTreeSet::new();
             for permission in &key.permissions {
                 grants.push(match permission {
                     config::Permission::Challenges { zone, names } => {
-                        // challenges-<resolver>,<key>,<zone>.json, and a number after a
-                        // second permission of the zone.
-                        let mut file = format!("challenges-{name},{key_name},{zone}");
-                        if !files.insert(file.clone()) {
-                            file = format!("{file},{}", files.len());
-                            files.insert(file.clone());
+                        // Of its key, its zone and its names, and a number after a second
+                        // permission of the same.
+                        let mut file = crate::updates::challenges_file(
+                            &config.state_dir,
+                            name,
+                            key_name,
+                            zone,
+                            names,
+                        );
+                        let first = file.clone();
+                        for again in 2.. {
+                            if !challenge_files.contains(&file) {
+                                break;
+                            }
+                            let stem = first.file_stem().unwrap_or_default().to_string_lossy();
+                            file = first.with_file_name(format!("{stem},{again}.json"));
                         }
+                        challenge_files.insert(file.clone());
                         crate::updates::Grant::Challenges {
                             written: crate::updates::Written::new(
-                                config.state_dir.join(format!("{file}.json")),
+                                file,
+                                zone,
                                 crate::updates::EXPIRY,
                             ),
                             zone: zone.clone(),
@@ -391,6 +403,12 @@ pub async fn run_with(
             });
         }
     }
+    // The files of challenges no permission uses any more, with what they list at the zone.
+    tasks.spawn(crate::updates::remove_unused(
+        config.state_dir.clone(),
+        challenge_files,
+        of_zone.clone(),
+    ));
     if let Some(started) = started {
         let _ = started.send(state.clone());
     }
