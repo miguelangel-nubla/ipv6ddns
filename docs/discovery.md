@@ -28,7 +28,7 @@ Discovery keeps the names the hosts go by. They come from:
 
 | Where | How |
 |---|---|
-| mDNS | What a host announces to the link, and its answer when asked for the name of its address |
+| mDNS | What a host announces to the link, and its answer when asked for the name of its address. A service's host name made of its instance's, as Home Assistant, ESPHome's builder or a container makes one up, such as `esphome-builder-1a2b`, is not taken |
 | LLMNR | A host's answer when asked for the name of its address |
 | NetBIOS | A host's answer when asked for its names, over IPv4, as `nmblookup -A` asks |
 | SSDP and WS-Discovery | The document a device that answers a search names itself in, asked of that device alone over HTTP: a television, a printer or a router answers the first, a Windows machine the second |

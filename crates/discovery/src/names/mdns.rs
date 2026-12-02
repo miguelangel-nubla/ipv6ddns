@@ -54,6 +54,13 @@ pub fn browse(id: u16) -> Option<Vec<u8>> {
 ///   own address. One of another address says that address left, and the sender keeps its
 ///   name, as it does when the message says the name again.
 ///
+/// - **A service's host name, made of its instance's**, names nobody: a service says the name
+///   of its host in its SRV record, and the address records of that name come with it. Most
+///   hosts give their own name there; but a program that offers a service for itself, as Home
+///   Assistant, ESPHome's builder or one in a container does, makes up a name of its instance's,
+///   such as `esphome-builder-1a2b` or a container's identifier, that it says only beside its
+///   service and never answers for: taken, it would come and expire with each announcement.
+///
 /// A question's records are what its sender knows of others, and are not read.
 pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Event> {
     let Some(message) = Message::parse(packet, MOST_RECORDS) else {
@@ -74,18 +81,20 @@ pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Even
     if !message.response {
         return events;
     }
+    let made_up = made_up(&message.records);
     // The name each record says, of which address, and for how long.
     let said: Vec<(&String, IpAddr, u32, bool)> = message
         .records
         .iter()
         .filter(|record| record.class == CLASS_IN)
         .filter_map(|record| match &record.data {
+            _ if made_up.contains(&record.name.as_str()) => None,
             Data::A(ip) => Some((&record.name, IpAddr::V4(*ip), record.ttl, false)),
             Data::Aaaa(ip) => Some((&record.name, IpAddr::V6(*ip), record.ttl, false)),
             Data::Ptr(target) => {
                 dns::reverse_address(&record.name).map(|ip| (target, ip, record.ttl, true))
             }
-            Data::Other => None,
+            Data::Srv(_) | Data::Other => None,
         })
         .collect();
     for &(name, about, ttl, pointer) in &said {
@@ -119,6 +128,32 @@ pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Even
         }));
     }
     events
+}
+
+/// The host names of a message's services that are made of their instances' names: the target
+/// of an SRV record whose first label is the instance's, as a host name's characters allow.
+fn made_up(records: &[dns::Record]) -> Vec<&str> {
+    // A label as a host name has it: letters and digits, and a hyphen for anything else.
+    fn host_label(label: &str) -> String {
+        label
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string()
+    }
+    records
+        .iter()
+        .filter_map(|record| match &record.data {
+            Data::Srv(target) => {
+                let instance = record.name.split('.').next()?;
+                let host = target.split('.').next()?;
+                (!host.is_empty() && host_label(instance) == host_label(host))
+                    .then_some(target.as_str())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -328,6 +363,52 @@ mod tests {
                 "nas.local is 2606:4700::1111, says fe80::9"
             ],
             "the name waits for a host with both addresses, which never comes"
+        );
+    }
+
+    /// A service's announcement: its pointer, its SRV record and its host's address.
+    fn service(instance: &str, kind: &str, host: &str, ip: &str) -> Vec<u8> {
+        let instance = format!("{instance}.{kind}");
+        response(
+            0,
+            &[
+                (kind, 1, 4500, Data::Ptr(instance.clone())),
+                (&instance, 0x8001, 120, Data::Srv(host.into())),
+                (host, 0x8001, 120, Data::A(ip.parse().unwrap())),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_host_name_made_of_a_service_instance_names_nobody() {
+        for (instance, host) in [
+            ("esphome-builder-1a2b", "esphome-builder-1a2b.local"),
+            ("7cd95c57e190", "7cd95c57e190.local"),
+            ("Home Assistant", "home-assistant.local"),
+        ] {
+            let packet = service(instance, "_http._tcp.local", host, "192.168.1.9");
+            assert_eq!(
+                told(&packet, "192.168.1.9", false),
+                ["hint 192.168.1.9 mdns:heard"],
+                "{instance}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_service_named_apart_from_its_host_names_the_host() {
+        let packet = service(
+            "Living Room",
+            "_airplay._tcp.local",
+            "tv.local",
+            "192.168.1.9",
+        );
+        assert_eq!(
+            told(&packet, "192.168.1.9", false),
+            [
+                "hint 192.168.1.9 mdns:heard",
+                "tv.local is 192.168.1.9, says 192.168.1.9"
+            ]
         );
     }
 }
