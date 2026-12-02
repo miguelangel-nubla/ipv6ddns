@@ -345,7 +345,7 @@ impl Forwarder {
             }
             said
         };
-        let response = client
+        let mut response = client
             .post(url)
             .header("content-type", "application/dns-message")
             .header("accept", "application/dns-message")
@@ -356,7 +356,14 @@ impl Forwarder {
         if response.status() != reqwest::StatusCode::OK {
             return Err(format!("it answered HTTP {}", response.status().as_u16()));
         }
-        let body = response.bytes().await.map_err(plain)?;
+        // A message is 65535 bytes at the most: a body past that is not read cut short.
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(plain)? {
+            body.extend_from_slice(&chunk);
+            if body.len() > usize::from(u16::MAX) {
+                return Err("it answered more than a message".to_string());
+            }
+        }
         match Message::from_vec(&body) {
             Ok(answer) if answers(&answer, &zero) => Ok(answer),
             Ok(_) => Err("it answered another question".to_string()),
