@@ -198,7 +198,11 @@ mod worker {
                         sleep(Duration::from_secs(1)).await;
                     }
                 },
-                request = requests.recv() => match request {
+                request = requests.recv() => {
+                // The links as they are now: a request can come with a change of them, as when
+                // an interface gets its first address, before this loop took that change.
+                let current = Arc::clone(&links.borrow());
+                match request {
                     Some(request) if socket.can_solicit() => ask(&socket, &current, request).await,
                     // Without the right to solicit, the host is pinged, which makes the
                     // kernel find its MAC: the kernel is asked for it after.
@@ -220,7 +224,7 @@ mod worker {
                         }
                     }
                     None => return,
-                },
+                }},
                 changed = links.changed() => {
                     if changed.is_err() {
                         return;

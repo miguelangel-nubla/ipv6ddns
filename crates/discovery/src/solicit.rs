@@ -80,13 +80,12 @@ pub(crate) mod running {
                 changed = links.changed() => if changed.is_err() { return },
             }
             let current = Arc::clone(&links.borrow_and_update());
-            for (mac, ip, on) in targets(&current, &macs) {
-                // One that NDP has no room for now is asked for at the next minute.
-                let _ = ndp.try_send(Request::Probe {
-                    mac,
-                    ip: ip.into(),
-                    on: vec![on],
-                });
+            for (_, ip, on) in targets(&current, &macs) {
+                // To the group the address listens to, as for any address whose MAC is not
+                // known: sent to the address itself, the kernel would have to find its MAC
+                // first, and may lose the question meanwhile. One that NDP has no room for now
+                // is asked for at the next minute.
+                let _ = ndp.try_send(Request::Resolve { ip: ip.into(), on });
             }
         }
     }

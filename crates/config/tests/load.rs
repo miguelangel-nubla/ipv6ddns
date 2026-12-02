@@ -76,6 +76,12 @@ fn sources() -> Sources {
     }
 }
 
+/// A path written from the root, as the loader makes it: itself, and on Windows on the drive
+/// of the configuration's folder, as C:/var/lib/ipv6ddns.
+fn absolute(path: &str) -> std::path::PathBuf {
+    sources().folder.join(path)
+}
+
 fn problems(text: &str) -> Vec<String> {
     match load(text, &sources()) {
         Ok(config) => panic!("it loads: {config:#?}"),
@@ -867,7 +873,7 @@ web:
     let home = &config.certificates["home"];
     assert!(
         home.certificate.ends_with("tls/fullchain.pem")
-            && home.key == std::path::Path::new("/etc/ssl/privkey.pem")
+            && home.key == absolute("/etc/ssl/privkey.pem")
     );
     let listener = &config.listeners["lan"];
     assert_eq!(listener.tls.as_deref(), Some("home"));
@@ -1144,11 +1150,11 @@ zones:
     let home = &config.certificates["home"];
     assert_eq!(
         home.certificate,
-        std::path::Path::new("/var/lib/ipv6ddns/tls/home/fullchain.pem")
+        absolute("/var/lib/ipv6ddns").join("tls/home/fullchain.pem")
     );
     assert_eq!(
         home.key,
-        std::path::Path::new("/var/lib/ipv6ddns/tls/home/privkey.pem")
+        absolute("/var/lib/ipv6ddns").join("tls/home/privkey.pem")
     );
     let acme = home.acme.as_ref().unwrap();
     assert_eq!(
