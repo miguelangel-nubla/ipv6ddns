@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# An SSH server in the process, for the tests of the crates that run commands over SSH.
+testing = ["tokio/rt"]
+
 [dependencies]
 reqwest = { workspace = true }
 ring = { workspace = true }
@@ -22,7 +26,7 @@ values = { workspace = true }
 
 [dev-dependencies]
 rcgen = { workspace = true }
-tokio = { workspace = true, features = ["macros", "rt"] }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread"] }
 
 [lints]
 workspace = true
