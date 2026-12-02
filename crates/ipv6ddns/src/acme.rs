@@ -821,6 +821,65 @@ mod tests {
         task.await.unwrap();
     }
 
+    #[tokio::test]
+    async fn an_attempt_that_fails_is_kept_with_its_error_and_made_again_an_hour_later() {
+        let provider: Arc<dyn Provider> = Arc::new(Kept::default());
+        let stop = CancellationToken::new();
+        let (certificate, files) = of_acme("acme-again", &["dns.example.com"], &["dns", "nas"]);
+        let task = tokio::spawn(run(Arc::clone(&certificate), files, provider, stop.clone()));
+        assert!(attempted(&certificate).await);
+        let next = certificate.getting.lock().unwrap().next_attempt.unwrap();
+        let hour = seconds_now() + AGAIN.as_secs();
+        assert!((hour - 5..=hour).contains(&next), "{next}, not in an hour");
+        stop.cancel();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the manager ends at the stop")
+            .unwrap();
+    }
+
+    /// A provider that can't tell its zone's name, counting each time it is asked.
+    #[derive(Default)]
+    struct Nameless(std::sync::atomic::AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl Provider for Nameless {
+        async fn zone(&self) -> Result<Fqdn, providers::Error> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Err(providers::Error::new("no answer"))
+        }
+
+        async fn set(&self, _: &Fqdn, _: &providers::Values) -> Result<(), providers::Error> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_names_are_looked_at_again_a_minute_after_the_zone_did_not_tell_its_name() {
+        let nameless = Arc::new(Nameless::default());
+        let stop = CancellationToken::new();
+        let (certificate, files) = of_acme("acme-nameless", &["dns.example.com"], &["dns"]);
+        let task = tokio::spawn(run(
+            Arc::clone(&certificate),
+            files,
+            Arc::clone(&nameless) as Arc<dyn Provider>,
+            stop.clone(),
+        ));
+        let asked = || nameless.0.load(std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(asked(), 1);
+        tokio::time::sleep(AGAIN_NAMES - Duration::from_secs(2)).await;
+        assert_eq!(asked(), 1, "not before a minute");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(asked(), 2, "again a minute later");
+        assert!(
+            certificate.getting.lock().unwrap().error.is_none(),
+            "no attempt"
+        );
+        stop.cancel();
+        task.await.unwrap();
+    }
+
     #[test]
     fn a_certificate_is_asked_for_again_once_two_thirds_of_its_life_have_passed() {
         // One of ninety days, thirty days before its end.

@@ -572,6 +572,56 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn two_names_of_one_id_each_get_a_hash_and_the_others_keep_theirs() {
+        use tokio::sync::watch;
+        let name = |text: &str| crate::reconcile::NameStatus {
+            name: text.parse().unwrap(),
+            tasks: vec!["lan".into()],
+            wanted: vec!["2001:db8::1".parse().unwrap()],
+            error: None,
+            updated: None,
+            updates: 0,
+            failures: 0,
+            due: None,
+            waits: None,
+            writing: false,
+        };
+        let zone = crate::zone::ZoneStatus {
+            zone: Some("lan.example.com".parse().unwrap()),
+            error: None,
+            names: vec![
+                name("a-b.lan.example.com"),
+                name("a.b.lan.example.com"),
+                name("nas.lan.example.com"),
+            ],
+        };
+        let mut state = State::empty();
+        state.zones.insert(
+            "lan".into(),
+            ("technitium", watch::channel(Arc::new(zone)).1),
+        );
+        let ids = || -> Vec<String> {
+            entities(&state)
+                .into_iter()
+                .map(|(entity, _)| entity.id)
+                .filter(|id| id.ends_with("_addresses"))
+                .collect()
+        };
+        let first = ids();
+        assert_eq!(first.len(), 3, "{first:?}");
+        let plain_id = "lan_a_b_lan_example_com";
+        for id in &first[..2] {
+            assert!(
+                id.starts_with(&format!("{plain_id}_")) && id.len() == plain_id.len() + 9 + 10,
+                "{id}"
+            );
+        }
+        assert_ne!(first[0], first[1]);
+        assert_eq!(first[2], "lan_nas_lan_example_com_addresses");
+        assert_eq!(ids(), first, "the same at each look");
+    }
+
     #[test]
     fn a_names_addresses_are_one_state_of_255_characters_at_the_most() {
         let few: Vec<IpAddr> = ["192.168.1.9", "2001:db8::1"]
@@ -640,6 +690,19 @@ mod tests {
                     .permissions()
             ) & 0o777,
             0o600
+        );
+        drop(again);
+
+        // A file cut short is an error, and stays: a new identity is a new device to Home
+        // Assistant.
+        let text = std::fs::read_to_string(folder.join(STATE_FILE)).unwrap();
+        let short = &text[..text.len() / 2];
+        std::fs::write(folder.join(STATE_FILE), short).unwrap();
+        let error = Identity::of(&settings(None), &folder).err().unwrap();
+        assert!(error.contains("is not as ipv6ddns writes it"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(folder.join(STATE_FILE)).unwrap(),
+            short
         );
         let _ = std::fs::remove_dir_all(&folder);
     }

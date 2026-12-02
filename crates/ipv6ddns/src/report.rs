@@ -1544,4 +1544,316 @@ mod tests {
         assert_eq!(words[6], ["arp", "2", "1", "2", "2"]);
         assert!(drawn.ends_with("and 10 questions for names\n"), "{drawn}");
     }
+
+    const RESOLVERS: &str = r#"
+listeners:
+  lan:
+    listen:
+      - dns://192.168.1.2
+  guest:
+    listen:
+      - dns://192.168.2.2
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 127.0.0.1:1
+    forward:
+      - domain: corp.example.net
+        upstream: 127.0.0.1:2
+  guest:
+    listeners:
+      - guest
+    upstream: 127.0.0.1:1
+    block:
+      lists:
+        - pro
+      allow:
+        - ok.example.org
+blocklists:
+  pro:
+    url: https://lists.example/pro.txt
+"#;
+
+    fn socket(
+        listener: &str,
+        resolver: Option<&str>,
+        scheme: &'static str,
+        at: &str,
+    ) -> crate::app::Socket {
+        crate::app::Socket {
+            listener: listener.into(),
+            resolver: resolver.map(Into::into),
+            scheme,
+            at: at.parse().unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resolver_tells_whether_it_serves_its_sockets_servers_block_and_keys() {
+        let config = config::load(RESOLVERS, &config::Sources::none()).unwrap();
+        let mut state = State::empty();
+        for (name, settings) in &config.resolvers {
+            state
+                .resolvers
+                .insert(name.clone(), crate::dns::Runtime::new(name, settings));
+        }
+        state.resolvers["lan"].set_sockets(1);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let (reports, _, _, _) = discovery::start(discovery::Config::default(), stop.clone());
+        let key = crate::updates::KeyAtWork::new(
+            "kea",
+            b"0123456789abcdef0123456789abcdef".to_vec(),
+            None,
+            vec![crate::updates::Grant::Names {
+                origin: hickory_proto::rr::Name::from_ascii("lan.example.com.").unwrap(),
+                reports,
+                reporter: discovery::Reporter::plugin("kea", "update"),
+                file: None,
+            }],
+        )
+        .unwrap();
+        state.resolvers["lan"].set_updates(crate::updates::Updates {
+            keys: vec![key],
+            allow: None,
+        });
+        *state.sockets.write().unwrap() = vec![
+            socket("lan", Some("lan"), "dns", "192.168.1.2:53"),
+            socket("lan", None, "https", "192.168.1.2:443"),
+            socket("guest", Some("guest"), "dns", "192.168.2.2:53"),
+        ];
+        // The guest's socket is listed, and none is open: it serves no one.
+        let drawn = text(&report(&state));
+        for said in [
+            "Resolvers: 2, 1 serving\n",
+            "    lan: serving\n        Listening: dns://192.168.1.2:53\n",
+            "        Upstream: 127.0.0.1:1 (0 failed)\n        Forward: corp.example.net: 127.0.0.1:2 (0 failed)\n",
+            "        Key kea: names; 0 updates applied, 0 refused\n",
+            "    guest: not serving: none of its addresses is listened on\n        Listening: dns://192.168.2.2:53\n",
+            "        Block: the lists pro; never ok.example.org; answered nxdomain, TTL 60s\n",
+            "Listeners:\n    lan:\n        dns://192.168.1.2:53\n        https://192.168.1.2:443\n    guest:\n        dns://192.168.2.2:53\n",
+        ] {
+            assert!(drawn.contains(said), "{said}\nin\n{drawn}");
+        }
+        let page = page(&report(&state));
+        assert!(
+            page.contains("<span class=\"fails\"> 2, 1 serving</span>"),
+            "{page}"
+        );
+        assert!(
+            page.contains("<span class=\"works\">lan: serving"),
+            "{page}"
+        );
+        stop.cancel();
+    }
+
+    /// A certificate of that name, valid until that many days from now.
+    fn certificate(of: &str, days: i64) -> Arc<crate::certs::Cert> {
+        let folder = crate::certs::testing::folder(of);
+        let mut params = rcgen::CertificateParams::new(vec![format!("{of}.example.com")]).unwrap();
+        let ymd = |seconds: i64| {
+            let told = date(seconds);
+            let part = |range: std::ops::Range<usize>| told[range].parse::<u32>().unwrap();
+            rcgen::date_time_ymd(
+                i32::try_from(part(0..4)).unwrap(),
+                u8::try_from(part(5..7)).unwrap(),
+                u8::try_from(part(8..10)).unwrap(),
+            )
+        };
+        let now = seconds_now();
+        params.not_before = ymd(now - 100 * 86400);
+        params.not_after = ymd(now + days * 86400);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let made = params.self_signed(&key).unwrap();
+        let files = config::Certificate {
+            certificate: folder.join("fullchain.pem"),
+            key: folder.join("key.pem"),
+            acme: None,
+        };
+        std::fs::write(&files.certificate, made.pem()).unwrap();
+        std::fs::write(&files.key, key.serialize_pem()).unwrap();
+        crate::certs::Cert::new(of, &files).unwrap()
+    }
+
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn a_certificate_tells_its_names_its_end_and_what_failed() {
+        let mut state = State::empty();
+        let fine = certificate("fine", 60);
+        *fine.error.lock().unwrap() = Some("no key in key.pem".into());
+        let soon = certificate("soon", 7);
+        soon.getting.lock().unwrap().error = Some("the authority answered 429".into());
+        let ended = certificate("ended", -3);
+        let mut files = crate::certs::testing::write(
+            &crate::certs::testing::folder("none"),
+            "fullchain",
+            &["none.example.com"],
+        );
+        std::fs::remove_file(&files.certificate).unwrap();
+        files.acme = Some(
+            serde_json::from_value(serde_json::json!({
+                "names": ["none"],
+                "zone": "public",
+            }))
+            .unwrap(),
+        );
+        let none = crate::certs::Cert::new("none", &files).unwrap();
+        {
+            let mut getting = none.getting.lock().unwrap();
+            getting.error = Some("no answer from the authority".into());
+            getting.next_attempt = Some(u64::try_from(seconds_now()).unwrap() + 3600);
+        }
+        state.certificates = vec![fine, soon, ended, none];
+        let drawn = text(&report(&state));
+        for said in [
+            "Certificates:\n    fine: for fine.example.com; until ",
+            "        its files changed, and don't read: the one before is shown meanwhile\n            no key in key.pem\n",
+            "    soon: for soon.example.com; until ",
+            "        its renewal failed, and is tried again: the one it has is shown meanwhile\n            the authority answered 429\n",
+            "    ended: for ended.example.com; ended ",
+            "    none: for none; none yet: getting it failed, and is tried again in 1h0m\n        no answer from the authority\n",
+        ] {
+            assert!(drawn.contains(said), "{said}\nin\n{drawn}");
+        }
+        let page = page(&report(&state));
+        for drawn in [
+            "<span class=\"works\">fine: for",
+            "<span class=\"waits\">soon: for",
+            "<span class=\"fails\">ended: for",
+            "<span class=\"fails\">none: for",
+            "<span class=\"fails\">its files changed",
+        ] {
+            assert!(page.contains(drawn), "{drawn} in {page}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_device_tells_its_key_and_connection_the_process_its_version_and_a_list_never_got_is_red()
+     {
+        let (connected, home_assistant) = tokio::sync::watch::channel(false);
+        let server = Arc::new(esphome::Server {
+            device: esphome::Device {
+                name: "ipv6ddns".into(),
+                friendly_name: "ipv6ddns".into(),
+                mac: "02:11:22:33:44:55".into(),
+                version: "0.0.0".into(),
+            },
+            entities: tokio::sync::watch::channel(Arc::new(Vec::new())).1,
+            wanted: Vec::new(),
+            key: std::sync::RwLock::new(None),
+            provisioning: true,
+            told: tokio::sync::mpsc::channel(1).0,
+            trusted: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let mut state = State::empty();
+        state.device = Some(Arc::clone(&server));
+        state.home_assistant = Some(home_assistant);
+        state.blocklists.insert(
+            "ads".into(),
+            tokio::sync::watch::channel(crate::blocklists::Loaded::default()).1,
+        );
+        let head = || text(&report(&state));
+        assert!(
+            head().contains("Home Assistant: ipv6ddns (02:11:22:33:44:55): it waits for Home Assistant to give it its key: add it there\n"),
+            "{}",
+            head()
+        );
+        *server.key.write().unwrap() = Some([7; 32]);
+        assert!(head().contains("(02:11:22:33:44:55): Home Assistant is not connected\n"));
+        connected.send(true).unwrap();
+        assert!(head().contains("(02:11:22:33:44:55): Home Assistant is connected\n"));
+        let drawn = head();
+        assert!(
+            drawn.contains(&format!("ipv6ddns {}: up ", env!("CARGO_PKG_VERSION"))),
+            "{drawn}"
+        );
+        #[cfg(target_os = "linux")]
+        assert!(
+            drawn.contains(" MiB of memory, ") && drawn.contains(" files open"),
+            "{drawn}"
+        );
+        let page = page(&report(&state));
+        assert!(
+            page.contains("<span class=\"fails\">ads: 0 names"),
+            "{page}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_discovery_lists_each_host_with_its_names_and_addresses_and_who_told() {
+        let stop = tokio_util::sync::CancellationToken::new();
+        let (reports, mut hosts, _requests, _task) =
+            discovery::start(discovery::Config::default(), stop.clone());
+        let mac = discovery::Mac::new([0, 0x11, 0x22, 0x33, 0x44, 0x55]);
+        let eth0 = discovery::Interface::new("eth0");
+        for ip in ["fd00::55", "192.168.1.55"] {
+            reports
+                .tell(discovery::Event::Seen(discovery::Sighting::now(
+                    mac,
+                    ip.parse().unwrap(),
+                    discovery::Origin::Protocol {
+                        protocol: discovery::Protocol::Ndp,
+                        way: discovery::Way::Answered,
+                        on: eth0.clone(),
+                    },
+                )))
+                .await;
+        }
+        reports
+            .tell(discovery::Event::Name(discovery::Claim {
+                name: "laptop".into(),
+                origin: discovery::NameOrigin::Protocol {
+                    protocol: discovery::Protocol::Mdns,
+                    on: Some(eth0),
+                },
+                whose: discovery::Whose::Mac(mac),
+                lifetime: Some(Duration::from_secs(120)),
+            }))
+            .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let now = hosts.now();
+                if now
+                    .hosts
+                    .get(&mac)
+                    .is_some_and(|host| !host.names.is_empty() && host.addresses.len() == 2)
+                {
+                    return;
+                }
+                hosts.next().await;
+            }
+        })
+        .await
+        .expect("the host is not seen");
+        let mut state = State::empty();
+        state.hosts = hosts;
+        let drawn = text(&[discovery(&state, Instant::now())]);
+        let lines: Vec<&str> = drawn.lines().collect();
+        let words = |at: usize| lines[at].split_whitespace().collect::<Vec<_>>();
+        assert_eq!(
+            lines[..3],
+            [
+                "Discovery: 1 hosts, 1 named, 2 addresses",
+                "    00:11:22:33:44:55",
+                "        names:",
+            ],
+            "{drawn}"
+        );
+        assert_eq!(words(3), ["laptop", "0s", "1m59s"]);
+        assert_eq!(words(4), ["mdns", "on", "eth0", "0s", "1m59s"]);
+        assert_eq!(lines[5], "        addresses:");
+        for (at, ip) in [(6, "192.168.1.55"), (8, "fd00::55")] {
+            assert_eq!(words(at), [ip, "0s", "59m59s"]);
+            assert_eq!(
+                words(at + 1),
+                ["ndp:answered", "on", "eth0", "0s", "59m59s"]
+            );
+        }
+        // In columns: each time ends where the one above it does.
+        for at in [4, 6, 7, 8, 9] {
+            assert_eq!(lines[at].len(), lines[3].len(), "{drawn}");
+        }
+        stop.cancel();
+    }
 }

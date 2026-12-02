@@ -786,6 +786,18 @@ mod tests {
             )
         );
         assert!(r.status().is_empty());
+
+        // Written in a task, the zone itself is a name, with its task's addresses alone.
+        let (mut r, now) = reconciler();
+        let warnings = r.want(
+            &want(&[
+                ("@", written(&["2001:db8::7"])),
+                ("example.com", template(&["fd00::9"])),
+            ]),
+            now,
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(write(&mut r, now + DEBOUNCE), ["example.com = 2001:db8::7"]);
     }
 
     #[test]

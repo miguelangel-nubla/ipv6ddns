@@ -369,6 +369,26 @@ tasks:
                 "printer (template) = fd00::1"
             ]
         );
+        // The first of a shared name gone, the next is its first, and keeps the name: the
+        // second's number is no one's.
+        let first_gone = super::desired(
+            &config(),
+            &hosts(&seen[1..2], &named[1..2]),
+            &Given::default(),
+        );
+        assert_eq!(
+            of(&first_gone, "lan"),
+            [
+                "*.nas = ",
+                "1.printer (template) = fd00::2",
+                "dev-001122334402 (template) = fd00::2",
+                "nas = ",
+                "printer (template) = fd00::2"
+            ]
+        );
+        // Back, the names are as before.
+        let back = super::desired(&config(), &hosts(&seen, &named), &Given::default());
+        assert_eq!(of(&back, "lan"), of(&desired, "lan"));
     }
 
     #[test]

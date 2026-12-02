@@ -835,5 +835,48 @@ tasks:
         // The sections have a blank line between them.
         assert!(shown[0].contains("\n\nConfig:\n"), "{}", shown[0]);
         assert!(shown[0].contains("Tasks:"), "{}", shown[0]);
+
+    #[tokio::test]
+    async fn the_health_is_bad_while_a_resolver_has_no_socket_open() {
+        let config = config::load(
+            "listeners:\n  lan:\n    listen:\n      - dns://192.168.1.2\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: 127.0.0.1:1\n",
+            &config::Sources::none(),
+        )
+        .unwrap();
+        let runtime = crate::dns::Runtime::new("lan", &config.resolvers["lan"]);
+        let mut state = State::empty();
+        state
+            .resolvers
+            .insert("lan".into(), std::sync::Arc::clone(&runtime));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        let server = tokio::spawn(serve(listener, state, None, stop.clone()));
+        let health = || async {
+            let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+            client
+                .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let mut answer = Vec::new();
+            client.read_to_end(&mut answer).await.unwrap();
+            String::from_utf8_lossy(&answer).into_owned()
+        };
+        let answer = health().await;
+        assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
+        assert!(
+            answer.ends_with(
+                "the resolver lan is not serving: none of its addresses is listened on\n"
+            ),
+            "{answer}"
+        );
+        runtime.set_sockets(1);
+        let answer = health().await;
+        assert!(
+            answer.starts_with("HTTP/1.1 200") && answer.ends_with("\r\n\r\nok\n"),
+            "{answer}"
+        );
+        stop.cancel();
+        server.await.unwrap();
     }
 }
