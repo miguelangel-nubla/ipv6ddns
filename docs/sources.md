@@ -2,6 +2,8 @@
 
 A source gives addresses that have no MAC, which discovery therefore can't find. Examples are the network's public IPv4, or an address that a script knows. A task gets the addresses of the sources it names in its `sources`, in addition to the addresses its [filters](filtering.md) choose. The keys are in the [reference](reference/configuration.md#sources).
 
+A source's addresses go to the names a task writes as they are, and to no [template](hostnames.md): a source has no host to fill one in.
+
 ## The public IPv4
 
 Behind IPv4 NAT, a server has a private address. The internet reaches the server at the router's public address, through a port forward. So the server's A record must be the network's public IPv4. A `dns` source finds that address:
@@ -12,25 +14,22 @@ sources:
     type: dns
 tasks:
   web:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-        ip:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
           type:             # the server's own IPv6, for the AAAA record
             - global
     sources:                # and the public IPv4, for the A record
       - wan
-    endpoints:
+    names:
       cloudflare:
         - www
-credentials:
+zones:
   cloudflare:
     provider: cloudflare
-    settings:
-      api_token: ${CLOUDFLARE_TOKEN}
-      zone: example.com
-      ttl: 1h
-      proxied: false
+    token: ${CLOUDFLARE_TOKEN}
+    zone: example.com
+    ttl: 1h
 ```
 
 ## Types
@@ -38,55 +37,52 @@ credentials:
 | Type | Gives |
 |---|---|
 | `dns` | The network's public address for each `family`, as public resolvers see it. It asks OpenDNS for `myip.opendns.com`, or Google for `o-o.myaddr.l.google.com` if OpenDNS fails. Each query goes out over its own family, so it gets that family's public address |
-| `http` | The same public address, from echo services over HTTPS. It asks ipify, icanhazip and ident.me in turn, or the `urls` you give, which must answer with the address alone |
-| `command` | The addresses that a `command`, run with its `args`, prints one per line. The command runs in the configuration's directory |
+| `http` | The same public address, from services of the web. It asks ipify, icanhazip and ident.me in turn, or the `urls` you give, which must answer with the address alone |
+| `command` | The addresses that a `command`, run with its `args`, prints one per line. The command runs in the configuration's folder, with no shell |
 | `static` | The `addresses` you list. Use it for an address that doesn't change, or that discovery can't reach |
 | `homeassistant` | The addresses in the state of a Home Assistant `entity`, or of its `attribute`: see the [Home Assistant integration](home-assistant-integration.md#an-entitys-addresses) |
 | `push` | The addresses your router sends, as it would to a DynDNS service: see [a router's updates](#a-routers-updates). Or those a host sends as dynamic updates, signed with a key: see [a key's updates](#a-keys-updates) |
 
-A `dns` or `http` source asks its services in order until one answers. Each service gets its share of the run's time. So a service that hangs doesn't stop the next one from being asked, and one family doesn't hold up the other.
+A `dns` or `http` source asks its services in order until one answers. Each service gets its share of the time a run has. So a service that hangs doesn't stop the next one from being asked.
 
 A `dns` source asks the public resolvers directly, over UDP port 53. Some networks redirect all outgoing DNS to a resolver of their own, for example with a router rule that forces DNS through Pi-hole or AdGuard. Some ISPs do the same. That resolver then asks on the source's behalf, and the answer can be the resolver's address instead of the network's. On such a network, use `type: http`. ipv6ddns refuses the answers it can tell were relayed, but it can't always tell.
 
 An `http` source goes through the `HTTPS_PROXY` proxy when that variable is set. The address it finds is then the one the proxy goes out from.
 
-A source's addresses are published as given. Discovery refuses loopback, unspecified and multicast addresses, but a source doesn't: such an address from a command, a list or an entity is published.
-
-For `dns` and `http`, `family` is `[4]` by default. `[4, 6]` also finds the public IPv6, for a network whose hosts all go out through one address.
+For `dns` and `http`, `family` is `4` alone by default. Both, `4` and `6`, also find the public IPv6, for a network whose hosts all go out through one address.
 
 Each type takes its own keys alone. A key of another type, such as `addresses` in an `http` source, is an error, so a source never gives something other than what its keys say.
 
 ## Runs and lifetimes
 
-A source runs at start, and then every `interval`. A `homeassistant` source also runs as soon as its entity changes.
+A source runs at start, and then every `every`, five minutes by default. A `homeassistant` source isn't run: Home Assistant gives it the entity's state when it connects, and each time the state changes. A `push` source isn't run either: it is sent its addresses.
 
-A run may take up to the interval minus a second, and a minute at most. A command that is still running then is killed, along with anything it started, and the run fails.
+A run may take most of the time until the next, and a minute at most. A command that is still running then is ended, along with anything it started, and the run fails.
 
 Each run ends in one of these ways:
 
-| A run | The source's addresses | The log |
-|---|---|---|
-| **Works** | The source has the addresses the run gives. An address it no longer gives goes at once, such as the public address from before the ISP changed it. If the run gives none, the source has none, and a name with no other address loses its record | — |
-| **Fails** | Each address is kept for its `lifetime` after the last run that gave it. So a service that is down for a while doesn't take the record away | An error, each run |
-| **Fails in part**, such as one `family` of two, or one line of a command's output that isn't an address | The addresses the run gives are added, and the others are kept for their `lifetime`. A name can have both the old address and the new one until the old one expires | An error, each run |
-| **Waits**, `homeassistant` only | The addresses are kept for their `lifetime`, as after a failure, while Home Assistant restarts | A line when the wait starts and when it ends, and a warning if the wait outlasts the lifetime |
+| A run | The source's addresses |
+|---|---|
+| **Works** | The source has the addresses the run gives. An address it no longer gives goes at once, such as the public address from before the ISP changed it. If the run gives none, the source has none, and a name with no other address loses its record |
+| **Fails** | Each address is kept for its `lifetime` after the last run that gave it, three times `every` by default. So a service that is down for a while doesn't take the record away |
+| **Fails in part**, such as one `family` of two, or one line of a command's output that isn't an address | The addresses the run gives are added, and the others are kept for their `lifetime`. A name can have both the old address and the new one until the old one expires |
 
-The defaults of `interval` and `lifetime` are in the [reference](reference/configuration.md#sources). A static source never expires, and takes neither.
+An error is logged when it starts, and when it is over: not at each run while it lasts. A `lifetime` shorter than `every` is an error, as an address would expire before it is asked for again. A static source never expires, and takes neither key.
 
 A run that gives no address means different things for different sources:
 
 | Source | Gives no address when | Which counts as |
 |---|---|---|
-| `command` | The command exits 0 and prints nothing, or only blank lines | No addresses: the old ones go at once |
+| `command` | The command exits 0 and prints nothing | No addresses: the old ones go at once |
 | `homeassistant` | The state is empty, such as a cleared `input_text` | No addresses: the old ones go at once |
-| | The state is `unknown` or `unavailable`, an attribute is `None`, which means it has no value, or Home Assistant isn't connected | A wait |
+| | The entity has no value yet, or Home Assistant isn't connected | A wait: the addresses are kept for their `lifetime` |
 | `http`, `dns` | The service doesn't answer with an address | A failure. A network always has a public address, so a missing answer is the service's fault |
 
 A static source always gives its `addresses`. A static source without any is refused when the configuration is read.
 
 A command that can't tell what the addresses are, for example because the service it asks is down, should exit non-zero. That's a failure, which keeps the addresses. Printing nothing means there are none.
 
-`/status.json` shows each source's runs and failures, and the log shows its errors.
+`/status.json` shows each source's addresses, its runs and its failures, and the log shows its errors.
 
 ## A router's updates
 
@@ -98,10 +94,9 @@ listeners:
     listen:
       - http://192.168.1.2:8053 # the router must reach it
 
-webservers:
-  main:
-    listeners:
-      - web
+web:
+  listeners:
+    - web
 
 sources:
   wan:
@@ -110,26 +105,23 @@ sources:
 
 tasks:
   web:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-        ip:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
           type:
             - global
     sources:
       - wan
-    endpoints:
+    names:
       cloudflare:
         - www
 
-credentials:
+zones:
   cloudflare:
     provider: cloudflare
-    settings:
-      api_token: ${file:cloudflare_token}
-      zone: example.com
-      ttl: 1h
-      proxied: false
+    token: ${file:cloudflare_token}
+    zone: example.com
+    ttl: 1h
 ```
 
 On the router, the hostname is the source's name, `wan`, and the password the source's:
@@ -143,34 +135,39 @@ On the router, the hostname is the source's name, `wan`, and the password the so
 | OpenWrt | ddns-scripts, a custom update URL | `http://[USERNAME]:[PASSWORD]@192.168.1.2:8053/nic/update?hostname=[DOMAIN]&myip=[IP]` |
 | ddclient | `protocol=dyndns2` | `server=192.168.1.2:8053`, `ssl=no`, the hostname `wan` |
 
-- **Each update replaces the addresses of the families it has.** An IPv4 address replaces the IPv4 one, and the IPv6 address stays: routers that send each family apart, as OPNsense, pfSense and OpenWrt do, don't take one away with the other. `myip` takes one address or two, separated by a comma, as ddclient sends them; `myipv6`, the IPv6 one apart, and an empty value is no address.
-- **Without `myip`,** the address the update came from, when it is public, as from a router on the internet. From the LAN, an update without `myip` is refused. So is one that comes through a tunnel or a carrier's NAT, whose addresses, `100.64.0.0/10`, nothing on the internet reaches.
+- **Each update replaces the addresses of the families it has.** An IPv4 address replaces the IPv4 one, and the IPv6 address stays: routers that send each family apart, as OPNsense, pfSense and OpenWrt do, don't take one away with the other. `myip` takes one address or several, separated by commas, as ddclient sends them; `myipv6`, the IPv6 one apart, and an empty value is no address.
+- **Without `myip`,** the address the update came from, when the internet reaches it, as from a router on the internet. From the LAN, an update without `myip` is refused. So is one that comes through a tunnel or a carrier's NAT, whose addresses, `100.64.0.0/10`, nothing on the internet reaches.
 - **The password** is the HTTP basic one, or `password` in the URL, for the routers that write it there. The username is not checked. A refused password waits a second for its answer.
 - **The answer** is dyndns2's: `good` and the addresses, or `nochg` when they didn't change, with HTTP 200; and on an error, `badauth` with 401, `nohost` with 404 for a hostname that is no push source, or `911` with 400 for an update that has no address it can take. Some routers read the status alone, so an error never comes with 200.
-- **The addresses stay until the next update**, however far: routers send when the address changes, and some only every few weeks otherwise. With `lifetime`, each goes if no update sends it again within that time.
-- **A restart keeps them,** each for what is left of its `lifetime`. They are written to `state_file`, by default `push-<source>.json` in the [state folder](configuration.md#state). Each push source has a file of its own: two with one `state_file` are an error.
+- **The addresses stay until the next update**, however far: routers send when the address changes, and some only every few weeks otherwise. With `lifetime`, a minute at the least, each goes if no update sends it again within that time.
+- **A restart keeps them,** each for what is left of its `lifetime`. They are written to `push-<source>.json` in the [state folder](configuration.md#state).
 - **The source's name** is the hostname the router sends, and part of its file's name. It has no comma, which separates several hostnames, no slash, and no space around it.
 
 ### The prefix of the LAN
 
-A Fritz!Box also sends the IPv6 prefix of its LAN, as `ip6lanprefix` in the URL above, with its length, or a /64 without one. When the ISP changes it, the devices keep their addresses of the prefix before for a while, and discovery keeps them for their lifetime, an hour by default: so a name would have the old address and the new one together. A filter with `ip.prefix_source` takes only the IPv6 addresses in the prefix the source's router sent last, so the old ones leave the name as soon as the router sends the new prefix:
+A Fritz!Box also sends the IPv6 prefix of its LAN, as `ip6lanprefix` in the URL above, with its length, or a /64 without one. When the ISP changes it, the devices keep their addresses of the prefix before for a while, and discovery keeps them for their lifetime, an hour by default: so a name would have the old address and the new one together. A filter with `address.prefix_source` takes only the IPv6 addresses in the prefix the source's router sent last, so the old ones leave the name as soon as the router sends the new prefix:
 
+<!-- part -->
 ```yaml
-# Added to the configuration above: the server's addresses of the LAN's prefix alone.
+# The task above, with the server's addresses of the LAN's prefix alone.
 tasks:
   web:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-        ip:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
           type:
             - global
           prefix_source: wan
+    sources:
+      - wan
+    names:
+      cloudflare:
+        - www
 ```
 
 - IPv4 addresses pass the rule, as does every address until the router has sent a prefix.
-- A unique local address, `fd00::/8`, is in no prefix the ISP gives: a filter with the rule leaves it out. Give it a filter set of its own, if a name is to have it.
-- The prefix lasts the source's `lifetime` from when the router sent it, as the addresses do, though later updates send none: past it, the rule lets every address pass until the router sends one again. It is kept in the source's file, so a restart keeps it, and shown in `/status.json`.
+- A unique local address, `fd00::/8`, is in no prefix the ISP gives: a filter with the rule leaves it out. Give it a filter of its own, if a name is to have it.
+- The prefix is kept in the source's file, so a restart keeps it, and shown in `/status.json`.
 
 The web server has no other authentication, so give it an address of the LAN, not one the internet reaches. UniFi's dynamic DNS sends IPv4 alone; the IPv6 addresses of the devices come from discovery anyway.
 
@@ -207,23 +204,21 @@ tasks:
   vps:
     sources:
       - vps
-    endpoints:
+    names:
       cloudflare:
         - vps
 
-credentials:
+zones:
   cloudflare:
     provider: cloudflare
-    settings:
-      api_token: ${file:cloudflare_token}
-      zone: example.com
-      ttl: 1h
-      proxied: false
+    token: ${file:cloudflare_token}
+    zone: example.com
+    ttl: 1h
 ```
 
 On the VPS, as often as its address may change:
 
-```
+```text
 nsupdate -k /etc/tsig_vps.key <<EOF
 server 192.168.1.2
 update delete vps.example.com A
@@ -237,7 +232,7 @@ EOF
 - **The name the client updates** is the source's name in the zone, `vps.example.com`, unless the permission gives another `name`. It only says what the update is of: the names published are the tasks', as above, where the task gives it the same name.
 - **An update says exactly what changes**: an address added, one removed, or all of a family removed. Unlike dyndns2, sending IPv4 leaves the IPv6 addresses as they are, and removing them takes `update delete vps.example.com AAAA`.
 - **Without a `password`,** the source takes the key's updates alone, and refuses every request at `/nic/update`. It needs no web server then. With one, it takes both.
-- **The addresses stay until the next update**, and a restart keeps them, as a router's. The TTL sent is ignored: the endpoint's credential sets its own.
+- **The addresses stay until the next update**, and a restart keeps them, as a router's. The TTL sent is ignored: the zone sets its own.
 - **Only A and AAAA records of that name**: an update of anything else is refused, unless the key has a permission of it.
 
 ## A script of yours
@@ -249,7 +244,7 @@ sources:
   from-the-router:
     type: command
     command: ./wan_address.sh
-    interval: 1m
+    every: 1m
     lifetime: 5m
 ```
 

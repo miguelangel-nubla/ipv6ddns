@@ -3,12 +3,17 @@
 //!   cargo xtask man      writes packaging/ipv6ddns.1, of the flags and of crates/xtask/man
 //!   cargo xtask schema   writes docs/reference/config.schema.json, of the configuration's types
 //!   cargo xtask reference  writes docs/reference/configuration.md and providers.md, of the same
+//!   cargo xtask pictures   draws docs/images/<name>-light.svg and -dark.svg, of <name>.report,
+//!                          and architecture-dark.svg, of architecture-light.svg
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::CommandFactory;
 
+#[cfg(test)]
+mod examples;
+mod pictures;
 mod reference;
 
 /// The repository's folder.
@@ -69,7 +74,27 @@ fn main() -> ExitCode {
             )
         })
         .map_err(|error| format!("docs/reference: {error}")),
-        _ => Err("the tasks are: man, schema, reference".to_string()),
+        "pictures" => std::fs::read_to_string(root().join("docs/images/architecture-light.svg"))
+            .map_err(|error| format!("docs/images/architecture-light.svg: {error}"))
+            .and_then(|light| pictures::architecture_dark(&light))
+            .and_then(|dark| {
+                std::fs::write(root().join("docs/images/architecture-dark.svg"), dark)
+                    .map_err(|error| format!("docs/images/architecture-dark.svg: {error}"))
+            })
+            .and_then(|()| {
+                pictures::PICTURES.iter().try_for_each(|(name, _, _)| {
+                    let folder = root().join("docs/images");
+                    let report = std::fs::read_to_string(folder.join(format!("{name}.report")))
+                        .map_err(|error| format!("docs/images/{name}.report: {error}"))?;
+                    let (light, dark) = pictures::draw(&report);
+                    std::fs::write(folder.join(format!("{name}-light.svg")), light)
+                        .and_then(|()| {
+                            std::fs::write(folder.join(format!("{name}-dark.svg")), dark)
+                        })
+                        .map_err(|error| format!("docs/images/{name}: {error}"))
+                })
+            }),
+        _ => Err("the tasks are: man, schema, reference, pictures".to_string()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -179,6 +204,69 @@ mod tests {
         ] {
             let tree = config::yaml::tree(wrong).unwrap();
             assert!(!validator.is_valid(&tree), "the schema takes {wrong:?}");
+        }
+    }
+
+    /// The pictures of the report are what their reports draw, the pages show them, and their
+    /// colors are those of the report's own page.
+    #[test]
+    fn the_pictures_are_as_their_reports_draw_them() {
+        let page = ipv6ddns::report::page(&[]);
+        for (mood, light, dark) in pictures::colors() {
+            assert!(
+                page.contains(&format!("--{mood}: {light}"))
+                    && page.contains(&format!("--{mood}: {dark}")),
+                "the pictures' color of {mood} is not the report page's"
+            );
+        }
+        for (name, shown_on, folder) in pictures::PICTURES {
+            let report =
+                std::fs::read_to_string(root().join(format!("docs/images/{name}.report"))).unwrap();
+            let (light, dark) = pictures::draw(&report);
+            for (suffix, made) in [("light", light), ("dark", dark)] {
+                let file = format!("{name}-{suffix}.svg");
+                let committed =
+                    std::fs::read_to_string(root().join("docs/images").join(&file)).unwrap();
+                assert!(
+                    committed == made,
+                    "docs/images/{file} is not what {name}.report draws: run cargo xtask pictures"
+                );
+                let page = std::fs::read_to_string(root().join(shown_on)).unwrap();
+                assert!(
+                    page.contains(&format!("\"{folder}{file}\"")),
+                    "{shown_on} doesn't show {folder}{file}"
+                );
+            }
+        }
+    }
+
+    /// The dark drawing of how ipv6ddns works is the light one in its dark colors, and the
+    /// pages show both: the app's docs of its address, as Home Assistant shows them away from
+    /// the repository.
+    #[test]
+    fn the_dark_drawing_is_the_light_one_in_its_dark_colors() {
+        let folder = root().join("docs/images");
+        let light = std::fs::read_to_string(folder.join("architecture-light.svg")).unwrap();
+        let dark = std::fs::read_to_string(folder.join("architecture-dark.svg")).unwrap();
+        assert!(
+            dark == pictures::architecture_dark(&light).unwrap(),
+            "architecture-dark.svg is not the light one in its dark colors: run cargo xtask pictures"
+        );
+        for (page, from) in [
+            ("README.md", "docs/images/"),
+            ("docs/how-it-works.md", "images/"),
+            (
+                "homeassistant/addon/DOCS.md",
+                "https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/images/",
+            ),
+        ] {
+            let shown = std::fs::read_to_string(root().join(page)).unwrap();
+            for name in ["architecture-light.svg", "architecture-dark.svg"] {
+                assert!(
+                    shown.contains(&format!("\"{from}{name}\"")),
+                    "{page} doesn't show {from}{name}"
+                );
+            }
         }
     }
 

@@ -17,8 +17,7 @@ The examples use `192.168.1.0/24` for the LAN, `192.168.1.1` for the router, and
 
 ```yaml
 discovery:
-  ipv4:
-    enabled: true          # find IPv4 addresses too; the default is IPv6 only
+  ipv4: true               # find IPv4 addresses too; the default is IPv6 only
 
 listeners:
   lan:
@@ -35,39 +34,34 @@ resolvers:
     upstream:
       - 192.168.1.1        # answers every other name: your router, or 1.1.1.1
 
-credentials:
+zones:
   home:
     provider: resolver     # a zone ipv6ddns answers itself
-    settings:
-      zone: lan.example.com
+    zone: lan.example.com
 
 tasks:
   lan:
-    filter:
-      - ip:
+    hosts:
+      - address:
           family:
             - 4
             - 6
-          type:
-            - "!link_local"
-    endpoints:
+    names:
       home:
-        - "{hostname}"     # printer.lan.example.com
-        - "{n}.{hostname}" # 1.printer.lan.example.com, 2.printer.lan.example.com when two say printer
+        - "{hostname}-{n}" # printer.lan.example.com, and printer-2 when a second host says printer
 
-webservers:
-  main:
-    listeners:
-      - web
+web:
+  listeners:
+    - web
 ```
 
 What each part does:
 
-- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: enabled: true` adds the IPv4 addresses, so that a name also works for devices and clients without IPv6.
+- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: true` adds the IPv4 addresses, so that a name also works for devices and clients without IPv6.
 - **`resolvers.lan`** makes ipv6ddns a DNS server, which answers on the machine's LAN address, the `dns://` entry of its [listener](../resolver.md#listeners) `lan`. When it's asked a name it doesn't have itself, such as `github.com`, it asks `upstream`, and keeps the answer in a cache.
-- **`credentials.home`** is the zone the resolver answers: `lan.example.com`. Write a subdomain of a domain you own there. No domain of your own? Use `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. See [choosing a domain](../resolver.md#choosing-a-domain).
-- **`tasks.lan`** gives every host a name. Its filter takes every address of every host, except link-local addresses, which only work on one link. `{hostname}` is the name the host says it has.
-- **`webservers`** serves the [web report](../installation.md#the-web-report), on the listener `web`: the hosts found, their names, and what the resolver answers. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
+- **`zones.home`** is the zone the resolver answers: `lan.example.com`. Write a subdomain of a domain you own there. No domain of your own? Use `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. See [choosing a domain](../resolver.md#choosing-a-domain).
+- **`tasks.lan`** gives every host a name. Its `hosts` takes every address of every host, of both families. Link-local addresses, which only work on one link, are left out unless a filter asks for them. `{hostname}` is the name the host says it has, and `-{n}` numbers the hosts that say the same one, from the second.
+- **`web`** serves the [web report](../installation.md#the-web-report), on the listener `web`: the hosts found, their names, and what the resolver answers. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
 
 A host is named by what it says it is called:
 
@@ -106,95 +100,90 @@ Before the devices use the new DNS server, ask it directly: `dig @192.168.1.2 pr
 
 ## A name that matters
 
-A host is called whatever it says it is called, and anything on the network can say it is `nas`. When other things depend on a name, write the name in the configuration, with the host's MAC. A name written in the configuration never goes to a template, whatever another host says.
+A host is called whatever it says it is called, and anything on the network can say it is `nas`. When other things depend on a name, write the name in the configuration, with the host's MAC.
 
+<!-- part -->
 ```yaml
 # Added to the configuration above: a task beside lan.
 tasks:
   nas:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-        ip:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
           family:
             - 4
             - 6
-          type:
-            - "!link_local"
-    endpoints:
+    names:
       home:
         - nas
 ```
 
 A written name also names a device that says no name at all. The web report shows the MAC address of each host found.
 
+A template still makes the names the hosts say. So when another host says it is `nas` too, the template `{hostname}-{n}` gives it `nas` or `nas-2`, by the order of the two MACs, and its addresses join those of the written name when it gets `nas`. To keep a written name to its device alone, give the template's names a zone of their own, as `{hostname}` in `dyn.lan.example.com`.
+
 ## Common problems
 
 - **`address already in use` at the start.** Another DNS server has port 53 on this machine: Pi-hole, AdGuard Home, or dnsmasq. For the first two, see the guides for [AdGuard Home](adguard-home.md) and [Pi-hole](pi-hole.md). systemd-resolved doesn't get in the way, because it only listens on `127.0.0.53`. See [port 53](../resolver.md#port-53).
 - **A device has no name.** The device says no name, or none that discovery hears. The web report lists every host found, with the names it has. A host with no name there needs a [plugin](../discovery.md#plugins) that reads the router's leases, or a [written name](#a-name-that-matters).
 - **The names answer when you ask the DNS server directly, as with `dig @192.168.1.2`, but not without.** The device asks another DNS server, such as the router. Check the device's DNS servers with `resolvectl status`, `ipconfig /all`, or its network settings, and renew its lease.
-- **Two devices called the same.** Both are under `printer`. Each also has a name of its own, `1.printer` and `2.printer`, in the order of their MACs. Rename one of the devices, or [write a name](#a-name-that-matters) for the one that matters.
+- **Two devices called the same.** The first, in the order of their MACs, is `printer`, and the second `printer-2`. Rename one of the devices, or [write a name](#a-name-that-matters) for the one that matters.
 - **A device's old name still answers for a while.** A name stays until discovery lets the host go, after the host's [lifetime](../discovery.md#lifetimes), an hour by default. If another device takes its address meanwhile, the old name loses that address at once. Discovery can't tell a host that left from a host that is quiet. A host that leaves while ipv6ddns isn't running keeps its records until you remove them: see [when a host leaves](../hostnames.md#when-a-host-leaves).
 
 ## Your router's DNS instead
 
 Instead of answering the names itself, ipv6ddns can put them in your router's own DNS: MikroTik, OpenWrt, OPNsense, pfSense or a UniFi gateway, among the [providers](../reference/providers.md). A DNS server that takes dynamic updates, such as BIND, works the same way, with the [`rfc2136`](../reference/providers.md#rfc2136) provider. Then there's no new DNS server to give the devices, and you skip [pointing the network at it](#point-the-network-at-it).
 
-The task is the same. The router's credential replaces the resolver's, and there's no `resolvers` block. This example is for MikroTik, with the password in a file `mikrotik_password` beside the configuration:
+The task is the same. The router's zone replaces the resolver's, and there's no `resolvers` block. This example is for MikroTik, with the password in a file `mikrotik_password` beside the configuration:
 
 ```yaml
 discovery:
-  ipv4:
-    enabled: true
+  ipv4: true
 
-credentials:
+zones:
   home:
     provider: mikrotik
-    settings:
-      address: 192.168.1.1
-      username: ipv6ddns
-      password: ${file:mikrotik_password}
-      zone: lan.example.com
-      ttl: 5m
+    address: 192.168.1.1
+    username: ipv6ddns
+    password: ${file:mikrotik_password}
+    zone: lan.example.com
+    ttl: 5m
 
 tasks:
   lan:
-    filter:
-      - ip:
+    hosts:
+      - address:
           family:
             - 4
             - 6
-          type:
-            - "!link_local"
-    endpoints:
+    names:
       home:
-        - "{hostname}"
-        - "{n}.{hostname}"
+        - "{hostname}-{n}"
 
 listeners:
   web:
     listen:
       - http://8053
 
-webservers:
-  main:
-    listeners:
-      - web
+web:
+  listeners:
+    - web
 ```
 
 [MikroTik as a DNS provider](../mikrotik.md#dns-provider) describes the user ipv6ddns needs on the router. The other routers have pages of their own, [OpenWrt](../openwrt.md#dns-provider), [OPNsense](../opnsense.md#dns-provider), [pfSense](../pfsense.md#dns-provider) and [UniFi](../unifi.md#dns-provider), and their settings are in the [providers reference](../reference/providers.md).
 
 For a UniFi gateway, the names are its DNS Records, which the devices get when they use the gateway as their DNS server, as they do by default. Create an API key in the console, under Settings, Control Plane, Integrations, and put it in a file `unifi_api_key`. The console's certificate is its own, so give its fingerprint, which `openssl s_client -connect 192.168.1.1:443 </dev/null | openssl x509 -outform der | openssl dgst -sha256` shows:
 
+<!-- part -->
 ```yaml
-credentials:
+# In place of the zone home above.
+zones:
   home:
     provider: unifi
-    settings:
-      address: https://192.168.1.1
-      api_key: ${file:unifi_api_key}
-      tls_fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-      zone: lan.example.com
+    url: https://192.168.1.1
+    api_key: ${file:unifi_api_key}
+    tls_fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    zone: lan.example.com
 ```
 
 A self-hosted UniFi Network Application has no API keys: give `username` and `password` instead, of a local user.

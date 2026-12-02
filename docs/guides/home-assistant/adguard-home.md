@@ -9,36 +9,30 @@ This page is the app's side of the guide [every device by name, in AdGuard Home]
 This is the whole `config.yaml`: the blocks of the starting file, with the guide's configuration added to them.
 
 ```yaml
-credentials:
+zones:
   adguard:
     provider: adguardhome
-    settings:
-      address: http://127.0.0.1:45158
-      zone: lan.example.com
+    url: http://127.0.0.1:45158
+    zone: lan.example.com
 
 tasks:
   lan:
-    filter:
-      - ip:
+    hosts:
+      - address:
           family:
             - 4
             - 6
-          type:
-            - "!link_local"
-    endpoints:
+    names:
       adguard:
-        - "{hostname}"     # printer.lan.example.com
-        - "{n}.{hostname}" # 1.printer.lan.example.com, 2.printer.lan.example.com when two say printer
+        - "{hostname}-{n}" # printer.lan.example.com, and printer-2.lan.example.com when two say printer
   homeassistant:
-    filter:
+    hosts:
       - self: true         # this machine: Home Assistant, and the apps on its network
-        ip:
+        address:
           family:
             - 4
             - 6
-          type:
-            - "!link_local"
-    endpoints:
+    names:
       adguard:
         - homeassistant    # homeassistant.lan.example.com
 
@@ -47,20 +41,24 @@ listeners:
   app:
     listen:
       - http://172.30.32.1:8053
-webservers:
-  main:
-    listeners:
-      - app
+  homeassistant:
+    listen:
+      - esphome://6053
 
-log_level: info
+web:
+  listeners:
+    - app
 
 homeassistant:
-  listen: 6053
+  listeners:
+    - homeassistant
   key_provisioning: true
 
+log:
+  level: info
+
 discovery:
-  ipv4:
-    enabled: true          # added: the IPv4 addresses too
+  ipv4: true               # added: the IPv4 addresses too
   exclude_interfaces:
     - hassio
     - docker0
@@ -69,10 +67,10 @@ discovery:
 
 This configuration differs from the plain guide's in four ways:
 
-- **The address is `http://127.0.0.1:45158`, with no user.** Both apps are on the Home Assistant machine's own network. The AdGuard Home app has its web interface there, on that port, and asks for no login: Home Assistant does that for it.
+- **The `url` is `http://127.0.0.1:45158`, with no user.** Both apps are on the Home Assistant machine's own network. The AdGuard Home app has its web interface there, on that port, and asks for no login: Home Assistant does that for it.
 - **The `homeassistant` task** names Home Assistant itself. `self: true` takes the addresses of the machine the app runs on, so the name doesn't depend on Home Assistant saying its name.
 - **`discovery.ipv4`** goes into the `discovery` block the file already has, beside `exclude_interfaces`.
-- **There is no new `webservers` block.** The plain guide's web report is the app's page here, and the `listeners` and `webservers` blocks of the starting file already serve it.
+- **There is no new `web` block.** The plain guide's web report is the app's page here, and the `listeners` and `web` blocks of the starting file already serve it.
 
 Restart the app. Its page lists the names under `DNS`, each with its addresses and its last update.
 

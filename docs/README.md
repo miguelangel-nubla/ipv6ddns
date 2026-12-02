@@ -7,13 +7,14 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 ## Getting started
 
 - [Installation and running](installation.md): binaries, Docker, what discovery needs, flags, the web report, health and metrics, several instances at once.
+- [Upgrading to 0.32](migration.md): the rewrite's configuration, key by key, for a configuration of 0.31.
 - [Guides](guides/README.md): complete common setups, such as [every machine on the network by name](guides/network-wide-names.md) and [a public name for any device, over IPv6](guides/public-ipv6-names.md). With [AdGuard Home](guides/adguard-home.md) or [Pi-hole](guides/pi-hole.md), ipv6ddns writes the names into the one you already run.
 - [Guides for the Home Assistant app](guides/home-assistant/README.md): what changes in each guide when ipv6ddns runs as the app.
 
 ## Configuring
 
 - [Configuration](configuration.md): the file's structure, its parts, secrets, validation.
-- [Discovery](discovery.md): how hosts are found over IPv6 and IPv4, and by which protocols. Also the hosts' names, the plugins that read your routers, interfaces, and lifetimes.
+- [Discovery](discovery.md): how hosts are found over IPv6 and IPv4, and the hosts' names. Also the plugins that read your routers, interfaces, and lifetimes.
 - [Filtering](filtering.md): which addresses of which hosts a name gets.
 - [Names by the hosts' names](hostnames.md): a name for every host, from what the host calls itself, with `{hostname}`, `{n}` and `{mac}`.
 - [Sources](sources.md): addresses without a MAC, such as the network's public IPv4.
@@ -35,8 +36,8 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 
 ## Reference
 
-- [Configuration reference](reference/configuration.md): every key, generated from the schema.
-- [Providers reference](reference/providers.md): every DNS provider's settings.
+- [Configuration reference](reference/configuration.md): every key, made of the code, and its [schema](reference/config.schema.json), for an editor.
+- [Providers reference](reference/providers.md): every DNS provider's keys.
 
 ## Background
 

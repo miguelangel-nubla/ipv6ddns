@@ -1,0 +1,61 @@
+<span>DNS: 2 names, 2 with addresses, 0 without; 0 failing</span>
+    <span>lan.example.com, answered by the resolver lan</span>
+        <span class="works">laptop.lan.example.com:</span>
+            <span>192.168.1.60</span>
+            <span>fd12:3456:789a::60</span>
+        <span class="works">nas.lan.example.com:</span>
+            <span>192.168.1.50</span>
+            <span>fd12:3456:789a::50</span>
+
+<span>Resolvers: 1, 1 serving</span>
+    <span class="works">lan: serving</span>
+        <span>Listening: dns://192.168.1.2:53</span>
+        <span>Zones: lan.example.com (2 names, 0 records, TTL 60s)</span>
+        <span>Upstream: 9.9.9.9 (0 failed)</span>
+        <span>Queries: local 2, nodata 0, forwarded 2, cached 1, blocked 0, refused 0, servfail 0</span>
+        <span>Cache: 2 of 10000</span>
+
+<span>Listeners:</span>
+    <span>lan:</span>
+        <span>dns://192.168.1.2:53</span>
+    <span>web:</span>
+        <span>http://127.0.0.1:8053</span>
+
+<span>Discovery: 3 hosts, 2 named, 7 addresses</span>
+    <span>00:11:22:33:44:55</span>
+        <span>names:</span>
+            <span>nas                                                      2s     59m58s</span>
+                <span>mdns on lan0                                         2s     59m58s</span>
+        <span>addresses:</span>
+            <span>192.168.1.50                                             3s     59m58s</span>
+                <span>arp:answered on lan0                                 3s     59m57s</span>
+                <span>mdns:heard on lan0                                   3s     59m58s</span>
+            <span>fd12:3456:789a::50                                     1m3s     59m58s</span>
+                <span>ndp:heard on lan0                                    3s     59m57s</span>
+                <span>ping:answered on lan0                                3s     59m57s</span>
+                <span>reported by kernel from neighbors on lan0          1m3s     58m56s</span>
+                <span>mdns:heard on lan0                                   3s     59m58s</span>
+                <span>mdns:announced on lan0                               2s     59m58s</span>
+    <span>00:11:22:33:44:66</span>
+        <span>names:</span>
+            <span>laptop                                                   2s     59m59s</span>
+                <span>mdns on lan0                                         2s     59m59s</span>
+        <span>addresses:</span>
+            <span>192.168.1.60                                             2s     59m59s</span>
+                <span>arp:answered on lan0                                 2s     59m57s</span>
+                <span>mdns:heard on lan0                                   2s     59m59s</span>
+                <span>reported by kernel from neighbors on lan0            2s     59m57s</span>
+            <span>fd12:3456:789a::60                                     1m3s     59m59s</span>
+                <span>reported by kernel from neighbors on lan0          1m3s     58m56s</span>
+                <span>ndp:heard on lan0                                    3s     59m57s</span>
+                <span>ping:answered on lan0                                3s     59m57s</span>
+                <span>mdns:heard on lan0                                   2s     59m59s</span>
+                <span>mdns:announced on lan0                               2s     59m59s</span>
+    <span>06:e4:f7:7f:eb:83</span>
+        <span>addresses:</span>
+            <span>192.168.1.2                                              3s this machine's</span>
+                <span>own on lan0                                          3s this machine's</span>
+            <span>fd12:3456:789a::2                                        3s this machine's</span>
+                <span>own on lan0                                          3s this machine's</span>
+            <span>fe80::88ff:33ff:fe95:d1d9                                2s this machine's</span>
+                <span>own on lan0                                          2s this machine's</span>

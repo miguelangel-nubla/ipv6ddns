@@ -37,10 +37,10 @@ The web report, or `--live` in a terminal, shows each name, with its addresses a
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.svg">
-  <img src="docs/images/report-light.svg" alt="The report: every name with its addresses and its last update, then the built-in DNS server, then the hosts found with their names. The count of names and the serving DNS server are in green.">
+  <img src="docs/images/report-light.svg" alt="The report: every name with its addresses, the names in green, then the built-in DNS server, serving, in green, with its queries and its cache, then the listeners, then the hosts found, each with its names and addresses and how each was seen.">
 </picture>
 
-The two times on each line are how long the address has left before it expires, and how long it has been seen. In a browser and in a terminal the report has colors: red for what fails, amber for what waits or has no address, green for what works. The words say the same without them. The same state is served as JSON at `/status.json`, and as Prometheus metrics at `/metrics`.
+Under the hosts found, the two times of each name and address are how long ago it was first seen, and how long it has left before it expires. In a browser and in a terminal the report has colors: red for what fails, amber for what waits or has no address, green for what works. The words say the same without them. The same state is served as JSON at `/status.json`, and as Prometheus metrics at `/metrics`.
 
 ## How it works
 
@@ -62,40 +62,36 @@ listeners:
   web:
     listen:
       - http://127.0.0.1:8053
-webservers:
-  main:
-    listeners:
-      - web
+web:
+  listeners:
+    - web
 
 tasks:
   webserver:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-        ip:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
           type:
             - global
-    endpoints:
+    names:
       cloudflare:
         - www           # www.example.com
 
-credentials:
+zones:
   cloudflare:
     provider: cloudflare
-    settings:
-      api_token: ${CLOUDFLARE_TOKEN}
-      zone: example.com
-      ttl: 1h
-      proxied: false
+    token: ${CLOUDFLARE_TOKEN}
+    zone: example.com
+    ttl: 1h
 ```
 
 Run it with Docker, on the host's network and with `CLOUDFLARE_TOKEN` in its environment: see [installation](docs/installation.md#with-docker-compose). The report is then at `http://127.0.0.1:8053`.
 
-For a complete setup, pick a [guide](docs/guides/README.md) instead.
+For a complete setup, pick a [guide](docs/guides/README.md) instead. Upgrading from 0.31, whose configuration 0.32 doesn't read: see [upgrading to 0.32](docs/migration.md).
 
 ## Install
 
-- **Binaries** for Linux, macOS, FreeBSD and the other BSDs, and for Solaris and Windows, where discovery finds less, are on the [releases page](https://github.com/miguelangel-nubla/ipv6ddns/releases). Discovery listens to the network, so it needs [a few privileges](docs/installation.md#what-discovery-needs).
+- **Binaries** for Linux and macOS, and for Windows, FreeBSD and NetBSD, where discovery finds no host by itself yet, are on the [releases page](https://github.com/miguelangel-nubla/ipv6ddns/releases). Discovery listens to the network, so it needs [a few privileges](docs/installation.md#what-discovery-needs).
 - **Packages** for Debian and Ubuntu (`.deb`), Fedora and RHEL (`.rpm`), Arch (`.pkg.tar.zst`) and Alpine (`.apk`) are on the same page. They install ipv6ddns as a service, with a starting configuration. See [as a service](docs/installation.md#as-a-service).
 - **NixOS**: the repository is a flake, with a module. See [on NixOS](docs/installation.md#on-nixos).
 - **Homebrew**, on macOS: `brew install miguelangel-nubla/tap/ipv6ddns`.
@@ -128,11 +124,10 @@ The full index is in [docs](docs/README.md).
 | [OPNsense](docs/opnsense.md) | Unbound as a DNS provider, the firewall as a discovery plugin, and a source of its public addresses |
 | [pfSense](docs/pfsense.md) | The DNS Resolver as a DNS provider, the firewall as a discovery plugin, and a source of its public addresses |
 | **Reference** | |
-| [Configuration reference](docs/reference/configuration.md) | Every key, generated from the schema |
+| [Configuration reference](docs/reference/configuration.md) | Every key, made of the code |
 | [Providers reference](docs/reference/providers.md) | Every provider's settings |
 | **Background** | |
 | [How it works](docs/how-it-works.md) | The problem, and the design |
-
-Host discovery is done by the [ipv6disc](https://github.com/miguelangel-nubla/ipv6disc) library, which you can also use on its own.
+| [Upgrading to 0.32](docs/migration.md) | The configuration of 0.31, key by key, in 0.32's words |
 
 To contribute, for example by adding a DNS provider, see [CONTRIBUTING.md](CONTRIBUTING.md). To report a security issue, see [SECURITY.md](SECURITY.md).

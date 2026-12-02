@@ -11,34 +11,31 @@ Put the Cloudflare token in a file `cloudflare_token`, beside `config.yaml`. To 
 This is the whole `config.yaml`: the blocks of the starting file, with the guide's configuration added to them. The examples use `example.com` for the domain, and `00:11:22:33:44:55` for the device's MAC. Use your own. The app's page lists every host found, with its MAC.
 
 ```yaml
-credentials:
+zones:
   cloudflare:
     provider: cloudflare
-    settings:
-      api_token: ${file:/config/cloudflare_token}
-      zone: example.com
-      ttl: 5m
-      proxied: false
+    token: ${file:/config/cloudflare_token}
+    zone: example.com
+    ttl: 5m
 
 tasks:
   nas:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-        ip:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
           type:
             - global
-    endpoints:
+    names:
       cloudflare:
         - nas              # nas.example.com
   homeassistant:
-    filter:
+    hosts:
       - self: true         # this machine: Home Assistant, and the apps on its network
-        ip:
+        address:
           type:
             - global
             - "!temporary"
-    endpoints:
+    names:
       cloudflare:
         - ha               # ha.example.com
 
@@ -47,16 +44,21 @@ listeners:
   app:
     listen:
       - http://172.30.32.1:8053
-webservers:
-  main:
-    listeners:
-      - app
+  homeassistant:
+    listen:
+      - esphome://6053
 
-log_level: info
+web:
+  listeners:
+    - app
 
 homeassistant:
-  listen: 6053
+  listeners:
+    - homeassistant
   key_provisioning: true
+
+log:
+  level: info
 
 discovery:
   exclude_interfaces:
@@ -69,7 +71,7 @@ This configuration differs from the plain guide's in three ways:
 
 - **The `homeassistant` task** gives Home Assistant itself a public name. `self: true` takes the addresses of the machine the app runs on, so there is no MAC to look up. For its own machine, the app knows which addresses are temporary, and `"!temporary"` leaves them out. Leave the task out if you don't want Home Assistant reached from outside.
 - **The token's file** is `/config/cloudflare_token`, not a name alone.
-- **There is no new `webservers` block.** The plain guide's web report is the app's page here, and the `listeners` and `webservers` blocks of the starting file already serve it.
+- **There is no new `web` block.** The plain guide's web report is the app's page here, and the `listeners` and `web` blocks of the starting file already serve it.
 
 Restart the app. Its page lists both names under `DNS`, each with its addresses and its last update.
 

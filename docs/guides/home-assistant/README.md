@@ -8,9 +8,10 @@ The steps below cover those three things, for every guide. Each guide for the ap
 
 1. **Install the app**, and start it once, as [its documentation](../../../homeassistant/addon/DOCS.md#installation) says. It writes a starting `config.yaml`. Until you add tasks, it only discovers.
 2. **Edit `config.yaml`** with the File editor or Studio Code Server app. The file is in the app's folder, `addon_configs/<id>_ipv6ddns` (`app_configs` in recent versions of Home Assistant).
-3. **Keep what the starting file has.** It has four blocks:
-   - `listeners` and `webservers` serve the app's page.
+3. **Keep what the starting file has.** It has five blocks:
+   - `listeners` and `web` serve the app's page, and say where Home Assistant connects to the device.
    - `homeassistant` makes ipv6ddns a device in Home Assistant.
+   - `log` says how much the log says.
    - `discovery` leaves out Home Assistant's own containers.
 
    Add a guide's blocks to the file, beside these. When a guide has a block that the file already has, such as `discovery`, put the guide's keys into the existing block. A key written twice is an error, and the app doesn't start.

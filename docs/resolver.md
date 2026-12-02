@@ -2,7 +2,7 @@
 
 ipv6ddns can be the DNS server of your network. A resolver answers three kinds of query:
 
-- **The names your tasks publish** in its zones, with the addresses discovery finds for them, as soon as it finds them. A zone is a credential with the provider `resolver`.
+- **The names your tasks publish** in its zones, with the addresses discovery finds for them, as soon as it finds them. A zone is one of `zones`, with the provider `resolver`.
 - **Records you write** yourself.
 - **Everything else**, which it forwards to its upstream servers, such as your router or a public resolver.
 
@@ -30,28 +30,25 @@ resolvers:
     records:                              # records for names outside its zones, written in full
       - www.example.com. CNAME nas.lan.example.com.
 
-credentials:
+zones:
   home:
-    provider: resolver                    # a zone the resolver answers
-    settings:
-      resolver: lan                       # needed only with more than one resolver
-      zone: lan.example.com
-      records:                            # relative to the zone, or absolute within it
-        - printer A 192.168.1.20
-        - files CNAME nas
-        - _ipp._tcp SRV 0 0 631 printer
+    provider: resolver                    # a zone the resolvers answer
+    zone: lan.example.com
+    records:                              # relative to the zone, or in full within it
+      - printer A 192.168.1.20
+      - files CNAME nas
+      - _ipp._tcp SRV 0 0 631 printer
 
 tasks:
   nas:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-    endpoints:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
       home:                               # nas.lan.example.com
         - nas
 ```
 
-Every key is in the reference: [`resolvers`](reference/configuration.md#resolvers), [`listeners`](reference/configuration.md#listeners), and [the provider's settings](reference/providers.md#resolver). For a whole setup, see the guide [every machine on the network by name](guides/network-wide-names.md).
+Every key is in the reference: [`resolvers`](reference/configuration.md#resolvers), [`listeners`](reference/configuration.md#listeners), and [the zone's keys](reference/providers.md#resolver). For a whole setup, see the guide [every machine on the network by name](guides/network-wide-names.md).
 
 ## A resolver
 
@@ -114,7 +111,7 @@ How many upstream answers the resolver keeps in [its cache](#the-cache): `10000`
 
 ## Listeners
 
-A listener is where servers listen: a set of entries under the top-level `listeners`, by a name of your choice. A resolver names it in its `listeners`, and so does a [web server](installation.md#the-web-report).
+A listener is where servers listen: a set of entries under the top-level `listeners`, by a name of your choice. A resolver names it in its `listeners`, and so do the [web server](installation.md#the-web-report), in `web.listeners`, and [Home Assistant's device](home-assistant-integration.md), in `homeassistant.listeners`.
 
 ```yaml
 listeners:
@@ -132,10 +129,9 @@ resolvers:
     upstream:
       - 192.168.1.1
 
-webservers:
-  main:
-    listeners:
-      - lan
+web:
+  listeners:
+    - lan
 ```
 
 Each entry starts with its scheme, which says what it serves and its port by default:
@@ -145,8 +141,9 @@ Each entry starts with its scheme, which says what it serves and its port by def
 | `dns://` | plain DNS, over UDP and TCP, for a resolver | 53 |
 | `tls://` | [DNS over TLS](#encrypted-dns-for-the-clients), for a resolver | 853 |
 | `quic://` | [DNS over QUIC](#encrypted-dns-for-the-clients), over UDP, for a resolver | 853 |
-| `https://` | HTTPS: DNS over HTTPS at `/dns-query`, for a resolver, and the report, for a web server | 443 |
-| `http://` | HTTP, for a web server's report | 8053 |
+| `https://` | HTTPS: DNS over HTTPS at `/dns-query`, for a resolver, and the report, for the web server | 443 |
+| `http://` | HTTP, for the web server's report | 8053 |
+| `esphome://` | ESPHome's native API, for [Home Assistant's device](home-assistant-integration.md) | 6053 |
 
 After the scheme, an entry is one of:
 
@@ -160,16 +157,16 @@ On a router, a port alone includes the router's public address. Give the clients
 The listener's keys besides `listen`:
 
 - **`tls`** is the certificate of its encrypted entries, `tls://`, `quic://` and `https://`, whichever server answers them: the name of one of [`certificates`](#the-certificate-it-shows). It is required with an encrypted entry, and only then.
-- **`allow`** is the clients its servers answer there. A server's own `allow` replaces it, on all its listeners. Without either, a resolver answers the networks of the addresses it listens on, and a web server everyone. An `allow` given empty, as `allow: ${ALLOWED}` of a variable that is empty, is an error rather than that default. The web server's clients outside its `allow` get `403`.
+- **`allow`** is the clients its servers answer there. A resolver's own `allow` replaces it, on all its listeners. Without either, a resolver answers the networks of the addresses it listens on, and the web server everyone. An `allow` given empty, as `allow: ${ALLOWED}` of a variable that is empty, is an error rather than that default. The web server's clients outside the listener's `allow` get `403`.
 
 The rules:
 
-- **A listener has one resolver and one web server at most.** A server can name several listeners.
-- **Every entry needs a server that serves it.** A `dns://`, `tls://` or `quic://` entry needs a resolver that uses the listener, an `http://` entry a web server, and an `https://` entry either. A listener that no server uses is refused at start too.
+- **A listener has one resolver at most.** A server can name several listeners.
+- **Every entry needs a server that serves it.** A `dns://`, `tls://` or `quic://` entry needs a resolver that uses the listener, an `http://` entry the web server, an `esphome://` entry Home Assistant's device, and an `https://` entry a resolver or the web server. A listener that no server uses is refused at start too.
 
 ### Sharing an HTTPS port
 
-A resolver and a web server can share a listener. On its `https://` entries, `/dns-query` is the resolver's DNS over HTTPS, and every other path is the web server's: `https://dns.lan.example.com/dns-query` for the clients, and `https://dns.lan.example.com/` for the report.
+A resolver and the web server can share a listener. On its `https://` entries, `/dns-query` is the resolver's DNS over HTTPS, and every other path is the web server's: `https://dns.lan.example.com/dns-query` for the clients, and `https://dns.lan.example.com/` for the report.
 
 ```yaml
 listeners:
@@ -194,11 +191,10 @@ resolvers:
     upstream:
       - 192.168.1.1
 
-webservers:
-  main:
-    listeners:
-      - lan
-      - web
+web:
+  listeners:
+    - lan
+    - web
 
 certificates:
   home:
@@ -332,16 +328,16 @@ The host is either an address or a host name. A host name is looked up through `
 
 ### The certificate
 
-The server's certificate is always verified against the system's certificate authorities, for the host as you wrote it:
+The server's certificate is always checked as the system trusts certificates, for the host as you wrote it:
 
 - For a host name, the certificate must be for that name. The connection also asks for that name (its SNI).
 - For an address, the certificate must contain that address. The certificate of `1.1.1.1` does, but few others do.
 
 There's no option to turn verification off. A server whose certificate doesn't verify is skipped, like one that is down, and counts in `ipv6ddns_resolver_upstream_failures_total`.
 
-On Linux, Go reads the system's certificate authorities from the usual places of each distribution. To use others instead, for a server whose certificate comes from your own authority, set the environment variable `SSL_CERT_FILE` (a file of PEM certificates) or `SSL_CERT_DIR` (directories of them).
+On Linux, ipv6ddns reads the system's certificate authorities from the usual places of each distribution. To use others instead, for a server whose certificate comes from your own authority, set the environment variable `SSL_CERT_FILE` (a file of PEM certificates) or `SSL_CERT_DIR` (directories of them). On macOS and Windows, the system checks the certificate.
 
-The Docker image has Alpine's `ca-certificates`. Another image must have certificate authorities too, or no certificate verifies: `x509: certificate signed by unknown authority`.
+The packages depend on `ca-certificates`, and the Docker image has Alpine's. On a machine with no certificate authorities at all, ipv6ddns says so once in the log, and every server of HTTPS and of DNS over TLS fails its check.
 
 ### Connections
 
@@ -386,13 +382,12 @@ certificates:
     certificate: /etc/ssl/dns/fullchain.pem
     key: /etc/ssl/dns/privkey.pem
 
-credentials:
+zones:
   home:
     provider: resolver
-    settings:
-      zone: lan.example.com
-      records:
-        - dns A 192.168.1.2     # the name in the certificate, at this machine
+    zone: lan.example.com
+    records:
+      - dns A 192.168.1.2       # the name in the certificate, at this machine
 ```
 
 Everything else is the same on every transport: the same answers, the same [`allow`](#allow), the same counts in the status and the metrics. The status lists each encrypted address with its scheme, as `tls://192.168.1.2:853`.
@@ -407,7 +402,7 @@ Clients check the certificate. Most of them only accept one that a public author
 
 A name in `home.arpa`, or a certificate you signed yourself, only works with clients you can give your own authority to, such as `dig` and `kdig` on Linux.
 
-The report names the certificate under its resolver, and has a `Certificates:` section: each certificate, the servers that show it, its names, and until when, in amber two weeks before it expires, and in red once it has. If a renewed file doesn't read, the servers keep showing the certificate they had, and the report and the log say why. `/status.json` has them as `certificates`.
+The report has a `Certificates:` section: each certificate, its names, and until when, in amber two weeks before it expires, and in red once it has. If a renewed file doesn't read, the servers keep showing the certificate they had, and the report and the log say why. `/status.json` has them as `certificates`, each with its `names`, `not_after`, `expires_in_seconds`, whether it is got by `acme`, and, of one that is, the `next_attempt_in_seconds`.
 
 ### A certificate from Let's Encrypt
 
@@ -432,33 +427,30 @@ certificates:
   home:
     acme:
       names:
-        - dns.lan                  # dns.lan.example.com, in the zone of the credential
-      credential: public
+        - dns.lan                  # dns.lan.example.com, in the zone public
+      zone: public
 
-credentials:
+zones:
   public:                          # your public domain, at its DNS provider
     provider: cloudflare
-    settings:
-      api_token: ${file:cloudflare_token}
-      zone: example.com
-      ttl: 1h
-      proxied: false
+    token: ${file:cloudflare_token}
+    zone: example.com
   home:
     provider: resolver
-    settings:
-      zone: lan.example.com
-      records:
-        - dns A 192.168.1.2        # the name in the certificate, at this machine
+    zone: lan.example.com
+    records:
+      - dns A 192.168.1.2          # the name in the certificate, at this machine
 ```
 
-- **`names`** are the names the certificate is for, relative to the zone of `credential`, as an endpoint's names are. A wildcard, as `*.lan`, is one too.
-- **`credential`** is the credential of your public zone, which writes the challenge's record. Its provider must be one that writes TXT records, as the [providers reference](reference/providers.md) marks them. A DuckDNS name has one TXT record, so its certificate can only be for that name.
+- **`names`** are the names the certificate is for, relative to the zone of `zone`, as a task's names are. A wildcard, as `*.lan`, is one too.
+- **`zone`** is the zone of your public domain, one of `zones`, which writes the challenge's record. Its provider must be one that writes TXT records, as the [providers reference](reference/providers.md) marks them. A DuckDNS name has one TXT record, so its certificate can only be for that name.
 - **`email`** is an address Let's Encrypt may write to about the account. It no longer sends mail about certificates that end. Optional.
 - **`directory`** is the authority, Let's Encrypt by default. Its staging directory, `https://acme-staging-v02.api.letsencrypt.org/directory`, has no limits but signs certificates that no client trusts: use it to try the setup.
+- **`root`** is the certificate, in PEM, of an authority of your own that signs its directory's certificate. Without it, the directory's certificate is checked as the system trusts certificates.
 
 The certificate and its key go to the certificate's `certificate` and `key`, by default `tls/<name>/fullchain.pem` and `privkey.pem` in the [state folder](configuration.md#state), as `tls/home/`, with the account's key, `acme-account.key`, beside them. Keep that folder across restarts and updates: a certificate is got again only when it's due.
 
-- **At the first start** there is no certificate yet. The resolver answers plain DNS at once, and refuses the encrypted connections for the minute or so it takes. The report says `home (resolver lan): none yet`.
+- **At the first start** there is no certificate yet. The resolver answers plain DNS at once, and refuses the encrypted connections for the minute or so it takes. The report says `home: for dns.lan.example.com; none yet: it is being got`.
 - **Renewal** comes once two thirds of the certificate's lifetime have passed, 30 days before the end of one of 90 days, without a restart.
 - **A failed attempt** is tried again an hour later. The report and the log say why, and the resolver keeps showing the certificate it has meanwhile.
 
@@ -475,6 +467,7 @@ The certificate and its key go to the certificate's `certificate` and `key`, by 
 
 A client that uses the name finds it through the DNS it has already, before it uses the resolver, so the name needs a record wherever that DNS looks: in the resolver's zone, when the clients already use it, or at your DNS provider, which every DNS finds. ipv6ddns can keep that record itself, with a task of a [static source](sources.md#types):
 
+<!-- part -->
 ```yaml
 # Added to the configuration above: the resolver's name, of its address, at the provider.
 sources:
@@ -487,7 +480,7 @@ tasks:
   resolver:
     sources:
       - resolver-address
-    endpoints:
+    names:
       public:
         - dns.lan
 ```
@@ -510,21 +503,20 @@ ipv6ddns's own web server can share port 443 with DNS over HTTPS, on one [listen
 
 ## A zone
 
-A credential with the provider `resolver` is a zone that a resolver answers. Its settings:
+A zone of `zones` with the provider `resolver` is a zone that the resolvers answer. Its keys:
 
 - **`zone`** is the zone's name.
-- **`resolver`** is the name of the resolver that answers it. You can leave it out when there's only one resolver.
-- **`resolvers`** are the names of several resolvers that answer it, instead of `resolver`.
+- **`resolvers`** are the resolvers that answer it, by name. Without it, every resolver does.
 - **`records`** are records for the zone's other names, the ones no task publishes. Write each name relative to the zone, or in full within it, such as `printer.lan.example.com.`.
 - **`ttl`** is the TTL of a name's addresses, and of the zone's records that don't give their own. It is `1m` by default. An answer never outlasts its addresses: when one of them expires sooner than `ttl`, the answer has the time it has left, so clients drop it when the resolver does.
 
-The names in the zone come from the tasks' endpoints, as for any provider: `nas` is `nas.lan.example.com`, `""` is `lan.example.com` itself, and `"*.nas"` is a wildcard.
+The names in the zone come from the tasks' `names`, as for any provider: `nas` is `nas.lan.example.com`, `@` is `lan.example.com` itself, and `"*.nas"` is a wildcard.
 
-The credential's [`debounce`](configuration.md#its-parts) is zero by default for this provider, so a change is answered at once.
+A change is answered at once, and nothing can fail, so a zone of the resolvers has no `debounce` and no `retry`: either is an error there.
 
 A zone with no task still serves its records.
 
-One zone can be answered by several resolvers, as two that differ in their upstream servers or their allow: a resolver for the whole network, and one for the children's devices with a filtering upstream. List them in `resolvers`:
+One zone can be answered by several resolvers, as two that differ in their upstream servers or their allow: a resolver for the whole network, and one for the children's devices with a filtering upstream. Without `resolvers`, every resolver answers a zone; to say which, list them:
 
 ```yaml
 listeners:
@@ -549,19 +541,18 @@ resolvers:
     upstream:
       - 1.1.1.3                           # a filtering upstream
 
-credentials:
+zones:
   home:
     provider: resolver
-    settings:
-      zone: lan.example.com
-      resolvers:
-        - lan
-        - kids
+    zone: lan.example.com
+    resolvers:
+      - lan
+      - kids
 ```
 
 Both resolvers then answer the same zone: its records, the tasks' names with their current addresses, its wildcards and the reverse names of those addresses. The zone is held once, so a change of an address, or a dynamic update that changes it, is answered by both at once. Neither asks its upstream servers a name the zone has. A key of [dynamic updates](#dynamic-updates) still belongs to one resolver, which takes its updates, and what it changes is seen by every resolver of the zone.
 
-Two resolvers can each have a zone with the same name, through two credentials. The same name then has a different answer on each network, which is called a split horizon. For example, `nas.lan.example.com` can have the LAN's addresses on one resolver and the VPN's on the other.
+Two resolvers can each have a zone with the same name, as two of `zones`, each with its own `resolvers`. The same name then has a different answer on each network, which is called a split horizon. For example, `nas.lan.example.com` can have the LAN's addresses on one resolver and the VPN's on the other.
 
 ## Choosing a domain
 
@@ -601,19 +592,19 @@ resolvers:
     listeners:
       - lan
     upstream: 192.168.1.1
-credentials:
+
+zones:
   home:
     provider: resolver
-    settings:
-      zone: lan.example.com
-      records:
-        - printer A 192.168.1.20
-        - printer AAAA fd00::20
-        - printer 300 TXT "color"
-        - files CNAME nas              # nas.lan.example.com
-        - "*.dev CNAME nas"            # anything under dev.lan.example.com without records of its own
-        - _ipp._tcp SRV 0 0 631 printer
-        - "@ MX 10 mail.example.com."  # the zone itself
+    zone: lan.example.com
+    records:
+      - printer A 192.168.1.20
+      - printer AAAA fd00::20
+      - printer 300 TXT "color"
+      - files CNAME nas              # nas.lan.example.com
+      - "*.dev CNAME nas"            # anything under dev.lan.example.com without records of its own
+      - _ipp._tcp SRV 0 0 631 printer
+      - "@ MX 10 mail.example.com."  # the zone itself
 ```
 
 Several records with the same name and type are answered together, like the two addresses of `printer` above.
@@ -622,17 +613,14 @@ Any type works, with two exceptions: an SOA, which the resolver makes itself, an
 
 ## Dynamic updates
 
-Other machines can change some records through the resolver, with RFC 2136 dynamic updates signed with a TSIG key. ipv6ddns writes each change where it belongs: through a credential, to a source, or to discovery. Each key may change only what its permissions say.
+Other machines can change some records through the resolver, with RFC 2136 dynamic updates signed with a TSIG key. ipv6ddns writes each change where it belongs: at a zone's provider, to a source, or to discovery. Each key may change only what its permissions say.
 
 ```yaml
-credentials:
+zones:
   public:
     provider: cloudflare
-    settings:
-      api_token: ${file:cloudflare_token}
-      zone: example.com
-      ttl: 1h
-      proxied: false
+    token: ${file:cloudflare_token}
+    zone: example.com
 
 listeners:
   home:
@@ -651,7 +639,7 @@ resolvers:
           secret: ${file:tsig_nas}
           permissions:
             - challenges:
-                credential: public
+                zone: public
                 names:
                   - nas.lan
 ```
@@ -666,18 +654,19 @@ Each permission is of one kind:
 
 | Kind | What the key may change | Who sends it |
 |---|---|---|
-| `challenges` | The TXT records of the DNS challenge, `_acme-challenge` of each name, written through a credential of the public zone | certbot, lego or acme.sh on another machine, to get a certificate: see [certificates for other machines](guides/certificates-for-other-machines.md) |
+| `challenges` | The TXT records of the DNS challenge, `_acme-challenge` of each name, written at the provider of the public zone | certbot, lego or acme.sh on another machine, to get a certificate: see [certificates for other machines](guides/certificates-for-other-machines.md) |
 | `addresses` | The A and AAAA records of one name, which become the addresses of a push [source](sources.md#a-keys-updates) | A host that updates its own address with `nsupdate`, or a router's RFC 2136 client |
 | `names` | The names of the hosts of a zone, with their addresses, which go to the hosts discovery found | A DHCP server's dynamic DNS, as Kea's or ISC dhcpd's: see [names from your DHCP server](guides/dhcp-server-names.md) |
 
 - **A key can hold several permissions.** An update goes to the first that holds all of it, so one message can't change records of two.
 - **A name can be changed by one key alone.** Two keys that could change the same name, or a challenge of a name of one of ipv6ddns's own [certificates](#a-certificate-from-lets-encrypt), are an error at start.
-- **Names are relative to the zone**, as everywhere else: `nas.lan` of the credential's zone `example.com` is `nas.lan.example.com`.
+- **Names are relative to the zone**, as everywhere else: `nas.lan` of the zone `example.com` is `nas.lan.example.com`.
 
 ### Where updates may come from
 
 A key is used only from its `allow`. A key without one uses the `allow` of `updates`, and without that, the resolver's. So a key for a machine on the internet can be let in from its network alone:
 
+<!-- part -->
 ```yaml
 # Added to the configuration above: a key for a VPS, used from its provider's network alone.
 sources:
@@ -703,7 +692,7 @@ resolvers:
                 source: vps
                 zone: example.com
             - challenges:
-                credential: public
+                zone: public
                 names:
                   - vps
 ```
@@ -729,7 +718,7 @@ Before an update, certbot and nsupdate look for the zone of the name, with SOA q
 | `SERVFAIL` | Where the change goes failed, such as the provider: nothing was changed |
 
 - **Updates come over plain DNS, UDP or TCP, and DNS over TLS.** Over DNS over HTTPS or over QUIC, signatures aren't checked, so an update, or a signed query, is refused there.
-- **The TTLs of the records sent are ignored.** What ipv6ddns writes has its own: the credential's, for instance.
+- **The TTLs of the records sent are ignored.** What ipv6ddns writes has its own: the zone's, for instance.
 - **Every update is logged**, with what it changed or why it was refused, and `/status.json` has each key's counts and its last update.
 
 ## How a query is answered
@@ -814,7 +803,7 @@ This holds whatever the upstream servers are, including a router on the network.
 
 #### Asking a local server anyway
 
-A local server may know more of these names than the resolver does. A router knows its DHCP clients, and another server may answer the reverse names of another VLAN. To ask such a server, against RFC 6303, set `forward_unknown_private_reverse_queries`:
+A local server may know more of these names than the resolver does. A router knows its DHCP clients, and another server may answer the reverse names of another VLAN. To ask such a server, against RFC 6303, set `private_reverse: forward`:
 
 ```yaml
 listeners:
@@ -828,7 +817,7 @@ resolvers:
       - lan
     upstream:
       - 192.168.1.1   # the router, which names its DHCP clients
-    forward_unknown_private_reverse_queries: true
+    private_reverse: forward
 ```
 
 Every private reverse query the resolver has no name for then goes upstream, like any other name it doesn't know. The resolver still answers the names it has itself.
@@ -873,11 +862,11 @@ resolvers:
 - **The deepest domain wins.** A name under two domains of `forward` goes to the deeper one's servers: with `example.com` and `lan.example.com`, `nas.lan.example.com` goes to the second.
 - **Only the domain's servers are asked,** in order, with 2 seconds each, as the upstream servers are. When none answers, the client gets `SERVFAIL`; the upstream servers aren't asked in their place, since they don't know the domain's names.
 - **`upstream` takes what the resolver's `upstream` takes:** an address with a port or not, `tls://` and `https://`, and a host name, which the resolver's `bootstrap` looks up.
-- **A reverse zone under a [private network's](#private-networks)** is asked of its servers, not answered as no such name: the rest of the private network's names still are. `forward_unknown_private_reverse_queries` isn't needed for it.
+- **A reverse zone under a [private network's](#private-networks)** is asked of its servers, not answered as no such name: the rest of the private network's names still are. `private_reverse: forward` isn't needed for it.
 - **Blocking still applies.** A name of a domain forwarded that a list of the resolver's [`block`](#blocking) has is answered as blocked, and isn't asked of the domain's servers. To keep a domain's names from being blocked, put it in the block's `allow`.
 - **The answers are kept in [the cache](#the-cache),** as the upstream servers' are, and counted as `forwarded` and `cached`.
 
-The [web report](installation.md#the-web-report) has a `Forward:` line for each domain, with its servers, the addresses found of those given by host name, and how many queries each didn't answer, in amber when any. `/status.json` has each resolver's `forwards`, each with its `domain`, `upstreams`, `upstream_addresses` and `upstream_failures`, and `/metrics` `ipv6ddns_resolver_forward_failures_total`, by `domain` and `upstream`.
+The [web report](installation.md#the-web-report) has a `Forward:` line for each domain, with its servers and how many queries each didn't answer, in amber when any. `/status.json` has each resolver's `forward`, each with its `domain` and its `upstream`: each server with its `server`, its `failures`, and the `addresses` found of one given by host name. `/metrics` has `ipv6ddns_resolver_forward_failures_total`, by `domain` and `upstream`.
 
 ## The cache
 
@@ -916,7 +905,7 @@ A resolver can answer the names of ads, trackers or malware as blocked, from lis
 blocklists:
   pro:                                    # a name of your choice
     url: https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt
-    interval: 24h                         # how often it is downloaded again (the default)
+    every: 24h                            # how often it is downloaded again (the default)
   tif:
     url: https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/tif-onlydomains.txt
 
@@ -988,7 +977,7 @@ A list takes little memory: the length of its names, and 4 bytes more each, abou
 ### Downloads
 
 - **At start,** each list is read from its copy in `state_dir`, in `blocklists/<name>.txt`, so a start blocks at once and needs no network. A list without a copy, as at the first start, is downloaded then. Until that succeeds, the resolvers answer without it, and the report and the log say so. The start never waits for a list.
-- **Every `interval`,** 24 hours by default and an hour at least, the list is downloaded again. The server is asked whether it changed since the copy, with `If-None-Match` and `If-Modified-Since`, so a list that didn't change isn't sent again.
+- **Every `every`,** 24 hours by default and an hour at least, the list is downloaded again. The server is asked whether it changed since the copy, with `If-None-Match` and `If-Modified-Since`, so a list that didn't change isn't sent again.
 - **A download that fails** keeps the list as it was, on disk and in memory. It is tried again 10 minutes later. So does one that isn't a list: one with no name it could read, or one that looks like the error page a server or a proxy sends in the list's place. That is a download with more unreadable lines than names, and fewer than half the names of the copy.
 - **A list of rules made for a browser,** such as EasyList, is taken, at the first download and at every update: its rules of a domain are its names, and the rest are counted as unreadable.
 - **A copy with no names,** as one emptied by hand, is not used: the list is downloaded again at the start, whole.
@@ -998,9 +987,9 @@ A list takes little memory: the length of its names, and 4 bytes more each, abou
 
 ### In the report
 
-The [web report](installation.md#the-web-report) has the lists under `Blocklists:`, each with its names, the memory they take, its URL, the resolvers that use it, the lines it couldn't read, its last success, its last download, with its error in amber when it failed, and its next. A list without names, which none of its downloads got yet, is in red. Each resolver has a `Block:` line, of its lists, its `allow`, its answer and its TTL.
+The [web report](installation.md#the-web-report) has the lists under `Blocklists:`, each with its names, the memory they take, the lines it couldn't read, its last success, whether its last download failed, in amber, and its next. A list without names, which none of its downloads got yet, is in red. Each resolver has a `Block:` line, of its lists, its `allow`, its answer and its TTL.
 
-- **`/status.json`** has them under `blocklists`, each with `url`, `names`, `bytes`, `unreadable`, `last_refresh`, `last_success`, `next_refresh`, `last_error` and `resolvers`; and each resolver's `block`, with its `lists`, `allow`, `answer` and `ttl`.
+- **`/status.json`** has them under `blocklists`, each with `names`, `bytes`, `unreadable`, `last_success_seconds_ago`, `last_refresh_seconds_ago`, `next_refresh_in_seconds` and `error`; and each resolver's `block`, with its `lists`, `allow`, `answer` and `ttl`.
 - **`/metrics`** has `ipv6ddns_blocklist_names`, `ipv6ddns_blocklist_last_success_timestamp_seconds` and `ipv6ddns_blocklist_last_refresh_failed`, by `blocklist`.
 
 ## The rules
@@ -1009,55 +998,48 @@ The configuration is checked at the start. A mistake stops the start, and the er
 
 | The mistake | The error |
 |---|---|
-| A resolver without `listeners` | `resolvers.lan.listeners is missing: give the listeners where the resolver answers, under listeners, as dns://192.168.1.2 for this machine's address on the clients' network. Without a port, 53` |
-| A resolver's `listen` or `tls`, of a configuration from before listeners | `resolvers.lan.listen is a listener's now: move the resolver's listen and tls to one under listeners, its plain entries as dns://, and name it in the resolver's listeners`, with an example |
-| A resolver that names no listener there is | `resolvers.lan.listeners: there is no listener lam: add it under listeners, or fix its name` |
-| A listener's entry without its scheme | `listeners.lan.listen: "192.168.1.2" has no scheme: write it as dns://, tls://, quic://, https:// or http://, as https://192.168.1.2` |
-| An encrypted entry without `tls` | `listeners.lan.tls is missing: an entry of listen is encrypted, tls://, quic:// or https://, and the clients must be shown a certificate: give the name of one of certificates, as tls: home` |
-| `tls` without an encrypted entry | `listeners.lan.tls is for the encrypted entries of listen, and there is none: add one, as https://192.168.1.2, or leave tls out` |
-| A DNS entry of a listener that no resolver uses | `listeners.lan.listen: dns://192.168.1.2 is DNS, which only a resolver serves, and none uses lan: name it in a resolver's listeners, or leave the entry out` |
-| A listener that no server uses | `listeners.web: no server uses it: name it in a resolver's or a web server's listeners, or leave it out` |
-| A resolver without `upstream` | `resolvers.lan.upstream is missing: give one or more servers to ask about the names that aren't the resolver's own, as 192.168.1.1 or 1.1.1.1:53. Without them, it answers no other name` |
-| An upstream given by host name, without `bootstrap` | `resolvers.lan.upstream: "dns.google" is a host name, and there's no bootstrap to look it up. Add bootstrap, servers used for that lookup only, as bootstrap: 9.9.9.9. The system's resolver isn't used, as it may be this one` |
-| An encrypted upstream at a host name, without `bootstrap` | `resolvers.lan.upstream: "tls://dns.example.net" is at a host name, and there's no bootstrap to look it up. Add bootstrap, servers used for that lookup only, as bootstrap: 9.9.9.9. The system's resolver isn't used, as it may be this one` |
-| A scheme that isn't `tls` or `https` | `resolvers.lan.upstream: "quic://dns.example.net": unknown scheme quic: use plain DNS, as 1.1.1.1 or dns.example.net; tls:// for DNS over TLS, as tls://1.1.1.1; or https:// for DNS over HTTPS, as https://dns.example.net/dns-query` |
-| DNS over HTTPS without a path | `resolvers.lan.upstream: "https://dns.example.net": DNS over HTTPS needs a path, as https://dns.example.net/dns-query` |
-| DNS over HTTPS with a query, a fragment or a user | `resolvers.lan.upstream: "https://dns.example.net/dns-query?dns=x": DNS over HTTPS takes a host, with or without a port, and a path: no user, query or fragment` |
-| DNS over TLS with a path | `resolvers.lan.upstream: "tls://1.1.1.1/dns-query": DNS over TLS takes a host, with or without a port, and no path: paths are for https://` |
-| DNS over TLS with a query, a fragment or a user | `resolvers.lan.upstream: "tls://1.1.1.1?x=1": DNS over TLS takes a host, with or without a port: no user, query or fragment` |
-| An encrypted upstream at port 0, or past 65535 | `resolvers.lan.upstream: "tls://1.1.1.1:0": the port 0 is out of range: ports go from 1 to 65535` |
-| An encrypted upstream whose host is neither an address nor a host name | `resolvers.lan.upstream: "tls://:853": the host must be an address or a host name, with or without a port, as tls://1.1.1.1, tls://[2606:4700:4700::1111]:853 or tls://dns.example.net` |
-| A `bootstrap` when no upstream is given by host name | `resolvers.lan.bootstrap only looks up upstream servers given by host name, and every upstream here is an address: leave it out` |
-| A `bootstrap` server given by host name | `resolvers.lan.bootstrap: "dns.quad9.net" is not an address, with or without a port, as 192.168.1.1, 1.1.1.1:53 or [2001:db8::1]:53` |
-| A credential whose `resolver` names no resolver | `credentials.home.settings.resolver: there's no resolver wan: the resolvers are lan` |
-| A credential without `resolver`, when there are two resolvers | `credentials.home.settings.resolver is missing: say which of lab, lan answers the zone` |
-| A credential with both `resolver` and `resolvers` | `credentials.home.settings has both resolver and resolvers: give resolvers alone, with lan among them` |
-| A credential whose `resolvers` names no resolver | `credentials.home.settings.resolvers: there's no resolver wan: the resolvers are lab, lan` |
-| A credential whose `resolvers` names one twice | `credentials.home.settings.resolvers: lan is given twice: give each resolver once` |
-| A credential with an empty `resolvers` | `credentials.home.settings.resolvers is empty: give the resolvers that answer the zone, one or more of lab, lan` |
-| A `resolver` credential, when there is no resolver at all | `credentials.home: the resolver provider is a zone that one of the resolvers answers, and there are none: add one under resolvers, with its listeners and upstream` |
-| Two credentials for the same zone on one resolver | `credentials home and office are both the zone home.arpa of resolver lan: a zone can belong to only one credential` |
-| Two resolvers with the same entry, on two listeners | `resolvers lab and lan both listen on 192.168.1.0/24 port 53: an address and port can belong to only one resolver` |
-| Two resolvers on one address and port, written two ways | `resolvers lab and lan both listen on 192.168.1.2:53: lab as dns://192.168.1.0/24, lan as dns://192.168.1.2: an address and port can belong to only one resolver` |
-| A zone's record for a name outside the zone | `credentials.home.settings.records: "printer.example.com. A 192.168.1.20": printer.example.com. isn't in the zone home.arpa: a zone's records must be for its names, relative to it or absolute within it` |
-| A resolver's record without its trailing dot | `resolvers.lan.records: "www.example.com CNAME nas.home.arpa.": the name www.example.com must be absolute, ending in a dot, as www.example.com.: these records belong to no zone` |
-| A resolver's record for a name in one of its zones | `resolvers.lan.records: "tv.home.arpa. A 192.168.1.30": tv.home.arpa. is in the zone home.arpa, of credential home: give it in that credential's records` |
-| A record that can't be parsed | `credentials.home.settings.records: "printer A 192.168.1.300": bad A A: "192.168.1.300"`, the line quoted, and what the parser says |
-| A CNAME beside other records of its name | `credentials.home.settings.records: files.home.arpa. has a CNAME and other records: a name with a CNAME can't have others, since its data is the target's` |
-| A record for a name a task publishes | `credentials.home.settings.records: "nas TXT \"x\"": nas.home.arpa. is published by task nas, which gives its addresses: records are for other names` |
-| CNAMEs in a loop | `resolvers.lan: the CNAMEs a.home.arpa. -> b.home.arpa. -> a.home.arpa. are a loop` |
-| A `forward` domain given twice | `resolvers.lan.forward[1].domain: lan.example.com is forwarded already, by resolvers.lan.forward[0]: give each domain once, with all of its servers in its upstream` |
-| A `forward` domain that isn't one | `resolvers.lan.forward[0].domain: "dns://lan.example.com" is not a domain: give the name alone, as lan.example.com or 3.2.10.in-addr.arpa, with no scheme, port, path or wildcard` |
-| A `forward` without `upstream` | `resolvers.lan.forward[0].upstream is missing: give one or more servers to ask about the names of lan.example.com, as 10.2.3.204 or dns.lan.example.com. Without them, leave the domain out: its names are asked of the resolver's upstream` |
-| A `forward` upstream given by host name, without `bootstrap` | `resolvers.lan.forward: "maas.example.com" is a host name, and there's no bootstrap to look it up. Add bootstrap, servers used for that lookup only, as bootstrap: 9.9.9.9. The system's resolver isn't used, as it may be this one` |
-| A `block` without `lists` | `resolvers.kids.block.lists is missing: give the blocklists whose names the resolver answers as blocked, by their names under blocklists`, with an example |
-| A `block` that names no blocklist there is | `resolvers.kids.block.lists: there's no blocklist pr: the blocklists are pro, tif` |
-| A name of `allow` that isn't one | `resolvers.kids.block.allow: "school example" is not a name, as school.example.com, which is answered with every name below it. A name of other letters is given in punycode, as xn--bcher-kva.example` |
-| A blocklist without `url`, or not of `http://` or `https://` | `blocklists.pro.url: "ftp://lists.example/pro.txt" is not a URL of http:// or https://, as https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt` |
-| An `allow` given empty, as `allow: []`, or `allow: ${ALLOWED}` of a variable that is empty | `listeners.lan.allow is empty: give the clients, as 192.168.1.0/24, or leave allow out for the default. A variable that is empty, as in allow: ${ALLOWED}, gives an empty one` |
-| A blocklist's `interval` under an hour | `blocklists.pro.interval: 10m0s is too short: the least is 1h0m0s, as a list's server would refuse more, and lists change daily` |
-| A blocklist's name that can't be a file's | `blocklists: the name "hagezi/pro" is that of its file in state_dir: use letters, digits, - and _ alone, as hagezi_pro` |
-| Two blocklists' names that differ by their case alone | `blocklists: the names Pro and pro differ by their case alone, and each is that of its file in state_dir, which would be one where the file system doesn't tell them apart: give one of them another name` |
+| A resolver without `listeners` | `resolvers.lan.listeners: it is missing: write the listeners where the resolver answers, each one of listeners:, whose entries are as dns://192.168.1.2` |
+| A resolver that names no listener there is | `resolvers.lan.listeners[0]: there is no listener lam: the listeners are lan` |
+| Two resolvers on one listener | `resolvers.b.listeners: the listener lan is the resolver a's already: a listener has one resolver, so give this one a listener of its own` |
+| A listener's entry without its scheme | `listeners.lan.listen[0]: "192.168.1.2" has no scheme: write it as dns://, tls://, quic://, https:// or http://, as dns://192.168.1.2` |
+| An encrypted entry without `tls` | `listeners.lan.tls: it is missing: an entry of listen is encrypted, tls://, quic:// or https://, and its clients must be shown a certificate: write the name of one of certificates:, as tls: home` |
+| `tls` without an encrypted entry | `listeners.lan.tls: it is of the encrypted entries of listen, and there is none: write one, as - https://192.168.1.2, or leave tls out` |
+| A DNS entry of a listener that no resolver uses | `listeners.lan.listen[0]: dns://192.168.1.2 is DNS, which only a resolver serves, and none uses lan: name it in a resolver's listeners, or leave the entry out` |
+| A listener that no server uses | `listeners.web: no server uses it: name it in a resolver's listeners, in web.listeners or in homeassistant.listeners, or leave it out` |
+| A resolver without `upstream` | `resolvers.lan.upstream: it is missing: write one or more servers to ask about the names that are not the resolver's own, as - 192.168.1.1 or - 1.1.1.1:53. Without them it answers no other name` |
+| An upstream given by host name, plain or encrypted, without `bootstrap` | `resolvers.lan.upstream: "dns.google" is a host name, and there is no bootstrap to look it up: write bootstrap, the servers asked for that alone, as bootstrap: 9.9.9.9. The system's resolver is not asked, as it may be this one` |
+| A scheme that isn't `tls` or `https` | `resolvers.lan.upstream[0]: "quic://1.1.1.1" has the scheme quic, which is none: write plain DNS, as 1.1.1.1 or dns.example.net; tls:// for DNS over TLS, as tls://1.1.1.1; or https:// for DNS over HTTPS, as https://dns.example.net/dns-query` |
+| DNS over HTTPS without a path | `resolvers.lan.upstream[0]: "https://1.1.1.1": DNS over HTTPS needs a path, as https://dns.example.net/dns-query` |
+| An encrypted upstream with a query, a fragment or a user | `resolvers.lan.upstream[0]: "https://1.1.1.1/dns-query?dns=x": an encrypted server is a host, with a port or without, and for https:// a path: no user, query or fragment` |
+| DNS over TLS with a path | `resolvers.lan.upstream[0]: "tls://1.1.1.1/dns-query": DNS over TLS takes a host, with a port or without, and no path: a path is of https://` |
+| An encrypted upstream at port 0, or past 65535, or of a host that is neither an address nor a host name | `resolvers.lan.upstream[0]: "tls://1.1.1.1:0": the host must be an address or a host name, with a port from 1 to 65535 or without, as tls://1.1.1.1, tls://[2606:4700:4700::1111]:853 or tls://dns.example.net` |
+| A `bootstrap` when no upstream is given by host name | `resolvers.lan.bootstrap: it only looks up the upstream servers given by host name, and every one here is an address: leave it out` |
+| A `bootstrap` server given by host name | `resolvers.lan.bootstrap[0]: "dns.quad9.net" is not an address, with a port or without, as 192.168.1.1, 1.1.1.1:53 or [2001:db8::1]:53: the servers of bootstrap are not looked up` |
+| A zone whose `resolvers` names no resolver | `zones.home.resolvers[0]: there is no resolver wan: the resolvers are lan` |
+| A zone whose `resolvers` names one twice | `zones.home.resolvers[1]: lan is written twice: write each resolver once` |
+| A zone with an empty `resolvers` | `zones.home.resolvers: it is empty: write the resolvers that answer the zone, of lan, or leave it out for all of them` |
+| A zone of the resolvers, when there is no resolver at all | `zones.home: the provider resolver is a zone that the resolvers answer, and there are none: write one under resolvers:, with its listeners and its upstream` |
+| A zone of the resolvers with `debounce` or `retry` | `zones.home.debounce: a zone of a resolver has none: a change is answered at once, and nothing can fail. Leave it out` |
+| Two zones of the same name on one resolver | `zones.office: it is the zone home.arpa of the resolver lan, as zones.home is: a zone of a resolver is written once` |
+| A zone's record for a name outside the zone | `zones.home.records: "printer.example.com. A 192.168.1.20": printer.example.com. is not of the zone home.arpa.: a zone's records are of its names, relative to it or in full within it` |
+| A resolver's record without its dot at the end | `resolvers.lan.records: "www.example.com CNAME nas.home.arpa.": the name www.example.com must be in full, with a dot at its end, as www.example.com.: these records are of no zone` |
+| A resolver's record for a name in one of its zones | `resolvers.lan.records: tv.home.arpa. is of the zone home.arpa, of zones.home: write it in that zone's records` |
+| A record that can't be read | `zones.home.records: "printer A 192.168.1.300": it is not a record: network address parse error: invalid IPv4 address syntax. Write a name, a type and its data, as printer A 192.168.1.20` |
+| A CNAME beside other records of its name | `zones.home.records: files.home.arpa. has a CNAME and other records: a name with a CNAME has nothing else, as its data is the target's` |
+| A record for a name a task publishes | `zones.home.records: nas.home.arpa is a name of the task nas, which gives its addresses: records are of other names` |
+| CNAMEs in a loop | `resolvers.lan: the CNAMEs a.home.arpa. -> b.home.arpa. -> a.home.arpa. are a loop: a name of it has no answer` |
+| A `forward` domain given twice | `resolvers.lan.forward[1].domain: lan.example.com is forwarded already, by resolvers.lan.forward[0]: write each domain once, with all of its servers in its upstream` |
+| A `forward` domain that isn't one | `resolvers.lan.forward[0].domain: "dns://lan.example.com" is not a domain: write the name alone, as lan.example.com or 3.2.10.in-addr.arpa, with no scheme, port, path or wildcard` |
+| A `forward` without `upstream` | `resolvers.lan.forward[0].upstream: it is missing: write one or more servers to ask about the names of lan.example.com, as - 10.2.3.204. Without them, leave the domain out: its names are asked of the resolver's upstream` |
+| A `block` without `lists` | `resolvers.lan.block.lists: it is missing: write the blocklists whose names the resolver answers as blocked, each one of blocklists:` |
+| A `block` that names no blocklist there is | `resolvers.lan.block.lists[0]: there is no blocklist pr: the blocklists are pro` |
+| A blocklist that no resolver uses | `blocklists.pro: no resolver uses it: name it in a resolver's block.lists, or leave it out` |
+| A name of `allow` that isn't one | `resolvers.lan.block.allow[0]: "school example" is not a name, as school.example.com, which is answered with every name below it. A name of other letters is written in punycode, as xn--bcher-kva.example` |
+| A blocklist's `url` not of `http://` or `https://` | `blocklists.pro.url: "ftp://lists.example/pro.txt" is not a URL of http:// or https://: write it as https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt` |
+| An `allow` given empty, or as a variable that is empty | `listeners.lan.allow: it is empty: write the clients, as - 192.168.1.0/24, or leave allow out for the default` |
+| A blocklist's `every` under an hour | `blocklists.pro.every: less than an hour is more often than a list's server takes, and lists change daily: write an hour at the least, as every: 24h` |
+| A blocklist's name that can't be a file's | `blocklists.hagezi/pro: the name of a blocklist is that of its file in state_dir: write it with letters, digits, - and _ alone, as hagezi_pro` |
+| Two blocklists' names that differ by their case alone | `blocklists.Pro: its name and that of pro differ by their case alone, and each is that of its file in state_dir, which would be one file where the system doesn't tell them apart: write another name for one of them` |
 
 ### The same address and port, written two ways
 
@@ -1068,7 +1050,7 @@ Two resolvers can't share an address and port, however the entries of their list
 - a port alone, which is every address, and any address at that port;
 - `0.0.0.0` and any IPv4 address.
 
-The error names both resolvers, the address, and each resolver's entry as written. For two entries that are both a port alone, it says `every address, port 53`.
+The error names both resolvers, the address, and each resolver's entry as written: `the resolver lab and the resolver lan both listen on 192.168.1.2:53: the first as dns://192.168.1.0/24, the second as dns://53. An address and port is one server's: write another port or another address for one of them`.
 
 An address already taken by another program, or by another instance, isn't caught by this check. It fails when the resolver tries to listen: `address already in use`.
 
@@ -1087,18 +1069,26 @@ An address already taken by another program, or by another instance, isn't caugh
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/resolvers-dark.svg">
-  <img src="images/resolvers-light.svg" alt="The resolvers in the report. One resolver, lan, is serving, in green. It listens on 192.168.1.2 port 53, and over DNS over TLS and over QUIC on port 853, answers the LAN, and has the zone lan.example.com with 23 names, of a TTL of 60 seconds. Of its two upstream servers, one has 3 failed queries, in amber. Then its queries by kind, its cache, 1274 of 10000, and its certificate, home; and, under Certificates, home, which resolver lan shows, for dns.lan.example.com.">
+  <img src="images/resolvers-light.svg" alt="The resolvers in the report: two, one serving, in red. lan is serving, in green: it listens on 192.168.1.2 port 53, has the zone lan.example.com with 2 names, of a TTL of 60 seconds, asks 9.9.9.9 upstream, with none failed, and then its queries by kind and its cache, 2 of 10000. guests is not serving, in red: none of its addresses is listened on.">
 </picture>
 
-A resolver that isn't serving is in red, with the reason. An upstream server with failed queries is in amber. An upstream given by host name shows the addresses the bootstrap servers found for it, in brackets, and a `Bootstrap:` line names those servers. A zone counts the names its tasks have addresses for and, apart, the records written in it; those records are under the zone's endpoint in the DNS section, each as a zone file line, and the resolver's own `records` are under it, after `Records:`. `Allow:` says whose its networks are: the resolver's own `allow`, its listeners', each on its own sockets, with a line under it of each listen entry's, or, of none, the networks it listens on. A zone shows the TTL of its tasks' names; its names are under its endpoint, and the task of each in `/status.json`. Under `Keys:`, each key's permissions each tell its zone and names, or all of the zone, and its record types; a `challenges` permission's names are asked of its provider at the key's first update, and until then are not shown. A `Forward:` line of each domain of [`forward`](#forwarding-a-domain) has its servers, with their failures. `Private reverse:` says whether the reverse of a private address it has no name of is answered here or forwarded (`forward_unknown_private_reverse_queries`).
+A resolver that isn't serving is in red, with the reason. Under each resolver, the report has:
 
-- **`/status.json`** has the resolvers under `resolvers`. Each has `upstream_addresses`, the addresses the bootstrap servers found for each upstream given by host name, and `bootstrap`, those servers; `zone_names`, the names of each zone's tasks with addresses, `zone_records`, the records written in each zone, `zone_credentials`, the credential of each, `zone_ttl`, the TTL of each zone's names in seconds, `zone_tasks`, each name with the task that publishes it, and `records`, its own; `allow_own`, whether `allow` is the resolver's own, and `listener_allow`, each listen entry's allow otherwise; under `keys`, each key's `grants`, of each its `permission`, `zone`, `names` and `types`; `forwards`, each domain forwarded with its `domain`, `upstreams`, `upstream_addresses` and `upstream_failures`; `forward_unknown_private_reverse`; and the cache's `cache_entries` out of `cache_size`.
+- `Listening:`, the addresses it listens on, each with its scheme;
+- `Zones:`, each zone with the names its tasks have addresses for, its records, and its TTL;
+- `Upstream:`, each server with the queries it didn't answer, in amber when any, and a `Forward:` line of each domain of [`forward`](#forwarding-a-domain);
+- `Block:`, of [blocking](#blocking);
+- `Queries:`, by kind, and `Cache:`, how many answers it holds of how many it may;
+- a line of each key of [dynamic updates](#dynamic-updates), with its permissions and the updates it applied and refused.
+
+- **`/status.json`** has the resolvers under `resolvers`. Each has `queries`, by kind; `upstream`, each server with its `server`, its `failures` and the `addresses` found of one given by host name; `forward` and `block`; `keys`, each with its `permissions`, `applied`, `refused` and `last_update_seconds_ago`; `zones`, each with its `zone`, `ttl`, `names` and `records`; `records`, its own; and `cache_entries` of `cache_size`. Each socket listened on is under `listening`, with its `listener`, its `resolver` and where it is, `at`.
 - **`/metrics`** has:
   - `ipv6ddns_resolver_queries_total` by `kind`: `local`, `nodata`, `forwarded`, `cached`, `blocked`, `refused` and `servfail`. A query answered from the cache is `cached`, and one an upstream server answered is `forwarded`. A local name whose CNAME leads outside is `local` in both cases, and `blocked` when the name it leads to is blocked.
   - `ipv6ddns_resolver_cache_entries`.
   - `ipv6ddns_resolver_zone_names` and `ipv6ddns_resolver_zone_records` by `zone`: the names its tasks have addresses for, and the records written in it.
   - `ipv6ddns_resolver_upstream_failures_total` by `upstream`, where an encrypted upstream is named as written.
   - `ipv6ddns_resolver_forward_failures_total` by `domain` and `upstream`: of the servers of each domain of [`forward`](#forwarding-a-domain).
+  - `ipv6ddns_resolver_updates_total` by `key` and `result`, `applied` or `refused`.
   - `ipv6ddns_resolver_serving`.
 - **`/healthz`** fails, with 503, while a resolver isn't serving.
 

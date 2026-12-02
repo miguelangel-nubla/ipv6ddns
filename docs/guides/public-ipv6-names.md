@@ -21,45 +21,42 @@ The examples use `example.com` for the domain, and `00:11:22:33:44:55` for the d
 Put the Cloudflare token in a file `cloudflare_token`, beside the configuration.
 
 ```yaml
-credentials:
+zones:
   cloudflare:
     provider: cloudflare
-    settings:
-      api_token: ${file:cloudflare_token}
-      zone: example.com
-      ttl: 5m
-      proxied: false
+    token: ${file:cloudflare_token}
+    zone: example.com
+    ttl: 5m
+    proxied: false
 
 tasks:
   nas:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-        ip:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
           type:
             - global
-    endpoints:
+    names:
       cloudflare:
         - nas              # nas.example.com
 
 listeners:
   web:
     listen:
-      - http://8053          # the web report: http://192.168.1.2:8053
+      - http://8053        # the web report: http://192.168.1.2:8053
 
-webservers:
-  main:
-    listeners:
-      - web
+web:
+  listeners:
+    - web
 ```
 
 What each part does:
 
-- **`credentials.cloudflare`** is where the names are kept: the zone `example.com` at Cloudflare. `proxied: false` makes the name answer with the device's own address. `ttl` is how long others keep an answer, so a short one makes a new prefix take effect sooner.
-- **`tasks.nas`** gives the name `nas` the addresses of one device. Its filter takes the addresses found at this MAC that are `global`, which leaves out the link-local and private ones. A filter takes IPv6 addresses only, unless you say otherwise.
-- **`webservers`** serves the [web report](../installation.md#the-web-report), on the listener `web`: the hosts found, the names, and the state of their updates. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
+- **`zones.cloudflare`** is where the names are kept: the zone `example.com` at Cloudflare. `proxied: false` makes the name answer with the device's own address. `ttl` is how long others keep an answer, so a short one makes a new prefix take effect sooner.
+- **`tasks.nas`** gives the name `nas` the addresses of one device. Its `hosts` takes the addresses found at this MAC that are `global`, which leaves out the link-local and private ones. A filter takes IPv6 addresses only, unless you say otherwise.
+- **`web`** serves the [web report](../installation.md#the-web-report), on the listener `web`: the hosts found, the names, and the state of their updates. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
 
-For another device, add another task with its MAC and its name. A task can have several names: write them all under the endpoint.
+For another device, add another task with its MAC and its name. A task can have several names: write them all under the zone, in `names`.
 
 ## Which of the device's addresses
 
@@ -67,22 +64,22 @@ A device often has more than one global address: a stable one, and temporary one
 
 That works, since each of them reaches the device. For a server, you may want the stable address alone. Which filter gives it depends on the device:
 
-- **The stable address is made from the MAC.** Many NAS units, cameras and other appliances do this. Add `eui64` to the filter's types. To have ipv6ddns ask for that address when the device never uses it by itself, turn on [solicitation](../discovery.md#solicitation).
+- **The stable address is made from the MAC.** Many NAS units, cameras and other appliances do this. Add `eui64` to the filter's types. ipv6ddns finds the addresses a device uses: one it makes and never uses is not found.
 
+  <!-- part -->
   ```yaml
-  # Added to the configuration above: the stable address of the NAS alone.
+  # In place of the task above: the stable address of the NAS alone.
   tasks:
     nas:
-      filter:
-        - mac:
-            address: "00:11:22:33:44:55"
-          ip:
+      hosts:
+        - mac: 00:11:22:33:44:55
+          address:
             type:
               - global
               - eui64
-  discovery:
-    solicit:
-      ipv6: true
+      names:
+        cloudflare:
+          - nas
   ```
 
 - **You gave the device a fixed end of the address**, such as `::5`. Match it with a [mask](../filtering.md#5-advanced-prefix--mask), under whatever prefix the ISP gives.
@@ -112,7 +109,7 @@ It gives the device's global address. To check from outside, use a connection th
 
 ## Common problems
 
-- **The name has no address.** The web report says so under `DNS`. Look for the device under `Discovery`: its MAC must be the one in the filter, and it must have a global address there. A stable address the device never uses may not be found until you turn on [solicitation](../discovery.md#solicitation).
+- **The name has no address.** The web report says so under `DNS`. Look for the device under `Discovery`: its MAC must be the one in the filter, and it must have a global address there. An address the device never uses is not found.
 - **The name is right, and the device doesn't answer.** The router's firewall doesn't let the port in, or the device's own firewall doesn't. From inside the network the same name works, because nothing crosses the router's firewall.
 - **It works from some places only.** The place you connect from has no IPv6. The name has only an IPv6 address, so such a client can't reach it. [IPv4 too](#ipv4-too) adds an address for those.
 - **The update fails.** The web report and the log give the provider's answer. With Cloudflare, check that the token may edit DNS in this zone, and that `zone` is the zone's own name, not a subdomain of it.
@@ -122,39 +119,46 @@ It gives the device's global address. To check from outside, use a connection th
 
 A client without IPv6 needs an IPv4 address to connect to. Your network has one public IPv4 address, at the router, which every device shares. A [source](../sources.md) finds it, and a task adds it to its names. On the router, forward the port to the device.
 
+<!-- part -->
 ```yaml
-# Added to the configuration above: the network's public IPv4 for the same name.
+# The task above, with the network's public IPv4 for the same name.
 sources:
   wan:
     type: dns
 tasks:
   nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
     sources:
       - wan
+    names:
+      cloudflare:
+        - nas
 ```
 
 This doesn't work behind carrier-grade NAT, where the router has no public IPv4 address of its own.
 
 ## Another DNS provider
 
-The task stays the same. Only the credential changes, and the endpoint's name with it. This one is for DuckDNS, where the name is `mynas.duckdns.org`:
+The task stays the same. Only the zone changes, and its name under `names` with it. This one is for DuckDNS, where the name is `mynas.duckdns.org`:
 
 ```yaml
-credentials:
+zones:
   duck:
     provider: duckdns
-    settings:
-      api_token: ${file:duckdns_token}
+    token: ${file:duckdns_token}
 
 tasks:
   nas:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-        ip:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
           type:
             - global
-    endpoints:
+    names:
       duck:
         - mynas            # mynas.duckdns.org
 
@@ -163,10 +167,9 @@ listeners:
     listen:
       - http://8053
 
-webservers:
-  main:
-    listeners:
-      - web
+web:
+  listeners:
+    - web
 ```
 
 The settings of Route 53 and of every other provider are in the [providers reference](../reference/providers.md).

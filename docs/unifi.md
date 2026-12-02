@@ -16,9 +16,9 @@ It talks to the UniFi Network API of a UniFi OS console, such as a UDM, UDR, UCG
 | A self-hosted UniFi Network Application | A username and password: it has no API keys |
 
 - **A local user.** A user with two-factor authentication can't log in: use an API key, or a local user without it.
-- **Logins are limited.** The provider and the plugin each log in when ipv6ddns starts. UniFi OS refuses logins that come too often, as from restarts close together: what was refused is tried again a minute later. An API key needs no login.
+- **Logins are limited.** The provider and the plugin each log in with a username and password. UniFi OS refuses logins that come too often, as from restarts close together: what was refused is tried again later, the plugin at its next `every` and the provider after its zone's `retry`. An API key needs no login.
 - **What it may do.** The discovery plugin only reads. The DNS provider changes the network's settings, so its key's user, or its user, must be allowed to. Give each its own, so the plugin's can't change anything.
-- **The certificate.** A console's certificate is its own, signed by itself, so give its fingerprint, `tls_fingerprint`, with an `https://` address. The discovery plugin and the DNS provider then check the certificate by it alone: a certificate that changes needs its new fingerprint. The fingerprint is:
+- **The certificate.** A console's certificate is its own, signed by itself, so give its fingerprint, `tls_fingerprint`, with an `https://` URL. The discovery plugin and the DNS provider then check the certificate by it alone: a certificate that changes needs its new fingerprint. The fingerprint is:
 
   ```
   openssl s_client -connect 192.168.1.1:443 </dev/null 2>/dev/null | openssl x509 -outform der | openssl dgst -sha256
@@ -29,26 +29,26 @@ It talks to the UniFi Network API of a UniFi OS console, such as a UDM, UDR, UCG
 ## DNS provider
 
 ```yaml
-credentials:
+discovery:
+  ipv4: true
+
+zones:
   gateway:
     provider: unifi
-    settings:
-      address: https://192.168.1.1
-      api_key: ${file:unifi_api_key}
-      tls_fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-      zone: lan.example.com
-      ttl: 5m
+    url: https://192.168.1.1
+    api_key: ${file:unifi_api_key}
+    tls_fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+    zone: lan.example.com
+    ttl: 5m
 
 tasks:
   lan:
-    filter:
-      - ip:
+    hosts:
+      - address:
           family:
             - 4
             - 6
-          type:
-            - "!link_local"
-    endpoints:
+    names:
       gateway:
         - "{hostname}"
 ```
@@ -63,29 +63,28 @@ The keys are in the [providers reference](reference/providers.md#unifi). [Every 
 ### How the records are kept
 
 - **One record for each address.** A name with an IPv6 and an IPv4 address has an AAAA record and an A record.
-- **A record you disabled is yours.** ipv6ddns leaves it as it is, whatever its address, and adds none beside it: see [disabled records](configuration.md#disabled-records). So is a record of the name of another type, such as a CNAME.
+- **A record you disabled is yours.** ipv6ddns leaves it as it is, and doesn't write its address again: see [disabled records](configuration.md#disabled-records). So is a record of the name of another type, such as a CNAME.
 - **The TTL** is a day at most. Without one, the gateway answers with its own.
 - **`zone`** is only what a name written alone, such as `nas`, is completed with: UniFi has no zones.
 
 ## Discovery plugin
 
 ```yaml
-discovery:
-  plugins:
-    gateway:
-      type: unifi
-      interval: 60s
-      address: https://192.168.1.1
-      api_key: ${file:unifi_api_key_read}
-      tls_fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+plugins:
+  gateway:
+    type: unifi
+    every: 1m
+    url: https://192.168.1.1
+    api_key: ${file:unifi_api_key_read}
+    tls_fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 ```
 
-The keys are in the [configuration reference](reference/configuration.md#unifi).
+The keys are in the [configuration reference](reference/configuration.md#type-unifi).
 
 What it registers, of each client the gateway has connected now, UniFi's own devices included:
 
-- **Its IPv4 address**, with [IPv4](discovery.md#local-ipv4-addresses) on, **and its IPv6 addresses**, where UniFi has them.
-- **Two names**, when [names](discovery.md#names) are on: the host name the client gave the gateway's DHCP server, and the name you gave it in UniFi. A space in a name becomes a hyphen, as `living-room-tv`. A name with a character no host name has, such as an apostrophe, is left out.
+- **Its IPv4 address**, with `discovery.ipv4` on, **and its IPv6 addresses**, where UniFi has them.
+- **Two names**: the host name the client gave the gateway's DHCP server, and the name you gave it in UniFi. A name is written in lower case, and a space or an underscore in it becomes a hyphen, as `living-room-tv`. A name with a character no host name has, such as an apostrophe, is left out.
 
 UniFi doesn't always know a client's IPv6 addresses, the privacy ones in particular. Keep local discovery on to find those: the plugin adds what UniFi knows, and the names.
 

@@ -20,51 +20,45 @@ Put the password in a file `adguard_password`, beside the configuration.
 
 ```yaml
 discovery:
-  ipv4:
-    enabled: true          # find IPv4 addresses too; the default is IPv6 only
+  ipv4: true               # find IPv4 addresses too; the default is IPv6 only
 
-credentials:
+zones:
   adguard:
     provider: adguardhome
-    settings:
-      address: http://192.168.1.2:3000
-      username: admin
-      password: ${file:adguard_password}
-      zone: lan.example.com
+    url: http://192.168.1.2:3000
+    username: admin
+    password: ${file:adguard_password}
+    zone: lan.example.com
 
 tasks:
   lan:
-    filter:
-      - ip:
+    hosts:
+      - address:
           family:
             - 4
             - 6
-          type:
-            - "!link_local"
-    endpoints:
+    names:
       adguard:
-        - "{hostname}"     # printer.lan.example.com
-        - "{n}.{hostname}" # 1.printer.lan.example.com, 2.printer.lan.example.com when two say printer
+        - "{hostname}-{n}" # printer.lan.example.com, and printer-2 when a second host says printer
 
 listeners:
   web:
     listen:
-      - http://8053          # the web report: http://192.168.1.2:8053
+      - http://8053        # the web report: http://192.168.1.2:8053
 
-webservers:
-  main:
-    listeners:
-      - web
+web:
+  listeners:
+    - web
 ```
 
 What each part does:
 
-- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: enabled: true` adds the IPv4 addresses, so that a name also works for devices and clients without IPv6.
-- **`credentials.adguard`** is your AdGuard Home. `zone` is the domain the names are under. AdGuard Home has no zones, so any domain works: a subdomain of a domain you own, or `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`.
-- **`tasks.lan`** gives every host a name. Its filter takes every address of every host, except link-local addresses, which only work on one link. `{hostname}` is the name the host says it has.
-- **`webservers`** serves the [web report](../installation.md#the-web-report), on the listener `web`: the hosts found, their names, and the state of each update. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
+- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: true` adds the IPv4 addresses, so that a name also works for devices and clients without IPv6.
+- **`zones.adguard`** is your AdGuard Home, at the `url` of its web interface. `zone` is the domain the names are under. AdGuard Home has no zones, so any domain works: a subdomain of a domain you own, or `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`.
+- **`tasks.lan`** gives every host a name. Its `hosts` takes every address of every host, of both families. Link-local addresses, which only work on one link, are left out unless a filter asks for them. `{hostname}` is the name the host says it has, and `-{n}` numbers the hosts that say the same one, from the second.
+- **`web`** serves the [web report](../installation.md#the-web-report), on the listener `web`: the hosts found, their names, and the state of each update. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
 
-How a host gets its name, and what to do for one that says no name, is in [every machine on the network by name](network-wide-names.md#the-configuration). To give a device a name of your choice, by its MAC, see [a name that matters](network-wide-names.md#a-name-that-matters): the task there works here, with `adguard` as its endpoint.
+How a host gets its name, and what to do for one that says no name, is in [every machine on the network by name](network-wide-names.md#the-configuration). To give a device a name of your choice, by its MAC, see [a name that matters](network-wide-names.md#a-name-that-matters): the task there works here, with `adguard` as its zone under `names`.
 
 ## Check that it works
 
@@ -84,7 +78,7 @@ To make a bare `printer` work too, see [point the network at it](network-wide-na
 ## What to know
 
 - **One rewrite for each address.** A device with one IPv4 and two IPv6 addresses has three rewrites. With many devices, the list in AdGuard Home gets long.
-- **Your own rewrites stay.** ipv6ddns only touches rewrites of the names it keeps, whose answer is an address. A rewrite with another answer, such as an alias to another name, is left alone. So is a rewrite you disabled: its address stays unanswered, and ipv6ddns adds none beside it.
+- **Your own rewrites stay.** ipv6ddns only touches rewrites of the names it keeps, whose answer is an address. A rewrite with another answer, such as an alias to another name, is left alone. So is a rewrite you disabled: ipv6ddns leaves it as it is, and doesn't write its address again.
 - **A name with a rewrite answers nothing else.** That is how AdGuard Home works: once a name has a rewrite, AdGuard Home no longer asks upstream for it. Choose a domain for these names that has no records of its own elsewhere.
 - **No reverse names.** AdGuard Home doesn't answer an address back to its name from a rewrite.
 - **The TTL is AdGuard Home's.** It answers a rewrite with its own short TTL, so a change is seen within seconds.
@@ -92,8 +86,8 @@ To make a bare `printer` work too, see [point the network at it](network-wide-na
 
 ## Common problems
 
-- **`the username or the password is refused`.** Check both. AdGuard Home blocks an address that fails to log in several times, for 15 minutes by default, and that includes your own browser when it is on the same machine as ipv6ddns. Fix the password, wait, and restart ipv6ddns.
-- **`not an answer of AdGuard Home's API`.** The address isn't AdGuard Home's web interface. Give the address you open in the browser, with its port, and `https://` if it has a certificate. For a certificate of your own, see `tls_fingerprint` in the [providers reference](../reference/providers.md#adguardhome).
+- **`AdGuard Home refuses the user`.** Check `username` and `password`. AdGuard Home blocks an address that fails to log in several times, for 15 minutes by default, and that includes your own browser when it is on the same machine as ipv6ddns. Fix the password, wait, and restart ipv6ddns.
+- **`not an answer of AdGuard Home's API`.** The `url` isn't AdGuard Home's web interface. Give the address you open in the browser, with its port, and `https://` if it has a certificate. For a certificate of your own, see `tls_fingerprint` in the [providers reference](../reference/providers.md#adguardhome).
 - **A device has no name, or doesn't resolve the names that are in AdGuard Home:** see [common problems](network-wide-names.md#common-problems), which are the same with any DNS server.
 
 ## More

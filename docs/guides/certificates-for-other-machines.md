@@ -1,13 +1,13 @@
 # Certificates for other machines
 
-Your NAS, a reverse proxy or any other machine gets a certificate from Let's Encrypt for its name, `nas.lan.example.com`, by the DNS challenge. Its ACME client, certbot, lego or acme.sh, sends the challenge's TXT record to ipv6ddns, signed with a key of its own. ipv6ddns writes the record through the credential of your public zone, as it does for its [own certificates](../resolver.md#a-certificate-from-lets-encrypt).
+Your NAS, a reverse proxy or any other machine gets a certificate from Let's Encrypt for its name, `nas.lan.example.com`, by the DNS challenge. Its ACME client, certbot, lego or acme.sh, sends the challenge's TXT record to ipv6ddns, signed with a key of its own. ipv6ddns writes the record at the provider of your public zone, as it does for its [own certificates](../resolver.md#a-certificate-from-lets-encrypt).
 
 So the machine never holds your DNS provider's token. Its key can write the challenge of its own names, and nothing else. Nothing about the name needs to be public, except the certificate itself, which every certificate authority logs.
 
 ## What you need
 
 - ipv6ddns running with a [resolver](../resolver.md), here on `192.168.1.2`.
-- A credential of your public zone that can write TXT records: `cloudflare`, `route53`, `rfc2136` or `duckdns`. Here, Cloudflare's, of `example.com`.
+- Your public zone, of `zones`, at a provider that writes TXT records: `cloudflare`, `desec`, `digitalocean`, `duckdns`, `gandi`, `hetzner`, `ovh`, `porkbun`, `rfc2136` or `route53`. Here, Cloudflare, with `example.com`.
 - On the machine, an ACME client that speaks RFC 2136: certbot with its `dns-rfc2136` plugin, lego, or acme.sh with `nsupdate`.
 
 ## The configuration
@@ -21,14 +21,11 @@ tsig-keygen -a hmac-sha256 nas
 It prints the key. Its secret is the base64 after `secret`: put it in a file beside the configuration, `tsig_nas`.
 
 ```yaml
-credentials:
+zones:
   public:
     provider: cloudflare
-    settings:
-      api_token: ${file:cloudflare_token}
-      zone: example.com
-      ttl: 1h
-      proxied: false
+    token: ${file:cloudflare_token}
+    zone: example.com
 
 listeners:
   home:
@@ -47,14 +44,14 @@ resolvers:
           secret: ${file:tsig_nas}
           permissions:
             - challenges:
-                credential: public
+                zone: public
                 names:
                   - nas.lan
                   - "*.nas.lan"
 ```
 
 - **`keys.nas`** is the key, by the name the client gives it.
-- **`challenges`** lets it write the TXT records of the DNS challenge, `_acme-challenge.nas.lan.example.com`, through `public`. The names are relative to the credential's zone. A wildcard shares its parent's challenge, so `*.nas.lan` adds nothing to what `nas.lan` allows, but writing it says what the certificate is for.
+- **`challenges`** lets it write the TXT records of the DNS challenge, `_acme-challenge.nas.lan.example.com`, at the provider of the zone `public`. The names are relative to that zone. A wildcard shares its parent's challenge, so `*.nas.lan` adds nothing to what `nas.lan` allows, but writing it says what the certificate is for.
 - **Who may send.** The key is used from the resolver's `allow`, by default the networks it listens on. To narrow it, give the key an `allow` of its own: see [where updates may come from](../resolver.md#where-updates-may-come-from).
 
 Restart ipv6ddns. Its log says nothing more until the first update.
@@ -118,15 +115,15 @@ acme.sh --issue --dns dns_nsupdate -d nas.lan.example.com
 The client says it got the certificate. ipv6ddns logs each record it wrote and removed:
 
 ```
-resolver home: key nas: updated challenges: _acme-challenge.nas.lan.example.com
+key nas: an update of its challenges changed _acme-challenge.nas.lan.example.com
 ```
 
-The web report lists the key under the resolver, with its counts and its last update, and `/status.json` has them too. When nothing is logged, the client's updates don't reach ipv6ddns: check `dns_rfc2136_server`, and that the machine is in the key's `allow`.
+The web report lists the key under the resolver, with the updates it applied and refused, and `/status.json` has them too, with its last update. When nothing is logged, the client's updates don't reach ipv6ddns: check `dns_rfc2136_server`, and that the machine is in the key's `allow`.
 
 ## Common problems
 
 - **`NOTAUTH`, and `BADSIG` in the log.** The secret is wrong. Copy it again from `tsig_nas`, the base64 alone.
-- **`NOTAUTH`, and `BADKEY`.** The key's name isn't one of `keys`, or its algorithm isn't the key's: `HMAC-SHA256` by default.
+- **`NOTAUTH`, and `BADKEY`.** The key's name isn't one of `keys`, or its algorithm isn't `HMAC-SHA256`, the only one ipv6ddns takes.
 - **`NOTAUTH`, and `BADTIME`.** The clocks of the machine and of ipv6ddns are more than 5 minutes apart. Set up NTP on both.
 - **`REFUSED`.** The log says why: a name outside the key's `names`, a machine outside its `allow`, or an update without a signature.
 - **`SERVFAIL`.** The provider refused to write the record: the log has its error, such as a token without the permission to edit DNS.
@@ -138,9 +135,9 @@ The web report lists the key under the resolver, with its counts and its last up
 
 - **A key per machine.** One machine's key writes only its own names, so a machine taken over can't get certificates for others.
 - **60 updates a minute, of each key.** Each update is a write at the provider: a client that tries again and again is refused past them, and doesn't use up the provider's limits of the account. A certificate of 30 names, each added and removed, is within them.
-- **Its records are removed** when the client removes them, as clients do once Let's Encrypt has checked. One the client left is removed an hour later. What ipv6ddns wrote is kept in a file of its own, [`challenges-<resolver>,<key>,<credential>.json`](../configuration.md#state), so a removal after a restart, or the hour, still removes it.
+- **Its records are removed** when the client removes them, as clients do once Let's Encrypt has checked. A removal after a restart of ipv6ddns removes them too. One the client leaves stays at the provider: remove it there.
 - **ipv6ddns's own certificates** are its own: a name of `certificates` can't be a key's too.
-- **Several names, or zones.** A key can have several `challenges` permissions, each of its credential, for names of several zones.
+- **Several names, or zones.** A key can have several `challenges` permissions, each of its zone, for names of several zones.
 
 ## More
 
