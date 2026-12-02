@@ -157,7 +157,7 @@ tasks:
 ```
 
 - **Which addresses:** for each filter that names a MAC, without a mask, and the kind `eui64`, ipv6ddns works out that MAC's address in each /64 of each interface, and asks for it with a neighbor solicitation.
-- **When:** every minute, and as soon as an interface has a new network, as at the start.
+- **When:** every minute, and as soon as an interface has a new network, as at the start: then only the new network's addresses are asked for. The solicitations wait their turn with the checks of the table, 100 a second together.
 - **Off by default.** With it on and no filter that asks for such an address, the configuration is refused, as it would ask for nothing.
 
 An address that answers is discovered like any other, as answered by NDP. One that doesn't answer is never published. IPv4 has no switch: the discovery asks by ARP every address of a local network of a /22 or smaller, 1024 addresses, and in a larger one the 256 around this machine's own address. A quiet host past those, in a larger network, is found by a [plugin](#plugins) that reads the router's table.
@@ -173,7 +173,7 @@ Discovery asks the network, so it sends. It keeps that small, and spread out, so
 | A check of an address that nothing showed again | Three times, near the end of its lifetime | With the questions for an address heard without its MAC: 100 a second together |
 | A question for a host's name | While it has none, by each protocol in turn, then again every `rediscover`; and twice before a name expires, unless it is said again | 10 a second, with the documents asked for again |
 | A request of a device's document, of SSDP and WS-Discovery | When it answers a search and has no name, and twice before the name it told expires | 4 at once |
-| A [solicitation](#solicitation) | Every minute, when on | One for each MAC in each network |
+| A [solicitation](#solicitation) | Every minute, when on, and for a new network | One for each MAC in each network, with the checks: 100 a second together |
 
 Whatever each of these paces itself to, an interface is sent at most 80 of the ARP requests, pings, checks and solicitations a second together, after a first 16 at once: past that they wait their turn.
 

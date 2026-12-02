@@ -52,6 +52,7 @@ pub fn targets(links: &[Link], macs: &[Mac]) -> Vec<(Mac, Ipv6Addr, Interface)> 
 
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub(crate) mod running {
+    use std::collections::HashSet;
     use std::sync::Arc;
 
     use tokio::sync::{mpsc, watch};
@@ -63,30 +64,97 @@ pub(crate) mod running {
     use crate::mac::Mac;
     use crate::model::Request;
 
-    /// Asks NDP for the addresses every minute, and at once when the links change, as when a
-    /// network is first listened on, until `stop`.
+    /// Asks for the addresses every minute, all of them, and when the links change, those
+    /// alone that the change made: of a new link, a new /64, until `stop`. The questions go
+    /// to `pacer`, which spaces them with those of the table.
     pub(crate) async fn run(
         macs: Vec<Mac>,
         mut links: watch::Receiver<Arc<Vec<Link>>>,
-        ndp: mpsc::Sender<crate::model::Request>,
+        pacer: mpsc::Sender<Request>,
         stop: CancellationToken,
     ) {
         let mut again = interval(EVERY);
         again.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // The addresses asked for of the links as they were last.
+        let mut asked: HashSet<(Mac, std::net::Ipv6Addr, crate::model::Interface)> = HashSet::new();
         loop {
-            tokio::select! {
+            let all = tokio::select! {
                 () = stop.cancelled() => return,
-                _ = again.tick() => {}
-                changed = links.changed() => if changed.is_err() { return },
-            }
+                _ = again.tick() => true,
+                changed = links.changed() => if changed.is_err() { return } else { false },
+            };
             let current = Arc::clone(&links.borrow_and_update());
-            for (_, ip, on) in targets(&current, &macs) {
+            let now: HashSet<_> = targets(&current, &macs).into_iter().collect();
+            for (_, ip, on) in now.iter().filter(|target| all || !asked.contains(*target)) {
                 // To the group the address listens to, as for any address whose MAC is not
                 // known: sent to the address itself, the kernel would have to find its MAC
-                // first, and may lose the question meanwhile. One that NDP has no room for now
-                // is asked for at the next minute.
-                let _ = ndp.try_send(Request::Resolve { ip: ip.into(), on });
+                // first, and may lose the question meanwhile. One that has no room now is
+                // asked for at the next minute.
+                let _ = pacer.try_send(Request::Resolve {
+                    ip: (*ip).into(),
+                    on: on.clone(),
+                });
             }
+            asked = now;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use std::time::Duration;
+
+        use super::*;
+        use crate::model::Interface;
+
+        fn link(addresses: &[&str]) -> Arc<Vec<Link>> {
+            Arc::new(vec![Link {
+                index: 1,
+                interface: Interface::new("eth0"),
+                mac: Mac::new([2, 0, 0, 0, 0, 1]),
+                addresses: addresses.iter().map(|a| (a.parse().unwrap(), 64)).collect(),
+            }])
+        }
+
+        fn drain(rx: &mut mpsc::Receiver<Request>) -> Vec<String> {
+            let mut asked = Vec::new();
+            while let Ok(Request::Resolve { ip, .. } | Request::Probe { ip, .. }) = rx.try_recv() {
+                asked.push(ip.to_string());
+            }
+            asked.sort();
+            asked
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_change_of_the_links_asks_only_for_what_it_made_new() {
+            let nas = Mac::new([0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+            let (links_tx, links_rx) = watch::channel(link(&["2001:db8:1::1"]));
+            let (tx, mut rx) = mpsc::channel(256);
+            let stop = CancellationToken::new();
+            let task = tokio::spawn(run(vec![nas], links_rx, tx, stop.clone()));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert_eq!(drain(&mut rx), ["2001:db8:1:0:211:22ff:fe33:4455"]);
+
+            // A new address of the same /64, as a privacy address: nothing new to ask.
+            links_tx.send_replace(link(&["2001:db8:1::1", "2001:db8:1::abcd"]));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert!(drain(&mut rx).is_empty());
+
+            // A new /64: its address alone.
+            links_tx.send_replace(link(&["2001:db8:1::1", "2001:db8:2::1"]));
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            assert_eq!(drain(&mut rx), ["2001:db8:2:0:211:22ff:fe33:4455"]);
+
+            // The minute asks for all.
+            tokio::time::sleep(super::EVERY).await;
+            assert_eq!(
+                drain(&mut rx),
+                [
+                    "2001:db8:1:0:211:22ff:fe33:4455",
+                    "2001:db8:2:0:211:22ff:fe33:4455"
+                ]
+            );
+            stop.cancel();
+            task.await.unwrap();
         }
     }
 }
