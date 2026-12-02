@@ -1,24 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 858.8 275" width="858.8" height="275" role="img" aria-label="The report of ipv6ddns, with its colors">
-<rect x="0.5" y="0.5" width="857.8" height="274" rx="6" fill="#12161c" stroke="#30363d"/>
-<g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#dde3ea">
-<text x="16" y="28" textLength="78" lengthAdjust="spacingAndGlyphs" fill="#f1f4f8" font-weight="600">Resolvers:</text>
-<text x="101.8" y="28" textLength="15.6" lengthAdjust="spacingAndGlyphs">1,</text>
-<text x="125.2" y="28" textLength="70.2" lengthAdjust="spacingAndGlyphs" fill="#5fcf83">1 serving</text>
-<text x="47.2" y="47" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#9cc0ff">lan</text>
-<text x="70.6" y="47" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
-<text x="86.2" y="47" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#5fcf83">serving</text>
-<text x="78.4" y="66" textLength="748.8" lengthAdjust="spacingAndGlyphs">Listening: 192.168.1.2:53, [fd12:3456:789a::2]:53, tls://192.168.1.2:853, quic://192.168.1.2:853</text>
-<text x="78.4" y="85" textLength="553.8" lengthAdjust="spacingAndGlyphs">Allow: 192.168.1.0/24, fd12:3456:789a::/64 (the networks it listens on)</text>
-<text x="78.4" y="104" textLength="327.6" lengthAdjust="spacingAndGlyphs">Zones: lan.example.com (23 names, TTL 60s)</text>
-<text x="78.4" y="123" textLength="163.8" lengthAdjust="spacingAndGlyphs">Upstream: 192.168.1.1</text>
-<text x="250" y="123" textLength="78" lengthAdjust="spacingAndGlyphs" fill="#8c97a6">(0 failed)</text>
-<text x="328" y="123" textLength="117" lengthAdjust="spacingAndGlyphs">, tls://1.1.1.1</text>
-<text x="452.8" y="123" textLength="78" lengthAdjust="spacingAndGlyphs" fill="#e7b04f">(3 failed)</text>
-<text x="78.4" y="142" textLength="538.2" lengthAdjust="spacingAndGlyphs">Private reverse: the unknown answered here as no such name (RFC 6303)</text>
-<text x="78.4" y="161" textLength="764.4" lengthAdjust="spacingAndGlyphs" fill="#8c97a6">Queries: local 1840, nodata 212, forwarded 9311, cached 30422, blocked 2187, refused 4, servfail 0</text>
-<text x="78.4" y="180" textLength="156" lengthAdjust="spacingAndGlyphs" fill="#8c97a6">Cache: 1274 of 10000</text>
-<text x="78.4" y="199" textLength="132.6" lengthAdjust="spacingAndGlyphs">Certificate: home</text>
-<text x="16" y="237" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#f1f4f8" font-weight="600">Certificates:</text>
-<text x="47.2" y="256" textLength="452.4" lengthAdjust="spacingAndGlyphs">home (resolver lan): dns.lan.example.com, until 2027-02-21</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 742 254" width="742" height="254" role="img" aria-label="The report of ipv6ddns, with its colors">
+<rect x="0.5" y="0.5" width="741" height="253" rx="6" fill="#0d1117" stroke="#30363d"/>
+<g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#e6edf3" xml:space="preserve">
+<text x="16.0" y="29" textLength="179.4" lengthAdjust="spacingAndGlyphs" fill="#f85149" font-weight="600">Resolvers: 2, 1 serving</text>
+<text x="47.2" y="48" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#3fb950">lan: serving</text>
+<text x="78.4" y="67" textLength="241.8" lengthAdjust="spacingAndGlyphs">Listening: dns://192.168.1.2:53</text>
+<text x="78.4" y="86" textLength="405.6" lengthAdjust="spacingAndGlyphs">Zones: lan.example.com (2 names, 0 records, TTL 60s)</text>
+<text x="78.4" y="105" textLength="218.4" lengthAdjust="spacingAndGlyphs">Upstream: 9.9.9.9 (0 failed)</text>
+<text x="78.4" y="124" textLength="647.4" lengthAdjust="spacingAndGlyphs">Queries: local 2, nodata 0, forwarded 2, cached 1, blocked 0, refused 0, servfail 0</text>
+<text x="78.4" y="143" textLength="132.6" lengthAdjust="spacingAndGlyphs">Cache: 2 of 10000</text>
+<text x="47.2" y="162" textLength="444.6" lengthAdjust="spacingAndGlyphs" fill="#f85149" font-weight="600">guests: not serving: none of its addresses is listened on</text>
+<text x="78.4" y="181" textLength="405.6" lengthAdjust="spacingAndGlyphs">Zones: lan.example.com (2 names, 0 records, TTL 60s)</text>
+<text x="78.4" y="200" textLength="218.4" lengthAdjust="spacingAndGlyphs">Upstream: 9.9.9.9 (0 failed)</text>
+<text x="78.4" y="219" textLength="647.4" lengthAdjust="spacingAndGlyphs">Queries: local 0, nodata 0, forwarded 0, cached 0, blocked 0, refused 0, servfail 0</text>
+<text x="78.4" y="238" textLength="132.6" lengthAdjust="spacingAndGlyphs">Cache: 0 of 10000</text>
 </g>
 </svg>

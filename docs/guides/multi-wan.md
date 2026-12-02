@@ -2,7 +2,7 @@
 
 Reach a device from the internet by one name, such as `nas.example.com`, on a network that has more than one internet connection: fiber and a backup LTE link, two ISPs, or Starlink beside either. Over IPv6 each connection gives the network a prefix of its own, so each device has a public address from every ISP. The name gets all of them, and when a connection goes down, its addresses leave the name.
 
-This guide adds to [a public name for any device, over IPv6](public-ipv6-names.md). Set that up first: the credential, the task and the firewall are the same here.
+This guide adds to [a public name for any device, over IPv6](public-ipv6-names.md). Set that up first: the zone, the task and the firewall are the same here.
 
 ## How it works
 
@@ -23,45 +23,41 @@ Your router gets a prefix from each ISP and announces all of them on the LAN. A 
 The one of [the public name guide](public-ipv6-names.md#the-configuration), with shorter times:
 
 ```yaml
-credentials:
+zones:
   cloudflare:
     provider: cloudflare
-    settings:
-      api_token: ${file:cloudflare_token}
-      zone: example.com
-      ttl: 2m              # clients ask again soon after a connection goes down
-      proxied: false
+    token: ${file:cloudflare_token}
+    zone: example.com
+    ttl: 2m                # clients ask again soon after a connection goes down
+    proxied: false
 
 tasks:
   nas:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-        ip:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
           type:
             - global
-    endpoints:
+    names:
       cloudflare:
         - nas              # nas.example.com: every global address, of every ISP
 
 discovery:
-  ipv6:
-    lifetime: 10m          # an address the devices dropped leaves the name within 10 minutes
+  lifetime: 10m            # an address the devices dropped leaves the name within 10 minutes
 
 listeners:
   web:
     listen:
       - http://8053
 
-webservers:
-  main:
-    listeners:
-      - web
+web:
+  listeners:
+    - web
 ```
 
-- **`discovery.ipv6.lifetime`** is how long an address stays after it was last seen. Once the devices drop a dead ISP's addresses, they leave the name within this time. The default is an hour. A shorter one has ipv6ddns probe the devices more often: every third of it.
+- **`discovery.lifetime`** is how long an address stays after it was last seen. Once the devices drop a dead ISP's addresses, they leave the name within this time. The default is an hour. A shorter one has ipv6ddns ask the devices more often: every third of it, unless `discovery.rediscover` says otherwise.
 - **`ttl`** is how long others keep an answer. A client that asked before the change may use the dead address until then.
-- The two add up: in the worst case, a client may try the dead address for `lifetime` plus `ttl` after the devices dropped it, and the debounce of the credential, 10 seconds by default.
+- The two add up: in the worst case, a client may try the dead address for `lifetime` plus `ttl` after the devices dropped it, and the `debounce` of the zone, 10 seconds by default.
 
 ## Make the devices drop a dead ISP's addresses
 
@@ -92,29 +88,28 @@ Without it, the name works through the ISP that the router's default route uses,
 
 To reach a device through one ISP on purpose, give it a name per ISP. Each name takes the addresses of the device that are in that ISP's range. The prefix an ISP delegates can change, but it stays within the range the ISP has, so match the range: look up one of your addresses with `whois` to find it.
 
+<!-- part -->
 ```yaml
 # Added to the configuration above: nas-a over ISP A, and nas-b over ISP B.
 tasks:
   nas-a:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-        ip:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
           type:
             - global
-          prefix: "2001:db8:a000::/36"   # ISP A's range
-    endpoints:
+          prefix: 2001:db8:a000::/36   # ISP A's range
+    names:
       cloudflare:
         - nas-a            # nas-a.example.com
   nas-b:
-    filter:
-      - mac:
-          address: "00:11:22:33:44:55"
-        ip:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
           type:
             - global
-          prefix: "2001:db8:b000::/36"   # ISP B's range
-    endpoints:
+          prefix: 2001:db8:b000::/36   # ISP B's range
+    names:
       cloudflare:
         - nas-b            # nas-b.example.com
 ```

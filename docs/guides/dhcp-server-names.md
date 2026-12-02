@@ -15,14 +15,12 @@ Make a key for the DHCP server: `tsig-keygen -a hmac-sha256 kea`, and put its se
 
 ```yaml
 discovery:
-  ipv4:
-    enabled: true
+  ipv4: true
 
-credentials:
+zones:
   home:
     provider: resolver
-    settings:
-      zone: lan.example.com
+    zone: lan.example.com
 
 listeners:
   lan:
@@ -45,20 +43,18 @@ resolvers:
 
 tasks:
   lan:
-    filter:
-      - ip:
+    hosts:
+      - address:
           family:
             - 4
             - 6
-          type:
-            - "!link_local"
-    endpoints:
+    names:
       home:
         - "{hostname}"
 ```
 
 - **`names`** takes the names of `lan.example.com` that the server sends, with their addresses. It may change nothing else: no other zone, and no record but A, AAAA and the DHCID records of the conflict checks.
-- **The task** is the one of [every machine on the network by name](network-wide-names.md): the names from the DHCP server are some of the `{hostname}` it publishes. Any other task's endpoints work, a DNS server of yours or a public zone.
+- **The task** is the one of [every machine on the network by name](network-wide-names.md): the names from the DHCP server are some of the `{hostname}` it publishes. Any other task's zones work, a DNS server of yours or a public zone.
 
 ## Kea
 
@@ -130,20 +126,19 @@ zone lan.example.com. {
 Renew a device's lease, or reconnect it. ipv6ddns logs the update:
 
 ```
-resolver lan: key kea: updated names: printer.lan.example.com
+key kea: an update of its names changed printer.lan.example.com
 ```
 
-The web report lists the name under the device, said by `updates.kea`, and the resolver answers it: `dig printer.lan.example.com`, with every address of the device.
+The web report lists the name under the device, `reported by kea`, and the resolver answers it: `dig printer.lan.example.com`, with every address of the device.
 
 ## How names are kept
 
-- **A name goes to the device at its address.** Discovery finds the device at the address it leased, as it talks, and the name is given to it. A name whose address discovery hasn't seen yet waits, and is given within a minute once it has.
+- **A name goes to the device at its address.** Discovery finds the device at the address it leased, as it talks, and the name is given to it. A name whose address discovery hasn't seen yet waits, and is given once it has.
 - **Conflicts are the DHCP server's**, as RFC 4703 has them: a DHCID record of each name says which client it is of. Another client that asks for the name is refused, and the first keeps it. With `ddns-conflict-resolution-mode: no-check-without-dhcid`, Kea sends no checks, and the last client to ask gets it.
-- **The checks see the names the DHCP server sent alone.** A name a device says itself, over mDNS, or a record of the resolver's own, is not "in use" to them: two devices with one name are told apart as discovery tells any, as `1.printer` and `2.printer`.
-- **Names are one label below the zone**, as `printer.lan.example.com`: an update of `a.b.lan.example.com`, or of a wildcard, is refused.
-- **A name the server removes**, when the lease is released or expires, isn't given again, and goes when discovery's [names lifetime](../reference/configuration.md#discovery-hostnames) is over, an hour by default, unless the device says it otherwise.
-- **A restart keeps the names**, in `names-lan.example.com.json` beside the configuration: Kea doesn't send them again when a lease is renewed.
-- **The TTLs the server sends are ignored**: the endpoint's credential sets its own.
+- **The checks see the names the DHCP server sent alone.** A name a device says itself, over mDNS, or a record of the resolver's own, is not "in use" to them: two devices with one name both have it, with the addresses of both, unless the task tells them apart with `{n}`: `{hostname}-{n}` gives `printer-1` and `printer-2`.
+- **A name the server removes**, when the lease is released or expires, isn't given again, and goes when discovery's [`lifetime`](../reference/configuration.md#discovery) is over, unless the device says it otherwise.
+- **A restart forgets the names**: what a key changed is in memory alone. A name comes back when the DHCP server sends it again, and Kea doesn't send it again when a lease is only renewed.
+- **The TTLs the server sends are ignored**: the zone the task writes to sets its own.
 - **Names written in the configuration win**, as always: a task that names a device by its MAC keeps that name.
 
 ## Common problems

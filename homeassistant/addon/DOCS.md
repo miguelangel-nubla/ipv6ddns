@@ -39,67 +39,90 @@ of ipv6ddns describes the file.
 - **Secrets.** To the app, a file next to `config.yaml` is
   `/config/<file>`. So you can keep a token out of `config.yaml`: put it in a
   file, and write `${file:/config/cloudflare_token}`.
-- **The log level** is `log_level`, one of `debug`, `info`, `warn` or `error`.
+- **The log level** is `log.level`, one of `debug`, `info`, `warn` or `error`.
   The starting configuration has it at `info`.
 
 Keep these lines of the starting configuration. They serve the report on
-[the app's page](#the-apps-page). A configuration from before 0.30.0 has them
-as `webserver:`, with its `listen`, which the app now refuses: write them as
-here, the address in a listener, as `http://`, that the web server names.
+[the app's page](#the-apps-page):
+
+<!-- part -->
+```yaml
+listeners:
+  app:
+    listen:
+      - http://172.30.32.1:8053
+web:
+  listeners:
+    - app
+```
+
+## Upgrading from 0.31
+
+Version 0.32 is a rewrite, and doesn't read a configuration of 0.31: the app
+doesn't start with one, and its log says what is wrong. Write `config.yaml`
+again before you update the app, with
+[upgrading to 0.32](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/migration.md)
+beside you, or remove it, and the app writes the starting one at its next
+start. Home Assistant then finds a new device: add it, and remove the old one.
+
+## Publishing Home Assistant itself
+
+To publish Home Assistant, use `self: true` in a task's `hosts`. It takes the addresses
+of the machine the app runs on, which are the addresses of Home Assistant
+and its apps, so there's no MAC to look up.
+
+This example takes the machine's stable public IPv6 addresses. It adds the
+network's public IPv4, for a router that forwards a port to the machine. It is
+the starting configuration with the task, its source and its zone:
 
 ```yaml
 listeners:
   app:
     listen:
       - http://172.30.32.1:8053
-webservers:
-  main:
-    listeners:
-      - app
-```
-
-## Publishing Home Assistant itself
-
-To publish Home Assistant, use `self: true` in a filter. It takes the addresses
-of the machine the app runs on, which are the addresses of Home Assistant
-and its apps, so there's no MAC to look up.
-
-This example takes the machine's stable public IPv6 addresses. It adds the
-network's public IPv4, for a router that forwards a port to the machine:
-
-```yaml
-sources:
-  wan:
-    type: dns
-tasks:
   homeassistant:
-    filter:
-      - self: true
-        ip:
-          type:
-            - global
-            - "!temporary"
-    sources:
-      - wan
-    endpoints:
-      cloudflare:             # ha.example.com
-        - ha
-credentials:
-  cloudflare:
-    provider: cloudflare
-    settings:
-      api_token: ${file:/config/cloudflare_token}
-      zone: example.com
-      ttl: 1h
-      proxied: false
+    listen:
+      - esphome://6053
+web:
+  listeners:
+    - app
+homeassistant:
+  listeners:
+    - homeassistant
+  key_provisioning: true
+log:
+  level: info
 discovery:
   exclude_interfaces:
     - hassio
     - docker0
     - "veth*"
+
+sources:
+  wan:
+    type: dns
+tasks:
+  homeassistant:
+    hosts:
+      - self: true
+        address:
+          type:
+            - global
+            - "!temporary"
+    sources:
+      - wan
+    names:
+      cloudflare:             # ha.example.com
+        - ha
+zones:
+  cloudflare:
+    provider: cloudflare
+    token: ${file:/config/cloudflare_token}
+    zone: example.com
+    ttl: 1h
 ```
 
-The names of all your apps can be endpoints of this one task, such as `ha`,
+The names of all your apps can be names of this one task, such as `ha`,
 `mqtt` and `nodered`:
 
 - Home Assistant, and the apps on the host's network, have the host's
@@ -108,8 +131,8 @@ The names of all your apps can be endpoints of this one task, such as `ha`,
   inside the host that nothing outside reaches. From outside, they're reached
   at the host's addresses, on the ports they publish.
 
-For a local DNS, use the machine's LAN address instead: `self: true` with `ip`
-`family` `4` and `type` `private`, and `discovery.ipv4.enabled: true`. The
+For a local DNS, use the machine's LAN address instead: `self: true` with
+`address` `family` `4` and `type` `private`, and `discovery.ipv4: true`. The
 other filters and options are in
 [filtering](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/filtering.md).
 
@@ -155,8 +178,9 @@ The resolver can answer the network over DNS over TLS, HTTPS and QUIC, with a
 certificate:
 [encrypted DNS for the clients](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/resolver.md#encrypted-dns-for-the-clients).
 The app reads Home Assistant's `ssl` folder, where the Let's Encrypt app
-writes its certificates, at `/ssl`:
+writes its certificates, at `/ssl`. Add these to the configuration:
 
+<!-- part -->
 ```yaml
 listeners:
   lan:
@@ -193,14 +217,14 @@ web server. The starting configuration serves the web server to Home
 Assistant alone: add the machine's address on the LAN, for the router to
 reach it.
 
+<!-- part -->
 ```yaml
 listeners:
   app:
     listen:
       - http://172.30.32.1:8053
       - http://192.168.1.2:8053
-webservers:
-  main:
-    listeners:
-      - app
+web:
+  listeners:
+    - app
 ```

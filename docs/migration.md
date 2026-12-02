@@ -1,0 +1,175 @@
+# Upgrading to 0.32
+
+ipv6ddns 0.32 is a rewrite, in Rust. It does what 0.31 does, and its configuration says it in other words: 0.32 doesn't read a configuration of 0.31, nor the files 0.31 kept in its state folder. Write the configuration again before you upgrade, with this page beside you.
+
+`ipv6ddns --check --config new.yaml` reads a configuration and tells what is wrong with it, without starting. Run it with 0.32 while 0.31 still runs: each problem says where it is and what to write instead.
+
+What else changes, once:
+
+- **Home Assistant sees a new device.** Add it, and remove the old one and its entities by hand. The entities are named after the zone and the name now, as `home_nas_addresses`.
+- **Every certificate of ACME is asked for again**, with a new account.
+- **The rest fills again by itself**: a push source's addresses at the router's next update, the blocklists' copies, the names a DHCP server sent and the challenges.
+
+## The configuration, part by part
+
+### Credentials are zones
+
+A credential was a zone at a provider. It is called that now, and the provider's settings are the zone's own keys, with no `settings:` under it:
+
+<!-- part -->
+```yaml
+# 0.31
+# credentials:
+#   home:
+#     provider: cloudflare
+#     settings:
+#       api_token: ${CLOUDFLARE_TOKEN}
+#       zone: example.com
+zones:
+  home:
+    provider: cloudflare
+    token: ${CLOUDFLARE_TOKEN}
+    zone: example.com
+```
+
+Some providers' keys have new names, and two providers too: `opnsense_unbound` is `opnsense`, and `pfsense_restapi_unbound` is `pfsense`. The [providers' reference](reference/providers.md) has each provider's keys. A key that a provider doesn't take is an error at its place, which `--check` tells.
+
+`debounce` and `retry` are beside the provider's keys, as they were beside `settings`. A zone of the provider `resolver` has neither.
+
+### Tasks: hosts and names
+
+A task's `filter` is `hosts`, and its `endpoints` are `names`: which hosts' addresses go to which names, by zone.
+
+<!-- part -->
+```yaml
+# 0.31
+# tasks:
+#   nas:
+#     filter:
+#       - mac:
+#           address: "00:11:22:33:44:55"
+#         ip:
+#           type:
+#             - global
+#     endpoints:
+#       home:
+#         - nas
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+    names:
+      home:
+        - nas
+```
+
+In a filter:
+
+| 0.31 | 0.32 |
+|---|---|
+| `mac.address`, `mac.mask` | `mac`: a MAC, or a MAC and its mask, as `00:11:22:00:00:00/ff:ff:ff:00:00:00`; one, or a list |
+| `mac.type` | `mac_type` |
+| `ip` | `address`, with the same keys under it |
+| `ip.seen[].interfaces` | `address.seen[].on` |
+
+Some rules of a filter mean something else now. A configuration that uses them loads, and takes other addresses, so check each:
+
+- **`seen` takes an address seen in any one of its ways.** 0.31 wanted one of each. For an address seen in two ways, write two filters.
+- **`mask` takes an address that matches any one of its masks.** 0.31 wanted every one.
+- **`private` is IPv4's alone**: `10/8`, `172.16/12` and `192.168/16`. 0.31 took IPv6's unique local addresses too, which are `ula`: write both, for both.
+
+In the names:
+
+- **`@` is the zone itself**, where 0.31 took an empty name.
+- **`{n}` leaves the first host of a name without a number**: `"{hostname}-{n}"` is `printer`, and then `printer-2`. 0.31 numbered from 1, as `1.printer`. `"{n}.{hostname}"` is refused: write `"{hostname}-{n}"`.
+- **A name with a dot at its end is in full**, and must be of the zone.
+- **A link-local address is in no record** unless a filter asks for it, with `link_local` in its `type`.
+
+### Discovery
+
+| 0.31 | 0.32 |
+|---|---|
+| `discovery.ipv4.enabled` | `discovery.ipv4`: true or false |
+| `discovery.ipv6.lifetime`, `discovery.ipv4.lifetime`, `discovery.hostnames.lifetime` | `discovery.lifetime`, one for all |
+| `discovery.protocols.dns.servers` | `discovery.name_servers` |
+| `discovery.plugins` | `plugins`, at the top |
+| a plugin's `interval` | `every` |
+| a plugin's `use_tls` | `tls` |
+
+The protocols have no switches now: each runs where the system has it. So `discovery.protocols`, and each family's `active` and `listen`, are gone. `discovery.interfaces` and `discovery.exclude_interfaces` choose where it runs.
+
+`discovery.solicit` is gone too, with what it did: an address a host never uses, as the one its MAC makes in each network, isn't asked for, and so isn't found.
+
+### Sources
+
+A source's `interval` is `every`. A push source's `state_file` is gone: its addresses are kept in `push-<name>.json`, in `state_dir`.
+
+### The web server and the listeners
+
+There is one web server, `web`, and it serves on listeners, as the resolvers do. A listener's entry is a URL of its scheme: a port alone is written as `http://8053`, and a list is a list, not words with commas between them.
+
+<!-- part -->
+```yaml
+# 0.31
+# webservers:
+#   main:
+#     listeners:
+#       - web
+web:
+  listeners:
+    - web
+```
+
+A web server's `allow` is its listener's `allow`.
+
+### The resolvers
+
+| 0.31 | 0.32 |
+|---|---|
+| `forward_unknown_private_reverse_queries: true` | `private_reverse: forward` |
+| a zone's `resolver`, or `resolvers` | `resolvers`, a list: every resolver, without it |
+| a key's `algorithm` | gone: a key is of HMAC-SHA256 |
+| a permission of `challenges`: `credential` | `zone` |
+| a blocklist's `interval` | `every` |
+
+What a key's dynamic updates change is kept in memory alone: after a restart, a DHCP server's names come back when it sends them again, and a challenge a client left behind stays at the provider until it is written over.
+
+### Certificates
+
+An `acme` certificate's `credential` is `zone`. `acme.root` is new: the certificate of an authority of your own, as a test's.
+
+### Home Assistant
+
+The device listens on listeners too, with the scheme `esphome://`:
+
+<!-- part -->
+```yaml
+# 0.31
+# homeassistant:
+#   listen:
+#     - 192.168.1.0/24
+#   port: 6053
+listeners:
+  homeassistant:
+    listen:
+      - esphome://192.168.1.0/24
+homeassistant:
+  listeners:
+    - homeassistant
+  key: ${file:homeassistant.key}
+```
+
+`key_provisioning_state_file` is gone: what Home Assistant gives the device is kept in `homeassistant.state`, in `state_dir`. Two instances in one folder each need a `state_dir` of their own.
+
+### The log
+
+`log_level` is `log.level`. `log.format` is new: `text`, `json`, or `auto`, which is text on a terminal and JSON otherwise.
+
+## What 0.32 doesn't have
+
+- **Solaris.** Its build of 0.31 has no successor: Rust's library for Solaris links what Solaris 11 has, and the builds are made on Linux, which has Solaris 10's.
+- **The discovery on FreeBSD, NetBSD and Windows.** ipv6ddns runs there, with its plugins, sources, providers and resolvers, and finds no host by itself yet.
+- **MIPS, s390x, OpenBSD, and the BSDs on ARM**, which Rust builds for only with a toolchain of their own.

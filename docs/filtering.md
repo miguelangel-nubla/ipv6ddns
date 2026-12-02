@@ -1,331 +1,352 @@
-# Filtering system
+# Filtering
 
-A task's filters choose which of the addresses [discovery](discovery.md) finds go to the task's names. Every key is in the [reference](reference/configuration.md#task-filters).
+A task's filters choose which of the addresses [discovery](discovery.md) finds go to the task's names. Every key is in the [reference](reference/configuration.md#hosts).
 
-## Core concepts
+## How filters combine
 
-A task's `filter` is a list of filter sets, and each set holds rules.
+A task's `hosts` is a list of filters, and each filter holds rules.
 
-1. **Sets are alternatives (OR).** An address that matches any set in the list goes to the task.
-2. **Rules add up (AND).** An address matches a set only if it matches every rule in that set, for example this MAC address and this IP type.
-
-### Visual logic
+1. **Filters are alternatives (OR).** An address that any filter of the list matches goes to the task.
+2. **Rules add up (AND).** An address matches a filter only if it matches every rule in it, for example this MAC and this kind of address.
 
 ```text
-Address -> [ Set 1 ] --(Match?)--> ACCEPT
+Address -> [ Filter 1 ] --(Match?)--> TAKEN
               OR
-Address -> [ Set 2 ] --(Match?)--> ACCEPT
-              OR
-Address -> [ Set 3 ] --(Match?)--> ACCEPT
+Address -> [ Filter 2 ] --(Match?)--> TAKEN
 ```
 
-Inside a set:
+Inside a filter:
 
 ```text
-Set 1:
-  MAC Address == "..."  AND
-  IP Type     == "Global"
+Filter 1:
+  MAC          == "..."  AND
+  address type == global
 ```
 
-## Configuration
-
-### Structure
-
-Each item of the `filter` list is one filter set:
-
+<!-- part -->
 ```yaml
-filter:
-  # Set 1: Match specific MAC
-  - mac:
-      address: "00:11:22:33:44:55"
-
-  # Set 2: Match any Stable Global Dynamic IP
-  - ip:
-      type:
-        - global
-        - eui64
+tasks:
+  nas:
+    hosts:
+      # Filter 1: this device
+      - mac: 00:11:22:33:44:55
+      # Filter 2: any stable public address, of any host
+      - address:
+          type:
+            - global
+            - eui64
+    names:
+      home:
+        - nas
 ```
 
-### Available keys
+A filter can have rules about the machine itself (`self`), the host's MAC (`mac`, `mac_type`), and the address (`address`).
 
-A set can have rules about the machine itself (`self`), the host's MAC (`mac`), and the address (`ip`).
+## `self`
 
-#### `filter.self`
+`self: true` takes the addresses of the machine ipv6ddns runs on, instead of a MAC's. Use it for a server or a Home Assistant host. There's no MAC to look up, and nothing changes when the machine's network card does. `self: false` takes every address but those.
 
-`self` is a boolean. With `self: true`, the set takes the addresses of the machine ipv6ddns runs on, instead of a MAC's. Use it for a server or a Home Assistant host. There's no MAC to look up, and nothing changes when the machine's network card does.
-
-- The addresses are those of the interfaces discovery runs on, while the family listens.
+- The addresses are those of the interfaces discovery runs on.
 - An interface without a MAC, such as a PPP link or a tunnel, isn't included (see [interfaces](discovery.md#interfaces)). Take its addresses from a [source](sources.md) instead, for example a `command` source that reads the interface.
-- An address the interface no longer has goes within a minute, not a lifetime later.
+- An address the interface no longer has goes at once, not a lifetime later.
 - Container bridges have this machine's addresses too. Leave them out with `discovery.exclude_interfaces`.
 
 See the example [this machine](#6-this-machine-ipv6ddns-runs-on).
 
-#### `filter.mac`
+## `mac` and `mac_type`
+
+- **`mac`** is a MAC, or a list of them: the host's MAC is one of these. `00-11-22-33-44-55` and `00:11:22:33:44:55` are the same MAC. A MAC can have a mask after a `/`, for a maker's MACs, or a range: `00:11:22:00:00:00/ff:ff:ff:00:00:00` takes every MAC that starts with 00:11:22. Anything that isn't a MAC is an error at start.
+- **`mac_type`** is a list of kinds the MAC is of, every one: `global`, given by the maker of the hardware, or `local`, given by software, as a random one or a virtual machine's.
+
+## `address`
 
 | Key | Takes | Matches |
 |---|---|---|
-| `address` | One string | Exactly this MAC address |
-| `mask` | A list of strings | A MAC that matches every mask in the list |
-| `type` | A list of strings | A MAC that is of every type in the list |
+| `family` | A list of `4` and `6` | An address of one of these families. Default: `6` alone |
+| `type` | A list of kinds | An address of every kind in the list, and of none written with a `!` |
+| `prefix` | One network | An address inside it |
+| `prefix_source` | A push source | An address inside the IPv6 prefix that source's router sent last |
+| `mask` | A list of `VALUE/MASK` | An address that matches one of them |
+| `seen`, `not_seen` | Lists of ways | An address by how it was seen: see [`seen`](#seen-and-not_seen) |
 
-- **`address`**: for example `00:11:22:33:44:55`. `00-11-22-33-44-55` and `0011.2233.4455` are the same MAC. Anything that isn't a MAC is a configuration error.
-- **`mask`**: useful for matching a vendor's OUI, or a range. Each entry is `VALUE/MASK`, and both parts are whole MACs. An entry in any other form is a configuration error. For example, `00:11:22:00:00:00/ff:ff:ff:00:00:00` matches any device whose OUI is 00:11:22.
-- **`type`**: the MAC types the protocol defines: `global`, `local`, `unicast`, `multicast`. Write `!type` for "not of this type".
+**`family`** is IPv6 alone by default. That way, a filter that names a device's MAC doesn't also send the device's private IPv4 addresses to a public DNS once IPv4 discovery finds them. Give `4`, or both, for IPv4. For example, `family` `4` with `type` `private` takes a device's `192.168.x.x` address, for a local DNS.
 
-#### `filter.ip`
+**`prefix`** is a network, for example `2001:db8::/32`. The address must be inside it.
 
-| Key | Takes | Matches |
-|---|---|---|
-| `family` | A list of integers | An address of one of these families, `4` and `6`. Default: `[6]` |
-| `prefix` | One string | An address inside this subnet |
-| `type` | A list of strings | An address that is of every type in the list |
-| `mask` | A list of strings | An address that matches every mask in the list |
-| `seen`, `not_seen` | Lists of rules | An address by how it was seen: see [`filter.ip.seen`](#filteripseen) |
+**`prefix_source`** names a [push source](sources.md#a-routers-updates) whose router sends the prefix of its LAN with its updates. An IPv6 address must be inside that prefix, which follows the router when the ISP changes it. An IPv4 address passes, and so does every address until the router has sent a prefix.
 
-**`family`** defaults to `[6]`. That way, a filter that names a device's MAC doesn't also send the device's private IPv4 addresses to a public DNS once IPv4 discovery finds them. Give `[4]` or `[4, 6]` for IPv4. For example, `family` `4` with `type` `private` takes a device's `192.168.x.x` address, for a local DNS.
+**`type`** takes these kinds. Write `!kind` for "not of this kind", for example `!temporary`. The most common use is `global`, for public addresses only.
 
-**`prefix`** is a subnet in CIDR form, for example `2001:db8::/32`. The address must be inside it.
-
-**`type`** takes these values. Write `!type` for "not of this type", for example `!temporary`. The most common use is a `type` of `global`, for public addresses only.
-
-| Type | Means |
+| Kind | Means |
 |---|---|
-| `global` | A global unicast address, publicly routable: not private, link-local or carrier-grade NAT |
-| `private` | An RFC 1918 IPv4 address (`10/8`, `172.16/12`, `192.168/16`), or an IPv6 unique local address |
-| `ula` | A unique local address (`fc00::/7`) |
-| `cgnat` | A carrier-grade NAT IPv4 address (`100.64.0.0/10`) |
-| `link_local` | A link-local address (`fe80::/10`, or `169.254.0.0/16`) |
-| `eui64` | An IPv6 address derived from the MAC address, which is stable |
-| `random` | An IPv6 address whose interface ID is not derived from the MAC. It's a privacy address, or a stable address made another way, as most systems make them now |
-| `temporary` | An IPv6 privacy address of this machine, which its kernel marks as temporary. It changes every day or so. Only known on Linux and macOS, and only for the [`self`](#filterself) addresses |
+| `global` | One the whole internet routes: an IPv6 address of `2000::/3`, or an IPv4 address of no network set apart |
+| `private` | An IPv4 address of a private network: `10/8`, `172.16/12` or `192.168/16` |
+| `ula` | A unique local IPv6 address: `fc00::/7` |
+| `cgnat` | An IPv4 address a provider shares among its customers: `100.64.0.0/10` |
+| `link_local` | One that works on its own link alone: `fe80::/10`, or `169.254.0.0/16` |
+| `eui64` | An IPv6 address whose last half is made from the host's MAC, which is stable |
+| `random` | An IPv6 address whose last half is not made from the MAC. It's a privacy address, or a stable address made another way, as most systems make them now |
+| `temporary` | A privacy address of this machine, which its system marks as temporary and replaces every day or so. Known only for the [`self`](#self) addresses |
+
+A link-local address goes to no name unless a filter asks for it, with `link_local` in its `type`: a name with it would be of no use to anyone on another link.
 
 **`mask`** is a bitwise match. In the bits that `MASK` sets, the address must equal `VALUE`.
 
 - Each entry is `VALUE/MASK`, and both parts are full addresses of the same family. A part's family is the one it is written in: IPv4 with dots only, as `0.0.0.5`, and IPv6 with colons, as `::5`.
-- `MASK` is an address, not a prefix length. `::1/64` is a configuration error, and so is any entry that isn't two addresses. For a subnet, use `prefix`.
+- `MASK` is an address, not a prefix length. `::1/64` is an error. For a network, use `prefix`.
 - A mask compares bits, not text, so an address may be written short or in full. `::5/::ffff:ffff:ffff:ffff` takes `2001:db8:1:1::5`. It leaves out `2001:db8:1:1:2:0:0:5`, whose interface ID is `2:0:0:5`.
-- A mask only matches addresses of its own family. With `family` `4` and `6`, an IPv6 mask leaves the IPv4 addresses out, so use one filter per family. That holds for an IPv6 mask such as `::ffff:ffff:ffff` too, which is also how an IPv4 address inside IPv6 looks: it is an IPv6 mask, since it is written as one.
+- A mask only matches addresses of its own family.
 
 | Wanted | Mask |
 |---|---|
 | The interface ID `::5`, whatever the prefix | `::5/::ffff:ffff:ffff:ffff` |
 | The last 32 bits `dead:beef` | `::dead:beef/::ffff:ffff` |
-| The last 48 bits `1234:dead:beef` | `::1234:dead:beef/::ffff:ffff:ffff` |
 | The last group `5` | `::5/::ffff` |
 | Subnet `42` and interface ID `::5`, under any prefix the ISP delegates | `0:0:0:42::5/0:0:0:ffff:ffff:ffff:ffff:ffff` |
 | The IPv4 addresses ending in `.5` | `0.0.0.5/0.0.0.255` |
 
-#### `filter.ip.seen`
+## `seen` and `not_seen`
 
 `seen` and `not_seen` match an address by how it was seen.
 
-Discovery keeps a record of each way it saw an address. Each record has its own first time, last time and lifetime. The address stays as long as any of its records does. A rule matches only a record that is still current.
+Discovery keeps a record of each way it saw an address. Each record has its own lifetime, and the address stays as long as any of its records does. A way matches only a record that is still there.
 
-- **`seen`** is a list of rules. The address must have a record that matches each of them.
-- **`not_seen`** is a list of rules. The address must have no record that matches any of them.
+- **`seen`** is a list of ways. The address must have a record that one of them matches.
+- **`not_seen`** is a list of ways. The address must have no record that any of them matches.
 
-There are two kinds of rule.
+There are two kinds of way.
 
-**A protocol rule** matches what a protocol saw:
+**A protocol's** matches what a protocol saw:
 
-- `protocol`: one of the local discovery's protocols.
+- `protocol`: one of the discovery's protocols: `ndp`, `ping`, `arp`, `mdns`, `llmnr`, `netbios`, `dhcp`, `lldp`, `ssdp`, `wsd`, `dns`.
 - `way`: how the protocol saw the address. Leave it out for any way.
-  - `announced`: the host said, unprompted, that the address is its own, or said something about itself from that address.
-  - `answered`: the host replied to one of discovery's probes, from the address or for it.
-  - `heard`: the host used the address without discovery asking.
+  - `announced`: the address was said to be the host's, unprompted.
+  - `answered`: the host replied to the discovery, from the address or for it.
+  - `heard`: the host used the address without the discovery asking.
+- `on`: an interface, or a list of them. The record must have been made on one of them.
 
-**A `reported` rule** matches an address that something other than the host reported, from one of its tables:
+**A `reported` one** matches an address that something other than the host reported, from one of its tables:
 
-- `by`: who reported it. Give plugins, by name or by type, such as `mikrotik`, or `kernel` for this machine's own kernel. Leave it out for anyone.
-- `from`: the table it came from. `neighbors` is a neighbor or ARP table, `leases` is the DHCP leases, and `interfaces` is the addresses of this machine's interfaces. Leave it out for any table.
-- `reported: {}` means by anyone, from any table.
+- `by`: who reported it, one or a list: a plugin, by name or by type, such as `mikrotik`, or `kernel` for this machine's own kernel. Leave it out for anyone.
+- `from`: the table it came from, one or a list: `neighbors`, a neighbor or ARP table, or `leases`, the DHCP leases. Leave it out for any table.
 
 A lease never finds an address on its own. A lease is attached to an address that something else found at the lease's MAC, for as long as the plugin reads the lease. The lease keeps the address no longer than whatever found it does. The reason is that a server keeps the lease of a host that left until the lease ends.
 
-Both kinds of rule take `interfaces`, a list of local interfaces. The record must have been made on one of them. A plugin's reports aren't on any interface.
-
-This table lists when each protocol records each way:
+When each protocol records each way:
 
 | `protocol` | `way` | Recorded when |
 |---|---|---|
 | `ndp` | `announced` | The host advertises an address unasked, for example when it takes the address |
-| | `answered` | It answers a solicitation of the discovery's |
-| | `heard` | It solicits from the address, or advertises another from it |
-| `ping` | `answered` | It answers the multicast ping |
+| | `answered` | It answers a solicitation |
+| | `heard` | It solicits from the address |
+| `ping` | `answered` | It answers the ping |
 | `ssdp`, `wsd` | `answered` | It answers the search |
-| `mdns` | `announced` | It announces the address as its own, in an address record of its name |
-| | `heard` | It sends mDNS from the address |
+| `mdns` | `announced` | An mDNS answer has the address in an address record |
+| | `answered` | It sends an mDNS answer from the address |
+| | `heard` | It sends an mDNS question from the address |
 | `arp` | `announced` | It sends a gratuitous ARP of the address |
-| | `answered` | It answers an ARP request: the sweep's, or a solicitation's |
+| | `answered` | It answers an ARP request |
 | | `heard` | It asks for another address from it |
-| `dhcp` | `announced` | It asks its DHCP server for the address |
+| `dhcp` | `announced` | It asks its DHCP server, with the address as its own |
 | | `heard` | It sends DHCPv6 from the address |
 | `lldp` | `announced` | Its LLDP gives the address as its management address |
 | `netbios`, `llmnr` | `answered` | It answers the question of its name |
 
-A rule that can never match is an error at start, and the error says why:
-
-- A way in which a protocol never sees an address, such as `ping` with `announced`.
-- A protocol, table or reporter that doesn't exist. `by` must name a plugin of `discovery.plugins`, a plugin type, or `kernel`.
-- A `seen` rule for a protocol that is disabled under `discovery.protocols`. No address can have that protocol's records.
-- A `not_seen` rule that excludes every record a `seen` rule needs, such as `seen` with `mdns` `announced` and `not_seen` with `mdns`. The filter could take no address.
-
 Keep two things in mind:
 
 - **A rule belongs to its filter.** A task's filters are alternatives. So an address that one filter leaves out with its `not_seen` still goes to the task if another filter takes it. To keep something out of a task, give the `not_seen` to each of the task's filters.
-- **`not_seen` judges the records that exist now.** Say a host announces its address over mDNS a moment after another protocol found it. Until the announcement arrives, the address passes a `not_seen` rule for `mdns`, so it goes to the task for that moment. `seen` works the other way round: an address goes to the task only once it has the record the rule wants.
+- **`not_seen` judges the records that exist now.** Say a host announces its address over mDNS a moment after another protocol found it. Until the announcement arrives, the address passes a `not_seen` of `mdns`, so it goes to the task for that moment. `seen` works the other way round: an address goes to the task only once it has the record wanted.
 
-None of these rules tells a stable address from a temporary one. Only the host knows which is which, and it tells nobody. See [after a start](discovery.md#after-a-start) for what a restart can't find straight away.
+None of these tells a stable address from a temporary one. Only the host knows which is which, and it tells nobody. See [after a start](discovery.md#after-a-start) for what a restart can't find straight away.
 
-##### What the host itself showed
+### What the host itself showed
 
 A router keeps the neighbor entry of a host that left, and reports it until the entry ages out. An address the host itself answered for, or announced, is really there now. This filter takes only such addresses:
 
+<!-- part -->
 ```yaml
-filter:
-  - mac:
-      address: 00:11:22:33:44:55
-    ip:
-      seen:
-        - protocol: ndp
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          seen:
+            - protocol: ndp
+    names:
+      home:
+        - nas
 ```
 
-`ndp` is on by default. It sees every IPv6 address on the links local discovery runs on, in one way or another. A host on another network, which only a plugin reaches, has nothing but the plugin's report, so this filter leaves it out.
+`ndp` sees every IPv6 address on the links local discovery runs on, in one way or another. A host on another network, which only a plugin reaches, has nothing but the plugin's report, so this filter leaves it out.
 
-##### What the host announced over mDNS
+### What the host announced over mDNS
 
 A host's mDNS responder announces the addresses the host means to be reached at, in the address records of its name. This filter takes only those:
 
+<!-- part -->
 ```yaml
-filter:
-  - mac:
-      address: 00:11:22:33:44:66
-    ip:
-      seen:
-        - protocol: mdns
-          way: announced
+tasks:
+  mac-mini:
+    hosts:
+      - mac: 00:11:22:33:44:66
+        address:
+          seen:
+            - protocol: mdns
+              way: announced
+    names:
+      home:
+        - mac-mini
 ```
 
-`mdns` is on by default. What gets announced is up to the host's responder. Apple's announces only its stable addresses, not its temporary ones. Avahi, on Linux, announces its temporary ones too.
+What gets announced is up to the host's responder. Apple's announces only its stable addresses, not its temporary ones. Avahi, on Linux, announces its temporary ones too.
 
-Only the sender's own addresses count. Another host's address in an announcement isn't an announcement by that other host.
+An address in an announcement is the host's whose MAC the address is at: discovery asks the link for it, and an address of no host on the link is no one's.
 
-##### What the router leased
+### What the router leased
 
 This filter takes the addresses a router's DHCP server handed out, which a device keeps for its lease. It leaves out the addresses the device chose itself, such as a temporary IPv6 address:
 
+<!-- part -->
 ```yaml
-filter:
-  - mac:
-      address: 00:11:22:33:44:77
-    ip:
-      seen:
-        - reported:
-            by:
-              - mikrotik
-            from:
-              - leases
+tasks:
+  printer:
+    hosts:
+      - mac: 00:11:22:33:44:77
+        address:
+          seen:
+            - reported:
+                by: mikrotik
+                from: leases
+    names:
+      home:
+        - printer
 ```
 
-It needs a [plugin](discovery.md#plugins) that reads the leases of the router that hands them out. A `mikrotik`, `linux` or `freebsd` plugin reads the leases each time it polls.
+It needs a [plugin](discovery.md#plugins) that reads the leases of the router that hands them out. A `mikrotik`, `linux` or `freebsd` plugin reads the leases each time it reads the router.
 
-For DHCPv6, a lease on `linux` or `freebsd` is matched to the MAC that the neighbor table has the leased address at. A MikroTik router's DHCPv6 bindings have no MAC to read.
-
-##### Not what a server leased
+### Not what a server leased
 
 This filter takes the addresses a host chose itself, for example with SLAAC, and leaves out an address a DHCPv6 server gave it:
 
+<!-- part -->
 ```yaml
-filter:
-  - mac:
-      address: 00:11:22:33:44:88
-    ip:
-      type:
-        - global
-      not_seen:
-        - reported:
-            from:
-              - leases
+tasks:
+  laptop:
+    hosts:
+      - mac: 00:11:22:33:44:88
+        address:
+          type:
+            - global
+          not_seen:
+            - reported:
+                from: leases
+    names:
+      home:
+        - laptop
 ```
 
-A lease is known only once the plugin has read it, at its next poll after the address was found. Until then, the leased address goes to the task too.
+A lease is known only once the plugin has read it, at its next read after the address was found. Until then, the leased address goes to the task too.
 
 Addresses without a MAC, such as the network's public IPv4, don't go through filters. A task gets them from the [sources](sources.md) it names in its `sources`.
 
-### Addresses that stay quiet
-
-A host's stable IPv6 address may never be seen, and neither may the IPv4 address of a host that sends nothing. With `discovery.solicit`, ipv6ddns asks the hosts the filters name for those addresses. See [solicitation](discovery.md#solicitation).
-
 ## Examples
 
-### 1. Simple: Track a specific device by MAC
+### 1. One device, by its MAC
+
 The most common case. The name gets every address found for this device.
 
+<!-- part -->
 ```yaml
-filter:
-  - mac:
-      address: "00:11:22:33:44:55"
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      home:
+        - nas
 ```
 
-### 2. Specific: Track only Global Public IP of a device
-The name gets the device's global addresses only. Link-local and ULA addresses are left out.
+### 2. Only the public addresses of a device
 
+The name gets the device's global addresses only. ULA addresses are left out.
+
+<!-- part -->
 ```yaml
-filter:
-  - mac:
-      address: "00:11:22:33:44:55"
-    ip:
-      type:
-        - global
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+    names:
+      home:
+        - nas
 ```
 
-### 3. Common server setup (Public IP)
-A server usually needs a stable address. Requiring both `global` (public) and `eui64` (derived from the MAC, so a stable interface ID) leaves out the temporary privacy addresses.
+### 3. A server's stable public address
 
+A server usually needs a stable address. Requiring both `global` and `eui64`, made from the MAC, leaves out the temporary privacy addresses.
+
+<!-- part -->
 ```yaml
-filter:
-  - mac:
-      address: "00:11:22:33:44:55"
-    ip:
-      type:
-        - global
-        - eui64
+tasks:
+  server:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+            - eui64
+    names:
+      home:
+        - server
 ```
 
-### 4. Multiple devices (OR logic)
+### 4. Two devices for one name
+
 The same name gets the addresses of device A and of device B, whichever of them is found.
 
+<!-- part -->
 ```yaml
-filter:
-  # Filter set 1: Device A
-  - mac:
-      address: "00:11:22:33:44:55"
-  # Filter set 2: Device B
-  - mac:
-      address: "aa:bb:cc:dd:ee:ff"
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55   # device A
+      - mac: aa:bb:cc:dd:ee:ff   # device B
+    names:
+      home:
+        - nas
 ```
 
-### 5. Advanced: Prefix + Mask
+### 5. Advanced: prefix + mask
+
 The address whose interface ID is `::5`, within your static public prefix.
 
+<!-- part -->
 ```yaml
-filter:
-  - ip:
-      prefix: "2001:db8::/64"
-      mask:
-        - "::5/::ffff:ffff:ffff:ffff"
+tasks:
+  web:
+    hosts:
+      - address:
+          prefix: 2001:db8::/64
+          mask:
+            - ::5/::ffff:ffff:ffff:ffff
+    names:
+      home:
+        - web
 ```
 
 If your ISP changes the prefix, put the subnet in the mask instead. `0:0:0:42::5/0:0:0:ffff:ffff:ffff:ffff:ffff` is interface ID `::5` of subnet `42`, under any prefix.
 
 ### 6. This machine ipv6ddns runs on
+
 This task takes two things:
 
-- This machine's stable public IPv6 addresses. The temporary ones, which change every day or so, are left out.
+- This machine's public IPv6 addresses. The temporary ones, which change every day or so, are left out.
 - The network's public IPv4, from a [source](sources.md), for a server behind NAT.
 
-Home Assistant apps, and containers on the host's network, have this machine's addresses. So their names can be endpoints of the same task.
+Home Assistant apps, and containers on the host's network, have this machine's addresses. So their names can be names of the same task.
 
 ```yaml
 sources:
@@ -333,26 +354,24 @@ sources:
     type: dns
 tasks:
   this-machine:
-    filter:
+    hosts:
       - self: true
-        ip:
+        address:
           type:
             - global
             - "!temporary"
     sources:
       - wan
-    endpoints:
+    names:
       cloudflare:
         - server
         - "*.server"
-credentials:
+zones:
   cloudflare:
     provider: cloudflare
-    settings:
-      api_token: ${CLOUDFLARE_TOKEN}
-      zone: example.com
-      ttl: 1h
-      proxied: false
+    token: ${CLOUDFLARE_TOKEN}
+    zone: example.com
+    ttl: 1h
 discovery:
   exclude_interfaces:
     - docker*
@@ -361,4 +380,4 @@ discovery:
     - hassio
 ```
 
-For a local DNS, use the machine's LAN address instead: `self: true` with `ip` `family` `4` and `type` `private`, and `discovery.ipv4.enabled: true`.
+For a local DNS, use the machine's LAN address instead: `self: true` with `address` `family` `4` and `type` `private`, and `discovery.ipv4: true`.

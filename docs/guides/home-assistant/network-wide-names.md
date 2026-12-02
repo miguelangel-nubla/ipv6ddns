@@ -17,6 +17,9 @@ listeners:
   app:                         # from the starting file: keep it
     listen:
       - http://172.30.32.1:8053
+  homeassistant:               # from the starting file: keep it
+    listen:
+      - esphome://6053
 
 resolvers:
   lan:
@@ -25,53 +28,47 @@ resolvers:
     upstream:
       - 192.168.1.1        # the rest of the world's names: your router, or 1.1.1.1
 
-credentials:
+zones:
   home:
     provider: resolver
-    settings:
-      zone: lan.example.com
+    zone: lan.example.com
 
 tasks:
   lan:
-    filter:
-      - ip:
+    hosts:
+      - address:
           family:
             - 4
             - 6
-          type:
-            - "!link_local"
-    endpoints:
+    names:
       home:
-        - "{hostname}"     # printer.lan.example.com
-        - "{n}.{hostname}" # 1.printer.lan.example.com, 2.printer.lan.example.com when two say printer
+        - "{hostname}-{n}" # printer.lan.example.com, and printer-2.lan.example.com when two say printer
   homeassistant:
-    filter:
+    hosts:
       - self: true         # this machine: Home Assistant, and the apps on its network
-        ip:
+        address:
           family:
             - 4
             - 6
-          type:
-            - "!link_local"
-    endpoints:
+    names:
       home:
         - homeassistant    # homeassistant.lan.example.com
 
 # From the starting file: keep these.
-webservers:
-  main:
-    listeners:
-      - app
-
-log_level: info
+web:
+  listeners:
+    - app
 
 homeassistant:
-  listen: 6053
+  listeners:
+    - homeassistant
   key_provisioning: true
 
+log:
+  level: info
+
 discovery:
-  ipv4:
-    enabled: true          # added: the IPv4 addresses too
+  ipv4: true               # added: the IPv4 addresses too
   exclude_interfaces:
     - hassio
     - docker0
@@ -80,9 +77,9 @@ discovery:
 
 This configuration differs from the plain guide's in three ways:
 
-- **The `homeassistant` task** names Home Assistant itself. `self: true` takes the addresses of the machine the app runs on, so the name doesn't depend on Home Assistant saying its name. The apps on the host's network, such as Mosquitto or Node-RED, are at the same addresses. If you want names for them, such as `mqtt`, add the names under the same endpoint.
+- **The `homeassistant` task** names Home Assistant itself. `self: true` takes the addresses of the machine the app runs on, so the name doesn't depend on Home Assistant saying its name. The apps on the host's network, such as Mosquitto or Node-RED, are at the same addresses. If you want names for them, such as `mqtt`, add the names beside `homeassistant`.
 - **`discovery.ipv4`** goes into the `discovery` block the file already has, beside `exclude_interfaces`.
-- **There is no new `webservers` block.** The plain guide's web report is the app's page here, and the starting file's listener `app` and `webservers` block already serve it. The guide's listener `lan` goes into the same `listeners` block.
+- **There is no new `web` block.** The plain guide's web report is the app's page here, and the starting file's listener `app` and `web` block already serve it. The guide's listener `lan` goes into the same `listeners` block.
 
 The resolver listens on port 53 at two addresses:
 
@@ -91,7 +88,7 @@ The resolver listens on port 53 at two addresses:
 
 The Supervisor's own DNS is at `172.30.32.3`, so the two don't get in each other's way. The configuration leaves `allow` out, because its default is the networks of both addresses.
 
-Restart the app. Its *Log* says `resolver lan listening on 192.168.1.2:53, 172.30.32.1:53`.
+Restart the app. Its *Log* says `the resolver lan listens` for each of the two addresses, `192.168.1.2:53` and `172.30.32.1:53`.
 
 Home Assistant also announces itself as `homeassistant` over mDNS, so the `lan` task may find a host with that name. The name written in the `homeassistant` task wins, and the log says so once: `homeassistant.lan.example.com is written in the configuration, so it keeps its own addresses`. That is expected.
 
@@ -120,13 +117,13 @@ You can then give an integration a name instead of an address:
 
 ## Check that it works
 
-Open the app's page, *Open Web UI*. Under `Resolvers`, it lists the zone and how many names the zone has. Under `DNS`, it lists each name with its addresses.
+Open the app's page, *Open Web UI*. Under `Resolvers`, it lists where the resolver listens and its zone. Under `DNS`, it lists each name with its addresses.
 
 From any device on the network, run the plain guide's [checks](../network-wide-names.md#check-that-it-works): `dig printer.lan.example.com`, `dig homeassistant.lan.example.com`.
 
 To check from Home Assistant's side, use the *Terminal & SSH* app, which looks names up the way Home Assistant does. `nslookup printer.lan.example.com` answers with the printer's addresses.
 
-The ipv6ddns device in Home Assistant has an entity for each name written in the configuration, such as `homeassistant`, with the name's addresses and its last update. The names made for the hosts, from `{hostname}`, have no entities, because they come and go.
+The ipv6ddns device in Home Assistant has entities for each name of the zone, such as `homeassistant.lan.example.com`, with the name's addresses. The names made for the hosts, from `{hostname}`, have them too, and they come and go with their hosts.
 
 ## More
 
