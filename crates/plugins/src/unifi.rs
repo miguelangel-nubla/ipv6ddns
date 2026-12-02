@@ -300,9 +300,12 @@ mod tests {
             // The first session is one that ran out by the second reading.
             let reads = asked.line.starts_with("GET /proxy/network/");
             match (reads, asked.cookie.as_str(), *count.lock().unwrap()) {
-                (true, "TOKEN=first", 1) | (true, "TOKEN=second", _) => {
-                    (200, vec![], CLIENTS.into())
-                }
+                // The console renews the CSRF token in its answer.
+                (true, "TOKEN=first", 1) | (true, "TOKEN=second", _) => (
+                    200,
+                    vec![("X-Updated-Csrf-Token", "csrf-2")],
+                    CLIENTS.into(),
+                ),
                 _ => (401, vec![], "{}".into()),
             }
         }))
@@ -321,6 +324,7 @@ mod tests {
                 (asked[1].cookie.as_str(), asked[1].csrf.as_str()),
                 ("TOKEN=first", "csrf-1")
             );
+            assert_eq!(asked[2].csrf, "csrf-2", "the renewed token is the one sent");
         }
         // The console forgets the session: the next reading logs in again, once.
         *logins.lock().unwrap() = 5;

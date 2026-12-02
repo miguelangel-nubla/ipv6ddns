@@ -177,3 +177,114 @@ fn root(error: &dyn std::error::Error) -> String {
     }
     cause.to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use std::convert::Infallible;
+    use std::sync::Arc;
+
+    use http_body_util::Full;
+    use hyper::body::Bytes;
+    use hyper::service::service_fn;
+    use hyper_util::rt::TokioIo;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+    use super::*;
+    use crate::testing::{Fake, Reply};
+
+    /// A server that speaks HTTPS with a certificate nobody signed, of another name than its
+    /// address. It returns its URL and its certificate.
+    async fn https_server() -> (String, Vec<u8>) {
+        let made = rcgen::generate_simple_self_signed(vec!["router.invalid".to_string()]).unwrap();
+        let certificate = made.cert.der().to_vec();
+        let key = PrivateKeyDer::try_from(made.signing_key.serialize_der()).unwrap();
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![CertificateDer::from(certificate.clone())], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(stream) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let service = service_fn(|_| async {
+                        Ok::<_, Infallible>(hyper::Response::new(Full::new(Bytes::from("ok"))))
+                    });
+                    let _ = hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), service)
+                        .await;
+                });
+            }
+        });
+        (url, certificate)
+    }
+
+    #[tokio::test]
+    async fn a_pinned_certificate_is_taken_whatever_its_name_and_no_other() {
+        let (url, certificate) = https_server().await;
+        let ask = |fingerprint: Option<String>| {
+            let url = url.clone();
+            async move {
+                let http = Http::new()
+                    .unwrap()
+                    .of_a_server(&url, fingerprint.as_deref())
+                    .unwrap();
+                send(http.client().get(&url)).await
+            }
+        };
+        // As openssl prints it: in capitals, with colons.
+        let theirs: Vec<String> = routers::tls::of(&certificate)
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect();
+        let answer = ask(Some(theirs.join(":"))).await.unwrap();
+        assert_eq!(
+            (answer.status.as_u16(), answer.body.as_slice()),
+            (200, &b"ok"[..])
+        );
+        assert!(
+            ask(Some("ab".repeat(32))).await.is_err(),
+            "another fingerprint"
+        );
+        assert!(
+            ask(None).await.is_err(),
+            "a certificate the system doesn't trust"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_read_up_to_a_mebibyte() {
+        let long = "x".repeat(LONGEST + 1);
+        for status in [200, 502] {
+            let long = long.clone();
+            let fake = Fake::start(move |_| Reply::text(status, &long));
+            let error = send(Http::new().unwrap().client().get(fake.url()))
+                .await
+                .err()
+                .unwrap()
+                .to_string();
+            assert!(
+                error.ends_with("reading the answer: the answer is longer than 1024 KiB"),
+                "{error}"
+            );
+        }
+        // What a server says in an error is cut short, so the log stays small.
+        let fake = Fake::start(|_| Reply::text(500, &"y".repeat(1000)));
+        let answer = send(Http::new().unwrap().client().get(fake.url()))
+            .await
+            .unwrap();
+        let said = answer
+            .refused(&String::from_utf8_lossy(&answer.body))
+            .to_string();
+        assert_eq!(said, format!("HTTP 500: {}", "y".repeat(300)));
+    }
+}

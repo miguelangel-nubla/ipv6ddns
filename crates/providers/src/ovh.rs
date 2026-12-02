@@ -469,8 +469,34 @@ mod tests {
             ),
             "$1$d3705e8afb27a0d2970a322b96550abfc67bb798"
         );
-        assert!(api_of(Some("ovh-ca")).unwrap().contains("ca.api.ovh.com"));
+        assert_eq!(api_of(None).unwrap(), "https://eu.api.ovh.com/1.0");
+        assert_eq!(
+            api_of(Some("ovh-ca")).unwrap(),
+            "https://ca.api.ovh.com/1.0"
+        );
+        assert_eq!(
+            api_of(Some("ovh-us")).unwrap(),
+            "https://api.us.ovhcloud.com/1.0"
+        );
+        assert_eq!(
+            api_of(Some("https://api.example.net/1.0/")).unwrap(),
+            "https://api.example.net/1.0"
+        );
         assert!(api_of(Some("nowhere")).is_err());
+    }
+
+    #[test]
+    fn a_ttl_under_a_minute_is_refused_at_the_start() {
+        let settings: Settings = serde_json::from_value(json!({
+            "application_key": "k", "application_secret": "s", "consumer_key": "c",
+            "zone": "example.com", "ttl": "30s",
+        }))
+        .unwrap();
+        let error = Ovh::new(settings, Http::new().unwrap()).err().unwrap();
+        assert!(
+            error.starts_with("ttl: 30s is a TTL OVH refuses"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
@@ -565,5 +591,24 @@ mod tests {
             "{error}"
         );
         assert!(!error.contains("other-secret"));
+
+        // A zone that is not of the account.
+        let settings: Settings = serde_json::from_value(json!({
+            "endpoint": fake.url(), "application_key": "app-key", "application_secret": "app-secret",
+            "consumer_key": "consumer", "zone": "other.org",
+        }))
+        .unwrap();
+        let error = Ovh::new(settings, Http::new().unwrap())
+            .unwrap()
+            .set(&"nas.other.org".parse().unwrap(), &addresses(&[]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.ends_with(
+                "HTTP 404: This service does not exist. The zone is not one of the account, or the endpoint is another's"
+            ),
+            "{error}"
+        );
     }
 }

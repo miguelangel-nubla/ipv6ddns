@@ -58,7 +58,14 @@ pub struct Windows {
     ttl: Option<u64>,
     /// None, of the server itself.
     ssh: Option<Ssh>,
+    /// What a test's server prints for a command, in place of SSH or of PowerShell here.
+    #[cfg(test)]
+    fake: Option<FakeRun>,
 }
+
+/// What a test's server prints for a command.
+#[cfg(test)]
+type FakeRun = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// A text as PowerShell takes it for one string, whatever is in it: in single quotes, with
 /// each one inside it doubled. PowerShell ends a string at the typographic ones too.
@@ -214,14 +221,20 @@ impl Windows {
             zone: settings.zone,
             ttl: settings.ttl.map(|span| span.0.as_secs()),
             ssh,
+            #[cfg(test)]
+            fake: None,
         })
     }
 
     /// Runs a script, and returns what it printed.
     async fn run(&self, script: &str) -> Result<String, Error> {
         let script = encoded(script);
+        let command = format!("powershell -NoProfile -NonInteractive -EncodedCommand {script}");
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return Ok(fake(&command));
+        }
         if let Some(ssh) = &self.ssh {
-            let command = format!("powershell -NoProfile -NonInteractive -EncodedCommand {script}");
             return ssh
                 .run(&command)
                 .await
@@ -447,5 +460,167 @@ mod tests {
                 .address,
             "dc1:22"
         );
+    }
+
+    /// A DNS server of Windows, as the scripts see it: its records, each a node, an address
+    /// and a TTL, and the cmdlets that changed them.
+    #[derive(Default)]
+    struct Server {
+        records: Vec<(String, String, u64)>,
+        /// Each change, as `Add nas 2001:db8::1 300` or `Remove nas 2001:db8::1`.
+        changes: Vec<String>,
+        /// How many commands ran.
+        runs: usize,
+    }
+
+    /// The text of a parameter of a cmdlet, as `-Name 'nas'` has it.
+    fn parameter<'a>(cmdlet: &'a str, name: &str) -> Option<&'a str> {
+        let (_, rest) = cmdlet.split_once(&format!("{name} '"))?;
+        rest.split_once('\'').map(|(value, _)| value)
+    }
+
+    impl Server {
+        /// What PowerShell prints for the command that runs a script.
+        fn run(&mut self, command: &str) -> String {
+            self.runs += 1;
+            let encoded = command
+                .strip_prefix("powershell -NoProfile -NonInteractive -EncodedCommand ")
+                .expect("PowerShell, with no profile and the script encoded");
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .unwrap();
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            let script = String::from_utf16(&units).unwrap();
+            let (writes, read) = script.split_once("$r = @();").unwrap();
+            let mut printed = String::new();
+            for cmdlet in writes.split("; ") {
+                let node = parameter(cmdlet, "-Name").unwrap_or_default().to_string();
+                if cmdlet.starts_with("Remove-DnsServerResourceRecord") {
+                    let ip = parameter(cmdlet, "-RecordData").unwrap().to_string();
+                    self.changes.push(format!("Remove {node} {ip}"));
+                    self.records.retain(|r| !(r.0 == node && r.1 == ip));
+                } else if cmdlet.starts_with("Add-DnsServerResourceRecord") {
+                    let ip = parameter(cmdlet, "-IPv4Address")
+                        .or_else(|| parameter(cmdlet, "-IPv6Address"))
+                        .unwrap()
+                        .to_string();
+                    // Without one, the zone's own TTL.
+                    let ttl = parameter(cmdlet, "-TimeToLive").map_or(3600, |span| {
+                        let (days, clock) = span.split_once('.').unwrap_or(("0", span));
+                        let parts: Vec<u64> =
+                            clock.split(':').map(|p| p.parse().unwrap()).collect();
+                        days.parse::<u64>().unwrap() * 86400
+                            + parts[0] * 3600
+                            + parts[1] * 60
+                            + parts[2]
+                    });
+                    self.changes.push(format!("Add {node} {ip} {ttl}"));
+                    self.records.push((node, ip, ttl));
+                } else if cmdlet == format!("'{DONE}'") {
+                    printed += &format!("{DONE}\n");
+                }
+            }
+            let node = parameter(read, "-Name").unwrap();
+            let listed: Vec<String> = self
+                .records
+                .iter()
+                .filter(|r| r.0 == node)
+                .map(|r| format!("{} {}", r.1, r.2))
+                .collect();
+            printed + &serde_json::to_string(&listed).unwrap()
+        }
+    }
+
+    fn provider(server: &std::sync::Arc<std::sync::Mutex<Server>>, more: Value) -> Windows {
+        let mut settings = json!({"zone": "corp.example.com"});
+        settings
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let mut windows = Windows::new(serde_json::from_value(settings).unwrap()).unwrap();
+        let server = std::sync::Arc::clone(server);
+        windows.fake = Some(std::sync::Arc::new(move |command: &str| {
+            server.lock().unwrap().run(command)
+        }));
+        windows
+    }
+
+    fn addresses(list: &[&str]) -> Values {
+        Values::Addresses(list.iter().map(|a| a.parse().unwrap()).collect())
+    }
+
+    #[tokio::test]
+    async fn a_record_of_another_ttl_is_made_again_and_the_names_under_it_are_left() {
+        let server = std::sync::Arc::new(std::sync::Mutex::new(Server::default()));
+        for (node, ip, ttl) in [
+            ("nas", "2001:db8::1", 300),
+            ("nas", "2001:db8::2", 60),
+            ("nas", "2001:db8::9", 300),
+            ("a.nas", "2001:db8::a", 300),
+            ("*.nas", "2001:db8::b", 300),
+        ] {
+            server
+                .lock()
+                .unwrap()
+                .records
+                .push((node.into(), ip.into(), ttl));
+        }
+        // Over SSH, which the command is the same for.
+        let windows = provider(
+            &server,
+            json!({"address": "dc1", "username": "admin", "password": "x", "ttl": "5m"}),
+        );
+        let name: Fqdn = "nas.corp.example.com".parse().unwrap();
+        let wanted = addresses(&["2001:db8::1", "2001:db8::2", "192.0.2.1"]);
+        windows.set(&name, &wanted).await.unwrap();
+        assert_eq!(
+            server.lock().unwrap().changes,
+            [
+                "Remove nas 2001:db8::2",
+                "Remove nas 2001:db8::9",
+                "Add nas 192.0.2.1 300",
+                "Add nas 2001:db8::2 300"
+            ],
+            "the one of the right TTL is not made again"
+        );
+        let others: Vec<String> = server
+            .lock()
+            .unwrap()
+            .records
+            .iter()
+            .filter(|r| r.0 != "nas")
+            .map(|r| r.0.clone())
+            .collect();
+        assert_eq!(others, ["a.nas", "*.nas"]);
+
+        // Once right, only the read runs.
+        server.lock().unwrap().runs = 0;
+        windows.set(&name, &wanted).await.unwrap();
+        assert_eq!(server.lock().unwrap().runs, 1);
+    }
+
+    #[tokio::test]
+    async fn without_a_ttl_a_record_keeps_its_own() {
+        let server = std::sync::Arc::new(std::sync::Mutex::new(Server::default()));
+        server
+            .lock()
+            .unwrap()
+            .records
+            .push(("nas".into(), "2001:db8::1".into(), 60));
+        let windows = provider(&server, json!({}));
+        let name: Fqdn = "nas.corp.example.com".parse().unwrap();
+        windows
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        assert!(server.lock().unwrap().changes.is_empty());
+        windows
+            .set(&name, &addresses(&["2001:db8::1", "2001:db8::2"]))
+            .await
+            .unwrap();
+        assert_eq!(server.lock().unwrap().changes, ["Add nas 2001:db8::2 3600"]);
     }
 }

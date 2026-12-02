@@ -354,6 +354,14 @@ mod tests {
             ["create 203.0.113.5", "edit 91 600"]
         );
 
+        // Once right, the same addresses are no write.
+        server.lock().unwrap().calls.clear();
+        porkbun
+            .set(&name, &addresses(&["2001:db8::1", "203.0.113.5"]))
+            .await
+            .unwrap();
+        assert!(server.lock().unwrap().calls.is_empty());
+
         // The zone itself, a text, and none.
         let zone: Fqdn = "example.com".parse().unwrap();
         porkbun

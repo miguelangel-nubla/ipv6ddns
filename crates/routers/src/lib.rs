@@ -34,3 +34,24 @@ pub fn host_and_port(address: &str, port: u16) -> (String, String) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_gets_the_port_it_does_not_say() {
+        let pair = |host: &str, address: &str| (host.to_string(), address.to_string());
+        for (address, wanted) in [
+            ("router.lan", pair("router.lan", "router.lan:22")),
+            ("router.lan:2222", pair("router.lan", "router.lan:2222")),
+            (" 192.168.1.1 ", pair("192.168.1.1", "192.168.1.1:22")),
+            ("192.168.1.1:2222", pair("192.168.1.1", "192.168.1.1:2222")),
+            ("fd00::1", pair("fd00::1", "[fd00::1]:22")),
+            ("[fd00::1]", pair("fd00::1", "[fd00::1]:22")),
+            ("[fd00::1]:2222", pair("fd00::1", "[fd00::1]:2222")),
+        ] {
+            assert_eq!(host_and_port(address, 22), wanted, "{address}");
+        }
+    }
+}

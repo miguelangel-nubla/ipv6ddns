@@ -649,6 +649,18 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stored(&sets).len(), 2);
+
+        // Removing what isn't there succeeds, and sends nothing.
+        let batches_before = *batches.lock().unwrap();
+        route53
+            .set(&challenge, &Values::Text(Default::default()))
+            .await
+            .unwrap();
+        route53
+            .set(&name, &Values::Text(Default::default()))
+            .await
+            .unwrap();
+        assert_eq!(*batches.lock().unwrap(), batches_before);
     }
 
     #[tokio::test]

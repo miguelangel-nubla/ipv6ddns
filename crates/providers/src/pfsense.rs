@@ -227,6 +227,8 @@ mod tests {
         /// Each override: the host, the domain and the addresses. Its place is its identifier.
         overrides: Vec<(String, String, Vec<String>)>,
         calls: Vec<String>,
+        /// How many applies to fail yet.
+        fail_apply: u32,
     }
 
     fn serve(server: &Arc<StdMutex<Server>>) -> Fake {
@@ -289,6 +291,13 @@ mod tests {
                 }
                 ("POST", "apply") => {
                     server.calls.push("apply".into());
+                    if server.fail_apply > 0 {
+                        server.fail_apply -= 1;
+                        return Reply::json(
+                            500,
+                            json!({"code": 500, "status": "server error", "message": "Unbound failed to restart"}),
+                        );
+                    }
                     ok(json!({}))
                 }
                 _ => Reply::text(404, "<html>"),
@@ -348,6 +357,81 @@ mod tests {
             1,
             "the other name's is as it was"
         );
+    }
+
+    #[tokio::test]
+    async fn an_override_in_another_case_is_the_names() {
+        let server = Arc::new(StdMutex::new(Server::default()));
+        server.lock().unwrap().overrides.push((
+            "NAS".into(),
+            "LAN".into(),
+            vec!["2001:db8::1".into()],
+        ));
+        let fake = serve(&server);
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        provider(&fake.url(), "rest-key")
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        assert!(server.lock().unwrap().calls.is_empty());
+        assert_eq!(server.lock().unwrap().overrides.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn what_failed_to_be_applied_is_applied_by_the_next_update() {
+        let server = Arc::new(StdMutex::new(Server::default()));
+        server.lock().unwrap().fail_apply = 1;
+        let fake = serve(&server);
+        let pfsense = provider(&fake.url(), "rest-key");
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        let error = pfsense
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Unbound failed to restart"), "{error}");
+        // Nothing to change, and it applies all the same; then it applies nothing.
+        pfsense
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        pfsense
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        assert_eq!(server.lock().unwrap().calls, ["POST", "apply", "apply"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_providers_of_one_pfsense_delete_one_at_a_time() {
+        // Two credentials of one pfSense: the identifier of an override is its place, which a
+        // delete by the other changes.
+        let server = Arc::new(StdMutex::new(Server::default()));
+        for host in ["a", "b", "c", "d"] {
+            server.lock().unwrap().overrides.push((
+                host.into(),
+                "lan".into(),
+                vec!["2001:db8::1".into()],
+            ));
+        }
+        let fake = serve(&server);
+        let (one, two) = (
+            provider(&fake.url(), "rest-key"),
+            provider(&fake.url(), "rest-key"),
+        );
+        let (a, c): (Fqdn, Fqdn) = ("a.lan".parse().unwrap(), "c.lan".parse().unwrap());
+        let none = addresses(&[]);
+        let (first, second) = tokio::join!(one.set(&a, &none), two.set(&c, &none));
+        first.unwrap();
+        second.unwrap();
+        let left: Vec<String> = server
+            .lock()
+            .unwrap()
+            .overrides
+            .iter()
+            .map(|o| o.0.clone())
+            .collect();
+        assert_eq!(left, ["b", "d"]);
     }
 
     #[tokio::test]

@@ -442,6 +442,20 @@ mod tests {
             other.to_string(),
             "nas.other.org is not of the zone example.com"
         );
+        // A domain that is not of the token's account.
+        let mut settings: Settings =
+            serde_json::from_value(json!({"token": TOKEN, "zone": "other.org"})).unwrap();
+        settings.api = Some(fake.url());
+        let error = DigitalOcean::new(settings, Http::new().unwrap())
+            .unwrap()
+            .set(&"nas.other.org".parse().unwrap(), &addresses(&[]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.ends_with("HTTP 404: The resource you requested could not be found.. The domain is not one of the token's account"),
+            "{error}"
+        );
         let settings: Settings =
             serde_json::from_value(json!({"token": "t", "zone": "example.com", "ttl": "10s"}))
                 .unwrap();

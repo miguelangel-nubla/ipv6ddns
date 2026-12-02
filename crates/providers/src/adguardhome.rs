@@ -200,7 +200,13 @@ mod tests {
     type Rewrites = Arc<Mutex<Vec<(String, String, Option<bool>)>>>;
 
     fn serve(rewrites: &Rewrites) -> Fake {
+        serve_counting(rewrites, &Arc::default())
+    }
+
+    /// The server, counting in `writes` each rewrite it adds or deletes.
+    fn serve_counting(rewrites: &Rewrites, writes: &Arc<Mutex<usize>>) -> Fake {
         let rewrites = Arc::clone(rewrites);
+        let writes = Arc::clone(writes);
         Fake::start(move |request: Request| {
             // "admin:secret", as HTTP's basic authentication writes it.
             if request.headers.get("authorization").map(String::as_str)
@@ -230,11 +236,13 @@ mod tests {
                     Reply::json(200, json!(list))
                 }
                 "/control/rewrite/add" => {
+                    *writes.lock().unwrap() += 1;
                     let (domain, answer) = pair();
                     rewrites.push((domain, answer, Some(true)));
                     Reply::text(200, "OK")
                 }
                 "/control/rewrite/delete" => {
+                    *writes.lock().unwrap() += 1;
                     let (domain, answer) = pair();
                     rewrites.retain(|r| !(r.0 == domain && r.1 == answer));
                     Reply::text(200, "OK")
@@ -269,28 +277,26 @@ mod tests {
         let rewrites: Rewrites = Arc::default();
         {
             let mut has = rewrites.lock().unwrap();
-            // Another name, the name to another name, one turned off, one address twice in
-            // two ways, and one that is not wanted.
+            // Another name, a wildcard over the name, the name to another name, one turned
+            // off, one address twice in two ways, and one that is not wanted.
             has.push(("other.lan".into(), "2001:db8::f".into(), None));
+            has.push(("*.lan".into(), "2001:db8::9".into(), None));
             has.push(("nas.lan".into(), "elsewhere.lan".into(), None));
             has.push(("nas.lan".into(), "2001:db8::5".into(), Some(false)));
             has.push(("NAS.lan".into(), "2001:db8::1".into(), None));
             has.push(("nas.lan".into(), "2001:0db8::1".into(), None));
             has.push(("nas.lan".into(), "2001:db8::9".into(), None));
         }
-        let fake = serve(&rewrites);
+        let writes = Arc::default();
+        let fake = serve_counting(&rewrites, &writes);
         let adguard = provider(&fake.url(), Some("secret"));
         let name: Fqdn = "nas.lan".parse().unwrap();
-        adguard
-            .set(
-                &name,
-                &addresses(&["2001:db8::1", "2001:db8::5", "192.168.1.9"]),
-            )
-            .await
-            .unwrap();
+        let wanted = addresses(&["2001:db8::1", "2001:db8::5", "192.168.1.9"]);
+        adguard.set(&name, &wanted).await.unwrap();
         assert_eq!(
             stored(&rewrites),
             [
+                "*.lan 2001:db8::9",
                 "nas.lan 192.168.1.9",
                 "nas.lan 2001:db8::1",
                 "nas.lan 2001:db8::5",
@@ -309,10 +315,16 @@ mod tests {
             "the one turned off is as it was"
         );
 
+        // Once right, the same addresses are no write.
+        *writes.lock().unwrap() = 0;
+        adguard.set(&name, &wanted).await.unwrap();
+        assert_eq!(*writes.lock().unwrap(), 0);
+
         adguard.set(&name, &addresses(&[])).await.unwrap();
         assert_eq!(
             stored(&rewrites),
             [
+                "*.lan 2001:db8::9",
                 "nas.lan 2001:db8::5",
                 "nas.lan elsewhere.lan",
                 "other.lan 2001:db8::f"
@@ -353,6 +365,18 @@ mod tests {
             error.contains("not an answer of AdGuard Home's API"),
             "{error}"
         );
+        // After several refusals it takes nothing from this address for a while, and says so
+        // in text.
+        let blocked = Fake::start(|_| Reply::text(429, "auth: blocked for 14m55s"));
+        let error = provider(&blocked.url(), Some("secret"))
+            .set(&name, &addresses(&[]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "reading the rewrites of nas.lan: HTTP 429: auth: blocked for 14m55s"
+        );
+        assert!(error.retry_after.is_some());
 
         let settings = |url: &str, fingerprint: Option<&str>| -> Settings {
             serde_json::from_value(

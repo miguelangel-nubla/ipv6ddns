@@ -403,5 +403,24 @@ mod tests {
                 .to_string()
                 .starts_with("writing the records of nas.example.dedyn.io: HTTP 429")
         );
+        assert!(
+            stored(&server).is_empty(),
+            "a refused write changes nothing"
+        );
+
+        // A domain that is not of the token's account.
+        let mut settings: Settings =
+            serde_json::from_value(json!({"token": "good", "zone": "another.dedyn.io"})).unwrap();
+        settings.api = Some(fake.url());
+        let other: Fqdn = "nas.another.dedyn.io".parse().unwrap();
+        let error = Desec::new(settings, Http::new().unwrap())
+            .unwrap()
+            .set(&other, &addresses(&[]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "asking for the domain another.dedyn.io: HTTP 404: Not found.. The domain is not one of the token's account"
+        );
     }
 }

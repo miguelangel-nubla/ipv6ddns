@@ -351,3 +351,35 @@ pub(crate) fn parse_address(text: &str) -> Option<IpAddr> {
         .ok()
         .map(|ip| ip.to_canonical())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_is_read_in_one_form() {
+        let v4: IpAddr = "192.0.2.1".parse().unwrap();
+        assert_eq!(parse_address("::ffff:192.0.2.1"), Some(v4));
+        assert_eq!(parse_address(" 192.0.2.1\n"), Some(v4));
+        assert_eq!(
+            parse_address("2001:0db8:0000::0001"),
+            parse_address("2001:db8::1")
+        );
+        assert_eq!(parse_address("2001:DB8::1"), parse_address("2001:db8::1"));
+        assert_eq!(parse_address("nas.lan"), None);
+        assert_eq!(parse_address(""), None);
+    }
+
+    #[test]
+    fn every_provider_refuses_a_key_it_does_not_know() {
+        for provider in PROVIDERS {
+            let settings = serde_json::json!({"tll": "5m"});
+            let error = Settings::read(provider, settings)
+                .unwrap_or_else(|| panic!("{provider} is read"))
+                .err()
+                .unwrap_or_else(|| panic!("{provider} takes tll"))
+                .to_string();
+            assert!(error.contains("unknown field `tll`"), "{provider}: {error}");
+        }
+    }
+}
