@@ -19,8 +19,8 @@ const DEFAULT_TTL: u64 = 300;
 /// nothing is not waited for.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The settings of a MikroTik router.
-#[derive(Clone, Debug, Deserialize)]
+/// A MikroTik router, by its API: the names are the static records of its DNS, which have no zone.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The router: a name or an address, with a port or without. The API's port is 8728, or
@@ -28,6 +28,7 @@ pub struct Settings {
     pub address: String,
     /// A user of a group with the policies `read`, `write` and `api`.
     pub username: String,
+    /// The user's password.
     pub password: Secret,
     /// Whether the API is spoken over TLS: the service `api-ssl` of the router.
     #[serde(default)]

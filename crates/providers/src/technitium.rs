@@ -10,8 +10,8 @@ use values::{Fqdn, Secret, Span};
 use crate::http::{Http, send};
 use crate::{Error, Provider, Values, parse_address, record_type};
 
-/// The settings of a zone at a Technitium DNS Server.
-#[derive(Clone, Debug, Deserialize)]
+/// Technitium DNS Server, by its HTTP API.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// Where the server's web console is, as `http://192.168.1.2:5380`.

@@ -21,8 +21,8 @@ const TEXT_TTL: u64 = 60;
 /// How many times a change is asked whether it is done, a second apart.
 const WAITS: u32 = 60;
 
-/// The settings of a zone at Hetzner.
-#[derive(Clone, Debug, Deserialize)]
+/// Hetzner, by the DNS part of its Cloud API, with a project's token.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// A token of the project that has the zone, that can read and write.

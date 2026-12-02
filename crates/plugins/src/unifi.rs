@@ -11,7 +11,7 @@ use values::Secret;
 use crate::{Error, Lease, Neighbor, Report, Source, address, mac};
 
 /// How a UniFi controller is reached.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`.
@@ -22,6 +22,7 @@ pub struct Settings {
     /// A local user, without two-factor login.
     #[serde(default)]
     pub username: Option<String>,
+    /// The user's password.
     #[serde(default)]
     pub password: Option<Secret>,
     /// The site, as the API names it: `default`, without it.

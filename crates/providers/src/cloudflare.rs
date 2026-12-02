@@ -21,8 +21,8 @@ const TEXT_TTL: u64 = 60;
 /// How many records a page of a list has, the most Cloudflare gives.
 const PAGE: u32 = 100;
 
-/// The settings of a zone at Cloudflare.
-#[derive(Clone, Debug, Deserialize)]
+/// Cloudflare, by its API: version 4, with an API token.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// An API token that can edit the zone's DNS: *My Profile*, *API Tokens*, with the template

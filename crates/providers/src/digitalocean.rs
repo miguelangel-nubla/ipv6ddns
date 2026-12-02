@@ -19,8 +19,8 @@ const TEXT_TTL: u64 = 60;
 /// How many records a page of a list has, the most DigitalOcean gives.
 const PAGE: u32 = 200;
 
-/// The settings of a zone at DigitalOcean.
-#[derive(Clone, Debug, Deserialize)]
+/// DigitalOcean, by its API: version 2, with a personal access token.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// A personal access token that can write: *API*, *Tokens*, with the scope of the

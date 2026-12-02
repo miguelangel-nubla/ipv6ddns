@@ -18,7 +18,9 @@ use values::{Prefix, Secret, Span};
 
 use crate::Status;
 
-#[derive(Clone, Debug, Deserialize)]
+/// The addresses a router sends, as it would to a DynDNS service, to the web server's
+/// `/nic/update`, or by a dynamic update of a resolver: the name it sends is the source's.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// What the router sends as its password: the name it sends is the source's. Without it,

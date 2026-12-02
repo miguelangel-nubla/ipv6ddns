@@ -62,20 +62,57 @@ impl fmt::Display for Problem {
     }
 }
 
-const TOP: &[&str] = &[
-    "log",
-    "discovery",
-    "plugins",
-    "sources",
-    "zones",
-    "listeners",
-    "resolvers",
-    "blocklists",
-    "certificates",
-    "tasks",
-    "web",
-    "homeassistant",
-    "state_dir",
+/// The keys of a configuration, each with what it is: the reference's words for it.
+pub(crate) const TOP: &[(&str, &str)] = &[
+    ("log", "What the log says, and how it is written."),
+    (
+        "discovery",
+        "How the hosts of the network are found: on which interfaces, by which protocols, and for how long an address is kept.",
+    ),
+    (
+        "plugins",
+        "Routers that tell the hosts they know of, from their tables of neighbors and of DHCP leases: by a name of your choice.",
+    ),
+    (
+        "sources",
+        "Addresses that come from elsewhere than a host, as the network's public IPv4: by a name of your choice, which tasks name.",
+    ),
+    (
+        "zones",
+        "The DNS zones names are kept in: each at a provider, or answered by ipv6ddns's own resolvers. By a name of your choice, which tasks name.",
+    ),
+    (
+        "listeners",
+        "Where the resolvers, the web server and Home Assistant's device listen: each a list of addresses, by a name of your choice.",
+    ),
+    (
+        "resolvers",
+        "DNS servers for the clients of the network: each answers the zones of the provider resolver, and asks its upstream servers for every other name.",
+    ),
+    (
+        "blocklists",
+        "Lists of names that resolvers answer as blocked, of ads, trackers or malware: by a name of your choice, which a resolver's block names.",
+    ),
+    (
+        "certificates",
+        "The certificates the encrypted listeners show: of files, or got from Let's Encrypt by ACME. By a name of your choice.",
+    ),
+    (
+        "tasks",
+        "Which hosts' addresses go to which names: by a name of your choice. A task without hosts takes those of its sources alone.",
+    ),
+    (
+        "web",
+        "The web server: the report, /status.json, /metrics, and /nic/update for the push sources.",
+    ),
+    (
+        "homeassistant",
+        "Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems.",
+    ),
+    (
+        "state_dir",
+        "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: the configuration's folder.",
+    ),
 ];
 
 /// How often a plugin reads its router, when it doesn't say.
@@ -108,12 +145,18 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
             )]);
         }
     };
-    for key in top.keys().filter(|key| !TOP.contains(&key.as_str())) {
+    for key in top
+        .keys()
+        .filter(|key| !TOP.iter().any(|(known, _)| known == key))
+    {
         problems.push(Problem::at(
             key,
             format!(
                 "there is no such key: the keys of a configuration are {}",
-                TOP.join(", ")
+                TOP.iter()
+                    .map(|(key, _)| *key)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         ));
     }
@@ -293,9 +336,9 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     })
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct LogSection {
+pub(crate) struct LogSection {
     /// What is logged: `debug`, `info`, `warn` or `error`, each with those after it.
     #[serde(default)]
     level: LogLevel,
@@ -304,9 +347,9 @@ struct LogSection {
     format: LogFormat,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct DiscoverySection {
+pub(crate) struct DiscoverySection {
     /// The interfaces the discovery runs on: all of them, without it.
     #[serde(default)]
     interfaces: Vec<String>,
@@ -379,19 +422,30 @@ impl DiscoverySection {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct HomeAssistantSection {
+pub(crate) struct HomeAssistantSection {
+    /// The listeners Home Assistant connects to the device on, each one of `listeners`, whose
+    /// addresses are of the scheme `esphome://`, as `esphome://192.168.1.0/24`.
     #[serde(default)]
     listeners: Vec<String>,
+    /// The device's name, of lower-case letters, digits and hyphens: the one Home Assistant
+    /// finds. Default: ipv6ddns.
     #[serde(default)]
     name: Option<String>,
+    /// The name Home Assistant shows. Default: the name.
     #[serde(default)]
     friendly_name: Option<String>,
+    /// The key the connection is encrypted with: 32 bytes in base64, as
+    /// `openssl rand -base64 32` makes them. Home Assistant asks for it when it adds the device.
     #[serde(default)]
     key: Option<values::Secret>,
+    /// In place of `key`: Home Assistant gives the device its key when it adds it, and it is
+    /// kept in `state_dir`.
     #[serde(default)]
     key_provisioning: bool,
+    /// Whether the device is announced by mDNS, for Home Assistant to find it by itself.
+    /// Default: true.
     #[serde(default)]
     announce: Option<bool>,
 }
@@ -464,9 +518,9 @@ fn homeassistant(
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct WebSection {
+pub(crate) struct WebSection {
     /// The listeners the web server answers on: their entries of `http://`.
     #[serde(default)]
     listeners: Vec<String>,
@@ -499,17 +553,20 @@ fn listen(
     })
 }
 
-#[derive(Deserialize)]
-struct ZoneCommon {
+/// What every zone at a provider takes, beside its provider's settings.
+#[derive(Deserialize, schemars::JsonSchema)]
+pub(crate) struct ZoneCommon {
+    /// How long a change waits for others, to send them to the provider together. Default: 10s.
     #[serde(default)]
     debounce: Option<Span>,
+    /// How long after an update that failed it is tried again. Default: 1m.
     #[serde(default)]
     retry: Option<Span>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct PluginCommon {
+pub(crate) struct PluginCommon {
     /// How often the router is read.
     #[serde(default)]
     every: Option<Span>,
@@ -765,9 +822,9 @@ fn zones(
     zones
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-struct TaskSection {
+pub(crate) struct TaskSection {
     /// The addresses the task takes: those any of these filters matches.
     #[serde(default)]
     hosts: Vec<Filter>,

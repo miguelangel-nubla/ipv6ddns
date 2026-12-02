@@ -15,8 +15,9 @@ use crate::{Error, Provider, Values, parse_address, record_type};
 
 const DEFAULT_TTL: u64 = 300;
 
-/// The settings of an OPNsense.
-#[derive(Clone, Debug, Deserialize)]
+/// OPNsense, by the API of its Unbound: the names are host overrides, and Unbound is told to take
+/// them in after each change.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// Where its web interface is, as `https://192.168.1.1`.

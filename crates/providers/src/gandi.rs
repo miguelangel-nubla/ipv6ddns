@@ -17,8 +17,8 @@ const DEFAULT_TTL: u64 = 10800;
 /// The least TTL Gandi takes, which a challenge's TXT records get.
 const LEAST_TTL: u64 = 300;
 
-/// The settings of a zone at Gandi.
-#[derive(Clone, Debug, Deserialize)]
+/// Gandi's LiveDNS, by its API: version 5, with a personal access token.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// A personal access token that can manage the domain's technical configuration.

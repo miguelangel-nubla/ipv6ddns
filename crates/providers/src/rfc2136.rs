@@ -31,8 +31,9 @@ const FUDGE: u16 = 300;
 /// How long the server is given to serve what it took.
 const SERVED: Duration = Duration::from_secs(5);
 
-/// The settings of a zone at a server that takes dynamic updates.
-#[derive(Clone, Debug, Deserialize)]
+/// Any DNS server that takes dynamic updates, of RFC 2136, signed with a TSIG key or not: BIND,
+/// Knot, PowerDNS, Windows DNS, and others.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The zone's primary server: a name or an address, with a port or without, as

@@ -1,8 +1,8 @@
 # DNS providers
 
-<!-- Generated from the schemas by `go test ./internal/docgen -update`: edit them, not this page. -->
+<!-- Made of the code by `cargo xtask reference`: edit the configuration's types and their comments, not this page. -->
 
-A credential's `provider` is one of these, and its `settings` are those of the provider. An unknown setting is an error. A `ttl` is a duration string, as `5m`. A provider connects directly, through no proxy: see [proxies](../configuration.md#proxies). Adding a provider: see [CONTRIBUTING](../../CONTRIBUTING.md).
+A zone's `provider` is one of these, and its other keys are the provider's, with `debounce` and `retry`, which [every zone](configuration.md#zones) takes. A key that is not here is an error. Adding a provider: see [CONTRIBUTING](../../CONTRIBUTING.md).
 
 - [`adguardhome`](#adguardhome)
 - [`cloudflare`](#cloudflare)
@@ -14,9 +14,9 @@ A credential's `provider` is one of these, and its `settings` are those of the p
 - [`hetzner`](#hetzner)
 - [`mikrotik`](#mikrotik)
 - [`openwrt`](#openwrt)
-- [`opnsense_unbound`](#opnsense_unbound)
+- [`opnsense`](#opnsense)
 - [`ovh`](#ovh)
-- [`pfsense_restapi_unbound`](#pfsense_restapi_unbound)
+- [`pfsense`](#pfsense)
 - [`pihole`](#pihole)
 - [`porkbun`](#porkbun)
 - [`resolver`](#resolver)
@@ -28,268 +28,265 @@ A credential's `provider` is one of these, and its `settings` are those of the p
 
 ## adguardhome
 
-AdGuard Home, through its API: the names are DNS rewrites, one for each address. AdGuard Home answers them with a TTL of its own, and gives them no reverse names. A rewrite of the name that you disabled, or whose answer is not an address, is left as it is.
+AdGuard Home, by the API of its web interface: the names are DNS rewrites, which have no zone and no TTL.
 
 | Key | Takes | |
 |---|---|---|
-| `address` | string | **Required.** The address of its web interface, as http://192.168.1.2:3000. |
-| `tls_fingerprint` | string | The SHA-256 fingerprint of the server's certificate, as 64 hex digits, colons allowed. With it, only that certificate is accepted, valid or not, as one signed by the server itself: a certificate that changes, as at a renewal, needs its new fingerprint. Without it, the certificate must be valid. |
-| `username` | string | The user of the web interface. Leave it out where AdGuard Home has no users. |
-| `password` | string | Its password. |
-| `zone` | string | **Required.** The domain the names are under, as lan.example.com. AdGuard Home has no zones: it is only what a name written alone, as nas, is completed with. |
+| `provider` | string | **Required:** `adguardhome`. |
+| `url` | string | **Required.** Where its web interface is, as `http://192.168.1.2:3000`. |
+| `username` | string | The user of the web interface: not needed when it asks for none. |
+| `password` | secret | The user's password. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `lan`: AdGuard Home has none, so it only completes a name written without it. |
+| `tls_fingerprint` | string | The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the certificate must be one the system trusts. |
 
 ## cloudflare
 
-Cloudflare DNS, through its API. The free plan works.
-
-It writes TXT records too: its credential can write the DNS challenge, of ipv6ddns's [certificates](../resolver.md#a-certificate-from-lets-encrypt) and of [other machines'](../guides/certificates-for-other-machines.md).
+Cloudflare, by its API: version 4, with an API token.
 
 | Key | Takes | |
 |---|---|---|
-| `api_token` | string | **Required.** An API token with Zone.DNS edit permission on the zone. |
-| `zone` | string | **Required.** The zone, as example.com. |
-| `ttl` | string | **Required.** The records' TTL, as 5m or 1h. 1s means Cloudflare's automatic TTL. 0s is an error, as Cloudflare refuses it. |
-| `proxied` | boolean | **Required.** Whether traffic to the records goes through Cloudflare's proxy. |
+| `provider` | string | **Required:** `cloudflare`. |
+| `token` | secret | **Required.** An API token that can edit the zone's DNS: *My Profile*, *API Tokens*, with the template *Edit zone DNS*. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `example.com`. |
+| `ttl` | duration | The TTL of the records: a minute at the least. Without it, Cloudflare's automatic one. |
+| `proxied` | boolean | Whether the records go through Cloudflare's proxy, which hides the addresses and only passes HTTP. Off by default. |
 
 ## desec
 
-deSEC DNS, through its API: free, with DNSSEC. Each name's A and AAAA records are written together, in one request.
-
-It writes TXT records too: its credential can write the DNS challenge, of ipv6ddns's [certificates](../resolver.md#a-certificate-from-lets-encrypt) and of [other machines'](../guides/certificates-for-other-machines.md).
+deSEC, by its API: version 1, with a token.
 
 | Key | Takes | |
 |---|---|---|
-| `token` | string | **Required.** A token of the account, made at desec.io under Token Management. A token restricted to the zone, or to the names ipv6ddns keeps, is enough. |
-| `zone` | string | **Required.** The domain at deSEC, as example.com or example.dedyn.io. |
-| `ttl` | string | The records' TTL, as 1h. Default: the least deSEC allows the domain, an hour for most; a lower one is raised to it, with a warning. |
+| `provider` | string | **Required:** `desec`. |
+| `token` | secret | **Required.** A token of the account, that can write the domain's records. |
+| `zone` | DNS name | **Required.** The domain the names are of, as `example.dedyn.io`. |
+| `ttl` | duration | The TTL of the records. Without it, the least the domain takes, which is an hour unless deSEC lowered it for the account: a shorter one is raised to that. |
 
 ## digitalocean
 
-DigitalOcean DNS, through its API, of a domain of the account. Each record is written apart.
-
-It writes TXT records too: its credential can write the DNS challenge, of ipv6ddns's [certificates](../resolver.md#a-certificate-from-lets-encrypt) and of [other machines'](../guides/certificates-for-other-machines.md).
+DigitalOcean, by its API: version 2, with a personal access token.
 
 | Key | Takes | |
 |---|---|---|
-| `api_token` | string | **Required.** A personal access token with the write scope, or the domain scopes: in DigitalOcean's control panel, under API. |
-| `zone` | string | **Required.** The domain, as example.com. |
-| `ttl` | string | The records' TTL, as 5m or 1h: 30s at the least. Default: 1h, DigitalOcean's. |
+| `provider` | string | **Required:** `digitalocean`. |
+| `token` | secret | **Required.** A personal access token that can write: *API*, *Tokens*, with the scope of the domains. |
+| `zone` | DNS name | **Required.** The domain the names are of, as `example.com`. |
+| `ttl` | duration | The TTL of the records: 30 seconds at the least, and an hour without it. |
 
 ## duckdns
 
-DuckDNS: one A and one AAAA record per name, under duckdns.org.
-
-It writes TXT records too: its credential can write the DNS challenge, of ipv6ddns's [certificates](../resolver.md#a-certificate-from-lets-encrypt) and of [other machines'](../guides/certificates-for-other-machines.md).
+Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone of one's own and no TTL.
 
 | Key | Takes | |
 |---|---|---|
-| `api_token` | string | **Required.** The account's token. |
+| `provider` | string | **Required:** `duckdns`. |
+| `token` | secret | **Required.** The token of the account, as its page shows it. |
 
 ## gandi
 
-Gandi LiveDNS, through its API, of a domain of the account whose name servers are LiveDNS. Each name's A and AAAA records are written as sets.
-
-It writes TXT records too: its credential can write the DNS challenge, of ipv6ddns's [certificates](../resolver.md#a-certificate-from-lets-encrypt) and of [other machines'](../guides/certificates-for-other-machines.md).
+Gandi's LiveDNS, by its API: version 5, with a personal access token.
 
 | Key | Takes | |
 |---|---|---|
-| `token` | string | **Required.** A personal access token that may manage the domain's technical configuration: in Gandi's account settings, under Authentication options. |
-| `zone` | string | **Required.** The domain, as example.com. |
-| `ttl` | string | The records' TTL, as 5m or 1h: 5m at the least, and a lower one is raised to it, with a warning. Default: 3h, Gandi's. |
+| `provider` | string | **Required:** `gandi`. |
+| `token` | secret | **Required.** A personal access token that can manage the domain's technical configuration. |
+| `zone` | DNS name | **Required.** The domain the names are of, as `example.com`: it must use Gandi's LiveDNS. |
+| `ttl` | duration | The TTL of the records: five minutes at the least, and three hours without it. |
 
 ## gravity
 
-Gravity, a DNS server for home networks, through its API. The zone itself is the record @. A zone made with the web interface's Gravity-hosted preset answers from memory first, and Gravity v0.34.0 and later then gives one record of each type: a host with several IPv6 addresses resolves to just one of them. To have all of them answered, leave the zone only its etcd handler.
+Gravity, by its API: the records of a zone it hosts.
 
 | Key | Takes | |
 |---|---|---|
-| `server` | string | **Required.** Its address, as http://gravity.lan. |
-| `api_key` | string | **Required.** An API key. |
-| `zone` | string | **Required.** The zone, ending in a dot, as home.lan. |
-| `ttl` | string | The records' TTL, as 5m or 1h. Default: 5m. Gravity v0.32 and later keeps a TTL per record, and requires it. |
+| `provider` | string | **Required:** `gravity`. |
+| `url` | string | **Required.** Where Gravity is, as `http://192.168.1.2:8008`. |
+| `token` | secret | **Required.** A token of its API. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `home.lan`. It should have the etcd handler alone: with the memory handler first, Gravity answers one record of each type. |
+| `ttl` | duration | The TTL of the records: five minutes without it. |
+| `tls_fingerprint` | string | The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the certificate must be one the system trusts. |
 
 ## hetzner
 
-Hetzner DNS, through the Hetzner Cloud API, of a zone in Hetzner's console. A change is done once Hetzner says so.
-
-It writes TXT records too: its credential can write the DNS challenge, of ipv6ddns's [certificates](../resolver.md#a-certificate-from-lets-encrypt) and of [other machines'](../guides/certificates-for-other-machines.md).
+Hetzner, by the DNS part of its Cloud API, with a project's token.
 
 | Key | Takes | |
 |---|---|---|
-| `api_token` | string | **Required.** An API token of the project of the zone, with read and write: in Hetzner's console, under Security, API tokens. |
-| `zone` | string | **Required.** The zone, as example.com. |
-| `ttl` | string | The records' TTL, as 5m or 1h. Default: the zone's. |
+| `provider` | string | **Required:** `hetzner`. |
+| `token` | secret | **Required.** A token of the project that has the zone, that can read and write. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `example.com`. |
+| `ttl` | duration | The TTL of the records. Without it they get the zone's own, and the TTL of a record that is there is left as it is. |
 
 ## mikrotik
 
-MikroTik RouterOS static DNS, /ip/dns/static, through its API. RouterOS matches a name's records by its exact spelling, capitals included: when a hostname's capitals change in the configuration, the old records stay, and must be removed by hand. See docs/mikrotik.md.
+A MikroTik router, by its API: the names are the static records of its DNS, which have no zone.
 
 | Key | Takes | |
 |---|---|---|
-| `address` | string | **Required.** The router, with a port unless it's the default: 8728, or 8729 with TLS. |
-| `use_tls` | boolean | Whether to use the API over TLS, the api-ssl service. Without it, the password crosses the network unencrypted. |
-| `tls_fingerprint` | string | The SHA-256 fingerprint of the router's certificate, as 64 hex digits, colons allowed. With it, only that certificate is accepted, valid or not. Without it, the certificate must be valid. It needs use_tls: true. |
-| `username` | string | **Required.** A user with the read, write and api policies. |
-| `password` | string | **Required.** Its password. |
-| `zone` | string | **Required.** The zone of the names, as lan. |
-| `ttl` | string | **Required.** The records' TTL, as 5m or 1h. |
+| `provider` | string | **Required:** `mikrotik`. |
+| `address` | string | **Required.** The router: a name or an address, with a port or without. The API's port is 8728, or 8729 with TLS. |
+| `username` | string | **Required.** A user of a group with the policies `read`, `write` and `api`. |
+| `password` | secret | **Required.** The user's password. |
+| `tls` | boolean | Whether the API is spoken over TLS: the service `api-ssl` of the router. |
+| `tls_fingerprint` | string | The SHA-256 fingerprint of the router's certificate: no other is spoken with. Without it the certificate must be one the system trusts. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `lan`: RouterOS has none, so it only completes a name written without it. |
+| `ttl` | duration | The TTL of the records: five minutes without it. |
 
 ## openwrt
 
-OpenWrt's dnsmasq, over SSH and UCI.
+OpenWrt, over SSH: the names are the `domain` sections of dnsmasq's configuration, which have no zone and no TTL. A static lease of the same name is a `host` section, and is never touched.
 
 | Key | Takes | |
 |---|---|---|
-| `address` | string | **Required.** The router, with a port unless it's 22. |
-| `username` | string | **Required.** The SSH user. |
-| `password` | string | Its password, or use ssh_key. |
-| `ssh_key` | string | The SSH private key file. |
-| `host_key` | string | The fingerprint of the host's SSH key, as ssh-keygen -l shows it: SHA256:.... Any of its keys works. Recommended: without it, any key is accepted, and the log warns with the fingerprint it saw. |
-| `zone` | string | **Required.** The zone of the names, as lan. |
-| `ttl` | string | Not used: dnsmasq's records have no TTL of their own. Accepted so that configurations that set it still load. |
+| `provider` | string | **Required:** `openwrt`. |
+| `address` | string | **Required.** The router: a name or an address, with a port or without, as `192.168.1.1`. |
+| `username` | string | **Required.** A user of the router that may change its configuration: root, as OpenWrt has it. |
+| `password` | secret | The password of the user: not needed with `identity_file`. |
+| `identity_file` | string | The file of a private key of the user, tried before the password. |
+| `host_key` | string | The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host that shows none with it. Without it any host is believed, and the log tells the fingerprint to write here. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `lan`: dnsmasq has none, so it only completes a name written without it. |
 
-## opnsense_unbound
+## opnsense
 
-OPNsense's Unbound host overrides, through its API.
+OPNsense, by the API of its Unbound: the names are host overrides, and Unbound is told to take them in after each change.
 
 | Key | Takes | |
 |---|---|---|
-| `address` | string | **Required.** Its address, as https://opnsense.lan. |
-| `tls_fingerprint` | string | The SHA-256 fingerprint of the server's certificate, as 64 hex digits, colons allowed. With it, only that certificate is accepted, valid or not, as one signed by the server itself: a certificate that changes, as at a renewal, needs its new fingerprint. Without it, the certificate must be valid. |
-| `key` | string | **Required.** An API key. |
-| `secret` | string | **Required.** Its secret. |
-| `zone` | string | **Required.** The zone of the names. |
-| `ttl` | string | **Required.** The records' TTL, as 5m or 1h. |
+| `provider` | string | **Required:** `opnsense`. |
+| `url` | string | **Required.** Where its web interface is, as `https://192.168.1.1`. |
+| `key` | string | **Required.** The key of an API key of a user that can change Unbound's overrides. |
+| `secret` | secret | **Required.** The secret that came with the key. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `lan`. |
+| `ttl` | duration | The TTL of the records: five minutes without it. |
+| `tls_fingerprint` | string | The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the certificate must be one the system trusts. |
 
 ## ovh
 
-OVHcloud DNS, through its API, of a zone of the account. Each record is written apart, and the zone refreshed after, which serves the changes.
-
-It writes TXT records too: its credential can write the DNS challenge, of ipv6ddns's [certificates](../resolver.md#a-certificate-from-lets-encrypt) and of [other machines'](../guides/certificates-for-other-machines.md).
+OVH, by its API: each request signed with the keys of an application and of its user.
 
 | Key | Takes | |
 |---|---|---|
-| `endpoint` | string | The API of the account: ovh-eu, ovh-ca or ovh-us, or its https:// URL. Default: ovh-eu. |
-| `application_key` | string | **Required.** The application's key, made at the endpoint's /createApp, as https://eu.api.ovh.com/createApp. |
-| `application_secret` | string | **Required.** The application's secret. |
-| `consumer_key` | string | **Required.** A consumer key of the application, that allows GET, POST, PUT and DELETE on /domain/zone/<zone>/*: made at the endpoint's /createToken, which makes the three keys at once. |
-| `zone` | string | **Required.** The zone, as example.com. |
-| `ttl` | string | The records' TTL, as 5m or 1h: 1m at the least. Default: 1h. |
+| `provider` | string | **Required:** `ovh`. |
+| `endpoint` | string | Which OVH: `ovh-eu`, `ovh-ca` or `ovh-us`, or the URL of an API. `ovh-eu` without it. |
+| `application_key` | string | **Required.** The key of the application made for ipv6ddns. |
+| `application_secret` | secret | **Required.** Its secret. |
+| `consumer_key` | secret | **Required.** The key that lets the application act for the account: it must allow GET, POST, PUT and DELETE on `/domain/zone/<zone>/*`. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `example.com`. |
+| `ttl` | duration | The TTL of the records: a minute at the least, and an hour without it. |
 
-## pfsense_restapi_unbound
+## pfsense
 
-pfSense's Unbound host overrides, through the REST API package.
+pfSense, by the REST API package for it, version 2: the names are the host overrides of its DNS resolver, each a name with all its addresses, and the resolver is told to take them in after each change.
 
 | Key | Takes | |
 |---|---|---|
-| `address` | string | **Required.** Its address, as https://pfsense.lan. |
-| `tls_fingerprint` | string | The SHA-256 fingerprint of the server's certificate, as 64 hex digits, colons allowed. With it, only that certificate is accepted, valid or not, as one signed by the server itself: a certificate that changes, as at a renewal, needs its new fingerprint. Without it, the certificate must be valid. |
-| `key` | string | **Required.** An API key. |
-| `zone` | string | **Required.** The zone of the names. |
-| `ttl` | string | Not used: pfSense's host overrides have no TTL of their own. Accepted so that configurations that set it still load. |
+| `provider` | string | **Required:** `pfsense`. |
+| `url` | string | **Required.** Where its web interface is, as `https://192.168.1.1`. |
+| `key` | secret | **Required.** An API key of the REST API package, of a user that can change the DNS resolver. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `lan`. |
+| `tls_fingerprint` | string | The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the certificate must be one the system trusts. |
 
 ## pihole
 
-Pi-hole, version 6 and later, through its API: the names are its local DNS records, one for each address. Pi-hole answers their reverse names too, and gives them the TTL of its own local records. A record you wrote with several names on its line is left as it is.
+Pi-hole, by its API: version 6. The names are its local DNS records, which have no zone and no TTL.
 
 | Key | Takes | |
 |---|---|---|
-| `address` | string | **Required.** The address of its web interface, as http://192.168.1.2. |
-| `tls_fingerprint` | string | The SHA-256 fingerprint of the server's certificate, as 64 hex digits, colons allowed. With it, only that certificate is accepted, valid or not, as one signed by the server itself: a certificate that changes, as at a renewal, needs its new fingerprint. Without it, the certificate must be valid. |
-| `password` | string | The password of the web interface, or an application password, which two-factor authentication requires. Leave it out where Pi-hole has no password. |
-| `zone` | string | **Required.** The domain the names are under, as lan.example.com. Pi-hole has no zones: it is only what a name written alone, as nas, is completed with. |
+| `provider` | string | **Required:** `pihole`. |
+| `url` | string | **Required.** Where its web interface is, as `http://192.168.1.2`. |
+| `password` | secret | The password of the web interface, or an application password, which it takes alone when two-factor login is on. Not needed when it asks for none. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `lan`: Pi-hole has none, so it only completes a name written without it. |
+| `tls_fingerprint` | string | The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the certificate must be one the system trusts. |
 
 ## porkbun
 
-Porkbun DNS, through its API, of a domain whose API Access is on, in Porkbun's Domain Management. Each record is written apart.
-
-It writes TXT records too: its credential can write the DNS challenge, of ipv6ddns's [certificates](../resolver.md#a-certificate-from-lets-encrypt) and of [other machines'](../guides/certificates-for-other-machines.md).
+Porkbun, by its API: version 3, with the two keys of an account in each request.
 
 | Key | Takes | |
 |---|---|---|
-| `api_key` | string | **Required.** The API key, pk1_..., made in Porkbun's account settings, under API Access. |
-| `secret_api_key` | string | **Required.** Its secret key, sk1_.... |
-| `zone` | string | **Required.** The domain, as example.com. |
-| `ttl` | string | The records' TTL, as 10m or 1h. Default and least: 10m, Porkbun's least; a lower one is raised to it, with a warning. |
+| `provider` | string | **Required:** `porkbun`. |
+| `api_key` | secret | **Required.** The API key of the account, as `pk1_...`. |
+| `secret_api_key` | secret | **Required.** The secret key that came with it, as `sk1_...`. |
+| `zone` | DNS name | **Required.** The domain the names are of, as `example.com`: *API Access* must be on for it, in *Domain Management*. |
+| `ttl` | duration | The TTL of the records: ten minutes at the least, and without it. |
 
 ## resolver
 
-A zone that one of ipv6ddns's resolvers answers from memory, for the clients on its network: see the [resolver](../resolver.md). Its debounce defaults to none, since nothing is sent anywhere.
+A zone that ipv6ddns's own resolvers answer, from memory: an update takes effect at once, and never fails.
 
 | Key | Takes | |
 |---|---|---|
-| `resolver` | string | Which of the resolvers answers the zone. Needed only when there's more than one, and not with resolvers. |
-| `resolvers` | list of string | The resolvers that answer the zone, when it's more than one, as two that differ in upstream or allow: each answers the same names, records and reverse names, and sees every change at once. Not with resolver. |
-| `zone` | string | **Required.** The zone: a subdomain of a domain you own, such as lan.example.com, or home.arpa. |
-| `records` | list of string | Records of names in the zone that no task publishes, one per entry, in zone file syntax, relative to the zone or absolute within it: printer A 192.168.1.20, files CNAME nas, _ipp._tcp SRV 0 0 631 printer. A record without a TTL gets the zone's. |
-| `ttl` | string | The TTL of the names' addresses, and of the records that give none, as 5m or 1h. Default: 1m. An address that expires sooner is answered with the time it has left. |
+| `provider` | string | **Required:** `resolver`. |
+| `zone` | DNS name | **Required.** The zone, as `lan.example.com`. |
+| `ttl` | duration | The TTL of its records. Default: 1m. |
+| `resolvers` | list of string | The resolvers that answer it, each one of `resolvers`: without it, every one. |
+| `records` | list of string | Its own records, beside the tasks' names: relative to the zone, or in full within it, as `printer A 192.168.1.20` or `_ipp._tcp SRV 0 0 631 printer`. |
 
 ## rfc2136
 
-A DNS server that takes dynamic updates, RFC 2136, as BIND, Knot and PowerDNS do, and Windows DNS where it allows nonsecure updates: the primary of the zone. Each update replaces the name's A and AAAA records in one step, over TCP, and leaves its records of other types. Without a TSIG key, the server must take updates from the address of the machine ipv6ddns runs on. Give ipv6ddns a zone of its own, not one a DHCP server registers its clients in: both would write the same names.
-
-It writes TXT records too: its credential can write the DNS challenge, of ipv6ddns's [certificates](../resolver.md#a-certificate-from-lets-encrypt) and of [other machines'](../guides/certificates-for-other-machines.md).
+Any DNS server that takes dynamic updates, of RFC 2136, signed with a TSIG key or not: BIND, Knot, PowerDNS, Windows DNS, and others.
 
 | Key | Takes | |
 |---|---|---|
-| `server` | string | **Required.** The primary server of the zone, as 192.168.1.2 or ns1.example.com:53. Without a port, 53. |
-| `zone` | string | **Required.** The zone, as lan.example.com. |
-| `ttl` | string | **Required.** The records' TTL, as 5m or 1h. |
-| `tsig_key` | string | The name of the TSIG key the updates are signed with, as ipv6ddns. Leave it out for a server that takes updates by address. |
-| `tsig_secret` | string | The key's secret, in base64, as tsig-keygen gives it. |
-| `tsig_algorithm` | `hmac-sha1`, `hmac-sha224`, `hmac-sha256`, `hmac-sha384`, `hmac-sha512` | The key's algorithm. Default: hmac-sha256. |
+| `provider` | string | **Required:** `rfc2136`. |
+| `server` | string | **Required.** The zone's primary server: a name or an address, with a port or without, as `192.168.1.2` or `ns1.example.com:5353`. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `example.com`. |
+| `ttl` | duration | The TTL of the records: five minutes without it. |
+| `tsig_key` | string | The name of the TSIG key the updates are signed with. Without a key, the server must take updates from this machine's address. |
+| `tsig_secret` | secret | The key itself, in base64, as the server's configuration has it. |
+| `tsig_algorithm` | string | `hmac-sha256`, `hmac-sha384` or `hmac-sha512`: the first without it. |
 
 ## route53
 
-AWS Route 53, through its API. ipv6ddns learns the hosted zone's name from AWS at the first update. Until then, a name written relative, as nas, and the same name written in full are two names, each writing the records with its own addresses alone, and the start warns of them. Write each name one way.
-
-It writes TXT records too: its credential can write the DNS challenge, of ipv6ddns's [certificates](../resolver.md#a-certificate-from-lets-encrypt) and of [other machines'](../guides/certificates-for-other-machines.md).
+Amazon Route 53, by its API, with the keys of a user: each request signed as AWS signs. The zone is told by its identifier, and its name is asked of Route 53.
 
 | Key | Takes | |
 |---|---|---|
-| `access_key_id` | string | **Required.** An access key allowed route53:GetHostedZone, ListResourceRecordSets and ChangeResourceRecordSets on the zone. |
-| `secret_access_key` | string | **Required.** Its secret. |
-| `region` | string | **Required.** The API's region, as us-east-1. |
-| `hosted_zone_id` | string | **Required.** The hosted zone's ID, as Z123.... |
-| `ttl` | string | **Required.** The records' TTL, as 5m or 1h. |
+| `provider` | string | **Required:** `route53`. |
+| `access_key_id` | string | **Required.** The access key of a user that may read the zone and change its records. |
+| `secret_access_key` | secret | **Required.** Its secret. |
+| `hosted_zone_id` | string | **Required.** The identifier of the hosted zone, as `Z0123456789ABCDEFGHIJ`: its name is asked of Route 53. |
+| `ttl` | duration | The TTL of the records: five minutes without it. |
 
 ## technitium
 
-Technitium DNS Server, through its HTTP API.
+Technitium DNS Server, by its HTTP API.
 
 | Key | Takes | |
 |---|---|---|
-| `address` | string | **Required.** Its address, as http://127.0.0.1:5380. |
-| `tls_fingerprint` | string | The SHA-256 fingerprint of the server's certificate, as 64 hex digits, colons allowed. With it, only that certificate is accepted, valid or not, as one signed by the server itself: a certificate that changes, as at a renewal, needs its new fingerprint. Without it, the certificate must be valid. |
-| `token` | string | **Required.** An API token. |
-| `zone` | string | **Required.** The zone. |
-| `ttl` | string | **Required.** The records' TTL, as 5m or 1h. |
+| `provider` | string | **Required:** `technitium`. |
+| `url` | string | **Required.** Where the server's web console is, as `http://192.168.1.2:5380`. |
+| `token` | secret | **Required.** An API token of the server: *Administration*, *Sessions*, *Create Token*. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `lan.example.com`. It is there already: ipv6ddns makes no zone. |
+| `ttl` | duration | The TTL of the records. Without it a new record has the server's default, and the TTL of one that is there is left as it is. |
 
 ## unifi
 
-A UniFi gateway's local DNS records, its DNS Records, through the UniFi Network API: of a UniFi OS console, as a UDM, UDR, UCG or UXG, or of UniFi OS Server, with an API key or a user; or of a self-hosted UniFi Network Application, with a user. The names are records, one for each address, which the gateway answers to the devices that use it as their DNS server. UniFi Network 8.2.93 or later. A record of the name that you disabled, or of another type, as a CNAME, is left as it is.
+A UniFi gateway, by the API of its Network application: the names are its DNS records, which have no zone.
 
 | Key | Takes | |
 |---|---|---|
-| `address` | string | **Required.** The address of the console, as https://192.168.1.1, or of the self-hosted Network Application, as https://192.168.1.2:8443. |
-| `tls_fingerprint` | string | The SHA-256 fingerprint of the console's certificate, as 64 hex digits, colons allowed: a console's own certificate is signed by itself. With it, only that certificate is accepted, valid or not: a certificate that changes needs its new fingerprint. Without it, the certificate must be valid. |
-| `api_key` | string | An API key of UniFi OS: in the console, Settings, Control Plane, Integrations, Create API Key. Its user must be allowed to change the network's settings. A self-hosted Network Application has no API keys: give username and password instead. |
-| `username` | string | A local user that may change the network's settings, instead of api_key. Without two-factor authentication: ipv6ddns can't answer it. |
-| `password` | string | Its password. |
-| `site` | string | The site, by its name in the API: default unless you made others. Default: default. |
-| `zone` | string | **Required.** The domain the names are under, as lan.example.com. UniFi has no zones: it is only what a name written alone, as nas, is completed with. |
-| `ttl` | string | The records' TTL, as 5m or 1h, a day at most. Default: none, which the gateway answers with a TTL of its own. |
+| `provider` | string | **Required:** `unifi`. |
+| `url` | string | **Required.** The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`. |
+| `api_key` | secret | An API key of a UniFi OS console: in place of `username` and `password`. |
+| `username` | string | A local user, without two-factor login. |
+| `password` | secret | The user's password. |
+| `site` | string | The site, as the API names it: `default`, without it. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `lan`: UniFi has none, so it only completes a name written without it. |
+| `ttl` | duration | The TTL of the records: a day at the most. Without it, the gateway's own. |
+| `tls_fingerprint` | string | The SHA-256 fingerprint of the controller's certificate: no other is spoken with. Without it the certificate must be one the system trusts. |
 
 ## windows
 
-Windows DNS Server, through PowerShell: on the server itself, or over SSH.
+The DNS server of Windows, by its PowerShell cmdlets: run over SSH, or on the server itself when ipv6ddns runs there.
 
 | Key | Takes | |
 |---|---|---|
-| `zone` | string | **Required.** The zone. |
-| `address` | string | The server, reached over SSH. Empty when ipv6ddns runs on it. |
-| `username` | string | The SSH user. |
-| `password` | string | Its password, or use ssh_key. |
-| `ssh_key` | string | The SSH private key file. |
-| `host_key` | string | The fingerprint of the host's SSH key, as ssh-keygen -l shows it: SHA256:.... Any of its keys works. Recommended: without it, any key is accepted, and the log warns with the fingerprint it saw. |
-| `ttl` | string | The records' TTL, as 5m or 1h. Default: the zone's. |
+| `provider` | string | **Required:** `windows`. |
+| `zone` | DNS name | **Required.** The zone the names are of, as `corp.example.com`. |
+| `address` | string | The server, reached over SSH: a name or an address, with a port or without. Without it, the cmdlets are run on this machine, which is the server itself. |
+| `username` | string | A user of the server that may change the zone's records. |
+| `password` | secret | The user's password: not needed with `identity_file`. |
+| `identity_file` | string | The file of a private key of the user, tried before the password. |
+| `host_key` | string | The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host that shows none with it. |
+| `ttl` | duration | The TTL of the records. Without it they get the zone's own. |

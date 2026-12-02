@@ -4,6 +4,7 @@
 mod duration;
 mod fqdn;
 mod prefix;
+mod schema;
 mod secret;
 
 pub use duration::{Span, parse_duration};

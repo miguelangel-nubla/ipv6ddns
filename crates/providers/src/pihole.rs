@@ -11,8 +11,9 @@ use values::{Fqdn, Secret};
 use crate::http::{Answer, Http, send};
 use crate::{Error, Provider, Values, parse_address};
 
-/// The settings of a Pi-hole.
-#[derive(Clone, Debug, Deserialize)]
+/// Pi-hole, by its API: version 6. The names are its local DNS records, which have no zone and no
+/// TTL.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// Where its web interface is, as `http://192.168.1.2`.

@@ -24,8 +24,9 @@ const DONE: &str = "ipv6ddns-done";
 /// How long a script may take on the server itself.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The settings of a zone of a Windows DNS server.
-#[derive(Clone, Debug, Deserialize)]
+/// The DNS server of Windows, by its PowerShell cmdlets: run over SSH, or on the server itself when
+/// ipv6ddns runs there.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The zone the names are of, as `corp.example.com`.
@@ -34,8 +35,10 @@ pub struct Settings {
     /// it, the cmdlets are run on this machine, which is the server itself.
     #[serde(default)]
     pub address: Option<String>,
+    /// A user of the server that may change the zone's records.
     #[serde(default)]
     pub username: Option<String>,
+    /// The user's password: not needed with `identity_file`.
     #[serde(default)]
     pub password: Option<Secret>,
     /// The file of a private key of the user, tried before the password.
