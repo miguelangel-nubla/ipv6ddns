@@ -1,6 +1,6 @@
 # Reviews
 
-What a review of the whole project looked at, in November 2026: what it found fine, what it left open, and what it fixed. It is here so that the next review does not look into the same things again.
+What a review of the whole project looked at, in November 2026: what it found fine, what it left open, and what it fixed. It is here so that the next review does not look into the same things again. It reviewed 0.31, the Go, before the rewrite in Rust: the files and tests it names are of that code, and are gone. What it says of how ipv6ddns behaves is what the rewrite kept, and is still worth searching.
 
 - **Before looking into something that seems wrong**, search this page for it. What is under *Checked and fine* was looked into and is right as it is, and each entry names the test or the comment that says so in the code.
 - **Under *Open questions*** is what was left as it is, on purpose, with what would settle it. These are the places to start from.

@@ -45,7 +45,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow rust.yaml --commit "$GITHUB_SHA" --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')
+          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --commit "$GITHUB_SHA" --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')
           if [ "$conclusion" = 0 ]; then
             echo "::error::CI has not passed on $GITHUB_SHA: wait for it, or run it, and then run this again on the tag."
             exit 1
@@ -69,7 +69,7 @@ jobs:
         run: pip install cargo-zigbuild==0.24.1 ziglang==0.16.0
       -
         name: The binaries, of every target
-        run: tools/build-rust.sh
+        run: tools/build.sh
       -
         name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -85,10 +85,10 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       -
         name: The archives, the packages and the checksums
-        run: tools/release-rust.sh files
+        run: tools/release.sh files
       -
         name: The images
-        run: tools/release-rust.sh images push
+        run: tools/release.sh images push
       -
         # The notes are the commits since the tag before, but those of the documentation and of
         # the tests alone. A tag with a prerelease part, as v1.0.0-rc.1, is a prerelease on

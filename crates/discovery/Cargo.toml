@@ -45,5 +45,5 @@ workspace = true
 
 [features]
 # The tests that need root and a real kernel: on Linux they make network namespaces, and on
-# macOS a pair of interfaces. See tools/live-test-rust.sh and tools/live-test-macos.sh.
+# macOS a pair of interfaces. See tools/live-test.sh and tools/live-test-macos.sh.
 live = []

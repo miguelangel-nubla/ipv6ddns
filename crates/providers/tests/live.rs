@@ -1,4 +1,4 @@
-//! Each provider against its real server, which `tools/live-providers-rust.sh` starts in a
+//! Each provider against its real server, which `tools/live-providers.sh` starts in a
 //! container: the provider writes, and the server's own DNS is asked what it answers. A
 //! provider whose settings are not in the environment has no server, and its test does
 //! nothing.
@@ -22,7 +22,7 @@ fn server(variable: &str) -> Option<(Value, SocketAddr)> {
     let variable = format!("IPV6DDNS_LIVE_{}", variable.to_uppercase());
     let Ok(text) = std::env::var(&variable) else {
         eprintln!(
-            "{variable} is not set: there is no server to test against. tools/live-providers-rust.sh starts one"
+            "{variable} is not set: there is no server to test against. tools/live-providers.sh starts one"
         );
         return None;
     };

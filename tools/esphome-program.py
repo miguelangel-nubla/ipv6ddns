@@ -3,7 +3,7 @@
     esphome-program.py <host> <port>
 
 The device waits for its key: it is given one, and then read, told an entity's state, and its
-button pressed. What follows of it is checked by tools/live-esphome-rust.sh.
+button pressed. What follows of it is checked by tools/live-esphome.sh.
 """
 import asyncio
 import base64

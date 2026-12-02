@@ -1,5 +1,5 @@
 //! The Technitium provider against a real Technitium DNS Server, which
-//! `tools/live-providers-rust.sh` starts in a container. Without the settings in the
+//! `tools/live-providers.sh` starts in a container. Without the settings in the
 //! environment, there is no server, and the test does nothing.
 #![allow(clippy::unwrap_used)]
 
@@ -85,7 +85,7 @@ fn addresses(list: &[&str]) -> Values {
 async fn it_keeps_a_name_at_a_real_server() {
     let Ok(text) = std::env::var(SETTINGS) else {
         eprintln!(
-            "{SETTINGS} is not set: there is no server to test against. tools/live-providers-rust.sh starts one"
+            "{SETTINGS} is not set: there is no server to test against. tools/live-providers.sh starts one"
         );
         return;
     };

@@ -1,6 +1,6 @@
 //! The program whole, against a real kernel: a host at the other end of a veth pair, in a
 //! namespace of its own, and a DNS server that keeps what it is told. They need Linux, root
-//! and iproute2: `tools/live-test-rust.sh` runs them.
+//! and iproute2: `tools/live-test.sh` runs them.
 #![cfg(all(target_os = "linux", feature = "live"))]
 // Helpers of tests, outside a test function, where clippy.toml already allows it.
 #![allow(clippy::unwrap_used)]

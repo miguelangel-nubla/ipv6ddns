@@ -4,9 +4,10 @@
 # offline with a local admin, makes an API key, and writes the tests' variables to the file given:
 #
 #	tools/unifi-os-server.sh /tmp/unifi-os.env && . /tmp/unifi-os.env
+#	cargo test -p providers --test live_unifi && cargo test -p plugins --test live_unifi
 #
-# IPV6DDNS_LIVE_UNIFI_OS has the settings of the API key, IPV6DDNS_LIVE_UNIFI_OS_USER those of
-# the admin. It needs root, or sudo, Podman 4.9.3 or later, and curl and OpenSSL; on Debian or
+# IPV6DDNS_LIVE_UNIFI has the settings of the admin, which the tests take; IPV6DDNS_LIVE_UNIFI_KEY
+# those of the API key. It needs root, or sudo, Podman 4.9.3 or later, and curl and OpenSSL; on Debian or
 # Ubuntu it installs Podman and what UniFi OS Server runs it with. It takes minutes, most of them
 # the UniFi Network application's start. On macOS, tools/unifi-os-vm.sh runs it in a VM.
 #
@@ -105,11 +106,11 @@ wait_for 'UniFi Network' 600 curl -fsk -H "X-API-KEY: $key" "$console/proxy/netw
 
 fingerprint=$(openssl s_client -connect "${console#https://}" </dev/null 2>/dev/null | openssl x509 -outform der | openssl dgst -sha256 -r | cut -d' ' -f1)
 version=$(curl -fsk -H "X-API-KEY: $key" "$console/proxy/network/integration/v1/info" | json "['applicationVersion']")
-common="\"address\":\"$console\",\"zone\":\"example.test\",\"tls_fingerprint\":\"$fingerprint\""
+common="\"url\":\"$console\",\"zone\":\"example.test\",\"ttl\":\"5m\",\"tls_fingerprint\":\"$fingerprint\""
 # Of sh, single-quoted, as the values are JSON.
 cat >"$out" <<EOF
-export IPV6DDNS_LIVE_UNIFI_OS='{$common,"api_key":"$key"}'
-export IPV6DDNS_LIVE_UNIFI_OS_USER='{$common,"username":"admin","password":"$password"}'
+export IPV6DDNS_LIVE_UNIFI='{$common,"username":"admin","password":"$password"}'
+export IPV6DDNS_LIVE_UNIFI_KEY='{$common,"api_key":"$key"}'
 IPV6DDNS_LIVE_UNIFI_OS_PASSWORD=$password
 EOF
 echo "unifi-os-server: UniFi OS Server $UOS_VERSION, UniFi Network $version, at $console" >&2

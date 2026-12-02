@@ -1,5 +1,5 @@
 //! The plugin of a Linux router against a real SSH server, which
-//! `tools/live-plugins-rust.sh` starts in a container. Without the settings in the
+//! `tools/live-plugins.sh` starts in a container. Without the settings in the
 //! environment, there is no server, and the tests do nothing.
 #![allow(clippy::unwrap_used)]
 
@@ -15,7 +15,7 @@ const SERVER: &str = "IPV6DDNS_LIVE_SSH";
 fn server() -> Option<Value> {
     let Ok(text) = std::env::var(SERVER) else {
         eprintln!(
-            "{SERVER} is not set: there is no server to test against. tools/live-plugins-rust.sh starts one"
+            "{SERVER} is not set: there is no server to test against. tools/live-plugins.sh starts one"
         );
         return None;
     };

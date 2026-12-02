@@ -1,5 +1,5 @@
 #!/bin/sh
-# The live tests of the Rust rewrite on macOS: against the real kernel, on a pair of fake
+# The live tests on macOS: against the real kernel, on a pair of fake
 # Ethernet interfaces that the tests make and remove, with a host that they play themselves.
 #
 #   tools/live-test-macos.sh [the arguments of the test binary, as a test's name]
@@ -10,7 +10,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 if [ "$(uname)" != Darwin ]; then
-	echo "live-test-macos: this is not macOS: tools/live-test-rust.sh runs the tests of Linux" >&2
+	echo "live-test-macos: this is not macOS: tools/live-test.sh runs the tests of Linux" >&2
 	exit 1
 fi
 

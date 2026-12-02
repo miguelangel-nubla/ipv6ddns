@@ -51,7 +51,7 @@ async-trait = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]
-# The tests that need Linux, root and iproute2: see tools/live-test-rust.sh.
+# The tests that need Linux, root and iproute2: see tools/live-test.sh.
 live = []
 
 [lints]

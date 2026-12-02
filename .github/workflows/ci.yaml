@@ -7,7 +7,8 @@ on:
       - main
       # Where the prereleases are made from.
       - dev
-  # Weekly too: new vulnerabilities, and new Go releases, come without a commit.
+  # Weekly too: new advisories of the crates, and the servers of the live tests, come without
+  # a commit.
   schedule:
     - cron: '47 4 * * 1'
   workflow_dispatch:
@@ -16,95 +17,15 @@ permissions:
   contents: read
 
 jobs:
-  ci:
-    runs-on: ubuntu-latest
-    steps:
-      -
-        name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      -
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 'stable'
-          check-latest: true
-      -
-        # The Gravity API client is committed, so that go install and an import of the module
-        # build: it is what its schema, pinned in ddns/gravity/main.go, generates.
-        name: The generated code is up to date
-        run: |
-          go generate ./...
-          git diff --exit-code -- ddns/gravity
-      -
-        # Home Assistant's library for ESPHome devices, at the version Home Assistant uses: the
-        # tests of the integration connect with it, and fail rather than skip without it.
-        name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      -
-        name: Install aioesphomeapi
-        run: pip install aioesphomeapi==46.30.1
-      -
-        # For the test of discovery: Home Assistant's network, and another, which the test
-        # announces on, and not on the runner's.
-        name: Networks for mDNS
-        run: |
-          for n in 0 1; do
-            sudo ip link add mdns$n type dummy
-            sudo ip addr add 192.0.2.$((n + 1))/32 dev mdns$n
-            sudo ip link set mdns$n multicast on up
-          done
-      -
-        name: Vet
-        run: go vet ./...
-      -
-        name: Test
-        run: go test -race ./...
-        env:
-          ESPHOME_PYTHON: python
-          ESPHOME_COMPAT_REQUIRED: "1"
-          ESPHOME_MDNS_INTERFACES: mdns0,mdns1
-      -
-        # What only a real socket or a real link tells, as root, for the network namespaces: the
-        # families an entry listens on, on Linux; the port the device announces by mDNS, found
-        # and connected to by Home Assistant's libraries across a link; and the device dropping
-        # a Home Assistant that vanishes, one that stops reading, and clients that say nothing.
-        # And several instances at once, of the command as it is built: two on one machine, each
-        # with its ports, its DNS server and its device, and two on two machines of one link. And
-        # the resolver, asked with dig by the clients of the link. And the protocols of the
-        # discovery, each sending or not as the configuration says, with the name a real mDNS
-        # responder tells. And the add-on's starting configuration, served where Home Assistant's
-        # Supervisor asks for its page, and nowhere else.
-        name: Live tests
-        run: |
-          # dig asks the resolver, as its clients do; avahi-daemon tells a host's name by mDNS,
-          # run by the tests on a machine of theirs: not the runner's own, which the package starts.
-          sudo apt-get update -qq && sudo apt-get install -yqq --no-install-recommends bind9-dnsutils knot-dnsutils inadyn ddclient avahi-daemon udhcpc
-          sudo systemctl disable --now avahi-daemon.socket avahi-daemon.service || true
-          go vet -tags integration ./...
-          go build -race -o "$RUNNER_TEMP/ipv6ddns" ./cmd/ipv6ddns
-          go test -race -tags integration -exec "sudo env ESPHOME_PYTHON=$(which python) IPV6DDNS_COMMAND=$RUNNER_TEMP/ipv6ddns" -v -run '^TestLive' . ./cmd/ipv6ddns ./pkg/listen ./pkg/esphome
-
-  # The command, for a platform of each kind the release has, beside the tests and not after them:
-  # one that no longer compiles shows here, not at the tag. The release's every platform, and its
-  # configuration, are built weekly, in build-all.
-  build:
-    runs-on: ubuntu-latest
+  check:
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - linux/amd64
-          - linux/arm64
-          - linux/arm/7
-          - linux/arm/5
-          - darwin/arm64
-          - windows/amd64
-          - freebsd/amd64
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+    runs-on: ${{ matrix.os }}
     steps:
       -
         name: Checkout
@@ -112,28 +33,25 @@ jobs:
         with:
           persist-credentials: false
       -
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 'stable'
-          check-latest: true
+        # The version rust-toolchain.toml pins, with rustfmt and clippy.
+        name: Set up Rust
+        run: rustup toolchain install
       -
-        name: Build
-        env:
-          CGO_ENABLED: "0"
-          TARGET: ${{ matrix.target }}
-        run: |
-          IFS=/ read -r GOOS GOARCH GOARM <<EOF
-          $TARGET
-          EOF
-          export GOOS GOARCH GOARM
-          go build -o /dev/null ./cmd/ipv6ddns
-
-  # Every platform of the release, as goreleaser builds them, and its configuration: weekly, and
-  # when asked, as they take a quarter of an hour.
-  build-all:
-    # Not when the nix job asks for a run of the hash it committed, as the others when asked.
-    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]')
+        name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      -
+        name: Formatting
+        run: cargo fmt --all --check
+      -
+        name: Lints
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      -
+        name: Tests
+        run: cargo test --workspace --locked
+  # What differs by system compiles for every target of the release, in each system's form: the
+  # discovery, and the values. It links nothing, so it needs no linker of any. The crates above
+  # them have ring, which needs a C compiler for each target: that is the release's to set up.
+  targets:
     runs-on: ubuntu-latest
     steps:
       -
@@ -141,29 +59,81 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       -
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 'stable'
-          check-latest: true
+        name: Set up Rust
+        run: |
+          rustup toolchain install
+          rustup target add $TARGETS
       -
-        name: Build
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        # zig is the C compiler and the linker of every target, macOS's and Windows' among them:
+        # ring builds C for each. The versions are those the targets were first built with.
+        name: Set up zig
+        run: pip install cargo-zigbuild==0.24.1 ziglang==0.16.0
+      -
+        name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      -
+        name: Lints of what differs by system, for each target
+        run: |
+          for target in $TARGETS; do
+            echo "::group::$target"
+            cargo clippy -p discovery -p values --all-targets --locked --target "$target" -- -D warnings
+            echo "::endgroup::"
+          done
+      -
+        name: The program, whole, for each target
+        run: |
+          for target in $TARGETS; do
+            echo "::group::$target"
+            cargo zigbuild --locked --release -p ipv6ddns --target "$target"
+            echo "::endgroup::"
+          done
+      -
+        name: Each Linux binary starts, on its own processor
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-user
+          tools/qemu-check.sh
+    env:
+      # Built as a release is, but faster: the binaries are not kept.
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      # REWRITE.md's release targets. Solaris is not one: cross's image of it has the system
+      # library of Solaris 10, and Rust's libc crate links what Solaris 11's has.
+      TARGETS: >-
+        x86_64-unknown-linux-musl
+        i686-unknown-linux-musl
+        aarch64-unknown-linux-musl
+        armv5te-unknown-linux-musleabi
+        arm-unknown-linux-musleabihf
+        armv7-unknown-linux-musleabihf
+        riscv64gc-unknown-linux-musl
+        powerpc64-unknown-linux-musl
+        powerpc64le-unknown-linux-musl
+        loongarch64-unknown-linux-musl
+        aarch64-apple-darwin
+        x86_64-apple-darwin
+        x86_64-pc-windows-gnu
+        i686-pc-windows-gnu
+        aarch64-pc-windows-gnullvm
+        x86_64-unknown-freebsd
+        i686-unknown-freebsd
+        x86_64-unknown-netbsd
+  # The discovery against a real kernel, in network namespaces: as root, in a container.
+  live:
+    runs-on: ubuntu-latest
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: build --snapshot --clean
-
-  # The DNS providers against the real servers that run in a container, of the versions pinned in
-  # the script: Technitium DNS Server, Gravity, AdGuard Home, Pi-hole, BIND, OpenWrt, a self-hosted
-  # UniFi Network Application, and Mikrotik RouterOS under QEMU. A fake of an API is written by the
-  # hand that wrote its provider, and agrees with it. The UniFi Network Application takes minutes
-  # to start.
+          persist-credentials: false
+      -
+        name: Live tests
+        run: tools/live-test.sh
+  # The providers against the real servers, each in a container.
   providers:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
     steps:
       -
         name: Checkout
@@ -171,32 +141,17 @@ jobs:
         with:
           persist-credentials: false
       -
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 'stable'
-          check-latest: true
+        name: Set up Rust
+        run: rustup toolchain install
       -
-        # RouterOS is an x86 machine: with KVM it boots in seconds, and emulated without.
-        name: KVM for the runner's user
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
+        name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       -
-        name: Vet
-        run: go vet -tags live ./...
-      -
-        name: Live tests of the providers
+        name: Live providers
         run: tools/live-providers.sh
-
-  # The unifi provider and plugin against UniFi OS, which runs in no container: UniFi OS Server,
-  # installed on the runner by the script, of the version it pins, with an API key and its admin.
-  # Its installer is large and it takes minutes to start: on main, weekly and by hand, as macOS's.
-  unifi-os:
-    if: github.ref == 'refs/heads/main' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]')
+  # The plugins against the real servers, each in a container.
+  plugins:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
       -
         name: Checkout
@@ -204,29 +159,16 @@ jobs:
         with:
           persist-credentials: false
       -
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 'stable'
-          check-latest: true
+        name: Set up Rust
+        run: rustup toolchain install
       -
-        name: UniFi OS Server
-        run: tools/unifi-os-server.sh "$RUNNER_TEMP/unifi-os.env"
+        name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       -
-        name: Live tests against it
-        run: |
-          . "$RUNNER_TEMP/unifi-os.env"
-          go test -tags live -count=1 -v -run '^TestLiveUniFi' ./ddns .
-
-  # 64-bit atomic operations need an alignment 32-bit platforms don't give by themselves.
-  # macOS, with its own sockets, its own mDNS responder beside the program's, and no netlink: the
-  # tests that need Linux skip there. The BSDs are built and vetted only.
-  #
-  # Only on main, weekly, and when someone starts CI by hand: not on dev, nor on the run CI starts
-  # for its own commit of the hash for Nix. GitHub's macOS runners are often short, and a job it
-  # finds none for fails the run, with nothing tested.
-  test-macos:
-    if: github.ref == 'refs/heads/main' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.actor != 'github-actions[bot]')
+        name: Live plugins
+        run: tools/live-plugins.sh
+  # The discovery against a real macOS kernel: a runner's user has sudo without a password.
+  live-macos:
     runs-on: macos-latest
     steps:
       -
@@ -235,18 +177,29 @@ jobs:
         with:
           persist-credentials: false
       -
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 'stable'
-          check-latest: true
+        name: Set up Rust
+        run: rustup toolchain install
       -
-        name: Test
-        run: go test -race ./...
+        name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      -
+        name: Live tests
+        run: tools/live-test-macos.sh
+  # The licenses of the dependencies, and their advisories, by deny.toml.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      -
+        name: cargo-deny
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
-  # The packages of a release, built as it builds them, and installed, started, upgraded and
-  # removed where they are for: Debian, Fedora and Arch, each with its systemd, and Alpine, with
-  # its OpenRC. In each, the service discovers a host as the package lets it.
+  # The packages, as the release makes them, installed in their systems: the service starts,
+  # discovers a host, and stops.
   packages:
     runs-on: ubuntu-latest
     steps:
@@ -255,7 +208,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       -
         # The packages of 32-bit ARM are run on a processor as a Raspberry Pi Zero's.
         name: Set up QEMU
@@ -264,15 +216,10 @@ jobs:
         name: Test
         run: tools/package-test.sh
 
-  # The flake: the package for Nix builds, with the hash of the Go modules it has, and the
-  # service of the NixOS module runs in a virtual machine, and discovers another.
+  # The flake: the package for Nix builds, with the hash of the crates it has, and the service
+  # of the NixOS module runs in a virtual machine, and discovers another.
   nix:
     runs-on: ubuntu-latest
-    # It keeps the hash of the Go modules itself: on dev, it writes the commit that has it, and
-    # starts CI on that commit, which a push of its own doesn't.
-    permissions:
-      contents: write
-      actions: write
     steps:
       -
         name: Checkout
@@ -280,103 +227,20 @@ jobs:
         with:
           persist-credentials: false
       -
-        # Behind go.sum after a change of the modules: written again on dev, and anywhere else
-        # told, as a pull request is not to be written to.
-        name: The hash of the Go modules
-        env:
-          GH_TOKEN: ${{ github.token }}
+        # Behind Cargo.lock after a change of the crates: told, with what to run.
+        name: The hash of the crates
         run: |
           tools/nix-test.sh --update
-          git diff --quiet -- nix/package.nix && exit 0
-          if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/dev ]; then
-            echo "::error::The hash of the Go modules in nix/package.nix is behind go.sum: run tools/nix-test.sh --update, and commit it."
+          if ! git diff --quiet -- nix/package.nix; then
+            echo "::error::The hash of the crates in nix/package.nix is behind Cargo.lock: run tools/nix-test.sh --update, and commit it."
             exit 1
           fi
-          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-            commit -qm "build: the hash of the Go modules, for Nix" -- nix/package.nix
-          git push -q "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY.git" HEAD:dev
-          gh workflow run ci.yaml --ref dev
       -
         name: Test
         run: tools/nix-test.sh
 
-  test-32-bit:
-    runs-on: ubuntu-latest
-    steps:
-      -
-        name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      -
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 'stable'
-          check-latest: true
-      -
-        name: Test
-        run: GOARCH=386 go test ./...
-
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      -
-        name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      -
-        # The Go of go.mod, not the latest: the linters are pinned, and one built for an older Go
-        # can't read what a newer one compiles. The tests run on the latest, for a new Go's
-        # changes; the linters move with go.mod, when both are bumped together.
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-      -
-        name: Staticcheck
-        run: |
-          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
-          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags integration ./...
-          go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 -tags live ./...
-      -
-        # As .golangci.yaml says: the errors nothing checks, and the formatting, of gofmt. On every
-        # system of the release, as each has files the others don't see; and the live tests, which
-        # only their tags build.
-        name: Golangci-lint
-        run: |
-          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
-          for os in linux darwin freebsd netbsd openbsd solaris windows; do
-            echo "== $os"
-            GOOS=$os GOARCH=amd64 golangci-lint run ./...
-          done
-          echo "== linux, integration"
-          golangci-lint run --build-tags integration ./...
-          echo "== linux, live"
-          golangci-lint run --build-tags live ./...
-
-  # Vulnerabilities in the code the module calls, of its dependencies and of Go.
-  vulncheck:
-    runs-on: ubuntu-latest
-    steps:
-      -
-        name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      -
-        name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: 'stable'
-          check-latest: true
-      -
-        name: Govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-
+  # The Home Assistant app's manifest, as the Supervisor reads it.
   addon:
-    # The Home Assistant add-on's manifest, as the Supervisor reads it.
     runs-on: ubuntu-latest
     steps:
       -
@@ -385,7 +249,7 @@ jobs:
         with:
           persist-credentials: false
       -
-        name: Lint the add-on
+        name: Lint the app
         uses: frenck/action-addon-linter@d51677290aef26cdfc835271dd3c7343ce502809 # v2.21.2
         with:
           path: homeassistant/addon
@@ -395,3 +259,28 @@ jobs:
         run: |
           sh -n homeassistant/run.sh
           test "$(git ls-files -s homeassistant/run.sh | cut -d' ' -f1)" = 100755
+
+  # The UniFi provider and plugin against UniFi OS, which no container runs: on main, weekly
+  # and by hand, as its installer is large and its server takes minutes to start.
+  unifi-os:
+    if: github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      -
+        name: Set up Rust
+        run: rustup toolchain install
+      -
+        name: UniFi OS Server
+        run: tools/unifi-os-server.sh "$RUNNER_TEMP/unifi-os.env"
+      -
+        name: Live tests against it
+        run: |
+          . "$RUNNER_TEMP/unifi-os.env"
+          cargo test --locked -p providers --test live_unifi -- --nocapture
+          cargo test --locked -p plugins --test live_unifi -- --nocapture

@@ -484,4 +484,4 @@ Home Assistant knows the device by its MAC. The MAC comes from the identity in t
 
 The device drops a connection that sends nothing for 3 minutes. Home Assistant asks whether the device is there more often than that, so it only happens to a connection that is gone. After a drop, Home Assistant connects again.
 
-[`tools/live-esphome-rust.sh`](../tools/live-esphome-rust.sh) tests the device with `aioesphomeapi`, the library Home Assistant's integration uses.
+[`tools/live-esphome.sh`](../tools/live-esphome.sh) tests the device with `aioesphomeapi`, the library Home Assistant's integration uses.
