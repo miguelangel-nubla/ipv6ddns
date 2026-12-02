@@ -12,12 +12,13 @@ use serde::de::{self, Deserializer, Visitor};
 use values::Prefix;
 
 /// One filter of a task.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
     /// The host's MAC is one of these: each a MAC, or a MAC and a mask, as
     /// `00:11:22:00:00:00/ff:ff:ff:00:00:00` for every MAC of a maker.
     #[serde(default, deserialize_with = "one_or_many")]
+    #[schemars(schema_with = "crate::schema::one_or_many::<MacPattern>")]
     pub mac: Vec<MacPattern>,
     /// The host's MAC is of every one of these kinds.
     #[serde(default)]
@@ -32,7 +33,7 @@ pub struct Filter {
 }
 
 /// What a filter says of the address.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddressFilter {
     /// Its family is one of these: IPv6 alone, without it.
@@ -108,7 +109,7 @@ impl<'de> Deserialize<'de> for Family {
 }
 
 /// A kind of MAC address.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MacType {
     /// Given by the maker of the hardware.
@@ -138,7 +139,7 @@ pub enum Kind {
     Temporary,
 }
 
-const KINDS: &[(&str, Kind)] = &[
+pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("global", Kind::Global),
     ("private", Kind::Private),
     ("ula", Kind::Ula),
@@ -264,7 +265,7 @@ impl<'de> Deserialize<'de> for MaskedAddress {
 }
 
 /// A way an address was seen: by a protocol of the discovery, or reported from a table.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SeenBy {
     /// By this protocol, as `ndp`.
@@ -275,24 +276,28 @@ pub struct SeenBy {
     pub way: Option<WayName>,
     /// On one of these interfaces.
     #[serde(default, deserialize_with = "one_or_many")]
+    #[schemars(schema_with = "crate::schema::one_or_many::<String>")]
     pub on: Vec<String>,
     /// Reported by something else than a protocol.
     #[serde(default)]
     pub reported: Option<Reported>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+/// A table an address was reported from, by a plugin's router or by this machine's kernel.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reported {
     /// By one of these: a plugin's name, or `kernel`.
     #[serde(default, deserialize_with = "one_or_many")]
+    #[schemars(schema_with = "crate::schema::one_or_many::<String>")]
     pub by: Vec<String>,
     /// From one of these tables: `neighbors` or `leases`.
     #[serde(default, deserialize_with = "one_or_many")]
+    #[schemars(schema_with = "crate::schema::one_or_many::<TableName>")]
     pub from: Vec<TableName>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ProtocolName {
     Ndp,
@@ -327,7 +332,7 @@ impl ProtocolName {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WayName {
     Announced,
@@ -335,7 +340,7 @@ pub enum WayName {
     Heard,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TableName {
     Neighbors,

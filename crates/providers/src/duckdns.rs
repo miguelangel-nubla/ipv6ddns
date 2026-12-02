@@ -13,8 +13,9 @@ use crate::{Error, Provider, Values, parse_address};
 const API: &str = "https://www.duckdns.org/update";
 const ZONE: &str = "duckdns.org";
 
-/// The settings of an account at Duck DNS.
-#[derive(Clone, Debug, Deserialize)]
+/// Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone
+/// of one's own and no TTL.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The token of the account, as its page shows it.

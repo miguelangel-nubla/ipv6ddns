@@ -95,8 +95,8 @@ fn default_families() -> Vec<u8> {
     vec![4]
 }
 
-/// What every source that asks has.
-#[derive(Clone, Debug, Deserialize)]
+/// The network's public address, as a service of the web tells it: asked over each family.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Http {
     /// The families asked about, each `4` or `6`: IPv4 alone, without it.
@@ -106,25 +106,32 @@ pub struct Http {
     /// public services, without it.
     #[serde(default)]
     pub urls: Vec<String>,
+    /// How often it is asked. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
+    /// How long what it told stays when it can't be asked. Default: three times `every`.
     #[serde(default)]
     pub lifetime: Option<Span>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// The network's public address, as a public resolver tells it: asked directly, over each
+/// family.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Dns {
     /// The families asked about, each `4` or `6`: IPv4 alone, without it.
     #[serde(default = "default_families")]
     pub family: Vec<u8>,
+    /// How often it is asked. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
+    /// How long what it told stays when it can't be asked. Default: three times `every`.
     #[serde(default)]
     pub lifetime: Option<Span>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// The addresses a program prints, one on each line.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
     /// The program that prints the addresses, one on each line. It is run as it is, with no
@@ -133,14 +140,16 @@ pub struct Command {
     /// Its arguments, each as the program gets it.
     #[serde(default)]
     pub args: Vec<String>,
+    /// How often it is run. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
+    /// How long what it printed stays when it fails. Default: three times `every`.
     #[serde(default)]
     pub lifetime: Option<Span>,
 }
 
 /// The addresses in the state of an entity of Home Assistant's, or of its attribute.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HomeAssistant {
     /// The entity, as `sensor.router_wan_ip`.
@@ -153,7 +162,8 @@ pub struct HomeAssistant {
     pub lifetime: Option<Span>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// Addresses written here.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Static {
     /// The addresses, which never change.
@@ -189,6 +199,23 @@ impl Settings {
             "command" => Command::deserialize(settings).map(Self::Command),
             "push" => push::Settings::deserialize(settings).map(Self::Push),
             "homeassistant" => HomeAssistant::deserialize(settings).map(Self::HomeAssistant),
+            _ => return None,
+        })
+    }
+
+    /// The JSON schema of the settings of the source of that type, as [`Settings::read`]
+    /// reads them: none, of a name that is no type's.
+    pub fn schema(
+        kind: &str,
+        generator: &mut schemars::SchemaGenerator,
+    ) -> Option<schemars::Schema> {
+        Some(match kind {
+            "static" => generator.subschema_for::<Static>(),
+            "http" => generator.subschema_for::<Http>(),
+            "dns" => generator.subschema_for::<Dns>(),
+            "command" => generator.subschema_for::<Command>(),
+            "push" => generator.subschema_for::<push::Settings>(),
+            "homeassistant" => generator.subschema_for::<HomeAssistant>(),
             _ => return None,
         })
     }

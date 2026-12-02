@@ -1,0 +1,4311 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/reference/config.schema.json",
+  "title": "ipv6ddns",
+  "description": "The configuration of ipv6ddns.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "log": {
+      "$ref": "#/$defs/LogSection",
+      "description": "What the log says, and how it is written."
+    },
+    "discovery": {
+      "$ref": "#/$defs/DiscoverySection",
+      "description": "How the hosts of the network are found: on which interfaces, by which protocols, and for how long an address is kept."
+    },
+    "plugins": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "title": "linux",
+            "description": "How a router is reached over SSH.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "linux"
+              },
+              "every": {
+                "description": "How often the router is read.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "address": {
+                "description": "The router: a name or an address, with a port or without, as `192.168.1.1` or\n`[fd00::1]:2222`.",
+                "type": "string"
+              },
+              "username": {
+                "description": "A user of the router that can read its tables of neighbors and of leases.",
+                "type": "string"
+              },
+              "password": {
+                "description": "The password of the user: not needed with `identity_file`.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "identity_file": {
+                "description": "The file of a private key of the user, tried before the password.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "host_key": {
+                "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "address",
+              "username"
+            ]
+          },
+          {
+            "title": "freebsd",
+            "description": "How a router is reached over SSH.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "freebsd"
+              },
+              "every": {
+                "description": "How often the router is read.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "address": {
+                "description": "The router: a name or an address, with a port or without, as `192.168.1.1` or\n`[fd00::1]:2222`.",
+                "type": "string"
+              },
+              "username": {
+                "description": "A user of the router that can read its tables of neighbors and of leases.",
+                "type": "string"
+              },
+              "password": {
+                "description": "The password of the user: not needed with `identity_file`.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "identity_file": {
+                "description": "The file of a private key of the user, tried before the password.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "host_key": {
+                "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "address",
+              "username"
+            ]
+          },
+          {
+            "title": "mikrotik",
+            "description": "How a MikroTik router is reached.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "mikrotik"
+              },
+              "every": {
+                "description": "How often the router is read.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "address": {
+                "description": "The router: a name or an address, with a port or without. The API's port is 8728, or\n8729 with TLS.",
+                "type": "string"
+              },
+              "username": {
+                "description": "A user that may read and use the API: one of a group with the policies `read` and\n`api` alone is enough.",
+                "type": "string"
+              },
+              "password": {
+                "description": "The user's password.",
+                "$ref": "#/$defs/Secret"
+              },
+              "tls": {
+                "description": "Whether the API is spoken over TLS: the service `api-ssl` of the router.",
+                "type": "boolean",
+                "default": false
+              },
+              "tls_fingerprint": {
+                "description": "The SHA-256 fingerprint of the router's certificate: no other is spoken with. Without\nit the certificate must be one the system trusts.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "address",
+              "username",
+              "password"
+            ]
+          },
+          {
+            "title": "unifi",
+            "description": "How a UniFi controller is reached.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "unifi"
+              },
+              "every": {
+                "description": "How often the router is read.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "url": {
+                "description": "The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`.",
+                "type": "string"
+              },
+              "api_key": {
+                "description": "An API key of a UniFi OS console: in place of `username` and `password`.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "username": {
+                "description": "A local user, without two-factor login.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "password": {
+                "description": "The user's password.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "site": {
+                "description": "The site, as the API names it: `default`, without it.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "tls_fingerprint": {
+                "description": "The SHA-256 fingerprint of the controller's certificate: no other is spoken with.\nWithout it the certificate must be one the system trusts.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "url"
+            ]
+          }
+        ]
+      },
+      "description": "Routers that tell the hosts they know of, from their tables of neighbors and of DHCP leases: by a name of your choice."
+    },
+    "sources": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "title": "static",
+            "description": "Addresses written here.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "static"
+              },
+              "addresses": {
+                "description": "The addresses, which never change.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "addresses"
+            ]
+          },
+          {
+            "title": "http",
+            "description": "The network's public address, as a service of the web tells it: asked over each family.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "http"
+              },
+              "family": {
+                "description": "The families asked about, each `4` or `6`: IPv4 alone, without it.",
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "default": [
+                  4
+                ]
+              },
+              "urls": {
+                "description": "The URLs that answer with the address of whoever asks, as text, tried in turn: three\npublic services, without it.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "every": {
+                "description": "How often it is asked. Default: 5m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "lifetime": {
+                "description": "How long what it told stays when it can't be asked. Default: three times `every`.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "title": "dns",
+            "description": "The network's public address, as a public resolver tells it: asked directly, over each\nfamily.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "dns"
+              },
+              "family": {
+                "description": "The families asked about, each `4` or `6`: IPv4 alone, without it.",
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "format": "uint8",
+                  "minimum": 0,
+                  "maximum": 255
+                },
+                "default": [
+                  4
+                ]
+              },
+              "every": {
+                "description": "How often it is asked. Default: 5m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "lifetime": {
+                "description": "How long what it told stays when it can't be asked. Default: three times `every`.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "title": "command",
+            "description": "The addresses a program prints, one on each line.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "command"
+              },
+              "command": {
+                "description": "The program that prints the addresses, one on each line. It is run as it is, with no\nshell, in the folder of the configuration.",
+                "type": "string"
+              },
+              "args": {
+                "description": "Its arguments, each as the program gets it.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              },
+              "every": {
+                "description": "How often it is run. Default: 5m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "lifetime": {
+                "description": "How long what it printed stays when it fails. Default: three times `every`.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "command"
+            ]
+          },
+          {
+            "title": "push",
+            "description": "The addresses a router sends, as it would to a DynDNS service, to the web server's\n`/nic/update`, or by a dynamic update of a resolver: the name it sends is the source's.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "push"
+              },
+              "password": {
+                "description": "What the router sends as its password: the name it sends is the source's. Without it,\nthe source takes the updates of a key alone, and none at the web server.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "lifetime": {
+                "description": "How long an address stays without being sent again: until the next update, without it,\nas some routers send only when the address changes.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "title": "homeassistant",
+            "description": "The addresses in the state of an entity of Home Assistant's, or of its attribute.",
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "homeassistant"
+              },
+              "entity": {
+                "description": "The entity, as `sensor.router_wan_ip`.",
+                "type": "string"
+              },
+              "attribute": {
+                "description": "Its attribute that has the addresses: its state, without it.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "lifetime": {
+                "description": "How long what it told stays while Home Assistant is away, or the entity has no value.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "type",
+              "entity"
+            ]
+          }
+        ]
+      },
+      "description": "Addresses that come from elsewhere than a host, as the network's public IPv4: by a name of your choice, which tasks name."
+    },
+    "zones": {
+      "type": "object",
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "title": "adguardhome",
+            "description": "AdGuard Home, by the API of its web interface: the names are DNS rewrites, which have no zone\nand no TTL.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "adguardhome"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "url": {
+                "description": "Where its web interface is, as `http://192.168.1.2:3000`.",
+                "type": "string"
+              },
+              "username": {
+                "description": "The user of the web interface: not needed when it asks for none.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "password": {
+                "description": "The user's password.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "zone": {
+                "description": "The zone the names are of, as `lan`: AdGuard Home has none, so it only completes a\nname written without it.",
+                "$ref": "#/$defs/Name"
+              },
+              "tls_fingerprint": {
+                "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "url",
+              "zone"
+            ]
+          },
+          {
+            "title": "cloudflare",
+            "description": "Cloudflare, by its API: version 4, with an API token.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "cloudflare"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "token": {
+                "description": "An API token that can edit the zone's DNS: *My Profile*, *API Tokens*, with the template\n*Edit zone DNS*.",
+                "$ref": "#/$defs/Secret"
+              },
+              "zone": {
+                "description": "The zone the names are of, as `example.com`.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records: a minute at the least. Without it, Cloudflare's automatic one.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "proxied": {
+                "description": "Whether the records go through Cloudflare's proxy, which hides the addresses and only\npasses HTTP. Off by default.",
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "token",
+              "zone"
+            ]
+          },
+          {
+            "title": "desec",
+            "description": "deSEC, by its API: version 1, with a token.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "desec"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "token": {
+                "description": "A token of the account, that can write the domain's records.",
+                "$ref": "#/$defs/Secret"
+              },
+              "zone": {
+                "description": "The domain the names are of, as `example.dedyn.io`.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records. Without it, the least the domain takes, which is an hour\nunless deSEC lowered it for the account: a shorter one is raised to that.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "token",
+              "zone"
+            ]
+          },
+          {
+            "title": "digitalocean",
+            "description": "DigitalOcean, by its API: version 2, with a personal access token.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "digitalocean"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "token": {
+                "description": "A personal access token that can write: *API*, *Tokens*, with the scope of the\ndomains.",
+                "$ref": "#/$defs/Secret"
+              },
+              "zone": {
+                "description": "The domain the names are of, as `example.com`.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records: 30 seconds at the least, and an hour without it.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "token",
+              "zone"
+            ]
+          },
+          {
+            "title": "duckdns",
+            "description": "Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone\nof one's own and no TTL.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "duckdns"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "token": {
+                "description": "The token of the account, as its page shows it.",
+                "$ref": "#/$defs/Secret"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "token"
+            ]
+          },
+          {
+            "title": "gandi",
+            "description": "Gandi's LiveDNS, by its API: version 5, with a personal access token.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "gandi"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "token": {
+                "description": "A personal access token that can manage the domain's technical configuration.",
+                "$ref": "#/$defs/Secret"
+              },
+              "zone": {
+                "description": "The domain the names are of, as `example.com`: it must use Gandi's LiveDNS.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records: five minutes at the least, and three hours without it.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "token",
+              "zone"
+            ]
+          },
+          {
+            "title": "gravity",
+            "description": "Gravity, by its API: the records of a zone it hosts.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "gravity"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "url": {
+                "description": "Where Gravity is, as `http://192.168.1.2:8008`.",
+                "type": "string"
+              },
+              "token": {
+                "description": "A token of its API.",
+                "$ref": "#/$defs/Secret"
+              },
+              "zone": {
+                "description": "The zone the names are of, as `home.lan`. It should have the etcd handler alone: with\nthe memory handler first, Gravity answers one record of each type.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records: five minutes without it.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tls_fingerprint": {
+                "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "url",
+              "token",
+              "zone"
+            ]
+          },
+          {
+            "title": "hetzner",
+            "description": "Hetzner, by the DNS part of its Cloud API, with a project's token.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "hetzner"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "token": {
+                "description": "A token of the project that has the zone, that can read and write.",
+                "$ref": "#/$defs/Secret"
+              },
+              "zone": {
+                "description": "The zone the names are of, as `example.com`.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records. Without it they get the zone's own, and the TTL of a record\nthat is there is left as it is.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "token",
+              "zone"
+            ]
+          },
+          {
+            "title": "mikrotik",
+            "description": "A MikroTik router, by its API: the names are the static records of its DNS, which have no zone.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "mikrotik"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "address": {
+                "description": "The router: a name or an address, with a port or without. The API's port is 8728, or\n8729 with TLS.",
+                "type": "string"
+              },
+              "username": {
+                "description": "A user of a group with the policies `read`, `write` and `api`.",
+                "type": "string"
+              },
+              "password": {
+                "description": "The user's password.",
+                "$ref": "#/$defs/Secret"
+              },
+              "tls": {
+                "description": "Whether the API is spoken over TLS: the service `api-ssl` of the router.",
+                "type": "boolean",
+                "default": false
+              },
+              "tls_fingerprint": {
+                "description": "The SHA-256 fingerprint of the router's certificate: no other is spoken with. Without\nit the certificate must be one the system trusts.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "zone": {
+                "description": "The zone the names are of, as `lan`: RouterOS has none, so it only completes a name\nwritten without it.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records: five minutes without it.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "address",
+              "username",
+              "password",
+              "zone"
+            ]
+          },
+          {
+            "title": "openwrt",
+            "description": "OpenWrt, over SSH: the names are the `domain` sections of dnsmasq's configuration, which have no\nzone and no TTL. A static lease of the same name is a `host` section, and is never touched.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "openwrt"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "address": {
+                "description": "The router: a name or an address, with a port or without, as `192.168.1.1`.",
+                "type": "string"
+              },
+              "username": {
+                "description": "A user of the router that may change its configuration: root, as OpenWrt has it.",
+                "type": "string"
+              },
+              "password": {
+                "description": "The password of the user: not needed with `identity_file`.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "identity_file": {
+                "description": "The file of a private key of the user, tried before the password.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "host_key": {
+                "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "zone": {
+                "description": "The zone the names are of, as `lan`: dnsmasq has none, so it only completes a name\nwritten without it.",
+                "$ref": "#/$defs/Name"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "address",
+              "username",
+              "zone"
+            ]
+          },
+          {
+            "title": "opnsense",
+            "description": "OPNsense, by the API of its Unbound: the names are host overrides, and Unbound is told to take\nthem in after each change.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "opnsense"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "url": {
+                "description": "Where its web interface is, as `https://192.168.1.1`.",
+                "type": "string"
+              },
+              "key": {
+                "description": "The key of an API key of a user that can change Unbound's overrides.",
+                "type": "string"
+              },
+              "secret": {
+                "description": "The secret that came with the key.",
+                "$ref": "#/$defs/Secret"
+              },
+              "zone": {
+                "description": "The zone the names are of, as `lan`.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records: five minutes without it.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tls_fingerprint": {
+                "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "url",
+              "key",
+              "secret",
+              "zone"
+            ]
+          },
+          {
+            "title": "ovh",
+            "description": "OVH, by its API: each request signed with the keys of an application and of its user.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "ovh"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "endpoint": {
+                "description": "Which OVH: `ovh-eu`, `ovh-ca` or `ovh-us`, or the URL of an API. `ovh-eu` without it.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "application_key": {
+                "description": "The key of the application made for ipv6ddns.",
+                "type": "string"
+              },
+              "application_secret": {
+                "description": "Its secret.",
+                "$ref": "#/$defs/Secret"
+              },
+              "consumer_key": {
+                "description": "The key that lets the application act for the account: it must allow GET, POST, PUT\nand DELETE on `/domain/zone/<zone>/*`.",
+                "$ref": "#/$defs/Secret"
+              },
+              "zone": {
+                "description": "The zone the names are of, as `example.com`.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records: a minute at the least, and an hour without it.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "application_key",
+              "application_secret",
+              "consumer_key",
+              "zone"
+            ]
+          },
+          {
+            "title": "pfsense",
+            "description": "pfSense, by the REST API package for it, version 2: the names are the host overrides of its DNS\nresolver, each a name with all its addresses, and the resolver is told to take them in after\neach change.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "pfsense"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "url": {
+                "description": "Where its web interface is, as `https://192.168.1.1`.",
+                "type": "string"
+              },
+              "key": {
+                "description": "An API key of the REST API package, of a user that can change the DNS resolver.",
+                "$ref": "#/$defs/Secret"
+              },
+              "zone": {
+                "description": "The zone the names are of, as `lan`.",
+                "$ref": "#/$defs/Name"
+              },
+              "tls_fingerprint": {
+                "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "url",
+              "key",
+              "zone"
+            ]
+          },
+          {
+            "title": "pihole",
+            "description": "Pi-hole, by its API: version 6. The names are its local DNS records, which have no zone and no\nTTL.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "pihole"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "url": {
+                "description": "Where its web interface is, as `http://192.168.1.2`.",
+                "type": "string"
+              },
+              "password": {
+                "description": "The password of the web interface, or an application password, which it takes alone\nwhen two-factor login is on. Not needed when it asks for none.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "zone": {
+                "description": "The zone the names are of, as `lan`: Pi-hole has none, so it only completes a name\nwritten without it.",
+                "$ref": "#/$defs/Name"
+              },
+              "tls_fingerprint": {
+                "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "url",
+              "zone"
+            ]
+          },
+          {
+            "title": "porkbun",
+            "description": "Porkbun, by its API: version 3, with the two keys of an account in each request.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "porkbun"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "api_key": {
+                "description": "The API key of the account, as `pk1_...`.",
+                "$ref": "#/$defs/Secret"
+              },
+              "secret_api_key": {
+                "description": "The secret key that came with it, as `sk1_...`.",
+                "$ref": "#/$defs/Secret"
+              },
+              "zone": {
+                "description": "The domain the names are of, as `example.com`: *API Access* must be on for it, in\n*Domain Management*.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records: ten minutes at the least, and without it.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "api_key",
+              "secret_api_key",
+              "zone"
+            ]
+          },
+          {
+            "title": "rfc2136",
+            "description": "Any DNS server that takes dynamic updates, of RFC 2136, signed with a TSIG key or not: BIND,\nKnot, PowerDNS, Windows DNS, and others.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "rfc2136"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "server": {
+                "description": "The zone's primary server: a name or an address, with a port or without, as\n`192.168.1.2` or `ns1.example.com:5353`.",
+                "type": "string"
+              },
+              "zone": {
+                "description": "The zone the names are of, as `example.com`.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records: five minutes without it.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tsig_key": {
+                "description": "The name of the TSIG key the updates are signed with. Without a key, the server must\ntake updates from this machine's address.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "tsig_secret": {
+                "description": "The key itself, in base64, as the server's configuration has it.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tsig_algorithm": {
+                "description": "`hmac-sha256`, `hmac-sha384` or `hmac-sha512`: the first without it.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "server",
+              "zone"
+            ]
+          },
+          {
+            "title": "route53",
+            "description": "Amazon Route 53, by its API, with the keys of a user: each request signed as AWS signs. The zone\nis told by its identifier, and its name is asked of Route 53.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "route53"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "access_key_id": {
+                "description": "The access key of a user that may read the zone and change its records.",
+                "type": "string"
+              },
+              "secret_access_key": {
+                "description": "Its secret.",
+                "$ref": "#/$defs/Secret"
+              },
+              "hosted_zone_id": {
+                "description": "The identifier of the hosted zone, as `Z0123456789ABCDEFGHIJ`: its name is asked of\nRoute 53.",
+                "type": "string"
+              },
+              "ttl": {
+                "description": "The TTL of the records: five minutes without it.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "access_key_id",
+              "secret_access_key",
+              "hosted_zone_id"
+            ]
+          },
+          {
+            "title": "technitium",
+            "description": "Technitium DNS Server, by its HTTP API.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "technitium"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "url": {
+                "description": "Where the server's web console is, as `http://192.168.1.2:5380`.",
+                "type": "string"
+              },
+              "token": {
+                "description": "An API token of the server: *Administration*, *Sessions*, *Create Token*.",
+                "$ref": "#/$defs/Secret"
+              },
+              "zone": {
+                "description": "The zone the names are of, as `lan.example.com`. It is there already: ipv6ddns makes no\nzone.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records. Without it a new record has the server's default, and the TTL of\none that is there is left as it is.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "url",
+              "token",
+              "zone"
+            ]
+          },
+          {
+            "title": "unifi",
+            "description": "A UniFi gateway, by the API of its Network application: the names are its DNS records, which\nhave no zone.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "unifi"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "url": {
+                "description": "The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`.",
+                "type": "string"
+              },
+              "api_key": {
+                "description": "An API key of a UniFi OS console: in place of `username` and `password`.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "username": {
+                "description": "A local user, without two-factor login.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "password": {
+                "description": "The user's password.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "site": {
+                "description": "The site, as the API names it: `default`, without it.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "zone": {
+                "description": "The zone the names are of, as `lan`: UniFi has none, so it only completes a name\nwritten without it.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of the records: a day at the most. Without it, the gateway's own.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "tls_fingerprint": {
+                "description": "The SHA-256 fingerprint of the controller's certificate: no other is spoken with.\nWithout it the certificate must be one the system trusts.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "url",
+              "zone"
+            ]
+          },
+          {
+            "title": "windows",
+            "description": "The DNS server of Windows, by its PowerShell cmdlets: run over SSH, or on the server itself when\nipv6ddns runs there.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "windows"
+              },
+              "debounce": {
+                "description": "How long a change waits for others, to send them to the provider together. Default: 10s.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "retry": {
+                "description": "How long after an update that failed it is tried again. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "zone": {
+                "description": "The zone the names are of, as `corp.example.com`.",
+                "$ref": "#/$defs/Name"
+              },
+              "address": {
+                "description": "The server, reached over SSH: a name or an address, with a port or without. Without\nit, the cmdlets are run on this machine, which is the server itself.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "username": {
+                "description": "A user of the server that may change the zone's records.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "password": {
+                "description": "The user's password: not needed with `identity_file`.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Secret"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "identity_file": {
+                "description": "The file of a private key of the user, tried before the password.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "host_key": {
+                "description": "The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host\nthat shows none with it.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
+              },
+              "ttl": {
+                "description": "The TTL of the records. Without it they get the zone's own.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "zone"
+            ]
+          },
+          {
+            "title": "resolver",
+            "description": "A zone that ipv6ddns's own resolvers answer, from memory: an update takes effect at once,\nand never fails.",
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "resolver"
+              },
+              "zone": {
+                "description": "The zone, as `lan.example.com`.",
+                "$ref": "#/$defs/Name"
+              },
+              "ttl": {
+                "description": "The TTL of its records. Default: 1m.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/Duration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "resolvers": {
+                "description": "The resolvers that answer it, each one of `resolvers`: without it, every one.",
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {
+                  "type": "string"
+                },
+                "default": null
+              },
+              "records": {
+                "description": "Its own records, beside the tasks' names: relative to the zone, or in full within it,\nas `printer A 192.168.1.20` or `_ipp._tcp SRV 0 0 631 printer`.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "default": []
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "provider",
+              "zone"
+            ]
+          }
+        ]
+      },
+      "description": "The DNS zones names are kept in: each at a provider, or answered by ipv6ddns's own resolvers. By a name of your choice, which tasks name."
+    },
+    "listeners": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ListenerSection"
+      },
+      "description": "Where the resolvers, the web server and Home Assistant's device listen: each a list of addresses, by a name of your choice."
+    },
+    "resolvers": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/ResolverSection"
+      },
+      "description": "DNS servers for the clients of the network: each answers the zones of the provider resolver, and asks its upstream servers for every other name."
+    },
+    "blocklists": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/BlocklistSection"
+      },
+      "description": "Lists of names that resolvers answer as blocked, of ads, trackers or malware: by a name of your choice, which a resolver's block names."
+    },
+    "certificates": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/CertificateSection"
+      },
+      "description": "The certificates the encrypted listeners show: of files, or got from Let's Encrypt by ACME. By a name of your choice."
+    },
+    "tasks": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/TaskSection"
+      },
+      "description": "Which hosts' addresses go to which names: by a name of your choice. A task without hosts takes those of its sources alone."
+    },
+    "web": {
+      "$ref": "#/$defs/WebSection",
+      "description": "The web server: the report, /status.json, /metrics, and /nic/update for the push sources."
+    },
+    "homeassistant": {
+      "$ref": "#/$defs/HomeAssistantSection",
+      "description": "Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems."
+    },
+    "state_dir": {
+      "type": "string",
+      "description": "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: the configuration's folder."
+    }
+  },
+  "$defs": {
+    "LogSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "$ref": "#/$defs/LogLevel",
+          "description": "What is logged: `debug`, `info`, `warn` or `error`, each with those after it."
+        },
+        "format": {
+          "$ref": "#/$defs/LogFormat",
+          "description": "`text`, `json`, or `auto`: text on a terminal, and JSON otherwise."
+        }
+      }
+    },
+    "LogLevel": {
+      "type": "string",
+      "enum": [
+        "debug",
+        "info",
+        "warn",
+        "error"
+      ]
+    },
+    "LogFormat": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "text",
+            "json"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "auto",
+          "description": "Text on a terminal, and JSON otherwise."
+        }
+      ]
+    },
+    "DiscoverySection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "interfaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The interfaces the discovery runs on: all of them, without it.",
+          "default": []
+        },
+        "exclude_interfaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The interfaces it doesn't run on.",
+          "default": []
+        },
+        "lifetime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long an address stays after it was last seen."
+        },
+        "rediscover": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How often every host is asked for again: a third of the lifetime, without it."
+        },
+        "ipv4": {
+          "type": "boolean",
+          "description": "Whether the IPv4 addresses of the hosts are found too: not without it.",
+          "default": false
+        },
+        "name_servers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The DNS servers asked for the name of an address: each an address, with a port or\nwithout, as `192.168.1.1` or `[fd00::1]:5353`.",
+          "default": []
+        }
+      }
+    },
+    "Duration": {
+      "description": "A time, as `90s`, `5m`, `1h30m` or `2d`, of the units ms, s, m, h and d; or a number of seconds, written as a number.",
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^([0-9]+(ms|s|m|h|d))+$"
+        },
+        {
+          "type": "integer",
+          "minimum": 0
+        }
+      ]
+    },
+    "PluginCommon": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "every": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How often the router is read."
+        }
+      }
+    },
+    "Settings": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string",
+          "description": "The router: a name or an address, with a port or without, as `192.168.1.1` or\n`[fd00::1]:2222`."
+        },
+        "username": {
+          "type": "string",
+          "description": "A user of the router that can read its tables of neighbors and of leases."
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The password of the user: not needed with `identity_file`."
+        },
+        "identity_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The file of a private key of the user, tried before the password.",
+          "default": null
+        },
+        "host_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
+          "default": null
+        }
+      },
+      "required": [
+        "address",
+        "username"
+      ],
+      "description": "How a router is reached over SSH."
+    },
+    "Secret": {
+      "description": "A secret, never shown: best as `${NAME}`, of the environment, or `${file:PATH}`, of a file.",
+      "type": "string"
+    },
+    "Settings2": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string",
+          "description": "The router: a name or an address, with a port or without. The API's port is 8728, or\n8729 with TLS."
+        },
+        "username": {
+          "type": "string",
+          "description": "A user that may read and use the API: one of a group with the policies `read` and\n`api` alone is enough."
+        },
+        "password": {
+          "$ref": "#/$defs/Secret",
+          "description": "The user's password."
+        },
+        "tls": {
+          "type": "boolean",
+          "description": "Whether the API is spoken over TLS: the service `api-ssl` of the router.",
+          "default": false
+        },
+        "tls_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The SHA-256 fingerprint of the router's certificate: no other is spoken with. Without\nit the certificate must be one the system trusts.",
+          "default": null
+        }
+      },
+      "required": [
+        "address",
+        "username",
+        "password"
+      ],
+      "description": "How a MikroTik router is reached."
+    },
+    "Settings3": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`."
+        },
+        "api_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An API key of a UniFi OS console: in place of `username` and `password`."
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A local user, without two-factor login.",
+          "default": null
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The user's password."
+        },
+        "site": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The site, as the API names it: `default`, without it.",
+          "default": null
+        },
+        "tls_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The SHA-256 fingerprint of the controller's certificate: no other is spoken with.\nWithout it the certificate must be one the system trusts.",
+          "default": null
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "description": "How a UniFi controller is reached."
+    },
+    "Static": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "addresses": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The addresses, which never change."
+        }
+      },
+      "required": [
+        "addresses"
+      ],
+      "description": "Addresses written here."
+    },
+    "Http": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "family": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "description": "The families asked about, each `4` or `6`: IPv4 alone, without it.",
+          "default": [
+            4
+          ]
+        },
+        "urls": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The URLs that answer with the address of whoever asks, as text, tried in turn: three\npublic services, without it.",
+          "default": []
+        },
+        "every": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How often it is asked. Default: 5m."
+        },
+        "lifetime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long what it told stays when it can't be asked. Default: three times `every`."
+        }
+      },
+      "description": "The network's public address, as a service of the web tells it: asked over each family."
+    },
+    "Dns": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "family": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint8",
+            "minimum": 0,
+            "maximum": 255
+          },
+          "description": "The families asked about, each `4` or `6`: IPv4 alone, without it.",
+          "default": [
+            4
+          ]
+        },
+        "every": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How often it is asked. Default: 5m."
+        },
+        "lifetime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long what it told stays when it can't be asked. Default: three times `every`."
+        }
+      },
+      "description": "The network's public address, as a public resolver tells it: asked directly, over each\nfamily."
+    },
+    "Command": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "The program that prints the addresses, one on each line. It is run as it is, with no\nshell, in the folder of the configuration."
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Its arguments, each as the program gets it.",
+          "default": []
+        },
+        "every": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How often it is run. Default: 5m."
+        },
+        "lifetime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long what it printed stays when it fails. Default: three times `every`."
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "description": "The addresses a program prints, one on each line."
+    },
+    "Settings4": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What the router sends as its password: the name it sends is the source's. Without it,\nthe source takes the updates of a key alone, and none at the web server."
+        },
+        "lifetime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long an address stays without being sent again: until the next update, without it,\nas some routers send only when the address changes."
+        }
+      },
+      "description": "The addresses a router sends, as it would to a DynDNS service, to the web server's\n`/nic/update`, or by a dynamic update of a resolver: the name it sends is the source's."
+    },
+    "HomeAssistant": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "entity": {
+          "type": "string",
+          "description": "The entity, as `sensor.router_wan_ip`."
+        },
+        "attribute": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its attribute that has the addresses: its state, without it.",
+          "default": null
+        },
+        "lifetime": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long what it told stays while Home Assistant is away, or the entity has no value."
+        }
+      },
+      "required": [
+        "entity"
+      ],
+      "description": "The addresses in the state of an entity of Home Assistant's, or of its attribute."
+    },
+    "ZoneCommon": {
+      "type": "object",
+      "properties": {
+        "debounce": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long a change waits for others, to send them to the provider together. Default: 10s."
+        },
+        "retry": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long after an update that failed it is tried again. Default: 1m."
+        }
+      },
+      "description": "What every zone at a provider takes, beside its provider's settings."
+    },
+    "Settings5": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Where its web interface is, as `http://192.168.1.2:3000`."
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The user of the web interface: not needed when it asks for none.",
+          "default": null
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The user's password."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `lan`: AdGuard Home has none, so it only completes a\nname written without it."
+        },
+        "tls_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+          "default": null
+        }
+      },
+      "required": [
+        "url",
+        "zone"
+      ],
+      "description": "AdGuard Home, by the API of its web interface: the names are DNS rewrites, which have no zone\nand no TTL."
+    },
+    "Name": {
+      "description": "A DNS name in full, as `nas.example.com`, without the dot at its end.",
+      "type": "string"
+    },
+    "Settings6": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "$ref": "#/$defs/Secret",
+          "description": "An API token that can edit the zone's DNS: *My Profile*, *API Tokens*, with the template\n*Edit zone DNS*."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `example.com`."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records: a minute at the least. Without it, Cloudflare's automatic one."
+        },
+        "proxied": {
+          "type": "boolean",
+          "description": "Whether the records go through Cloudflare's proxy, which hides the addresses and only\npasses HTTP. Off by default.",
+          "default": false
+        }
+      },
+      "required": [
+        "token",
+        "zone"
+      ],
+      "description": "Cloudflare, by its API: version 4, with an API token."
+    },
+    "Settings7": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "$ref": "#/$defs/Secret",
+          "description": "A token of the account, that can write the domain's records."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The domain the names are of, as `example.dedyn.io`."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records. Without it, the least the domain takes, which is an hour\nunless deSEC lowered it for the account: a shorter one is raised to that."
+        }
+      },
+      "required": [
+        "token",
+        "zone"
+      ],
+      "description": "deSEC, by its API: version 1, with a token."
+    },
+    "Settings8": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "$ref": "#/$defs/Secret",
+          "description": "A personal access token that can write: *API*, *Tokens*, with the scope of the\ndomains."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The domain the names are of, as `example.com`."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records: 30 seconds at the least, and an hour without it."
+        }
+      },
+      "required": [
+        "token",
+        "zone"
+      ],
+      "description": "DigitalOcean, by its API: version 2, with a personal access token."
+    },
+    "Settings9": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "$ref": "#/$defs/Secret",
+          "description": "The token of the account, as its page shows it."
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "description": "Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone\nof one's own and no TTL."
+    },
+    "Settings10": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "$ref": "#/$defs/Secret",
+          "description": "A personal access token that can manage the domain's technical configuration."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The domain the names are of, as `example.com`: it must use Gandi's LiveDNS."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records: five minutes at the least, and three hours without it."
+        }
+      },
+      "required": [
+        "token",
+        "zone"
+      ],
+      "description": "Gandi's LiveDNS, by its API: version 5, with a personal access token."
+    },
+    "Settings11": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Where Gravity is, as `http://192.168.1.2:8008`."
+        },
+        "token": {
+          "$ref": "#/$defs/Secret",
+          "description": "A token of its API."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `home.lan`. It should have the etcd handler alone: with\nthe memory handler first, Gravity answers one record of each type."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records: five minutes without it."
+        },
+        "tls_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+          "default": null
+        }
+      },
+      "required": [
+        "url",
+        "token",
+        "zone"
+      ],
+      "description": "Gravity, by its API: the records of a zone it hosts."
+    },
+    "Settings12": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "token": {
+          "$ref": "#/$defs/Secret",
+          "description": "A token of the project that has the zone, that can read and write."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `example.com`."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records. Without it they get the zone's own, and the TTL of a record\nthat is there is left as it is."
+        }
+      },
+      "required": [
+        "token",
+        "zone"
+      ],
+      "description": "Hetzner, by the DNS part of its Cloud API, with a project's token."
+    },
+    "Settings13": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string",
+          "description": "The router: a name or an address, with a port or without. The API's port is 8728, or\n8729 with TLS."
+        },
+        "username": {
+          "type": "string",
+          "description": "A user of a group with the policies `read`, `write` and `api`."
+        },
+        "password": {
+          "$ref": "#/$defs/Secret",
+          "description": "The user's password."
+        },
+        "tls": {
+          "type": "boolean",
+          "description": "Whether the API is spoken over TLS: the service `api-ssl` of the router.",
+          "default": false
+        },
+        "tls_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The SHA-256 fingerprint of the router's certificate: no other is spoken with. Without\nit the certificate must be one the system trusts.",
+          "default": null
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `lan`: RouterOS has none, so it only completes a name\nwritten without it."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records: five minutes without it."
+        }
+      },
+      "required": [
+        "address",
+        "username",
+        "password",
+        "zone"
+      ],
+      "description": "A MikroTik router, by its API: the names are the static records of its DNS, which have no zone."
+    },
+    "Settings14": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string",
+          "description": "The router: a name or an address, with a port or without, as `192.168.1.1`."
+        },
+        "username": {
+          "type": "string",
+          "description": "A user of the router that may change its configuration: root, as OpenWrt has it."
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The password of the user: not needed with `identity_file`."
+        },
+        "identity_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The file of a private key of the user, tried before the password.",
+          "default": null
+        },
+        "host_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
+          "default": null
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `lan`: dnsmasq has none, so it only completes a name\nwritten without it."
+        }
+      },
+      "required": [
+        "address",
+        "username",
+        "zone"
+      ],
+      "description": "OpenWrt, over SSH: the names are the `domain` sections of dnsmasq's configuration, which have no\nzone and no TTL. A static lease of the same name is a `host` section, and is never touched."
+    },
+    "Settings15": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Where its web interface is, as `https://192.168.1.1`."
+        },
+        "key": {
+          "type": "string",
+          "description": "The key of an API key of a user that can change Unbound's overrides."
+        },
+        "secret": {
+          "$ref": "#/$defs/Secret",
+          "description": "The secret that came with the key."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `lan`."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records: five minutes without it."
+        },
+        "tls_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+          "default": null
+        }
+      },
+      "required": [
+        "url",
+        "key",
+        "secret",
+        "zone"
+      ],
+      "description": "OPNsense, by the API of its Unbound: the names are host overrides, and Unbound is told to take\nthem in after each change."
+    },
+    "Settings16": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "endpoint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Which OVH: `ovh-eu`, `ovh-ca` or `ovh-us`, or the URL of an API. `ovh-eu` without it.",
+          "default": null
+        },
+        "application_key": {
+          "type": "string",
+          "description": "The key of the application made for ipv6ddns."
+        },
+        "application_secret": {
+          "$ref": "#/$defs/Secret",
+          "description": "Its secret."
+        },
+        "consumer_key": {
+          "$ref": "#/$defs/Secret",
+          "description": "The key that lets the application act for the account: it must allow GET, POST, PUT\nand DELETE on `/domain/zone/<zone>/*`."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `example.com`."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records: a minute at the least, and an hour without it."
+        }
+      },
+      "required": [
+        "application_key",
+        "application_secret",
+        "consumer_key",
+        "zone"
+      ],
+      "description": "OVH, by its API: each request signed with the keys of an application and of its user."
+    },
+    "Settings17": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Where its web interface is, as `https://192.168.1.1`."
+        },
+        "key": {
+          "$ref": "#/$defs/Secret",
+          "description": "An API key of the REST API package, of a user that can change the DNS resolver."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `lan`."
+        },
+        "tls_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+          "default": null
+        }
+      },
+      "required": [
+        "url",
+        "key",
+        "zone"
+      ],
+      "description": "pfSense, by the REST API package for it, version 2: the names are the host overrides of its DNS\nresolver, each a name with all its addresses, and the resolver is told to take them in after\neach change."
+    },
+    "Settings18": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Where its web interface is, as `http://192.168.1.2`."
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The password of the web interface, or an application password, which it takes alone\nwhen two-factor login is on. Not needed when it asks for none."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `lan`: Pi-hole has none, so it only completes a name\nwritten without it."
+        },
+        "tls_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+          "default": null
+        }
+      },
+      "required": [
+        "url",
+        "zone"
+      ],
+      "description": "Pi-hole, by its API: version 6. The names are its local DNS records, which have no zone and no\nTTL."
+    },
+    "Settings19": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "api_key": {
+          "$ref": "#/$defs/Secret",
+          "description": "The API key of the account, as `pk1_...`."
+        },
+        "secret_api_key": {
+          "$ref": "#/$defs/Secret",
+          "description": "The secret key that came with it, as `sk1_...`."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The domain the names are of, as `example.com`: *API Access* must be on for it, in\n*Domain Management*."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records: ten minutes at the least, and without it."
+        }
+      },
+      "required": [
+        "api_key",
+        "secret_api_key",
+        "zone"
+      ],
+      "description": "Porkbun, by its API: version 3, with the two keys of an account in each request."
+    },
+    "Settings20": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "server": {
+          "type": "string",
+          "description": "The zone's primary server: a name or an address, with a port or without, as\n`192.168.1.2` or `ns1.example.com:5353`."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `example.com`."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records: five minutes without it."
+        },
+        "tsig_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name of the TSIG key the updates are signed with. Without a key, the server must\ntake updates from this machine's address.",
+          "default": null
+        },
+        "tsig_secret": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The key itself, in base64, as the server's configuration has it."
+        },
+        "tsig_algorithm": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "`hmac-sha256`, `hmac-sha384` or `hmac-sha512`: the first without it.",
+          "default": null
+        }
+      },
+      "required": [
+        "server",
+        "zone"
+      ],
+      "description": "Any DNS server that takes dynamic updates, of RFC 2136, signed with a TSIG key or not: BIND,\nKnot, PowerDNS, Windows DNS, and others."
+    },
+    "Settings21": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "access_key_id": {
+          "type": "string",
+          "description": "The access key of a user that may read the zone and change its records."
+        },
+        "secret_access_key": {
+          "$ref": "#/$defs/Secret",
+          "description": "Its secret."
+        },
+        "hosted_zone_id": {
+          "type": "string",
+          "description": "The identifier of the hosted zone, as `Z0123456789ABCDEFGHIJ`: its name is asked of\nRoute 53."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records: five minutes without it."
+        }
+      },
+      "required": [
+        "access_key_id",
+        "secret_access_key",
+        "hosted_zone_id"
+      ],
+      "description": "Amazon Route 53, by its API, with the keys of a user: each request signed as AWS signs. The zone\nis told by its identifier, and its name is asked of Route 53."
+    },
+    "Settings22": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Where the server's web console is, as `http://192.168.1.2:5380`."
+        },
+        "token": {
+          "$ref": "#/$defs/Secret",
+          "description": "An API token of the server: *Administration*, *Sessions*, *Create Token*."
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `lan.example.com`. It is there already: ipv6ddns makes no\nzone."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records. Without it a new record has the server's default, and the TTL of\none that is there is left as it is."
+        }
+      },
+      "required": [
+        "url",
+        "token",
+        "zone"
+      ],
+      "description": "Technitium DNS Server, by its HTTP API."
+    },
+    "Settings23": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`."
+        },
+        "api_key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "An API key of a UniFi OS console: in place of `username` and `password`."
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A local user, without two-factor login.",
+          "default": null
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The user's password."
+        },
+        "site": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The site, as the API names it: `default`, without it.",
+          "default": null
+        },
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `lan`: UniFi has none, so it only completes a name\nwritten without it."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records: a day at the most. Without it, the gateway's own."
+        },
+        "tls_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The SHA-256 fingerprint of the controller's certificate: no other is spoken with.\nWithout it the certificate must be one the system trusts.",
+          "default": null
+        }
+      },
+      "required": [
+        "url",
+        "zone"
+      ],
+      "description": "A UniFi gateway, by the API of its Network application: the names are its DNS records, which\nhave no zone."
+    },
+    "Settings24": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone the names are of, as `corp.example.com`."
+        },
+        "address": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The server, reached over SSH: a name or an address, with a port or without. Without\nit, the cmdlets are run on this machine, which is the server itself.",
+          "default": null
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A user of the server that may change the zone's records.",
+          "default": null
+        },
+        "password": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The user's password: not needed with `identity_file`."
+        },
+        "identity_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The file of a private key of the user, tried before the password.",
+          "default": null
+        },
+        "host_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host\nthat shows none with it.",
+          "default": null
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of the records. Without it they get the zone's own."
+        }
+      },
+      "required": [
+        "zone"
+      ],
+      "description": "The DNS server of Windows, by its PowerShell cmdlets: run over SSH, or on the server itself when\nipv6ddns runs there."
+    },
+    "ZoneSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "zone": {
+          "$ref": "#/$defs/Name",
+          "description": "The zone, as `lan.example.com`."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The TTL of its records. Default: 1m."
+        },
+        "resolvers": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "The resolvers that answer it, each one of `resolvers`: without it, every one.",
+          "default": null
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Its own records, beside the tasks' names: relative to the zone, or in full within it,\nas `printer A 192.168.1.20` or `_ipp._tcp SRV 0 0 631 printer`.",
+          "default": []
+        }
+      },
+      "required": [
+        "zone"
+      ],
+      "description": "A zone that ipv6ddns's own resolvers answer, from memory: an update takes effect at once,\nand never fails."
+    },
+    "ListenerSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "listen": {
+          "$ref": "#/$defs/OneOrMany",
+          "description": "The addresses, each a URL of its scheme: `dns://`, `tls://`, `https://` and `quic://` for\na resolver, `http://` and `https://` for the web server, `esphome://` for Home\nAssistant's device. Each at an address, a network, as `dns://192.168.1.0/24` for the\nmachine's address in it, a host name, or none, as `dns://:53` for every address; with\nthe scheme's port without one: 53, 853, 443, 8053 and 6053."
+        },
+        "allow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OneOrMany"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The clients its servers answer, each a network, as `192.168.1.0/24`: a server's own\nreplaces it. Without either, the networks it listens on."
+        },
+        "tls": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The certificate its encrypted addresses show, one of `certificates`.",
+          "default": null
+        },
+        "server_name": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Name"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The name its clients ask for in the TLS handshake, which tells it from the other\nlisteners on the same address and port.",
+          "default": null
+        }
+      },
+      "required": [
+        "listen"
+      ],
+      "description": "Where servers listen: a resolver, the web server, or Home Assistant's device, each naming\nthe listeners it serves on."
+    },
+    "OneOrMany": {
+      "anyOf": [
+        {
+          "type": [
+            "string",
+            "number"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "type": [
+              "string",
+              "number"
+            ]
+          }
+        }
+      ]
+    },
+    "ResolverSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "listeners": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The listeners it answers on, each one of `listeners`.",
+          "default": []
+        },
+        "allow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OneOrMany"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The clients it answers, on all its listeners, each a network, as `192.168.1.0/24`:\nwithout it, each listener's."
+        },
+        "upstream": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OneOrMany"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The servers it asks for every name outside its zones, in order: each an address, as\n`1.1.1.1`, or a URL, as `tls://one.one.one.one` or `https://dns.google/dns-query`."
+        },
+        "bootstrap": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OneOrMany"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The servers that look up an upstream given by host name, and nothing else: each an\naddress."
+        },
+        "cache_size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "description": "How many answers of its upstream servers it keeps. Default: 10000.",
+          "default": null
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Its own records, of names outside its zones, each written in full, as\n`www.example.com. CNAME nas.lan.example.com.`.",
+          "default": []
+        },
+        "private_reverse": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrivateReverseSetting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The reverse names of private addresses it has no name for: `answer`, that there is no\nsuch name, as RFC 6303 asks, or `forward`, to its upstream. Default: answer."
+        },
+        "forward": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ForwardSection"
+          },
+          "description": "Domains whose names, and those below them, are asked of servers of their own, as a\ncompany's of its VPN."
+        },
+        "block": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlockSection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The names it answers as blocked, of the lists of `blocklists`."
+        },
+        "updates": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UpdatesSection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Dynamic updates (RFC 2136), signed with TSIG keys: of a DHCP server's names, of a\nrouter's address, or of an ACME client's challenge."
+        }
+      },
+      "description": "A DNS server for the clients of the network."
+    },
+    "PrivateReverseSetting": {
+      "type": "string",
+      "enum": [
+        "answer",
+        "forward"
+      ]
+    },
+    "ForwardSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "domain": {
+          "type": "string",
+          "description": "The domain, as `corp.example.com`: it, and every name below it."
+        },
+        "upstream": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OneOrMany"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The servers asked for it, as a resolver's `upstream` is written."
+        }
+      },
+      "required": [
+        "domain"
+      ],
+      "description": "A domain asked of servers of its own."
+    },
+    "BlockSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "lists": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The lists, each one of `blocklists`.",
+          "default": []
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The names never blocked, each with every name below it, as `school.example.com`.",
+          "default": []
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlockedAnswerSetting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How a blocked name is answered: `nxdomain`, that there is no such name, or `null`, the\naddresses `0.0.0.0` and `::`. Default: nxdomain."
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long a client keeps a blocked answer, from a second to a day. Default: 1m."
+        }
+      },
+      "description": "The names a resolver answers as blocked."
+    },
+    "BlockedAnswerSetting": {
+      "type": "string",
+      "enum": [
+        "nxdomain",
+        "null"
+      ]
+    },
+    "UpdatesSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OneOrMany"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the keys may be used from, each a network: a key's own replaces it. Without\neither, the resolver's clients."
+        },
+        "keys": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/KeySection"
+          },
+          "description": "The TSIG keys, by their name, which the client signs with."
+        }
+      },
+      "description": "The dynamic updates a resolver takes."
+    },
+    "KeySection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "secret": {
+          "$ref": "#/$defs/Secret",
+          "description": "The key, in base64, as `tsig-keygen` or `openssl rand -base64 32` makes it."
+        },
+        "allow": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OneOrMany"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where it may be used from, each a network."
+        },
+        "permissions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Permission"
+          },
+          "description": "What it may change: each one of `challenges`, `addresses` and `names`."
+        }
+      },
+      "required": [
+        "secret"
+      ],
+      "description": "A TSIG key, of HMAC-SHA256, and what it may change."
+    },
+    "Permission": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "challenges": {
+              "type": "object",
+              "properties": {
+                "zone": {
+                  "description": "The zone, one of `zones`, of a provider that writes TXT records.",
+                  "type": "string"
+                },
+                "names": {
+                  "description": "The names a certificate may be asked for, relative to the zone.",
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "zone",
+                "names"
+              ]
+            }
+          },
+          "required": [
+            "challenges"
+          ],
+          "additionalProperties": false,
+          "description": "The TXT records of the DNS challenge, `_acme-challenge` of each name, written at the\nprovider of a zone."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "addresses": {
+              "type": "object",
+              "properties": {
+                "source": {
+                  "description": "The source the addresses go to, one of `sources`, of type push.",
+                  "type": "string"
+                },
+                "zone": {
+                  "description": "The DNS zone the client updates, as `example.com`.",
+                  "$ref": "#/$defs/Name"
+                },
+                "name": {
+                  "description": "The name the client updates, in that zone: the source's, without it.",
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "default": null
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "source",
+                "zone"
+              ]
+            }
+          },
+          "required": [
+            "addresses"
+          ],
+          "additionalProperties": false,
+          "description": "The A and AAAA records of one name, which become the addresses of a push source."
+        },
+        {
+          "type": "object",
+          "properties": {
+            "names": {
+              "type": "object",
+              "properties": {
+                "zone": {
+                  "description": "The DNS zone the server updates, as `lan.example.com`.",
+                  "$ref": "#/$defs/Name"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "zone"
+              ]
+            }
+          },
+          "required": [
+            "names"
+          ],
+          "additionalProperties": false,
+          "description": "The names of the hosts of a zone, with their addresses, which go to the hosts the\ndiscovery found: as a DHCP server sends them."
+        }
+      ],
+      "description": "What a key may change: one kind each."
+    },
+    "BlocklistSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Where it is downloaded from, a URL of `http://` or `https://`."
+        },
+        "every": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How often it is downloaded again, an hour at the least. Default: 24h."
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "description": "A list of names that others keep, as Hagezi's or OISD's: a name a line, a hosts file, or\nAdGuard's rules of domains, as `||ads.example.com^`."
+    },
+    "CertificateSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "certificate": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The file of the certificate with its chain, in PEM, as Let's Encrypt's `fullchain.pem`:\nrelative to the configuration's folder, unless absolute. With `acme`, where it is\nwritten, relative to `state_dir`: without it, `tls/<name>/fullchain.pem` there.",
+          "default": null
+        },
+        "key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The file of its private key, in PEM, as Let's Encrypt's `privkey.pem`: as `certificate`\nis.",
+          "default": null
+        },
+        "acme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Acme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Get it, and renew it, from an authority that speaks ACME, by the DNS challenge."
+        }
+      },
+      "description": "A certificate: of files, or got from Let's Encrypt by ACME and renewed."
+    },
+    "Acme": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The names it is for, relative to the zone: a wildcard is one too."
+        },
+        "zone": {
+          "type": "string",
+          "description": "The zone that writes the challenge's record, one of `zones`, of a provider that\nwrites TXT records."
+        },
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "An address the authority may write to about the account.",
+          "default": null
+        },
+        "directory": {
+          "type": "string",
+          "description": "The authority: Let's Encrypt, without it.",
+          "default": "https://acme-v02.api.letsencrypt.org/directory"
+        },
+        "root": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The certificate that signs the directory's own, of an authority of your own: as the\nsystem trusts certificates, without it.",
+          "default": null
+        }
+      },
+      "required": [
+        "names",
+        "zone"
+      ],
+      "description": "A certificate got from an authority that speaks ACME, as Let's Encrypt, by the DNS\nchallenge."
+    },
+    "TaskSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Filter"
+          },
+          "description": "The addresses the task takes: those any of these filters matches."
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The sources whose addresses it takes too.",
+          "default": []
+        },
+        "names": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/NameOfTask"
+            }
+          },
+          "description": "The names that get them, by zone."
+        }
+      },
+      "required": [
+        "names"
+      ]
+    },
+    "Filter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mac": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MacPattern"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/MacPattern"
+              }
+            }
+          ],
+          "description": "The host's MAC is one of these: each a MAC, or a MAC and a mask, as\n`00:11:22:00:00:00/ff:ff:ff:00:00:00` for every MAC of a maker."
+        },
+        "mac_type": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MacType"
+          },
+          "description": "The host's MAC is of every one of these kinds."
+        },
+        "self": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the address is of the machine ipv6ddns runs on: true for those alone, false for\nall but those.",
+          "default": null
+        },
+        "address": {
+          "$ref": "#/$defs/AddressFilter",
+          "description": "What the address is."
+        }
+      },
+      "description": "One filter of a task."
+    },
+    "MacPattern": {
+      "description": "A MAC, as `00:11:22:33:44:55`, or a MAC and a mask, as `00:11:22:00:00:00/ff:ff:ff:00:00:00`.",
+      "type": "string",
+      "pattern": "^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}(/[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5})?$"
+    },
+    "MacType": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "global",
+          "description": "Given by the maker of the hardware."
+        },
+        {
+          "type": "string",
+          "const": "local",
+          "description": "Given by software: a random one, or a virtual machine's."
+        }
+      ],
+      "description": "A kind of MAC address."
+    },
+    "AddressFilter": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "family": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Family"
+          },
+          "description": "Its family is one of these: IPv6 alone, without it."
+        },
+        "type": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AddressKind"
+          },
+          "description": "It is of every one of these kinds, and of none of those written with a `!` before."
+        },
+        "prefix": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Network"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "It is in this network.",
+          "default": null
+        },
+        "prefix_source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "It is in the IPv6 prefix that the router of this push source sent last: an IPv4 address\npasses, and every address until the router sends one.",
+          "default": null
+        },
+        "mask": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MaskedAddress"
+          },
+          "description": "Its bits are those of one of these, where the mask has a one: as\n`::1/::ffff:ffff:ffff:ffff`, for the addresses that end in `::1` in any network."
+        },
+        "seen": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SeenBy"
+          },
+          "description": "It was seen in one of these ways."
+        },
+        "not_seen": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SeenBy"
+          },
+          "description": "It was seen in none of these ways."
+        }
+      },
+      "description": "What a filter says of the address."
+    },
+    "Family": {
+      "description": "`4` or `6`: IPv4 or IPv6.",
+      "enum": [
+        4,
+        6
+      ]
+    },
+    "AddressKind": {
+      "description": "A kind of address, or with `!` before it, a kind it is not.",
+      "enum": [
+        "global",
+        "!global",
+        "private",
+        "!private",
+        "ula",
+        "!ula",
+        "cgnat",
+        "!cgnat",
+        "link_local",
+        "!link_local",
+        "eui64",
+        "!eui64",
+        "random",
+        "!random",
+        "temporary",
+        "!temporary"
+      ]
+    },
+    "Network": {
+      "description": "A network, as `2001:db8::/32` or `192.168.1.0/24`: an address alone is that one address.",
+      "type": "string"
+    },
+    "MaskedAddress": {
+      "description": "An address and a mask, of one family, as `::1/::ffff:ffff:ffff:ffff`.",
+      "type": "string",
+      "pattern": "/"
+    },
+    "SeenBy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProtocolName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "By this protocol, as `ndp`."
+        },
+        "way": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WayName"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "In this way: `announced`, `answered` or `heard`."
+        },
+        "on": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "On one of these interfaces.",
+          "default": []
+        },
+        "reported": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reported"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Reported by something else than a protocol."
+        }
+      },
+      "description": "A way an address was seen: by a protocol of the discovery, or reported from a table."
+    },
+    "ProtocolName": {
+      "type": "string",
+      "enum": [
+        "ndp",
+        "ping",
+        "arp",
+        "mdns",
+        "llmnr",
+        "netbios",
+        "dhcp",
+        "lldp",
+        "ssdp",
+        "wsd",
+        "dns"
+      ]
+    },
+    "WayName": {
+      "type": "string",
+      "enum": [
+        "announced",
+        "answered",
+        "heard"
+      ]
+    },
+    "Reported": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "by": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "By one of these: a plugin's name, or `kernel`.",
+          "default": []
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TableName"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/TableName"
+              }
+            }
+          ],
+          "description": "From one of these tables: `neighbors` or `leases`."
+        }
+      },
+      "description": "A table an address was reported from, by a plugin's router or by this machine's kernel."
+    },
+    "TableName": {
+      "type": "string",
+      "enum": [
+        "neighbors",
+        "leases"
+      ]
+    },
+    "NameOfTask": {
+      "description": "A name of the zone, as `nas` or `nas.example.com`, `@` for the zone itself, or a template of `{hostname}`, `{mac}` and `{n}`.",
+      "type": "string"
+    },
+    "WebSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "listeners": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The listeners the web server answers on: their entries of `http://`.",
+          "default": []
+        }
+      }
+    },
+    "HomeAssistantSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "listeners": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The listeners Home Assistant connects to the device on, each one of `listeners`, whose\naddresses are of the scheme `esphome://`, as `esphome://192.168.1.0/24`.",
+          "default": []
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The device's name, of lower-case letters, digits and hyphens: the one Home Assistant\nfinds. Default: ipv6ddns.",
+          "default": null
+        },
+        "friendly_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The name Home Assistant shows. Default: the name.",
+          "default": null
+        },
+        "key": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The key the connection is encrypted with: 32 bytes in base64, as\n`openssl rand -base64 32` makes them. Home Assistant asks for it when it adds the device."
+        },
+        "key_provisioning": {
+          "type": "boolean",
+          "description": "In place of `key`: Home Assistant gives the device its key when it adds it, and it is\nkept in `state_dir`.",
+          "default": false
+        },
+        "announce": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the device is announced by mDNS, for Home Assistant to find it by itself.\nDefault: true.",
+          "default": null
+        }
+      }
+    }
+  }
+}

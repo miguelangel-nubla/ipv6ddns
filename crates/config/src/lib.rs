@@ -7,6 +7,7 @@ pub mod dns;
 pub mod filter;
 mod load;
 pub mod names;
+pub mod schema;
 mod secrets;
 pub mod yaml;
 
@@ -89,7 +90,7 @@ pub struct Task {
     pub names: IndexMap<String, Vec<NameSpec>>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {
     Debug,
@@ -99,7 +100,7 @@ pub enum LogLevel {
     Error,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LogFormat {
     /// Text on a terminal, and JSON otherwise.

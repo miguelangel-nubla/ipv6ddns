@@ -89,6 +89,20 @@ impl Settings {
         })
     }
 
+    /// The JSON schema of the settings of the plugin of that type, as [`Settings::read`]
+    /// reads them: none, of a name that is no type's.
+    pub fn schema(
+        kind: &str,
+        generator: &mut schemars::SchemaGenerator,
+    ) -> Option<schemars::Schema> {
+        Some(match kind {
+            "linux" | "freebsd" => generator.subschema_for::<ssh::Settings>(),
+            "mikrotik" => generator.subschema_for::<mikrotik::Settings>(),
+            "unifi" => generator.subschema_for::<unifi::Settings>(),
+            _ => return None,
+        })
+    }
+
     /// What the settings' types can't say, as two settings that don't go together: said at
     /// its key.
     pub fn check(&self) -> Result<(), String> {

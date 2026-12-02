@@ -12,12 +12,13 @@ use crate::parse::{freebsd, linux};
 use crate::{Error, Report, Source};
 
 /// How a router is reached over SSH.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The router: a name or an address, with a port or without, as `192.168.1.1` or
     /// `[fd00::1]:2222`.
     pub address: String,
+    /// A user of the router that can read its tables of neighbors and of leases.
     pub username: String,
     /// The password of the user: not needed with `identity_file`.
     #[serde(default)]

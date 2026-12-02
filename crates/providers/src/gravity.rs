@@ -12,8 +12,8 @@ use crate::{Error, Provider, Values};
 
 const DEFAULT_TTL: u64 = 300;
 
-/// The settings of a zone at Gravity.
-#[derive(Clone, Debug, Deserialize)]
+/// Gravity, by its API: the records of a zone it hosts.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// Where Gravity is, as `http://192.168.1.2:8008`.

@@ -185,6 +185,37 @@ impl Settings {
         })
     }
 
+    /// The JSON schema of the settings of the provider of that name, as [`Settings::read`]
+    /// reads them: none, of a name that is no provider's.
+    pub fn schema(
+        provider: &str,
+        generator: &mut schemars::SchemaGenerator,
+    ) -> Option<schemars::Schema> {
+        Some(match provider {
+            "adguardhome" => generator.subschema_for::<adguardhome::Settings>(),
+            "cloudflare" => generator.subschema_for::<cloudflare::Settings>(),
+            "desec" => generator.subschema_for::<desec::Settings>(),
+            "digitalocean" => generator.subschema_for::<digitalocean::Settings>(),
+            "duckdns" => generator.subschema_for::<duckdns::Settings>(),
+            "gandi" => generator.subschema_for::<gandi::Settings>(),
+            "gravity" => generator.subschema_for::<gravity::Settings>(),
+            "hetzner" => generator.subschema_for::<hetzner::Settings>(),
+            "mikrotik" => generator.subschema_for::<mikrotik::Settings>(),
+            "openwrt" => generator.subschema_for::<openwrt::Settings>(),
+            "opnsense" => generator.subschema_for::<opnsense::Settings>(),
+            "ovh" => generator.subschema_for::<ovh::Settings>(),
+            "pfsense" => generator.subschema_for::<pfsense::Settings>(),
+            "pihole" => generator.subschema_for::<pihole::Settings>(),
+            "porkbun" => generator.subschema_for::<porkbun::Settings>(),
+            "rfc2136" => generator.subschema_for::<rfc2136::Settings>(),
+            "route53" => generator.subschema_for::<route53::Settings>(),
+            "technitium" => generator.subschema_for::<technitium::Settings>(),
+            "unifi" => generator.subschema_for::<unifi::Settings>(),
+            "windows" => generator.subschema_for::<windows::Settings>(),
+            _ => return None,
+        })
+    }
+
     /// The provider of these settings. It fails on what the settings' types can't say, as two
     /// settings that don't go together.
     pub fn build(&self, http: &Http) -> Result<Arc<dyn Provider>, String> {

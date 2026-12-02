@@ -12,8 +12,9 @@ use values::{Fqdn, Secret};
 use crate::http::{Answer, Http, send};
 use crate::{Error, Provider, Values, parse_address};
 
-/// The settings of an AdGuard Home.
-#[derive(Clone, Debug, Deserialize)]
+/// AdGuard Home, by the API of its web interface: the names are DNS rewrites, which have no zone
+/// and no TTL.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// Where its web interface is, as `http://192.168.1.2:3000`.
@@ -21,6 +22,7 @@ pub struct Settings {
     /// The user of the web interface: not needed when it asks for none.
     #[serde(default)]
     pub username: Option<String>,
+    /// The user's password.
     #[serde(default)]
     pub password: Option<Secret>,
     /// The zone the names are of, as `lan`: AdGuard Home has none, so it only completes a

@@ -32,12 +32,14 @@ const SERVED: Duration = Duration::from_secs(10);
 /// it restarts, or is not where it is asked.
 const NOBODY: Duration = Duration::from_secs(3);
 
-/// The settings of an OpenWrt router.
-#[derive(Clone, Debug, Deserialize)]
+/// OpenWrt, over SSH: the names are the `domain` sections of dnsmasq's configuration, which have no
+/// zone and no TTL. A static lease of the same name is a `host` section, and is never touched.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The router: a name or an address, with a port or without, as `192.168.1.1`.
     pub address: String,
+    /// A user of the router that may change its configuration: root, as OpenWrt has it.
     pub username: String,
     /// The password of the user: not needed with `identity_file`.
     #[serde(default)]

@@ -20,8 +20,10 @@ use crate::{Error, Provider, Values, parse_address};
 /// moves when one before it is deleted.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 
-/// The settings of a pfSense.
-#[derive(Clone, Debug, Deserialize)]
+/// pfSense, by the REST API package for it, version 2: the names are the host overrides of its DNS
+/// resolver, each a name with all its addresses, and the resolver is told to take them in after
+/// each change.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// Where its web interface is, as `https://192.168.1.1`.

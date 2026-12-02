@@ -9,7 +9,7 @@ use values::Secret;
 use crate::{Error, Lease, Neighbor, Report, Source, address, host_and_port, mac};
 
 /// How a MikroTik router is reached.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The router: a name or an address, with a port or without. The API's port is 8728, or
@@ -18,6 +18,7 @@ pub struct Settings {
     /// A user that may read and use the API: one of a group with the policies `read` and
     /// `api` alone is enough.
     pub username: String,
+    /// The user's password.
     pub password: Secret,
     /// Whether the API is spoken over TLS: the service `api-ssl` of the router.
     #[serde(default)]

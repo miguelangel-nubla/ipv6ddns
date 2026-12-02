@@ -17,8 +17,9 @@ use crate::{Error, Provider, Values, parse_address, record_type};
 /// The longest TTL a record of UniFi's takes.
 const LONGEST_TTL: u64 = 86400;
 
-/// The settings of a UniFi controller.
-#[derive(Clone, Debug, Deserialize)]
+/// A UniFi gateway, by the API of its Network application: the names are its DNS records, which
+/// have no zone.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`.
@@ -29,6 +30,7 @@ pub struct Settings {
     /// A local user, without two-factor login.
     #[serde(default)]
     pub username: Option<String>,
+    /// The user's password.
     #[serde(default)]
     pub password: Option<Secret>,
     /// The site, as the API names it: `default`, without it.

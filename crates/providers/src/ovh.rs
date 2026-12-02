@@ -21,8 +21,8 @@ const LEAST_TTL: u64 = 60;
 /// The TTL of a challenge's TXT records, which are read once and removed.
 const TEXT_TTL: u64 = 60;
 
-/// The settings of a zone at OVH.
-#[derive(Clone, Debug, Deserialize)]
+/// OVH, by its API: each request signed with the keys of an application and of its user.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// Which OVH: `ovh-eu`, `ovh-ca` or `ovh-us`, or the URL of an API. `ovh-eu` without it.
@@ -30,6 +30,7 @@ pub struct Settings {
     pub endpoint: Option<String>,
     /// The key of the application made for ipv6ddns.
     pub application_key: String,
+    /// Its secret.
     pub application_secret: Secret,
     /// The key that lets the application act for the account: it must allow GET, POST, PUT
     /// and DELETE on `/domain/zone/<zone>/*`.

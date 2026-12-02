@@ -27,12 +27,14 @@ const DEFAULT_TTL: u64 = 300;
 /// The TTL of a challenge's TXT records, which are read once and removed.
 const TEXT_TTL: u64 = 60;
 
-/// The settings of a hosted zone at Route 53.
-#[derive(Clone, Debug, Deserialize)]
+/// Amazon Route 53, by its API, with the keys of a user: each request signed as AWS signs. The zone
+/// is told by its identifier, and its name is asked of Route 53.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The access key of a user that may read the zone and change its records.
     pub access_key_id: String,
+    /// Its secret.
     pub secret_access_key: Secret,
     /// The identifier of the hosted zone, as `Z0123456789ABCDEFGHIJ`: its name is asked of
     /// Route 53.

@@ -13,8 +13,8 @@ const API: &str = "https://api.porkbun.com/api/json/v3";
 /// The least TTL Porkbun takes, which is also the one it gives without one.
 const LEAST_TTL: u64 = 600;
 
-/// The settings of a zone at Porkbun.
-#[derive(Clone, Debug, Deserialize)]
+/// Porkbun, by its API: version 3, with the two keys of an account in each request.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The API key of the account, as `pk1_...`.

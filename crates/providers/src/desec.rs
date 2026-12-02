@@ -19,8 +19,8 @@ const API: &str = "https://desec.io/api/v1";
 /// takes one that short.
 const TEXT_TTL: u64 = 60;
 
-/// The settings of a zone at deSEC.
-#[derive(Clone, Debug, Deserialize)]
+/// deSEC, by its API: version 1, with a token.
+#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// A token of the account, that can write the domain's records.
