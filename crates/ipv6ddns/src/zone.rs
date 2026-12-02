@@ -12,7 +12,9 @@ use tracing::{debug, error, info, warn};
 use values::Fqdn;
 
 use crate::desired::Desired;
+use crate::events::short;
 use crate::reconcile::{NameStatus, Reconciler};
+use crate::report::Mood;
 
 /// How long a whole update of a name may take, whatever its requests' own timeouts.
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -42,6 +44,8 @@ pub struct Zone {
     /// How many updates were asked for. Each is a pass of every name, though it came while the
     /// provider was being asked: the count is read once that is over.
     pub update_now: watch::Receiver<u64>,
+    /// Where what was written, what failed and the warnings are told.
+    pub events: crate::events::Events,
 }
 
 /// Keeps the zone as it should be, until `stop` is cancelled.
@@ -49,10 +53,21 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
     let key = zone.key.clone();
     // The zone's name first: every name is in full before anything uses it. A provider that
     // must ask for it is asked again until it tells, so that a start needs no network.
+    let mut failing = false;
     let origin = loop {
         match zone.provider.zone().await {
             Ok(origin) => break origin,
             Err(error) => {
+                if !failing {
+                    zone.events.push(
+                        Mood::Fails,
+                        format!(
+                            "zone {key}: its name can't be asked of its provider: {}",
+                            short(&error.to_string())
+                        ),
+                    );
+                    failing = true;
+                }
                 warn!(zone = %key, %error, "the zone's name can't be asked of its provider: it is asked again in {:?}", zone.retry);
                 zone.status.send_replace(Arc::new(ZoneStatus {
                     zone: None,
@@ -66,6 +81,10 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
             }
         }
     };
+    if failing {
+        zone.events
+            .push(Mood::Works, format!("zone {key}: its name is {origin}"));
+    }
     let mut reconciler = Reconciler::new(origin.clone(), zone.debounce, zone.retry);
     let publish = |reconciler: &Reconciler| {
         zone.status.send_replace(Arc::new(ZoneStatus {
@@ -74,10 +93,12 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
             names: reconciler.status(),
         }));
     };
+    let events = zone.events.clone();
     let took = |reconciler: &mut Reconciler, desired: &Desired| {
         if let Some(wanted) = desired.zones.get(&key) {
             for warning in reconciler.want(wanted, Instant::now()) {
                 warn!(zone = %key, "{warning}");
+                events.warn(format!("zone {key}: {warning}"));
             }
         }
     };
@@ -104,6 +125,8 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
             },
             () = until(next) => {
                 let Some((name, addresses)) = reconciler.take(Instant::now()) else { continue };
+                // The report shows it being written.
+                publish(&reconciler);
                 debug!(zone = %key, %name, "making its records as they should be");
                 let values = Values::Addresses(addresses.clone());
                 let call = zone.provider.set(&name, &values);
@@ -122,8 +145,13 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                     Ok(()) => {
                         let list: Vec<String> = addresses.iter().map(ToString::to_string).collect();
                         info!(zone = %key, %name, addresses = %list.join(" "), "updated");
+                        let told = if list.is_empty() { "no address, its records removed".to_string() } else { list.join(", ") };
+                        zone.events.push(Mood::Works, format!("{name} written in {key}: {told}"));
                     }
-                    Err(error) => error!(zone = %key, %name, %error, "the update failed"),
+                    Err(error) => {
+                        error!(zone = %key, %name, %error, "the update failed");
+                        zone.events.push(Mood::Fails, format!("writing {name} in {key} failed: {}", short(&error.to_string())));
+                    }
                 }
                 reconciler.done(&name, result, Instant::now());
             }
@@ -206,6 +234,7 @@ mod tests {
         update_now: Arc<watch::Sender<u64>>,
         stop: CancellationToken,
         task: tokio::task::JoinHandle<()>,
+        events: crate::events::Events,
     }
 
     fn start(zone_known: bool) -> Running {
@@ -219,6 +248,7 @@ mod tests {
         let (desired, desired_rx) = watch::channel(Arc::new(Desired::default()));
         let (status_tx, status) = watch::channel(Arc::new(ZoneStatus::default()));
         let stop = CancellationToken::new();
+        let events = crate::events::Events::default();
         let zone = Zone {
             key: "public".into(),
             provider: Arc::clone(&fake) as Arc<dyn Provider>,
@@ -227,6 +257,7 @@ mod tests {
             desired: desired_rx,
             status: status_tx,
             update_now: update_now.subscribe(),
+            events: events.clone(),
         };
         let task = tokio::spawn(run(zone, stop.clone()));
         Running {
@@ -236,6 +267,7 @@ mod tests {
             update_now,
             stop,
             task,
+            events,
         }
     }
 
@@ -337,11 +369,24 @@ mod tests {
         running
             .desired
             .send_replace(want(&[("nas", &["2001:db8::1"], true)]));
-        sleep(Duration::from_secs(13)).await;
+        sleep(Duration::from_secs(11)).await;
+        assert!(
+            running.status.borrow().names[0].writing,
+            "the report shows it being written"
+        );
+        sleep(Duration::from_secs(2)).await;
         assert_eq!(calls(&running).len(), 1);
         assert_eq!(
             running.status.borrow().names[0].error.as_deref(),
             Some("the server can't be reached")
+        );
+        assert_eq!(
+            running.status.borrow().names[0].waits,
+            Some(crate::reconcile::Why::Retry)
+        );
+        assert_eq!(
+            running.events.recent()[0].text,
+            "writing nas.example.com in public failed: the server can't be reached"
         );
         sleep(Duration::from_secs(50)).await;
         assert!(calls(&running).is_empty(), "not before the retry");
@@ -355,6 +400,10 @@ mod tests {
             calls(&running),
             ["nas.example.com = 2001:db8::1"],
             "asked for: past the retry"
+        );
+        assert_eq!(
+            running.events.recent()[0].text,
+            "nas.example.com written in public: 2001:db8::1"
         );
         assert_eq!(
             running.fake.records.lock().unwrap()["nas.example.com"].len(),

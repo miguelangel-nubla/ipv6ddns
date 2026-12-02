@@ -52,6 +52,8 @@ pub struct State {
     pub device: Option<Arc<esphome::Server>>,
     /// Whether a client of the device that has its key is connected.
     pub home_assistant: Option<watch::Receiver<bool>>,
+    /// What happened lately, and the warnings.
+    pub events: crate::events::Events,
 }
 
 /// A socket that is open: whose it is, and where.
@@ -97,6 +99,7 @@ impl State {
             config: None,
             device: None,
             home_assistant: None,
+            events: crate::events::Events::default(),
         }
     }
 
@@ -164,6 +167,7 @@ pub async fn run_with(
         .map_err(|error| error.to_string())?;
 
     let mut tasks = JoinSet::new();
+    let events = crate::events::Events::default();
     let (desired_tx, desired_rx) = watch::channel(Arc::new(Desired::default()));
     let update_now = Arc::new(watch::channel(0).0);
     let mut zones = IndexMap::new();
@@ -185,6 +189,7 @@ pub async fn run_with(
             desired: desired_rx.clone(),
             status: status_tx,
             update_now: update_now.subscribe(),
+            events: events.clone(),
         };
         tasks.spawn(crate::zone::run(zone, stop.clone()));
     }
@@ -251,7 +256,10 @@ pub async fn run_with(
         ));
     }
     if !pushes.is_empty() && !bound.has_web() {
-        warn!("there is a push source, and no web server: nothing takes its router's updates");
+        let warning =
+            "there is a push source, and no web server: nothing takes its router's updates";
+        warn!("{warning}");
+        events.warn(warning);
     }
     // The device of Home Assistant, which its sources are told the states of.
     let device = match &config.homeassistant {
@@ -283,7 +291,9 @@ pub async fn run_with(
         config: Some(Arc::new(config.clone())),
         device: device.as_ref().map(|made| Arc::clone(&made.server)),
         home_assistant: device.as_ref().map(|made| made.connected.subscribe()),
+        events,
     };
+    tasks.spawn(crate::events::follow(state.clone(), stop.clone()));
     if let Some(made) = device {
         for source in &watched {
             tasks.spawn(Arc::clone(source).run(made.connected.subscribe(), stop.clone()));
@@ -480,7 +490,13 @@ async fn follow(
 ) {
     let (sources, resolvers, lists) = (state.sources, state.resolvers, state.blocklists);
     let mut snapshot = hosts.now();
+    let mut names = std::collections::BTreeMap::new();
     loop {
+        let named = crate::events::host_names(&snapshot);
+        if named != names {
+            crate::events::names_changed(&state.events, &names, &named);
+            names = named;
+        }
         let mut given = Given::default();
         for (name, (_, status)) in &sources {
             let status = status.borrow();

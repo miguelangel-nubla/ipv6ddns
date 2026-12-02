@@ -48,6 +48,8 @@ struct NameState {
     retry_from: Option<Instant>,
     /// Whether the provider is being asked now.
     writing: bool,
+    /// Whether the pass due was asked for.
+    asked: bool,
     error: Option<String>,
     /// When its last pass worked.
     updated: Option<Instant>,
@@ -71,6 +73,32 @@ pub struct NameStatus {
     pub failures: u64,
     /// When its next pass is made, when one waits.
     pub due: Option<Instant>,
+    /// Why the next pass waits until then.
+    pub waits: Option<Why>,
+    /// Whether its provider is being asked now.
+    pub writing: bool,
+}
+
+/// Why a name's next pass is made when it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// What it should have changed: it waits for the debounce.
+    Change,
+    /// The last pass failed: it waits for the retry.
+    Retry,
+    /// An update was asked for.
+    Asked,
+}
+
+impl Why {
+    /// As `/status.json` says it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Change => "change",
+            Self::Retry => "retry",
+            Self::Asked => "asked",
+        }
+    }
 }
 
 impl Reconciler {
@@ -184,6 +212,7 @@ impl Reconciler {
         }
         let at = now + debounce;
         state.due = Some(state.retry_from.map_or(at, |retry| at.max(retry)));
+        state.asked = false;
     }
 
     /// Asks for a pass of every name now, past any retry. A name that never had an address is
@@ -191,6 +220,7 @@ impl Reconciler {
     pub fn update_now(&mut self, now: Instant) {
         for state in self.names.values_mut().filter(|state| state.had) {
             state.due = Some(now);
+            state.asked = true;
         }
     }
 
@@ -212,6 +242,7 @@ impl Reconciler {
             .filter(|(_, state)| !state.writing && state.due.is_some_and(|due| due <= now))
             .min_by_key(|(_, state)| state.due)?;
         state.due = None;
+        state.asked = false;
         state.writing = true;
         Some((name.clone(), state.wanted.clone()))
     }
@@ -262,6 +293,16 @@ impl Reconciler {
                 updates: state.updates,
                 failures: state.failures,
                 due: state.due,
+                waits: state.due.map(|due| {
+                    if state.asked {
+                        Why::Asked
+                    } else if state.retry_from.is_some_and(|retry| due <= retry) {
+                        Why::Retry
+                    } else {
+                        Why::Change
+                    }
+                }),
+                writing: state.writing,
             })
             .collect()
     }
@@ -603,6 +644,28 @@ mod tests {
         r.done(&nas, failed("down"), now + secs(70));
         r.update_now(now + secs(80));
         assert_eq!(r.next(), Some(now + secs(80)), "past the retry");
+    }
+
+    #[test]
+    fn a_name_says_why_its_next_pass_waits() {
+        let (mut r, now) = reconciler();
+        let why = |r: &Reconciler| (r.status()[0].waits, r.status()[0].writing);
+        r.want(&want(&[("nas", written(&["2001:db8::1"]))]), now);
+        assert_eq!(why(&r), (Some(Why::Change), false));
+        let (nas, _) = r.take(now + DEBOUNCE).unwrap();
+        assert_eq!(why(&r), (None, true), "being written");
+        r.done(&nas, failed("down"), now + DEBOUNCE);
+        assert_eq!(why(&r), (Some(Why::Retry), false));
+        // A change after the retry waits for the debounce, past it.
+        r.want(
+            &want(&[("nas", written(&["2001:db8::2"]))]),
+            now + DEBOUNCE + RETRY,
+        );
+        assert_eq!(why(&r), (Some(Why::Change), false));
+        r.update_now(now + secs(100));
+        assert_eq!(why(&r), (Some(Why::Asked), false));
+        write(&mut r, now + secs(100));
+        assert_eq!(why(&r), (None, false));
     }
 
     #[test]
