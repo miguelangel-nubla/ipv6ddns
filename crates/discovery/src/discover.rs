@@ -123,6 +123,8 @@ mod system {
             );
         }
         let packets = packets::open(settings)?;
+        // What each interface may be sent, by all that asks on its own together.
+        let budget = crate::pace::Budget::new();
         let (links_tx, links_rx) = watch::channel(Arc::new(Vec::new()));
         tasks.spawn(follow_links(
             settings.interfaces.clone(),
@@ -150,7 +152,7 @@ mod system {
             socket,
             links_rx.clone(),
             reports.clone(),
-            traffic.clone(),
+            (traffic.clone(), budget.clone()),
             ndp_requests,
             settings.rediscover,
             stop.clone(),
@@ -174,7 +176,7 @@ mod system {
             packets,
             settings,
             links_rx,
-            (reports, traffic),
+            (reports, traffic, &budget),
             arp_requests,
             stop,
             tasks,
@@ -251,7 +253,7 @@ mod system {
             settings: &Settings,
             links: watch::Receiver<Arc<Vec<Link>>>,
             // Where what is seen is told, and what is sent and received is counted.
-            (reports, traffic): (&Reports, &Traffic),
+            (reports, traffic, budget): (&Reports, &Traffic, &crate::pace::Budget),
             requests: mpsc::Receiver<Request>,
             stop: &CancellationToken,
             tasks: &mut JoinSet<()>,
@@ -270,7 +272,7 @@ mod system {
             }
             let (reports, traffic, rediscover, stop) = (
                 reports.clone(),
-                traffic.clone(),
+                (traffic.clone(), budget.clone()),
                 settings.rediscover,
                 stop.clone(),
             );

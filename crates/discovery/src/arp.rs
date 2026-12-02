@@ -122,6 +122,7 @@ mod worker {
     use crate::Mac;
     use crate::links::Link;
     use crate::model::{Event, Protocol, Request};
+    use crate::pace::Budget;
     use crate::run::Reports;
     use crate::sys::PacketSocket;
     use crate::traffic::Traffic;
@@ -150,7 +151,7 @@ mod worker {
         socket: PacketSocket,
         mut links: watch::Receiver<Arc<Vec<Link>>>,
         reports: Reports,
-        traffic: Traffic,
+        (traffic, budget): (Traffic, Budget),
         mut requests: mpsc::Receiver<Request>,
         rediscover: Duration,
         stop: CancellationToken,
@@ -220,6 +221,11 @@ mod worker {
                 }
                 _ = pace.tick(), if !questions.is_empty() => {
                     let Some(question) = questions.pop_front() else { continue };
+                    // The interface had its share: the question waits for the next turn.
+                    if budget.try_take(question.index).is_err() {
+                        questions.push_front(question);
+                        continue;
+                    }
                     let packet = request(question.from_mac, question.from, question.target);
                     if let Some(link) = current.iter().find(|l| l.index == question.index) {
                         traffic.sent(Some(&link.interface), Protocol::Arp);
@@ -304,6 +310,7 @@ pub(crate) mod by_kernel {
     use super::{is_host_of, networks, sweep};
     use crate::links::Link;
     use crate::model::{Event, Listing, Origin, Protocol, Reporter, Request, Sighting};
+    use crate::pace::Budget;
     use crate::run::Reports;
     use crate::traffic::Traffic;
 
@@ -321,7 +328,7 @@ pub(crate) mod by_kernel {
     pub(crate) async fn run(
         mut links: watch::Receiver<Arc<Vec<Link>>>,
         reports: Reports,
-        traffic: Traffic,
+        (traffic, budget): (Traffic, Budget),
         mut requests: mpsc::Receiver<Request>,
         rediscover: Duration,
         stop: CancellationToken,
@@ -377,6 +384,13 @@ pub(crate) mod by_kernel {
                     if let Some(target) = targets.pop_front() {
                         // It makes the kernel ask over ARP, on the link of the target.
                         let on = current.iter().find(|link| networks(link).any(|(own, len)| is_host_of(target, own, len)));
+                        // The interface had its share: the target waits for the next turn.
+                        if let Some(link) = on
+                            && budget.try_take(link.index).is_err()
+                        {
+                            targets.push_front(target);
+                            continue;
+                        }
                         traffic.sent(on.map(|link| &link.interface), Protocol::Arp);
                         // What fails is a host the kernel has no way to: nothing to find.
                         let _ = socket.send_to(&[0], SocketAddr::new(IpAddr::V4(target), DISCARD)).await;

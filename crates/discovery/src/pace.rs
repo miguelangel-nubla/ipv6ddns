@@ -3,11 +3,12 @@
 //! as after the network was away, or from someone sending from many addresses: they are
 //! spaced, and those past what waits are dropped.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep};
 use tokio_util::sync::CancellationToken;
 
 use crate::model::Request;
@@ -52,12 +53,114 @@ pub(crate) async fn by_family(
     }
 }
 
+/// How many packets an interface is sent at most each second, kept up: of everything that
+/// asks on its own, the ARP sweep, the checks of the table, the solicitations and the pings
+/// together, so that what each paces can't add up past it.
+pub const EACH_SECOND: u32 = 80;
+
+/// How many packets an interface can be sent at once, after it was quiet.
+pub const BURST: u32 = 16;
+
+/// What each interface may still be sent: a bucket of [`BURST`] packets, filled again at
+/// [`EACH_SECOND`], one per interface. Every sender that asks on its own takes from it, and
+/// one that finds it empty waits.
+#[derive(Clone, Default)]
+pub struct Budget {
+    buckets: Arc<Mutex<HashMap<u32, Bucket>>>,
+}
+
+#[derive(Clone, Copy)]
+struct Bucket {
+    tokens: f64,
+    at: Instant,
+}
+
+impl Budget {
+    /// A budget with every interface's bucket full.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Takes a packet for the interface of `index` at once, or returns how long until one is
+    /// there.
+    pub fn try_take(&self, index: u32) -> Result<(), Duration> {
+        let now = Instant::now();
+        let mut buckets = self
+            .buckets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bucket = buckets.entry(index).or_insert(Bucket {
+            tokens: f64::from(BURST),
+            at: now,
+        });
+        let rate = f64::from(EACH_SECOND);
+        bucket.tokens = (bucket.tokens + now.duration_since(bucket.at).as_secs_f64() * rate)
+            .min(f64::from(BURST));
+        bucket.at = now;
+        if bucket.tokens >= 1.0 {
+            bucket.tokens -= 1.0;
+            Ok(())
+        } else {
+            // At least a millisecond, so that a waiter can't spin on a rounding.
+            Err(Duration::from_secs_f64((1.0 - bucket.tokens) / rate).max(Duration::from_millis(1)))
+        }
+    }
+
+    /// Takes a packet for the interface of `index`, waiting for it as long as it takes.
+    pub async fn take(&self, index: u32) {
+        while let Err(wait) = self.try_take(index) {
+            sleep(wait).await;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use tokio::time::Instant;
-
     use super::*;
     use crate::model::Interface;
+
+    #[tokio::test(start_paused = true)]
+    async fn an_interface_is_sent_its_burst_then_its_rate() {
+        let budget = Budget::new();
+        let began = Instant::now();
+        for _ in 0..BURST {
+            assert!(budget.try_take(1).is_ok());
+        }
+        assert!(budget.try_take(1).is_err(), "past the burst");
+        // Another interface has its own.
+        assert!(budget.try_take(2).is_ok());
+        // Two senders on the same interface share its rate.
+        let (first, second) = (budget.clone(), budget.clone());
+        let one = tokio::spawn(async move {
+            for _ in 0..EACH_SECOND {
+                first.take(1).await;
+            }
+        });
+        let two = tokio::spawn(async move {
+            for _ in 0..EACH_SECOND {
+                second.take(1).await;
+            }
+        });
+        one.await.unwrap();
+        two.await.unwrap();
+        let elapsed = began.elapsed();
+        // Twice the rate, the burst already spent: 160 / 80 s.
+        assert!(elapsed >= Duration::from_millis(1990), "{elapsed:?}");
+        assert!(elapsed <= Duration::from_millis(2100), "{elapsed:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn no_second_sends_an_interface_more_than_its_rate_and_burst() {
+        let budget = Budget::new();
+        let began = Instant::now();
+        let mut each_second: HashMap<u64, u32> = HashMap::new();
+        for _ in 0..1000 {
+            budget.take(7).await;
+            *each_second.entry(began.elapsed().as_secs()).or_default() += 1;
+        }
+        let busiest = each_second.values().max().copied().unwrap_or(0);
+        assert!(busiest <= EACH_SECOND + BURST, "{busiest}");
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_burst_goes_out_a_hundred_a_second() {

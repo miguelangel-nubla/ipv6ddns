@@ -175,6 +175,8 @@ Discovery asks the network, so it sends. It keeps that small, and spread out, so
 | A request of a device's document, of SSDP and WS-Discovery | When it answers a search and has no name, and twice before the name it told expires | 4 at once |
 | A [solicitation](#solicitation) | Every minute, when on | One for each MAC in each network |
 
+Whatever each of these paces itself to, an interface is sent at most 80 of the ARP requests, pings, checks and solicitations a second together, after a first 16 at once: past that they wait their turn.
+
 The rest it only hears. On a network of 150 hosts, after the first few seconds, it sends two or three packets a second. When many checks fall due together, as when the hosts all came at the start, they wait their turn, up to 4096, and the rest are dropped: an address that is not checked expires at its time.
 
 The report's `Traffic:` section shows what it sent and received, by interface and protocol, in all and in the last minute, and the most it sent in one second. `/metrics` has the same counts, as `ipv6ddns_discovery_packets_sent_total` and `ipv6ddns_discovery_packets_received_total`, and `ipv6ddns_discovery_busiest_second_packets`.
