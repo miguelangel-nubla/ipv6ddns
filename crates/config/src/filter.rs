@@ -124,8 +124,8 @@ pub enum MacType {
 pub enum Kind {
     /// One the whole internet reaches: not private, nor of one link.
     Global,
-    /// An address of a private network: of IPv4, 10/8, 172.16/12 or 192.168/16, and of IPv6, a
-    /// unique local one, fc00::/7.
+    /// An IPv4 address of a private network (RFC 1918): 10/8, 172.16/12 or 192.168/16. IPv6's
+    /// are `ula`.
     Private,
     /// A unique local IPv6 address: fc00::/7.
     Ula,
@@ -471,7 +471,6 @@ pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
         (Kind::LinkLocal, IpAddr::V4(v4)) => v4.is_link_local(),
         (Kind::Ula, IpAddr::V6(v6)) => v6.is_unique_local(),
         (Kind::Private, IpAddr::V4(v4)) => v4.is_private(),
-        (Kind::Private, IpAddr::V6(v6)) => v6.is_unique_local(),
         (Kind::Cgnat, IpAddr::V4(v4)) => v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64,
         // What every network routes: 2000::/3 of IPv6, and of IPv4 what is of no network set apart.
         (Kind::Global, IpAddr::V6(v6)) => v6.octets()[0] & 0xe0 == 0x20,

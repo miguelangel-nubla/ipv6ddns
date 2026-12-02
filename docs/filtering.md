@@ -80,7 +80,7 @@ See the example [this machine](#6-this-machine-ipv6ddns-runs-on).
 | Kind | Means |
 |---|---|
 | `global` | One the whole internet routes: an IPv6 address of `2000::/3`, or an IPv4 address of no network set apart |
-| `private` | An address of a private network: of IPv4, `10/8`, `172.16/12` or `192.168/16`, and of IPv6, a unique local address, `fc00::/7` |
+| `private` | An IPv4 address of a private network (RFC 1918): `10/8`, `172.16/12` or `192.168/16`. IPv6's are `ula` |
 | `ula` | A unique local IPv6 address: `fc00::/7` |
 | `cgnat` | An IPv4 address a provider shares among its customers: `100.64.0.0/10` |
 | `link_local` | One that works on its own link alone: `fe80::/10`, or `169.254.0.0/16` |
