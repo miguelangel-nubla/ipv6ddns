@@ -139,11 +139,11 @@ inside='
 	# It discovers the host as it would anywhere: nothing of the service is in the way of its
 	# sockets. The host asks for an address by DHCP, with its name, until it is found so.
 	found="
-		.discovered[] | select(.mac == \$mac)
-		| ([.addresses[] | select(.address == \"fd00:db8::2\") | .seen[].protocol] | index(\"ndp\") != null and index(\"ping\") != null)
+		.hosts[] | select(.mac == \$mac)
+		| ([.addresses[] | select(.address == \"fd00:db8::2\") | .seen[]] | any(test(\"^ndp[: ]\")) and any(test(\"^ping[: ]\")))
 			and any(.addresses[]; .address == \"192.0.2.2\")
-			and any(.names[]?; .name == \"pkgpeer\" and any(.said[]; .source == \"mdns\"))
-			and any(.names[]?; .name == \"pkgdhcp\" and any(.said[]; .source == \"dhcp\"))
+			and any(.names[]?; .name == \"pkgpeer\" and any(.said_by[]; test(\"^mdns[: ]\")))
+			and any(.names[]?; .name == \"pkgdhcp\" and any(.said_by[]; test(\"^dhcp[: ]\")))
 	"
 	discovered=no
 	for _ in $(seq 20); do
@@ -154,7 +154,7 @@ inside='
 		fi
 		sleep 2
 	done
-	[ "$discovered" = yes ] || fail "the host $mac is not discovered with its two addresses, by NDP and by ping, and its two names, by mDNS and by DHCP: $(status | jq -c --arg mac "$mac" ".discovered[] | select(.mac == \$mac)")"
+	[ "$discovered" = yes ] || fail "the host $mac is not discovered with its two addresses, by NDP and by ping, and its two names, by mDNS and by DHCP: $(status | jq -c --arg mac "$mac" ".hosts[] | select(.mac == \$mac)")"
 	! service_log | grep -Ei "not permitted|permission denied|read-only file system|\"level\":\"(error|fatal)\"" || fail "the log has errors"
 
 	# An upgrade: the configuration stays as it was left, and the service runs the new one.

@@ -461,14 +461,15 @@ Settled before this design, as its first step: **every target is built whole by 
 
 ### What is built, and how
 
-- **The binaries are built by cargo-zigbuild**, by the same loop as CI's job `targets`, and given to goreleaser as prebuilt ones (`builder: prebuilt`): goreleaser packages and publishes alone, as nothing of Rust's makes packages of four systems and images too. Its own Rust builder, which is newer, is not needed.
+- **The release is made by scripts, without goreleaser**: its builder of prebuilt binaries is of its paid edition, and its free builder of Rust refuses ten of the targets. `tools/build-rust.sh` builds every target by cargo-zigbuild; `tools/release-rust.sh` makes of them the archives, with the Go's names, the packages of Linux by nfpm (`packaging/nfpm.yaml`), in the same formats of each processor as the Go's, `checksums.txt`, and the images by `docker buildx` (`packaging/Dockerfile`, with the Go's tags); and the release job publishes them with `gh release create`, its notes the commits since the tag before, but those of the documentation and the tests.
+- **The program starts where the system trusts no certificate**: it says so once in the log, and each request to a server of HTTPS fails, but nothing else does. The package test found it, in a Debian without its certificates, where the program stopped; the packages now depend on `ca-certificates`.
 - **A binary that is built and doesn't start fails before a release**: CI runs each Linux one's `--version` under QEMU's emulation of its processor, as the Go's ARMv5 and MIPS ones once stopped on an instruction their processor lacked.
 - **The release job doesn't run the tests again**: it checks that CI passed on the commit of the tag. Run again under the release runner's load, a test once failed where CI had passed, and that tag was never released.
 - **The version is in the source**: the workspace's version, `0.0.0` now, is set in `Cargo.toml` by the commit that is tagged, so that `--version`, the report, the device and every User-Agent say it, also of a build from the source archive, as Homebrew's. The release job fails when the tag and `Cargo.toml` differ.
 - **The packages keep their files**: the systemd unit, the OpenRC script, the scripts of install and removal, `/etc/ipv6ddns/config.yaml` written once and never replaced. That configuration, and the example the archives have, are written again in the rewrite's keys. The manual page is made by `clap_mangen`, of the flags themselves, by `cargo xtask man`.
 - **The images are the Go's**: Alpine, with the tools a command source's script needs, and the app's image the same with its `run.sh` and its starting configuration. Their platforms are those that have a static binary.
 - **Nix**: `nix/package.nix` builds with `rustPlatform.buildRustPackage`, its `cargoHash` written in the file and kept by CI as the Go's `vendorHash` is: a pull request that changes the lock file fails its check, and the hash it should have is in the failure. The NixOS module and its VM test stay, with the configuration they write in the new keys.
-- **Homebrew**: the formula, in the tap's repository, installs the release's archive of macOS, of its processor, and no longer builds from source: building Rust there would need a toolchain of a gigabyte and minutes of compiling. The zig-built macOS binary was run on a Mac, with the system's trust of certificates, before this was decided.
+- **Homebrew**: the formula, in the tap's repository, installs the release's archive of macOS, of its processor, and no longer builds from source: building Rust there would need a toolchain of a gigabyte and minutes of compiling. The zig-built macOS binary was run on a Mac, with the system's trust of certificates, before this was decided. The new formula and the tap's `update.sh`, which reads each archive's checksum from the release's `checksums.txt`, are in `packaging/homebrew/` until the cutover, when they go to the tap.
 - **`tools/package-test.sh` and `tools/live-providers.sh`** run against the Rust: the first installs the packages in their systems and checks the service starts, discovers and stops; the second is `tools/live-providers-rust.sh`, which takes its place.
 
 ### The documentation
@@ -485,7 +486,7 @@ The version is **0.32.0**, by decision.
 
 ### The order of the work
 
-1. **The packages and the images**: the version, the manual page, the packages' configuration, goreleaser's configuration, run with `--snapshot` in a container, and `tools/package-test.sh` on what it makes.
+1. **The packages and the images**: the version, the manual page, the packages' configuration, the release's scripts, run with `SNAPSHOT=1` in a container, and `tools/package-test.sh` on what they make.
 2. **Nix**: the package, the module and its test.
 3. **The documentation**: the reference made of the code, the pages, the migration page.
 4. **The cutover**, with your word at each push.
@@ -517,7 +518,7 @@ Each phase starts with the design of its part, shown for review, and ends with i
 6. **The resolver.** Zones, records, forwarding, the cache, reverse names; the blocklists, with their download and their copies; the encrypted listeners and upstreams, with certificates from files and the sharing of a socket by the client's name; DDR; and dynamic updates with TSIG, with their three permissions: challenges, names and addresses.
 7. **ACME and the report.** ACME, the web report, `/healthz`, metrics, and the terminal view.
 8. **Home Assistant.** The device, its mDNS announcement, and the app.
-9. **The release and the cutover.** goreleaser's Rust builder, for the archives, the packages and the images, the app's among them; the Nix flake, with its hash kept by CI; the Homebrew formula, in the tap's repository; `tools/package-test.sh` and `tools/live-providers.sh` running the Rust; the documentation and the migration page. Then the release that replaces the Go.
+9. **The release and the cutover.** The release's own scripts, with cargo-zigbuild and nfpm, for the archives, the packages and the images, the app's among them; the Nix flake, with its hash kept by CI; the Homebrew formula, in the tap's repository; `tools/package-test.sh` and `tools/live-providers.sh` running the Rust; the documentation and the migration page. Then the release that replaces the Go.
 
 **Where it is.** Phases 0 to 4 are done, on Linux and on macOS. The discovery finds the hosts over IPv6 and, when asked, over IPv4; it asks them their names by mDNS, reverse DNS, NetBIOS and LLMNR, hears those they tell a DHCP server and the link, and asks the devices of SSDP and WS-Discovery for the document that names them. The plugins read a Linux and a FreeBSD router over SSH, a MikroTik one and a UniFi controller by their APIs. Each part has a live test against a real kernel or a real server, but for MikroTik, which is tested against a fake of its API: `tools/live-test-rust.sh` for Linux, `tools/live-test-macos.sh` for macOS, which needs root, and `tools/live-plugins-rust.sh` and `tools/live-providers-rust.sh` for the servers.
 
