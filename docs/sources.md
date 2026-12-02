@@ -55,7 +55,7 @@ Each type takes its own keys alone. A key of another type, such as `addresses` i
 
 ## Runs and lifetimes
 
-A source runs at start, and then every `every`, five minutes by default. A `homeassistant` source isn't run: Home Assistant gives it the entity's state when it connects, and each time the state changes. A `push` source isn't run either: it is sent its addresses.
+A source runs at start, and then every `every`, five minutes by default. A `homeassistant` source isn't run: Home Assistant gives it the entity's state when it connects, and each time the state changes. A `push` source isn't run either: it is sent its addresses. A `homeassistant` source has no `lifetime`: it keeps its addresses until a new state takes their place.
 
 A run may take most of the time until the next, and a minute at most. A command that is still running then is ended, along with anything it started, and the run fails.
 
@@ -75,14 +75,14 @@ A run that gives no address means different things for different sources:
 |---|---|---|
 | `command` | The command exits 0 and prints nothing | No addresses: the old ones go at once |
 | `homeassistant` | The state is empty, such as a cleared `input_text` | No addresses: the old ones go at once |
-| | The entity has no value yet, or Home Assistant isn't connected | A wait: the addresses are kept for their `lifetime` |
+| | The entity has no value yet, or Home Assistant isn't connected | A wait: the addresses are kept, however long it lasts |
 | `http`, `dns` | The service doesn't answer with an address | A failure. A network always has a public address, so a missing answer is the service's fault |
 
 A static source always gives its `addresses`. A static source without any is refused when the configuration is read.
 
 A command that can't tell what the addresses are, for example because the service it asks is down, should exit non-zero. That's a failure, which keeps the addresses. Printing nothing means there are none.
 
-`/status.json` shows each source's addresses, its runs and its failures, and the log shows its errors.
+The report shows each source's addresses, its runs and its failures, with its last error under it, and what it waits for. `/status.json` has them as `addresses`, `asked`, `failed`, `error`, and `waiting_for` with `waiting_seconds`.
 
 ## A router's updates
 

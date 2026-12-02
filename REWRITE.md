@@ -437,7 +437,7 @@ What differs from the Go's:
 - **The device's entities are made from the state** the report is made from, and sent again when it changes.
 - **Before it has its key**, with `key_provisioning`, a connection sees the entities and can do nothing: its button presses and the states it sends are not taken, and it doesn't count as Home Assistant being connected.
 - **The announcement is ours**, over hickory-proto's messages, as the plan has it: `_esphomelib._tcp`, on the interfaces of the addresses it listens on, after a second and a half of looking for another device of its name or its MAC, which stops the announcement and nothing else.
-- **A `homeassistant` source is not asked**: it is given its entity's state when Home Assistant sends it, as a push source is given its router's. While Home Assistant is away, or the entity has no value, it waits, and what it had stays for its lifetime.
+- **A `homeassistant` source is not asked**: it is given its entity's state when Home Assistant sends it, as a push source is given its router's. While Home Assistant is away, or the entity has no value, it waits, and what it had stays. It has no lifetime: Home Assistant sends a state only when it changes, and every state again when it connects, so nothing of it expires by time.
 - **The lock of the state file** is the standard library's, which has file locks now.
 
 ### The order of the work

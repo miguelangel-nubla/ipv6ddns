@@ -47,6 +47,9 @@ pub struct Line {
     pub under: Vec<Line>,
     /// The parts of the text that have a role, by their bytes: in order, and apart.
     pub marks: Vec<(std::ops::Range<usize>, Role)>,
+    /// Whether a screen narrower than it shows it on several lines, rather than cut: an
+    /// error, which is read whole.
+    pub wraps: bool,
 }
 
 impl Line {
@@ -56,6 +59,7 @@ impl Line {
             mood: Mood::Plain,
             under: Vec::new(),
             marks: Vec::new(),
+            wraps: false,
         }
     }
 
@@ -148,9 +152,13 @@ impl Line {
     }
 }
 
-/// What an error is said as, where anyone who reaches the report reads it: a provider's own
-/// words can have what is no one else's to see.
-const HIDDEN: &str = "it failed: the log says why";
+/// Why something failed, on a line of its own under it: in one line, as long as it is, which
+/// `--live` wraps at the screen's width.
+fn why(error: &str) -> Line {
+    let mut line = Line::quiet(error.split_whitespace().collect::<Vec<_>>().join(" "));
+    line.wraps = true;
+    line
+}
 
 /// A time as a person reads it: its two largest parts, as 3h59m or 2m51s.
 pub fn lasting(time: Duration) -> String {
@@ -210,7 +218,7 @@ fn zones(state: &State, now: Instant) -> Line {
         let status = status.borrow().clone();
         let told = match (&status.zone, &status.error) {
             (Some(zone), _) => zone.to_string(),
-            (None, Some(_)) => format!("its name is not known yet: {HIDDEN}"),
+            (None, Some(_)) => "its name is not known yet: asking for it failed".to_string(),
             (None, None) => "its name is not known yet".to_string(),
         };
         let mood = if status.zone.is_none() && status.error.is_some() {
@@ -234,7 +242,7 @@ fn zones(state: &State, now: Instant) -> Line {
             };
             let (said, mood) = if name.error.is_some() {
                 failing += 1;
-                (format!(": {HIDDEN} "), Mood::Fails)
+                (": it failed ".to_string(), Mood::Fails)
             } else if name.wanted.is_empty() {
                 (": no address ".to_string(), Mood::Waits)
             } else {
@@ -249,11 +257,22 @@ fn zones(state: &State, now: Instant) -> Line {
             let line = Line::named(name.name.as_str(), format!("{said}({when})"));
             let when_at = line.text.len() - when.len() - 2;
             let addresses = name
-                .wanted
+                .error
                 .iter()
-                .map(|ip| Line::address(&ip.to_string(), ""))
+                .map(|error| why(error))
+                .chain(
+                    name.wanted
+                        .iter()
+                        .map(|ip| Line::address(&ip.to_string(), "")),
+                )
                 .collect();
             names.push(line.quiet_from(when_at).mood(mood).with(addresses));
+        }
+        // Why its name is not known, before its names.
+        if status.zone.is_none()
+            && let Some(error) = &status.error
+        {
+            names.insert(0, why(error));
         }
         under.push(
             Line::named(key, format!(": {told}, at {provider}"))
@@ -460,12 +479,37 @@ fn certificates(state: &State) -> Option<Line> {
         .certificates
         .iter()
         .map(|certificate| {
-            let getting = certificate.getting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            let getting = certificate
+                .getting
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
             let Some(shown) = certificate.shown() else {
                 // One that ipv6ddns gets by itself, and has not got yet.
-                let why = if getting.error.is_some() { format!(": getting it failed, and is tried again in {}: the log says why", lasting(Duration::from_secs(getting.next_attempt.unwrap_or(0).saturating_sub(u64::try_from(now).unwrap_or(0))))) } else { ": it is being got".to_string() };
-                let mood = if getting.error.is_some() { Mood::Fails } else { Mood::Waits };
-                return Line::named(&certificate.name, format!(": for {}; none yet{why}", certificate.names().join(", "))).mood(mood);
+                let said = if getting.error.is_some() {
+                    format!(
+                        ": getting it failed, and is tried again in {}",
+                        lasting(Duration::from_secs(
+                            getting
+                                .next_attempt
+                                .unwrap_or(0)
+                                .saturating_sub(u64::try_from(now).unwrap_or(0))
+                        ))
+                    )
+                } else {
+                    ": it is being got".to_string()
+                };
+                let mood = if getting.error.is_some() {
+                    Mood::Fails
+                } else {
+                    Mood::Waits
+                };
+                return Line::named(
+                    &certificate.name,
+                    format!(": for {}; none yet{said}", certificate.names().join(", ")),
+                )
+                .mood(mood)
+                .with(getting.error.iter().map(|error| why(error)).collect());
             };
             let left = shown.not_after - now;
             // Amber two weeks before it ends, and red once it has.
@@ -476,13 +520,38 @@ fn certificates(state: &State) -> Option<Line> {
             } else {
                 Mood::Works
             };
-            let ends = if left <= 0 { format!("ended {}", date(shown.not_after)) } else { format!("until {}", date(shown.not_after)) };
-            let mut line = Line::named(&certificate.name, format!(": for {}; {ends}", shown.names.join(", "))).mood(mood);
-            if certificate.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() {
-                line.under.push(Line::new("its files changed, and don't read: the one before is shown meanwhile, and the log says why").mood(Mood::Fails));
+            let ends = if left <= 0 {
+                format!("ended {}", date(shown.not_after))
+            } else {
+                format!("until {}", date(shown.not_after))
+            };
+            let mut line = Line::named(
+                &certificate.name,
+                format!(": for {}; {ends}", shown.names.join(", ")),
+            )
+            .mood(mood);
+            if let Some(error) = certificate
+                .error
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_deref()
+            {
+                line.under.push(
+                    Line::new(
+                        "its files changed, and don't read: the one before is shown meanwhile",
+                    )
+                    .mood(Mood::Fails)
+                    .with(vec![why(error)]),
+                );
             }
-            if getting.error.is_some() {
-                line.under.push(Line::new("its renewal failed, and is tried again: the one it has is shown meanwhile, and the log says why").mood(Mood::Waits));
+            if let Some(error) = &getting.error {
+                line.under.push(
+                    Line::new(
+                        "its renewal failed, and is tried again: the one it has is shown meanwhile",
+                    )
+                    .mood(Mood::Waits)
+                    .with(vec![why(error)]),
+                );
             }
             line
         })
@@ -513,6 +582,7 @@ fn sources(state: &State) -> Option<Line> {
     if state.sources.is_empty() {
         return None;
     }
+    let now = u64::try_from(seconds_now()).unwrap_or(0);
     let under = state
         .sources
         .iter()
@@ -523,8 +593,16 @@ fn sources(state: &State) -> Option<Line> {
                 .prefix
                 .map(|prefix| format!(", and the prefix {prefix}"))
                 .unwrap_or_default();
+            let waiting = status.waiting.as_ref().map_or(String::new(), |waiting| {
+                format!(
+                    "waiting for {}, for {}; ",
+                    waiting.what,
+                    lasting(Duration::from_secs(now.saturating_sub(waiting.since)))
+                )
+            });
             let (mood, told) = match (&status.error, addresses.is_empty()) {
-                (Some(_), _) => (Mood::Fails, format!("{HIDDEN}; ")),
+                (Some(_), _) => (Mood::Fails, format!("it failed; {waiting}")),
+                (None, _) if status.waiting.is_some() => (Mood::Waits, waiting),
                 (None, true) => (Mood::Waits, String::new()),
                 (None, false) => (Mood::Works, String::new()),
             };
@@ -541,6 +619,7 @@ fn sources(state: &State) -> Option<Line> {
                 ),
             )
             .mood(mood)
+            .with(status.error.iter().map(|error| why(error)).collect())
         })
         .collect();
     Some(Line::new("Sources:").with(under))
@@ -555,12 +634,13 @@ fn plugins(state: &State) -> Option<Line> {
         .iter()
         .map(|(name, (kind, status))| {
             let status = status.borrow().clone();
-            match status.error {
-                Some(_) => Line::named(
+            match &status.error {
+                Some(error) => Line::named(
                     name,
-                    format!(" ({kind}): {HIDDEN}; read {} times", status.readings),
+                    format!(" ({kind}): it failed; read {} times", status.readings),
                 )
-                .mood(Mood::Fails),
+                .mood(Mood::Fails)
+                .with(vec![why(error)]),
                 None => Line::named(
                     name,
                     format!(
@@ -605,7 +685,7 @@ fn blocklists(state: &State) -> Option<Line> {
                     (false, false) => Mood::Works,
                 };
                 let failed = if loaded.last_error.is_some() {
-                    format!("; its last download failed: {HIDDEN}")
+                    "; its last download failed".to_string()
                 } else {
                     String::new()
                 };
@@ -623,6 +703,7 @@ fn blocklists(state: &State) -> Option<Line> {
                 ago(loaded.last_success)
             ))
             .mood(mood)
+            .with(loaded.last_error.iter().map(|error| why(error)).collect())
             })
             .collect();
     Some(Line::new("Blocklists:").with(under))
@@ -1184,6 +1265,94 @@ mod tests {
                 "{name} in the dark theme"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_fails_has_its_error_under_it() {
+        use std::sync::Arc;
+        use tokio::sync::watch;
+        let mut state = State::empty();
+        let name = crate::reconcile::NameStatus {
+            name: "nas.lan.example.com".parse().unwrap(),
+            tasks: vec!["lan".into()],
+            wanted: vec!["2001:db8::1".parse().unwrap()],
+            written: None,
+            error: Some("the provider answered 403:\n  the token may not write".into()),
+            updated: None,
+            updates: 1,
+            failures: 1,
+            due: Some(Instant::now() + Duration::from_secs(60)),
+        };
+        let zone = crate::zone::ZoneStatus {
+            zone: Some("lan.example.com".parse().unwrap()),
+            error: None,
+            names: vec![name],
+        };
+        state.zones.insert(
+            "lan".into(),
+            ("technitium", watch::channel(Arc::new(zone)).1),
+        );
+        let gone = crate::zone::ZoneStatus {
+            zone: None,
+            error: Some("no answer from 192.0.2.1".into()),
+            names: Vec::new(),
+        };
+        state.zones.insert(
+            "public".into(),
+            ("cloudflare", watch::channel(Arc::new(gone)).1),
+        );
+        let source = sources::Status {
+            addresses: ["203.0.113.5".parse().unwrap()].into(),
+            asked: 3,
+            failed: 1,
+            error: Some("api.ipify.org: the connection timed out".into()),
+            ..sources::Status::default()
+        };
+        state
+            .sources
+            .insert("wan".into(), ("http", watch::channel(source).1));
+        let waiting = sources::Status {
+            addresses: ["203.0.113.7".parse().unwrap()].into(),
+            waiting: Some(sources::Waiting::home_assistant()),
+            ..sources::Status::default()
+        };
+        state
+            .sources
+            .insert("ha".into(), ("homeassistant", watch::channel(waiting).1));
+        let plugin = plugins::Status {
+            readings: 2,
+            error: Some("ssh: the host key differs".into()),
+            ..plugins::Status::default()
+        };
+        state
+            .plugins
+            .insert("router".into(), ("openwrt", watch::channel(plugin).1));
+        let list = crate::blocklists::Loaded {
+            last_error: Some("the server answered 404".into()),
+            ..crate::blocklists::Loaded::default()
+        };
+        state
+            .blocklists
+            .insert("ads".into(), watch::channel(list).1);
+
+        let drawn = text(&report(&state));
+        for said in [
+            "    lan: lan.example.com, at technitium\n        nas.lan.example.com: it failed (next update in 1m0s)\n            the provider answered 403: the token may not write\n            2001:db8::1\n",
+            "    public: its name is not known yet: asking for it failed, at cloudflare\n        no answer from 192.0.2.1\n",
+            "    wan (http): it failed; 203.0.113.5; asked 3, failed 1\n        api.ipify.org: the connection timed out\n",
+            "    ha (homeassistant): waiting for Home Assistant to connect, for 0s; 203.0.113.7; asked 0, failed 0\n",
+            "    router (openwrt): it failed; read 2 times\n        ssh: the host key differs\n",
+            "; its last download failed\n        the server answered 404\n",
+        ] {
+            assert!(drawn.contains(said), "{said}\nin\n{drawn}");
+        }
+        assert!(!drawn.contains("the log"), "{drawn}");
+        // The page has the same errors, in the color of a detail.
+        let page = page(&report(&state));
+        assert!(
+            page.contains("<span class=\"quiet\">api.ipify.org: the connection timed out</span>"),
+            "{page}"
+        );
     }
 
     #[tokio::test]

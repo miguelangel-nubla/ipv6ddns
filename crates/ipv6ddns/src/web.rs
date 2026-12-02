@@ -17,10 +17,6 @@ use tracing::debug;
 
 use crate::app::State;
 
-/// What an error of a provider is said as, where anyone who reaches the web server reads it:
-/// a provider's own words can have what is no one else's to see.
-const HIDDEN: &str = "it failed: the log says why";
-
 /// Serves the connections of a socket, until `stop`.
 pub async fn serve(
     listener: TcpListener,
@@ -291,7 +287,7 @@ pub fn status(state: &State) -> Value {
                         "name": n.name,
                         "tasks": n.tasks,
                         "addresses": n.wanted,
-                        "error": n.error.as_ref().map(|_| HIDDEN),
+                        "error": n.error,
                         "updated_seconds_ago": n.updated.map(since),
                         "next_update_in_seconds": n.due.map(until),
                     })
@@ -300,7 +296,7 @@ pub fn status(state: &State) -> Value {
             let value = json!({
                 "provider": provider,
                 "zone": status.zone,
-                "error": status.error.as_ref().map(|_| HIDDEN),
+                "error": status.error,
                 "names": names,
             });
             (name.clone(), value)
@@ -316,7 +312,7 @@ pub fn status(state: &State) -> Value {
                 "readings": status.readings,
                 "neighbors": status.neighbors,
                 "leases": status.leases,
-                "error": status.error.as_ref().map(|_| HIDDEN),
+                "error": status.error,
             });
             (name.clone(), value)
         })
@@ -332,7 +328,9 @@ pub fn status(state: &State) -> Value {
                 "prefix": status.prefix,
                 "asked": status.asked,
                 "failed": status.failed,
-                "error": status.error.as_ref().map(|_| HIDDEN),
+                "error": status.error,
+                "waiting_for": status.waiting.as_ref().map(|waiting| &waiting.what),
+                "waiting_seconds": status.waiting.as_ref().map(|waiting| seconds_now().saturating_sub(waiting.since)),
             });
             (name.clone(), value)
         })
@@ -355,7 +353,7 @@ pub fn status(state: &State) -> Value {
                 "last_success_seconds_ago": loaded.last_success.map(|at| seconds.saturating_sub(at)),
                 "last_refresh_seconds_ago": loaded.last_refresh.map(|at| seconds.saturating_sub(at)),
                 "next_refresh_in_seconds": loaded.next_refresh.map(|at| at.saturating_sub(seconds)),
-                "error": loaded.last_error.as_ref().map(|_| HIDDEN),
+                "error": loaded.last_error,
             });
             (name.clone(), value)
         })
@@ -369,14 +367,14 @@ pub fn status(state: &State) -> Value {
         .certificates
         .iter()
         .map(|certificate| {
-            let failed = certificate.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
+            let failed = certificate.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
             let getting = certificate.getting.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
             let shown = certificate.shown();
             let value = json!({
                 "names": certificate.names(),
                 "not_after": shown.as_ref().map(|shown| crate::report::date(shown.not_after)),
                 "expires_in_seconds": shown.as_ref().map(|shown| shown.not_after - i64::try_from(seconds_now()).unwrap_or(i64::MAX)),
-                "error": (failed || getting.error.is_some()).then_some(HIDDEN),
+                "error": failed.or(getting.error),
                 "acme": certificate.is_got(),
                 "next_attempt_in_seconds": getting.next_attempt.map(|at| at.saturating_sub(seconds_now())),
             });

@@ -402,7 +402,7 @@ Clients check the certificate. Most of them only accept one that a public author
 
 A name in `home.arpa`, or a certificate you signed yourself, only works with clients you can give your own authority to, such as `dig` and `kdig` on Linux.
 
-The report has a `Certificates:` section: each certificate, its names, and until when, in amber two weeks before it expires, and in red once it has. If a renewed file doesn't read, the servers keep showing the certificate they had, and the report and the log say why. `/status.json` has them as `certificates`, each with its `names`, `not_after`, `expires_in_seconds`, whether it is got by `acme`, and, of one that is, the `next_attempt_in_seconds`.
+The report has a `Certificates:` section: each certificate, its names, and until when, in amber two weeks before it expires, and in red once it has. If a renewed file doesn't read, the servers keep showing the certificate they had, and the report and the log say why. `/status.json` has them as `certificates`, each with its `names`, `not_after`, `expires_in_seconds`, the `error`, whether it is got by `acme`, and, of one that is, the `next_attempt_in_seconds`.
 
 ### A certificate from Let's Encrypt
 

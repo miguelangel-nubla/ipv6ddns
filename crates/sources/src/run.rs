@@ -26,6 +26,30 @@ pub struct Status {
     pub last_success: Option<u64>,
     /// What went wrong the last time: none when nothing did.
     pub error: Option<String>,
+    /// What it waits for, of a source of Home Assistant's while Home Assistant is not
+    /// connected: what it gives meanwhile is what it last had.
+    pub waiting: Option<Waiting>,
+}
+
+/// What a source waits for, and since when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    /// What it waits for, as the report says it after "waiting for".
+    pub what: String,
+    /// The second, of the clock of the wall, it started to.
+    pub since: u64,
+}
+
+impl Waiting {
+    /// Waiting for Home Assistant to connect, from now.
+    pub fn home_assistant() -> Self {
+        Self {
+            what: "Home Assistant to connect".into(),
+            since: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |since| since.as_secs()),
+        }
+    }
 }
 
 /// How long one asking may take: most of the time until the next, so that two never overlap,

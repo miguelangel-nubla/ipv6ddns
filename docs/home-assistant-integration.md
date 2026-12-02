@@ -229,21 +229,18 @@ zones:
     ttl: 5m
 ```
 
-The state is one or more addresses, separated by commas, semicolons or spaces. When the state changes, the source runs at once. An empty state means the source has no addresses, and the old ones go at once, as they do for a [command](sources.md#runs-and-lifetimes) that prints nothing.
+The state is one or more addresses, separated by commas, semicolons or spaces. When the state changes, the source has the new addresses at once, in place of the old ones. An empty state means the source has no addresses, and the old ones go at once, as they do for a [command](sources.md#runs-and-lifetimes) that prints nothing.
+
+Nothing else takes the addresses away. Home Assistant sends a state only when it changes, so one that stays the same for weeks is kept for weeks. The source has no `lifetime`.
 
 While Home Assistant restarts, the source waits. The source waits in each of these cases:
 
-- Home Assistant isn't connected.
+- Home Assistant isn't connected. The report shows the source waiting for Home Assistant, and for how long.
 - The entity is `unknown` or `unavailable`, or its attribute is `None`. Entities are in that state until their integration is up.
 
-Waiting isn't a failure:
+Waiting isn't a failure. The addresses stay, however long it lasts, and the log says when the wait starts and when it ends, at info level. Home Assistant sends every state again each time it connects, so a state that changed while it was away arrives then.
 
-- The addresses stay for the source's `lifetime`. Make the lifetime longer than a restart of Home Assistant takes.
-- The log says when the wait starts and when it ends, at info level. It warns if the wait lasts longer than the lifetime, which is when the addresses go.
-
-It is an error when Home Assistant has been connected for 30 seconds and hasn't sent the entity's state. Home Assistant then has no entity with that id, or the entity has no such attribute.
-
-Home Assistant sends every state again each time it connects, and only those states count. So an entity that was deleted or renamed while Home Assistant restarted shows up as that error. It doesn't keep its last address.
+It is an error when Home Assistant has been connected for 30 seconds and hasn't sent the entity's state. Home Assistant then has no entity with that id, or the entity has no such attribute. An entity that was deleted or renamed while Home Assistant restarted shows up as that error. The report shows it, and the source keeps its last addresses, until you fix the entity or the source.
 
 ## Recipes
 
@@ -397,8 +394,8 @@ zones:
 
 What happens when the device leaves depends on the integration:
 
-- **If the integration removes the attribute**, Home Assistant sends nothing, so ipv6ddns keeps the last address until Home Assistant reconnects. After that, the missing state is an error.
-- **If the integration sets the attribute to none**, Home Assistant sends `None`. That is a wait, and the record stays for the source's `lifetime`.
+- **If the integration removes the attribute**, Home Assistant sends nothing, so ipv6ddns keeps the last address. When Home Assistant connects again, the missing state is an error, and the address still stays.
+- **If the integration sets the attribute to none**, Home Assistant sends `None`. That is a wait, and the record stays as it is.
 
 ### Two WANs in one record
 

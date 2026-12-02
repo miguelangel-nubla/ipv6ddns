@@ -45,8 +45,8 @@ pub enum Change {
     },
 }
 
-/// Which interfaces the discovery runs on, each a name, or the start of names with a `*`
-/// after it, as `veth*` for every interface whose name starts with `veth`.
+/// Which interfaces the discovery runs on, each a name or a pattern of names, as [`of`] reads
+/// it: `veth*` for every interface whose name starts with `veth`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
     /// These alone, when there are any.
@@ -55,12 +55,109 @@ pub struct Selection {
     pub except: Vec<String>,
 }
 
-/// Whether a name is that of a pattern.
-fn of(pattern: &str, name: &str) -> bool {
-    match pattern.strip_suffix('*') {
-        Some(start) => name.starts_with(start),
-        None => pattern == name,
+/// A part of a pattern.
+#[derive(Debug, PartialEq, Eq)]
+enum Part {
+    /// This character.
+    Is(char),
+    /// `?`: any one character.
+    One,
+    /// `*`: any characters, or none.
+    Any,
+    /// `[...]`: one character of these ranges, or of none of them with `!` or `^`.
+    Class {
+        not: bool,
+        ranges: Vec<(char, char)>,
+    },
+}
+
+const ENDS_IN_ESCAPE: &str =
+    "it ends in a \\, which takes the character after it as it is: write \\\\ for the \\ itself";
+const UNCLOSED: &str =
+    "a [ is not closed by a ]: close it, as eth[01], or write \\[ for the [ itself";
+const LONE_DASH: &str =
+    "a - in [ ] is not between two characters: write a range as [0-9], or \\- for the - itself";
+
+/// The parts of a pattern, or what is wrong with it.
+fn parts(text: &str) -> Result<Vec<Part>, String> {
+    // A character of a class, as it is or after a `\`.
+    fn one(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<char, String> {
+        match chars.next() {
+            None => Err(UNCLOSED.into()),
+            Some('-') => Err(LONE_DASH.into()),
+            Some('\\') => chars.next().ok_or_else(|| UNCLOSED.into()),
+            Some(c) => Ok(c),
+        }
     }
+    let mut parts = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        parts.push(match c {
+            '*' => Part::Any,
+            '?' => Part::One,
+            '\\' => Part::Is(chars.next().ok_or(ENDS_IN_ESCAPE)?),
+            '[' => {
+                let not = chars.next_if(|c| *c == '!' || *c == '^').is_some();
+                let mut ranges = Vec::new();
+                while chars.next_if_eq(&']').is_none() {
+                    let low = one(&mut chars)?;
+                    let high = if chars.next_if_eq(&'-').is_some() {
+                        if chars.peek() == Some(&']') {
+                            return Err(LONE_DASH.into());
+                        }
+                        one(&mut chars)?
+                    } else {
+                        low
+                    };
+                    if high < low {
+                        return Err(format!(
+                            "the range {low}-{high} in [ ] is backwards: write its first character first, as {high}-{low}"
+                        ));
+                    }
+                    ranges.push((low, high));
+                }
+                if ranges.is_empty() {
+                    return Err(
+                        "a [ ] has no character in it: write the characters it takes, as [01]"
+                            .into(),
+                    );
+                }
+                Part::Class { not, ranges }
+            }
+            c => Part::Is(c),
+        });
+    }
+    Ok(parts)
+}
+
+/// What is wrong with a pattern of names, for the configuration's error: nothing, of one that
+/// [`of`] reads.
+pub fn check(pattern: &str) -> Result<(), String> {
+    parts(pattern).map(|_| ())
+}
+
+/// Whether a name is of a pattern, as a shell's: `*` is any characters, `?` any one, `[abc]`
+/// one of those, `[a-z]` one of the range, `[!a-z]` or `[^a-z]` one outside it, and `\` the
+/// character after it, as it is. No name is of what is no pattern.
+pub fn of(pattern: &str, name: &str) -> bool {
+    fn from(parts: &[Part], name: &[char]) -> bool {
+        match parts.split_first() {
+            None => name.is_empty(),
+            Some((Part::Any, rest)) => (0..=name.len()).any(|skip| from(rest, &name[skip..])),
+            Some((part, rest)) => name.split_first().is_some_and(|(c, after)| {
+                let fits = match part {
+                    Part::Is(is) => is == c,
+                    Part::One => true,
+                    Part::Class { not, ranges } => {
+                        ranges.iter().any(|(low, high)| (low..=high).contains(&c)) != *not
+                    }
+                    Part::Any => false,
+                };
+                fits && from(rest, after)
+            }),
+        }
+    }
+    parts(pattern).is_ok_and(|parts| from(&parts, &name.chars().collect::<Vec<_>>()))
 }
 
 impl Selection {
@@ -340,6 +437,62 @@ mod tests {
             except: vec![],
         };
         assert!(only.takes("en0") && only.takes("enp0s1") && !only.takes("eth0"));
+    }
+
+    #[test]
+    fn a_pattern_is_a_shells() {
+        for (pattern, name, takes) in [
+            ("eth0", "eth0", true),
+            ("eth0", "eth01", false),
+            ("*", "", true),
+            ("*0", "eth0", true),
+            ("*0", "eth1", false),
+            ("e*h*0", "eth0", true),
+            ("e*h*0", "enp0", false),
+            ("br-*-lan", "br-a1-lan", true),
+            ("br-*-lan", "br-a1-wan", false),
+            ("eth?", "eth1", true),
+            ("eth?", "eth", false),
+            ("eth?", "eth12", false),
+            ("eth[01]", "eth1", true),
+            ("eth[01]", "eth2", false),
+            ("wlan[0-9]", "wlan7", true),
+            ("wlan[0-9]", "wlanx", false),
+            ("wlan[!0-9]", "wlanx", true),
+            ("wlan[^0-9]", "wlan7", false),
+            ("[a-cx]*", "xen0", true),
+            ("[a-cx]*", "eth0", false),
+            ("[\\]]", "]", true),
+            ("[\\-]", "-", true),
+            ("[a\\-z]", "b", false),
+            ("eth\\*", "eth*", true),
+            ("eth\\*", "eth0", false),
+            ("eth\\?", "eth?", true),
+            ("ve\\th", "veth", true),
+            ("ethé", "ethé", true),
+            ("eth[", "eth[", false),
+        ] {
+            assert_eq!(of(pattern, name), takes, "{pattern} of {name}");
+        }
+    }
+
+    #[test]
+    fn what_is_no_pattern_says_what_to_write() {
+        assert!(check("eth[0-9]").is_ok() && check("*").is_ok() && check("").is_ok());
+        for (pattern, said) in [
+            ("eth[", "a [ is not closed by a ]"),
+            ("eth[01", "a [ is not closed by a ]"),
+            ("eth[0\\", "a [ is not closed by a ]"),
+            ("eth\\", "it ends in a \\"),
+            ("eth[]", "a [ ] has no character in it"),
+            ("eth[!]", "a [ ] has no character in it"),
+            ("eth[-0]", "a - in [ ] is not between two characters"),
+            ("eth[0-]", "a - in [ ] is not between two characters"),
+            ("eth[9-0]", "the range 9-0 in [ ] is backwards"),
+        ] {
+            let error = check(pattern).unwrap_err();
+            assert!(error.starts_with(said), "{pattern}: {error}");
+        }
     }
 
     use super::*;
