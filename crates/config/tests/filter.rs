@@ -127,6 +127,9 @@ fn a_host_is_told_by_its_mac() {
     assert_eq!(taken("mac: 00:11:22:00:00:00/ff:ff:ff:00:00:00").len(), 5);
     assert_eq!(taken("mac_type: [local]"), ["2001:db8:1::abcd"]);
     assert_eq!(taken("mac_type: [global]").len(), 5);
+    assert_eq!(taken("mac_type: [\"!global\"]"), ["2001:db8:1::abcd"]);
+    assert_eq!(taken("mac_type: [unicast, \"!local\"]").len(), 5);
+    assert!(taken("mac_type: [multicast]").is_empty());
 }
 
 #[test]

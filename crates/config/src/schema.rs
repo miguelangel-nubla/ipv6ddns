@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 
-use crate::filter::{Family, KindRule, MacPattern, MaskedAddress};
+use crate::filter::{Family, KindRule, MacPattern, MacTypeRule, MaskedAddress};
 use crate::names::NameSpec;
 
 /// A key that takes one value, or a list of them: one needs no dash.
@@ -45,6 +45,23 @@ impl JsonSchema for KindRule {
             .collect();
         json_schema!({
             "description": "A kind of address, or with `!` before it, a kind it is not.",
+            "enum": kinds
+        })
+    }
+}
+
+impl JsonSchema for MacTypeRule {
+    fn schema_name() -> Cow<'static, str> {
+        "MacType".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        let kinds: Vec<String> = crate::filter::MAC_TYPES
+            .iter()
+            .flat_map(|(name, _)| [(*name).to_string(), format!("!{name}")])
+            .collect();
+        json_schema!({
+            "description": "A kind of MAC, or with `!` before it, a kind it is not.",
             "enum": kinds
         })
     }

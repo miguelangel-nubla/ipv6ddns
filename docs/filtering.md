@@ -56,7 +56,7 @@ See the example [this machine](#6-this-machine-ipv6ddns-runs-on).
 ## `mac` and `mac_type`
 
 - **`mac`** is a MAC, or a list of them: the host's MAC is one of these. `00-11-22-33-44-55` and `00:11:22:33:44:55` are the same MAC. A MAC can have a mask after a `/`, for a maker's MACs, or a range: `00:11:22:00:00:00/ff:ff:ff:00:00:00` takes every MAC that starts with 00:11:22. Anything that isn't a MAC is an error at start.
-- **`mac_type`** is a list of kinds the MAC is of, every one: `global`, given by the maker of the hardware, or `local`, given by software, as a random one or a virtual machine's.
+- **`mac_type`** is a list of kinds the MAC is of, every one: `global`, given by the maker of the hardware; `local`, given by software, such as a random MAC or a virtual machine's; `unicast`, of one interface; or `multicast`, of a group. A kind with a `!` before it is one the MAC must not be: `"!local"` takes only MACs from the maker. Quote it, since YAML reads a bare `!` as a tag.
 
 ## `address`
 

@@ -247,6 +247,7 @@ Amazon Route 53, by its API, with the keys of a user: each request signed as AWS
 | `secret_access_key` | secret | **Required.** Its secret. |
 | `hosted_zone_id` | string | **Required.** The identifier of the hosted zone, as `Z0123456789ABCDEFGHIJ`: its name is asked of Route 53. |
 | `ttl` | duration | The TTL of the records: five minutes without it. |
+| `region` | string | The region of the account, as `cn-north-1`: needed only for China and GovCloud, which are apart from the rest of AWS. Route 53 is one service for every other region. |
 
 ## technitium
 
@@ -259,6 +260,7 @@ Technitium DNS Server, by its HTTP API.
 | `token` | secret | **Required.** An API token of the server: *Administration*, *Sessions*, *Create Token*. |
 | `zone` | DNS name | **Required.** The zone the names are of, as `lan.example.com`. It is there already: ipv6ddns makes no zone. |
 | `ttl` | duration | The TTL of the records. Without it a new record has the server's default, and the TTL of one that is there is left as it is. |
+| `tls_fingerprint` | string | The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the certificate must be one the system trusts. |
 
 ## unifi
 

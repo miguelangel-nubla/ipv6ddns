@@ -22,6 +22,9 @@ use crate::app::State;
 
 /// How often the entities are made again of the state.
 const AGAIN: Duration = Duration::from_secs(2);
+/// How long the entities stay as they are, at the least, while Home Assistant is connected: it
+/// takes another only when it connects again, so the device lets it go for each new one.
+const GROW: Duration = Duration::from_secs(10 * 60);
 /// The most a state of Home Assistant's holds.
 const LONGEST: usize = 255;
 /// The file of the device's identity and of the key Home Assistant gave it, in the state
@@ -272,11 +275,12 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
                 hash[0], hash[1], hash[2], hash[3]
             );
         }
-        let entity = |suffix: &str, shown: &str, kind: Kind| Entity {
+        // What a name's update did is a diagnostic, beside its addresses, which are its state.
+        let entity = |suffix: &str, shown: &str, kind: Kind, diagnostic: bool| Entity {
             id: format!("{id}_{suffix}"),
             name: format!("{} {shown}", of.name),
             kind,
-            diagnostic: false,
+            diagnostic,
         };
         out.push((
             entity(
@@ -286,6 +290,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
                     device_class: "",
                     icon: "mdi:ip-network",
                 },
+                false,
             ),
             Now::Text(addresses(&of.addresses)),
         ));
@@ -301,11 +306,12 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
                         device_class: "timestamp",
                         icon: "",
                     },
+                    true,
                 ),
                 when,
             ));
             out.push((
-                entity("update", "update", Kind::Problem),
+                entity("update", "update", Kind::Problem, true),
                 Now::On(of.failed),
             ));
         }
@@ -319,7 +325,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
                 unit: "hosts",
                 icon: "mdi:lan",
             },
-            diagnostic: false,
+            diagnostic: true,
         },
         Now::Number(hosts as f32),
     ));
@@ -382,6 +388,31 @@ pub fn make(
     })
 }
 
+/// The entities shown of those there are `now`: those shown already, in their order, each with
+/// its state now, or none, of a name that went; and, when the list `may_grow`, the new ones after
+/// them. An entity is never taken away while ipv6ddns runs: Home Assistant would have to
+/// connect again, and would show it as gone, though a name that went often comes back.
+fn kept(shown: &mut Vec<Entity>, now: Vec<(Entity, Now)>, may_grow: bool) -> Vec<(Entity, Now)> {
+    let mut states: BTreeMap<String, (Entity, Now)> = now
+        .into_iter()
+        .map(|(entity, state)| (entity.id.clone(), (entity, state)))
+        .collect();
+    let mut out: Vec<(Entity, Now)> = shown
+        .iter()
+        .map(|entity| match states.remove(&entity.id) {
+            Some((_, state)) => (entity.clone(), state),
+            None => (entity.clone(), Now::None),
+        })
+        .collect();
+    if may_grow {
+        for (entity, state) in states.into_values() {
+            shown.push(entity.clone());
+            out.push((entity, state));
+        }
+    }
+    out
+}
+
 /// Keeps the device's entities as the state is, and does what its clients tell it, until
 /// `stop`.
 pub async fn run(
@@ -391,14 +422,25 @@ pub async fn run(
     stop: CancellationToken,
 ) {
     let Made {
+        server,
         entities,
         mut told,
         identity,
         connected,
-        ..
     } = made;
+    let mut shown: Vec<Entity> = Vec::new();
+    let mut grown: Option<tokio::time::Instant> = None;
     loop {
-        let now = Arc::new(self::entities(&state));
+        let all = self::entities(&state);
+        let new = all
+            .iter()
+            .any(|(entity, _)| !shown.iter().any(|known| known.id == entity.id));
+        let unseen = server.trusted.load(std::sync::atomic::Ordering::SeqCst) == 0;
+        let may_grow = new && (unseen || grown.is_none_or(|at| at.elapsed() >= GROW));
+        if may_grow {
+            grown = Some(tokio::time::Instant::now());
+        }
+        let now = Arc::new(kept(&mut shown, all, may_grow));
         entities.send_if_modified(|current| {
             let differs = *current != now;
             if differs {
@@ -480,6 +522,55 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_entity_stays_while_ipv6ddns_runs_and_new_ones_wait_their_turn() {
+        let entity = |id: &str| Entity {
+            id: id.into(),
+            name: id.into(),
+            kind: Kind::Text {
+                device_class: "",
+                icon: "",
+            },
+            diagnostic: false,
+        };
+        let text = |text: &str| Now::Text(text.into());
+        let ids = |of: &[(Entity, Now)]| -> Vec<String> {
+            of.iter().map(|(entity, _)| entity.id.clone()).collect()
+        };
+        let mut shown = Vec::new();
+        let first = kept(
+            &mut shown,
+            vec![(entity("nas"), text("a")), (entity("tv"), text("b"))],
+            true,
+        );
+        assert_eq!(ids(&first), ["nas", "tv"]);
+        // The tv went and a phone came, while the list may not grow: the tv stays, with no
+        // state, and the phone waits.
+        let then = kept(
+            &mut shown,
+            vec![(entity("phone"), text("c")), (entity("nas"), text("a2"))],
+            false,
+        );
+        assert_eq!(
+            then,
+            [(entity("nas"), text("a2")), (entity("tv"), Now::None)]
+        );
+        // Once it may, the phone comes after those there are.
+        let later = kept(
+            &mut shown,
+            vec![(entity("phone"), text("c")), (entity("tv"), text("b"))],
+            true,
+        );
+        assert_eq!(
+            later,
+            [
+                (entity("nas"), Now::None),
+                (entity("tv"), text("b")),
+                (entity("phone"), text("c"))
+            ]
+        );
+    }
 
     #[test]
     fn a_names_addresses_are_one_state_of_255_characters_at_the_most() {

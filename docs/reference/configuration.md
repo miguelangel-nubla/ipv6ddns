@@ -378,7 +378,7 @@ One filter of a task.
 | Key | Takes | |
 |---|---|---|
 | `mac` | one or a list of MAC | The host's MAC is one of these: each a MAC, or a MAC and a mask, as `00:11:22:00:00:00/ff:ff:ff:00:00:00` for every MAC of a maker. |
-| `mac_type` | list of `global`, `local` | The host's MAC is of every one of these kinds. |
+| `mac_type` | list of `global`, `!global`, `local`, `!local`, `unicast`, `!unicast`, `multicast`, `!multicast` | The host's MAC is of every one of these kinds, and of none of those written with a `!` before. |
 | `self` | boolean | Whether the address is of the machine ipv6ddns runs on: true for those alone, false for all but those. |
 | `address` | object | What the address is. |
 

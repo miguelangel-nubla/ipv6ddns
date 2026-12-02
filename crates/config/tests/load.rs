@@ -269,7 +269,7 @@ web:
         "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
         "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, certificates, tasks, web, homeassistant, state_dir",
         "log.level: \"loud\" is none of: debug, info, warn, error",
-        "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl",
+        "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl, tls_fingerprint",
         "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
         "zones.e.zone: the character ' ' can't be in a DNS name: a name has letters, digits, hyphens and underscores, with dots between its parts",
         "zones.d.ttl: 10s is a TTL Cloudflare refuses: write a minute at the least, as ttl: 5m, or leave it out for Cloudflare's automatic one",

@@ -20,9 +20,10 @@ pub struct Filter {
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<MacPattern>")]
     pub mac: Vec<MacPattern>,
-    /// The host's MAC is of every one of these kinds.
+    /// The host's MAC is of every one of these kinds, and of none of those written with a `!`
+    /// before.
     #[serde(default)]
-    pub mac_type: Vec<MacType>,
+    pub mac_type: Vec<MacTypeRule>,
     /// Whether the address is of the machine ipv6ddns runs on: true for those alone, false for
     /// all but those.
     #[serde(default, rename = "self")]
@@ -110,13 +111,61 @@ impl<'de> Deserialize<'de> for Family {
 }
 
 /// A kind of MAC address.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MacType {
     /// Given by the maker of the hardware.
     Global,
     /// Given by software: a random one, or a virtual machine's.
     Local,
+    /// Of one interface.
+    Unicast,
+    /// Of a group: a host doesn't have one, but a table can list one.
+    Multicast,
+}
+
+pub(crate) const MAC_TYPES: &[(&str, MacType)] = &[
+    ("global", MacType::Global),
+    ("local", MacType::Local),
+    ("unicast", MacType::Unicast),
+    ("multicast", MacType::Multicast),
+];
+
+impl MacType {
+    pub fn of(self, mac: Mac) -> bool {
+        match self {
+            Self::Global => !mac.is_local(),
+            Self::Local => mac.is_local(),
+            Self::Unicast => !mac.is_multicast(),
+            Self::Multicast => mac.is_multicast(),
+        }
+    }
+}
+
+/// A kind a MAC must be of, or must not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MacTypeRule {
+    pub kind: MacType,
+    pub not: bool,
+}
+
+impl<'de> Deserialize<'de> for MacTypeRule {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let (not, name) = match text.strip_prefix('!') {
+            Some(name) => (true, name),
+            None => (false, text.as_str()),
+        };
+        match MAC_TYPES.iter().find(|(known, _)| *known == name) {
+            Some((_, kind)) => Ok(Self { kind: *kind, not }),
+            None => {
+                let known: Vec<&str> = MAC_TYPES.iter().map(|(name, _)| *name).collect();
+                Err(de::Error::custom(format!(
+                    "{text:?} is no kind of MAC: write one of {}, with a ! before it for all but that kind",
+                    known.join(", ")
+                )))
+            }
+        }
+    }
 }
 
 /// A kind of address.
@@ -404,10 +453,10 @@ impl Filter {
     pub fn matches(&self, host: &Host, address: &Address) -> bool {
         let mac = host.mac;
         (self.mac.is_empty() || self.mac.iter().any(|pattern| pattern.matches(mac)))
-            && self.mac_type.iter().all(|kind| match kind {
-                MacType::Global => !mac.is_local(),
-                MacType::Local => mac.is_local(),
-            })
+            && self
+                .mac_type
+                .iter()
+                .all(|rule| rule.kind.of(mac) != rule.not)
             && self.own.is_none_or(|own| own == address.own)
             && self.address.matches(mac, address)
     }

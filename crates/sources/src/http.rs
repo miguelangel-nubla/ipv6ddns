@@ -40,10 +40,11 @@ impl Http {
                 (Ipv4Addr::UNSPECIFIED.into(), V4)
             };
             // From an address of the family, so that the connection is of it. A proxy of the
-            // environment is used: the address is then the one the proxy goes out from.
+            // environment is used: the address is then the one the proxy goes out from. A
+            // service that moved is followed, ten times at most, over the same family.
             let client = Client::builder()
                 .local_address(local)
-                .redirect(reqwest::redirect::Policy::none())
+                .redirect(reqwest::redirect::Policy::limited(10))
                 .tls_backend_preconfigured(routers::tls::for_http())
                 .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")))
                 .build()
@@ -209,6 +210,26 @@ mod tests {
             )),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_service_that_moved_is_followed() {
+        let good = serve(&[(200, "203.0.113.5")]).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let moved = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0u8; 2048];
+                let _ = stream.read(&mut request).await;
+                let answer = format!(
+                    "HTTP/1.1 301 Moved\r\nlocation: {good}/ip\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+        let outcome = source(vec![moved]).ask(Duration::from_secs(20)).await;
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.addresses, ["203.0.113.5".parse().unwrap()].into());
     }
 
     #[tokio::test]

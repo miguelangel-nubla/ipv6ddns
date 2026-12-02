@@ -43,6 +43,8 @@ discovery:
 
 A name is whatever the device claims, cleaned into one DNS label. Nothing proves it, and two hosts can claim the same name.
 
+A switch whose ports each have their own MAC sends LLDP from a port's MAC. Its name is then also given to the chassis MAC the frame tells, but only when that MAC has the same first three bytes, the maker's, as the port's. The chassis MAC is only the frame's claim, and this rule stops a host from naming any other host on the link with it.
+
 The web report and `--live` show a host's names under its MAC. Each name lists what said it. `/status.json` has them as the host's `names`, with what said each under `said_by`.
 
 Names are useful in two ways:
