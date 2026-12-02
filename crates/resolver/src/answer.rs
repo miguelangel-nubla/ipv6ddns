@@ -475,10 +475,17 @@ impl View {
         reply.authorities.push(apex);
         // A name above an address that has a name exists, with no data: no such name there
         // would say that nothing is below it.
+        // So is one above a name written, as a PTR of the resolver's own or of a reverse zone.
         let lower = asked.to_lowercase();
+        let mut written = self.own.keys().chain(
+            self.zones
+                .iter()
+                .flat_map(|zone| zone.records.keys().chain(zone.hosts.keys())),
+        );
         if !named
             .iter()
             .any(|(ip, _, _)| lower.zone_of(&reverse::name_of(*ip)))
+            && !written.any(|name| lower.zone_of(name))
         {
             reply.metadata.response_code = ResponseCode::NXDomain;
         }
