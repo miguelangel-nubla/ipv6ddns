@@ -245,7 +245,6 @@ pub async fn run_with(
             name.clone(),
             asks,
             source.settings.every(),
-            source.settings.lifetime(),
             status_tx,
             Arc::clone(&given_changed),
             stop.clone(),

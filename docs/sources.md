@@ -53,9 +53,11 @@ For `dns` and `http`, `family` is `4` alone by default. Both, `4` and `6`, also 
 
 Each type takes its own keys alone. A key of another type, such as `addresses` in an `http` source, is an error, so a source never gives something other than what its keys say.
 
-## Runs and lifetimes
+## Runs
 
-A source runs at start, and then every `every`, five minutes by default. A `homeassistant` source isn't run: Home Assistant gives it the entity's state when it connects, and each time the state changes. A `push` source isn't run either: it is sent its addresses. A `homeassistant` source has no `lifetime`: it keeps its addresses until a new state takes their place.
+A source runs at start, and then every `every`, five minutes by default. A `homeassistant` source isn't run: Home Assistant gives it the entity's state when it connects, and each time the state changes. A `push` source isn't run either: it is sent its addresses.
+
+No source's addresses expire by time, but a `push` source's with a `lifetime`. A source keeps its addresses until a run that works, or a new state, takes their place, however long it fails meanwhile.
 
 A run may take most of the time until the next, and a minute at most. A command that is still running then is ended, along with anything it started, and the run fails.
 
@@ -64,10 +66,12 @@ Each run ends in one of these ways:
 | A run | The source's addresses |
 |---|---|
 | **Works** | The source has the addresses the run gives. An address it no longer gives goes at once, such as the public address from before the ISP changed it. If the run gives none, the source has none, and a name with no other address loses its record |
-| **Fails** | Each address is kept for its `lifetime` after the last run that gave it, three times `every` by default. So a service that is down for a while doesn't take the record away |
-| **Fails in part**, such as one `family` of two, or one line of a command's output that isn't an address | The addresses the run gives are added, and the others are kept for their `lifetime`. A name can have both the old address and the new one until the old one expires |
+| **Fails** | The source keeps the addresses it had, however long it fails. So a service that is down for days doesn't take the record away. The report shows the error |
+| **Fails in part**, such as one `family` of two, or a line of a command's output that isn't an address | Each family the run gives an address of, IPv4 or IPv6, has the run's addresses of it, in place of the old ones. Each family it gives none of keeps the addresses it had. The report shows the error |
 
-An error is logged when it starts, and when it is over: not at each run while it lasts. A `lifetime` shorter than `every` is an error, as an address would expire before it is asked for again. A static source never expires, and takes neither key.
+So with `family` `4` and `6`, a run whose IPv6 service is down still changes the IPv4 address, and keeps the IPv6 one. A command that prints `203.0.113.5` and a line that isn't an address changes the IPv4 addresses to `203.0.113.5` alone, and keeps the IPv6 ones: the line could have been either. A command that fails, exiting non-zero, keeps them all, whatever it printed.
+
+An error is logged when it starts, and when it is over: not at each run while it lasts. An old configuration's `lifetime` in an `http`, `dns` or `command` source is refused as a key it doesn't take: remove it. A static source takes no `every`.
 
 A run that gives no address means different things for different sources:
 
@@ -245,14 +249,13 @@ sources:
     type: command
     command: ./wan_address.sh
     every: 1m
-    lifetime: 5m
 ```
 
 What the script must do:
 
 - **With addresses to give:** print them, one per line, and exit 0.
 - **With none to give:** print nothing and exit 0. The addresses go.
-- **When it can't tell**, for example because the service it asks doesn't answer: exit non-zero. The addresses stay for their `lifetime`. With `set -euo pipefail`, a failing `curl` does that for you.
+- **When it can't tell**, for example because the service it asks doesn't answer: exit non-zero. The addresses stay until a run tells them again. With `set -euo pipefail`, a failing `curl` does that for you.
 
 A line that isn't an address is an error. One example is the `null` that `jq` prints for a missing field. Use `jq -e`, which exits non-zero there instead.
 

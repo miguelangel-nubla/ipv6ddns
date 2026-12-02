@@ -303,7 +303,7 @@
           },
           {
             "title": "http",
-            "description": "The network's public address, as a service of the web tells it: asked over each family.",
+            "description": "The network's public address, as a service of the web tells it: asked over each family.\nWhat it told of a family stays while it can't tell it, however long.",
             "type": "object",
             "properties": {
               "type": {
@@ -340,17 +340,6 @@
                     "type": "null"
                   }
                 ]
-              },
-              "lifetime": {
-                "description": "How long what it told stays when it can't be asked. Default: three times `every`.",
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Duration"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
               }
             },
             "additionalProperties": false,
@@ -360,7 +349,7 @@
           },
           {
             "title": "dns",
-            "description": "The network's public address, as a public resolver tells it: asked directly, over each\nfamily.",
+            "description": "The network's public address, as a public resolver tells it: asked directly, over each\nfamily. What it told of a family stays while it can't tell it, however long.",
             "type": "object",
             "properties": {
               "type": {
@@ -389,17 +378,6 @@
                     "type": "null"
                   }
                 ]
-              },
-              "lifetime": {
-                "description": "How long what it told stays when it can't be asked. Default: three times `every`.",
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Duration"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
               }
             },
             "additionalProperties": false,
@@ -409,7 +387,7 @@
           },
           {
             "title": "command",
-            "description": "The addresses a program prints, one on each line.",
+            "description": "The addresses a program prints, one on each line. What it printed stays while it fails,\nhowever long.",
             "type": "object",
             "properties": {
               "type": {
@@ -429,17 +407,6 @@
               },
               "every": {
                 "description": "How often it is run. Default: 5m.",
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Duration"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              },
-              "lifetime": {
-                "description": "How long what it printed stays when it fails. Default: three times `every`.",
                 "anyOf": [
                   {
                     "$ref": "#/$defs/Duration"
@@ -2360,20 +2327,9 @@
             }
           ],
           "description": "How often it is asked. Default: 5m."
-        },
-        "lifetime": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How long what it told stays when it can't be asked. Default: three times `every`."
         }
       },
-      "description": "The network's public address, as a service of the web tells it: asked over each family."
+      "description": "The network's public address, as a service of the web tells it: asked over each family.\nWhat it told of a family stays while it can't tell it, however long."
     },
     "Dns": {
       "type": "object",
@@ -2402,20 +2358,9 @@
             }
           ],
           "description": "How often it is asked. Default: 5m."
-        },
-        "lifetime": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How long what it told stays when it can't be asked. Default: three times `every`."
         }
       },
-      "description": "The network's public address, as a public resolver tells it: asked directly, over each\nfamily."
+      "description": "The network's public address, as a public resolver tells it: asked directly, over each\nfamily. What it told of a family stays while it can't tell it, however long."
     },
     "Command": {
       "type": "object",
@@ -2443,23 +2388,12 @@
             }
           ],
           "description": "How often it is run. Default: 5m."
-        },
-        "lifetime": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How long what it printed stays when it fails. Default: three times `every`."
         }
       },
       "required": [
         "command"
       ],
-      "description": "The addresses a program prints, one on each line."
+      "description": "The addresses a program prints, one on each line. What it printed stays while it fails,\nhowever long."
     },
     "Settings4": {
       "type": "object",

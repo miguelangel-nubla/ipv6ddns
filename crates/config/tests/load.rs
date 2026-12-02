@@ -516,7 +516,6 @@ sources:
     command: ./wan.sh
     args:
       - --json
-    lifetime: 1h
   fixed:
     type: static
     addresses:
@@ -547,11 +546,11 @@ tasks:
     assert_eq!(kinds, ["dns", "http", "command", "static", "push"]);
     let times = |name: &str| {
         let settings = &config.sources[name].settings;
-        (settings.every().as_secs(), settings.lifetime().as_secs())
+        settings.every().as_secs()
     };
-    assert_eq!(times("wan"), (300, 900));
-    assert_eq!(times("both"), (60, 180));
-    assert_eq!(times("script"), (300, 3600));
+    assert_eq!(times("wan"), 300);
+    assert_eq!(times("both"), 60);
+    assert_eq!(times("script"), 300);
     assert_eq!(config.tasks["web"].sources, ["wan", "fixed"]);
     assert_eq!(
         config.tasks["web"].hosts[0]
@@ -592,7 +591,7 @@ sources:
     type: command
     command: ./wan.sh
     every: 10m
-    lifetime: 1m
+    lifetime: 1h
   j:
     type: dns
 zones:
@@ -640,10 +639,10 @@ tasks:
             "sources.a.type: it is missing: write the source's type, one of static, http, dns, command, push, homeassistant",
             "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, command, push, homeassistant",
             "sources.g,h: the name of a push source is the hostname its router sends: it has no comma, no slash and no space around it",
-            "sources.c.addresses: there is no such key here: the keys are family, urls, every, lifetime",
+            "sources.c.addresses: there is no such key here: the keys are family, urls, every",
             "sources.d.family: 5 is no family of addresses: write 4 or 6",
             "sources.e.addresses: \"home\" is not an address: write it as 203.0.113.5 or 2001:db8::1",
-            "sources.f.lifetime: it is shorter than every, so an address would expire before it is asked again: write one at least as long",
+            "sources.f.lifetime: there is no such key here: the keys are command, args, every",
             "sources.i.password: it is missing, and no key's permission of addresses names the source: write the password its router sends, or such a permission",
             "tasks.none.hosts: it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:",
             "tasks.other.sources[0]: there is no source wan: the sources are a, b, g,h, i, c, d, e, f, j",

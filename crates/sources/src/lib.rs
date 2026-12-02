@@ -2,9 +2,10 @@
 //! address of a connection. Each is asked every so often, and what it answers is given to the
 //! names of the tasks that name it.
 //!
-//! What a source that is asked last answered stays for its lifetime, so that a service that
-//! fails for a while doesn't remove a name's records: see [`Kept`]. A source of Home
-//! Assistant's has no lifetime: see [`homeassistant`].
+//! What a source last answered stays until an answer takes its place, so that a service that
+//! fails for a while, however long, doesn't remove a name's records: see [`Kept`]. Nothing of a
+//! source expires by time, as of a source of Home Assistant's: see [`homeassistant`]. A push
+//! source alone may have a lifetime: see [`push`].
 
 mod command;
 mod dns;
@@ -13,13 +14,12 @@ mod http;
 pub mod push;
 mod run;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
-use tokio::time::Instant;
 use values::Span;
 
 pub use push::Push;
@@ -49,45 +49,37 @@ pub trait Source: Send {
     async fn ask(&mut self, within: Duration) -> Outcome;
 }
 
-/// The addresses a source told, each until it expires.
+/// The addresses a source told, until an answer takes their place: none expires by time.
 ///
 /// - **An answer without an error** is all there is: an address it no longer has goes at once.
-/// - **An answer with an error** adds what it has, and removes nothing: what was there stays
-///   until its lifetime ends, as the source could not say whether it still holds.
+/// - **An answer with an error** takes the place of what it had of each family it told an
+///   address of, and keeps what it had of the others: those are the families it could not
+///   tell, as one of two that failed, or a command's line that is no address. An answer with an
+///   error and no address keeps all it had.
 #[derive(Debug, Default)]
 pub struct Kept {
-    until: BTreeMap<IpAddr, Instant>,
+    addresses: BTreeSet<IpAddr>,
 }
 
 impl Kept {
     /// Takes in an answer. It returns whether the addresses changed.
-    pub fn take(&mut self, outcome: &Outcome, lifetime: Duration, now: Instant) -> bool {
-        let before = self.addresses(now);
+    pub fn take(&mut self, outcome: &Outcome) -> bool {
+        let before = self.addresses.clone();
         if outcome.error.is_none() {
-            self.until.clear();
+            self.addresses.clone_from(&outcome.addresses);
+        } else {
+            let told = |v6: bool| outcome.addresses.iter().any(|ip| ip.is_ipv6() == v6);
+            let (v4, v6) = (told(false), told(true));
+            self.addresses
+                .retain(|ip| if ip.is_ipv6() { !v6 } else { !v4 });
+            self.addresses.extend(&outcome.addresses);
         }
-        for ip in &outcome.addresses {
-            self.until.insert(*ip, now + lifetime);
-        }
-        self.addresses(now) != before
+        self.addresses != before
     }
 
-    /// The addresses that have not expired.
-    pub fn addresses(&self, now: Instant) -> BTreeSet<IpAddr> {
-        self.until
-            .iter()
-            .filter(|(_, until)| **until > now)
-            .map(|(ip, _)| *ip)
-            .collect()
-    }
-
-    /// When the next of them expires.
-    pub fn next_expiry(&self, now: Instant) -> Option<Instant> {
-        self.until
-            .values()
-            .filter(|until| **until > now)
-            .min()
-            .copied()
+    /// The addresses it has.
+    pub fn addresses(&self) -> &BTreeSet<IpAddr> {
+        &self.addresses
     }
 }
 
@@ -97,6 +89,7 @@ fn default_families() -> Vec<u8> {
 }
 
 /// The network's public address, as a service of the web tells it: asked over each family.
+/// What it told of a family stays while it can't tell it, however long.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Http {
@@ -110,13 +103,10 @@ pub struct Http {
     /// How often it is asked. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
-    /// How long what it told stays when it can't be asked. Default: three times `every`.
-    #[serde(default)]
-    pub lifetime: Option<Span>,
 }
 
 /// The network's public address, as a public resolver tells it: asked directly, over each
-/// family.
+/// family. What it told of a family stays while it can't tell it, however long.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Dns {
@@ -126,12 +116,10 @@ pub struct Dns {
     /// How often it is asked. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
-    /// How long what it told stays when it can't be asked. Default: three times `every`.
-    #[serde(default)]
-    pub lifetime: Option<Span>,
 }
 
-/// The addresses a program prints, one on each line.
+/// The addresses a program prints, one on each line. What it printed stays while it fails,
+/// however long.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Command {
@@ -144,9 +132,6 @@ pub struct Command {
     /// How often it is run. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
-    /// How long what it printed stays when it fails. Default: three times `every`.
-    #[serde(default)]
-    pub lifetime: Option<Span>,
 }
 
 /// The addresses in the state of an entity of Home Assistant's, or of its attribute. They
@@ -231,24 +216,15 @@ impl Settings {
         }
     }
 
-    fn times(&self) -> (Option<Span>, Option<Span>) {
-        match self {
-            Self::Static(_) | Self::Push(_) | Self::HomeAssistant(_) => (None, None),
-            Self::Http(s) => (s.every, s.lifetime),
-            Self::Dns(s) => (s.every, s.lifetime),
-            Self::Command(s) => (s.every, s.lifetime),
-        }
-    }
-
     /// How often it is asked: every five minutes, without `every`.
     pub fn every(&self) -> Duration {
-        self.times().0.map_or(EVERY, |span| span.0)
-    }
-
-    /// How long what it told stays without being told again: three times `every`, without
-    /// `lifetime`.
-    pub fn lifetime(&self) -> Duration {
-        self.times().1.map_or(self.every() * 3, |span| span.0)
+        let every = match self {
+            Self::Static(_) | Self::Push(_) | Self::HomeAssistant(_) => None,
+            Self::Http(s) => s.every,
+            Self::Dns(s) => s.every,
+            Self::Command(s) => s.every,
+        };
+        every.map_or(EVERY, |span| span.0)
     }
 
     /// What the types can't say: said at its key.
@@ -334,9 +310,6 @@ impl Settings {
         if self.every() < Duration::from_secs(1) {
             return Err("every: less than a second asks without a pause: write a second at the least, as every: 5m".into());
         }
-        if self.lifetime() < self.every() {
-            return Err("lifetime: it is shorter than every, so an address would expire before it is asked again: write one at least as long".into());
-        }
         Ok(())
     }
 
@@ -401,43 +374,31 @@ mod tests {
         }
     }
 
-    const LIFETIME: Duration = Duration::from_secs(900);
-
-    #[tokio::test(start_paused = true)]
-    async fn an_answer_is_all_there_is_and_a_failure_removes_nothing() {
+    #[test]
+    fn an_answer_is_all_there_is_and_a_failure_keeps_what_it_could_not_tell() {
         let mut kept = Kept::default();
-        let now = Instant::now;
-        assert!(kept.take(&told(&["203.0.113.5"], None), LIFETIME, now()));
+        assert!(kept.take(&told(&["203.0.113.5"], None)));
         assert!(
-            !kept.take(&told(&["203.0.113.5"], None), LIFETIME, now()),
+            !kept.take(&told(&["203.0.113.5"], None)),
             "the same again changes nothing"
         );
         // The address changed: the old one goes at once.
-        assert!(kept.take(&told(&["203.0.113.6"], None), LIFETIME, now()));
-        assert_eq!(kept.addresses(now()), set(&["203.0.113.6"]));
+        assert!(kept.take(&told(&["203.0.113.6", "2001:db8::1"], None)));
+        assert_eq!(kept.addresses(), &set(&["203.0.113.6", "2001:db8::1"]));
 
-        // The service fails: what it told stays, for its lifetime.
-        tokio::time::advance(Duration::from_secs(600)).await;
-        assert!(!kept.take(&Outcome::failed("no answer"), LIFETIME, now()));
-        assert_eq!(kept.addresses(now()), set(&["203.0.113.6"]));
-        assert_eq!(
-            kept.next_expiry(now()),
-            Some(now() + Duration::from_secs(300))
-        );
-        tokio::time::advance(Duration::from_secs(301)).await;
-        assert!(kept.addresses(now()).is_empty());
+        // The service fails: all it told stays.
+        assert!(!kept.take(&Outcome::failed("no answer")));
+        assert_eq!(kept.addresses(), &set(&["203.0.113.6", "2001:db8::1"]));
 
-        // One family answered and the other failed: what is told is added, and nothing goes.
-        kept.take(&told(&["203.0.113.6"], None), LIFETIME, now());
-        assert!(kept.take(
-            &told(&["2001:db8::1"], Some("no IPv4 answer")),
-            LIFETIME,
-            now()
-        ));
-        assert_eq!(kept.addresses(now()), set(&["203.0.113.6", "2001:db8::1"]));
+        // One family answered and the other failed: the one answered takes the place of what
+        // it had, and the other keeps it.
+        assert!(kept.take(&told(&["2001:db8::2"], Some("no IPv4 answer"))));
+        assert_eq!(kept.addresses(), &set(&["203.0.113.6", "2001:db8::2"]));
+        assert!(kept.take(&told(&["203.0.113.7"], Some("no IPv6 answer"))));
+        assert_eq!(kept.addresses(), &set(&["203.0.113.7", "2001:db8::2"]));
         // No address, said without an error, is no address.
-        assert!(kept.take(&told(&[], None), LIFETIME, now()));
-        assert!(kept.addresses(now()).is_empty());
+        assert!(kept.take(&told(&[], None)));
+        assert!(kept.addresses().is_empty());
     }
 
     #[test]
@@ -445,10 +406,7 @@ mod tests {
         let read =
             |kind: &str, json: serde_json::Value| Settings::read(kind, json).unwrap().unwrap();
         let http = read("http", serde_json::json!({}));
-        assert_eq!(
-            (http.every(), http.lifetime()),
-            (Duration::from_secs(300), Duration::from_secs(900))
-        );
+        assert_eq!(http.every(), Duration::from_secs(300));
         assert!(http.check().is_ok());
         for (kind, json, key) in [
             (
@@ -478,11 +436,6 @@ mod tests {
             ),
             (
                 "dns",
-                serde_json::json!({"every": "5m", "lifetime": "1m"}),
-                "lifetime: it is shorter than every",
-            ),
-            (
-                "dns",
                 serde_json::json!({"every": "100ms"}),
                 "every: less than a second",
             ),
@@ -491,6 +444,18 @@ mod tests {
             assert!(error.starts_with(key), "{error}");
         }
         assert!(Settings::read("ping", serde_json::json!({})).is_none());
+        // A lifetime, as one was before, is refused: nothing of these expires.
+        for (kind, json) in [
+            ("http", serde_json::json!({"lifetime": "15m"})),
+            ("dns", serde_json::json!({"lifetime": "15m"})),
+            (
+                "command",
+                serde_json::json!({"command": "./wan.sh", "lifetime": "15m"}),
+            ),
+        ] {
+            let error = Settings::read(kind, json).unwrap().unwrap_err().to_string();
+            assert!(error.contains("unknown field `lifetime`"), "{error}");
+        }
         let error = read(
             "push",
             serde_json::json!({"password": "x", "lifetime": "5s"}),

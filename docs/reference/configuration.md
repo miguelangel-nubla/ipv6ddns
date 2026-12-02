@@ -141,7 +141,7 @@ Addresses written here.
 
 ### type: http
 
-The network's public address, as a service of the web tells it: asked over each family.
+The network's public address, as a service of the web tells it: asked over each family. What it told of a family stays while it can't tell it, however long.
 
 | Key | Takes | |
 |---|---|---|
@@ -149,22 +149,20 @@ The network's public address, as a service of the web tells it: asked over each 
 | `family` | list of number | The families asked about, each `4` or `6`: IPv4 alone, without it. |
 | `urls` | list of string | The URLs that answer with the address of whoever asks, as text, tried in turn: three public services, without it. |
 | `every` | duration | How often it is asked. Default: 5m. |
-| `lifetime` | duration | How long what it told stays when it can't be asked. Default: three times `every`. |
 
 ### type: dns
 
-The network's public address, as a public resolver tells it: asked directly, over each family.
+The network's public address, as a public resolver tells it: asked directly, over each family. What it told of a family stays while it can't tell it, however long.
 
 | Key | Takes | |
 |---|---|---|
 | `type` | string | **Required:** `dns`. |
 | `family` | list of number | The families asked about, each `4` or `6`: IPv4 alone, without it. |
 | `every` | duration | How often it is asked. Default: 5m. |
-| `lifetime` | duration | How long what it told stays when it can't be asked. Default: three times `every`. |
 
 ### type: command
 
-The addresses a program prints, one on each line.
+The addresses a program prints, one on each line. What it printed stays while it fails, however long.
 
 | Key | Takes | |
 |---|---|---|
@@ -172,7 +170,6 @@ The addresses a program prints, one on each line.
 | `command` | string | **Required.** The program that prints the addresses, one on each line. It is run as it is, with no shell, in the folder of the configuration. |
 | `args` | list of string | Its arguments, each as the program gets it. |
 | `every` | duration | How often it is run. Default: 5m. |
-| `lifetime` | duration | How long what it printed stays when it fails. Default: three times `every`. |
 
 ### type: push
 

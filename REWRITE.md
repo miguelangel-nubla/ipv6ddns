@@ -194,8 +194,7 @@ sources:                     # addresses that are not found on the network
     type: dns                # or http, command, static, push: each with its own keys
     family:                  # IPv4 alone, without it
       - 4
-    every: 5m                # was interval
-    lifetime: 15m            # how long what it told stays while it fails: three times every
+    every: 5m                # was interval: what it told stays while it fails, however long
   router:
     type: push               # what a router sends to /nic/update of web.listen, as to a
     password: ${PUSH}        # DynDNS service: its hostname is the source's name
@@ -422,7 +421,6 @@ sources:
     type: homeassistant
     entity: sensor.router_wan_ip
     attribute: wan_ip        # optional
-    lifetime: 15m
 ```
 
 What differs from the Go's:
