@@ -45,7 +45,7 @@ How the hosts of the network are found: on which interfaces, by which protocols,
 | `exclude_interfaces` | list of string | The interfaces it doesn't run on, each a name or a pattern of names, as `docker*`. |
 | `lifetime` | duration | How long an address stays after it was last seen. |
 | `rediscover` | duration | How often every host is asked for again: a third of the lifetime, without it. |
-| `ipv4` | boolean | Whether the IPv4 addresses of the hosts are found too: not without it. |
+| `ipv4` | boolean | Whether this machine looks for the IPv4 hosts itself: asks every address of its networks over ARP, hears ARP, and asks their names over IPv4. Off by default. The IPv4 addresses told otherwise are kept either way: by the system's own neighbor table, a plugin's neighbors and leases, and a DHCP server's updates. |
 | `name_servers` | list of string | The DNS servers asked for the name of an address: each an address, with a port or without, as `192.168.1.1` or `[fd00::1]:5353`. |
 | `solicit` | object | Asking for addresses that no traffic shows. |
 
@@ -386,7 +386,7 @@ What a filter says of the address.
 
 | Key | Takes | |
 |---|---|---|
-| `family` | list of `4` or `6` | Its family is one of these: IPv6 alone, without it. |
+| `family` | list of `4` or `6` | Its family is one of these: 4, 6, or both. Both, without it. |
 | `type` | list of kind of address | It is of every one of these kinds, and of none of those written with a `!` before. |
 | `prefix` | network | It is in this network. |
 | `prefix_source` | string | It is in the IPv6 prefix that the router of this push source sent last: an IPv4 address passes, and every address until the router sends one. |

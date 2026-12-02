@@ -253,6 +253,7 @@ tasks:
                     name: (*name).to_string(),
                     origin,
                     whose: Whose::Mac(mac(*last)),
+                    lifetime: None,
                 }),
                 now,
             );
@@ -456,13 +457,17 @@ tasks:
         };
         assert_eq!(
             www(&Given::default()),
-            "www = 2001:db8:1::55 2001:db8:2::55",
+            "www = 192.168.1.5 2001:db8:1::55 2001:db8:2::55",
             "until a prefix is sent"
         );
         let mut sent = Given::default();
         sent.prefixes
             .insert("wan".into(), "2001:db8:2::/64".parse().unwrap());
-        assert_eq!(www(&sent), "www = 2001:db8:2::55");
+        assert_eq!(
+            www(&sent),
+            "www = 192.168.1.5 2001:db8:2::55",
+            "an IPv4 address passes"
+        );
 
         // The host goes: the name keeps the source's address.
         let alone = desired(&config, &hosts(&[], &[]), &given);

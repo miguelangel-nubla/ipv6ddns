@@ -98,10 +98,13 @@ fn taken(yaml: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_filter_that_says_nothing_takes_the_ipv6_addresses_that_work_past_their_link() {
+fn a_filter_that_says_nothing_takes_the_addresses_of_both_families_that_work_past_their_link() {
     assert_eq!(
         taken("{}"),
         [
+            "93.184.216.9",
+            "100.64.0.9",
+            "192.168.1.5",
             "2001:db8:1::1",
             "2001:db8:1::5",
             "2001:db8:1::7e57",
@@ -117,18 +120,22 @@ fn a_host_is_told_by_its_mac() {
     assert_eq!(
         taken(&format!("mac: {NAS}")),
         [
+            "192.168.1.5",
             "2001:db8:1::5",
             "2001:db8:1:0:211:22ff:fe33:4455",
             "fd00::5"
         ]
     );
-    assert_eq!(taken(&format!("mac: [{PHONE}, {SELF}]")).len(), 3);
+    assert_eq!(taken(&format!("mac: [{PHONE}, {SELF}]")).len(), 5);
     // Every MAC of a maker, by its first three bytes: the NAS and the machine itself.
-    assert_eq!(taken("mac: 00:11:22:00:00:00/ff:ff:ff:00:00:00").len(), 5);
-    assert_eq!(taken("mac_type: [local]"), ["2001:db8:1::abcd"]);
-    assert_eq!(taken("mac_type: [global]").len(), 5);
-    assert_eq!(taken("mac_type: [\"!global\"]"), ["2001:db8:1::abcd"]);
-    assert_eq!(taken("mac_type: [unicast, \"!local\"]").len(), 5);
+    assert_eq!(taken("mac: 00:11:22:00:00:00/ff:ff:ff:00:00:00").len(), 6);
+    assert_eq!(
+        taken("mac_type: [local]"),
+        ["93.184.216.9", "100.64.0.9", "2001:db8:1::abcd"]
+    );
+    assert_eq!(taken("mac_type: [global]").len(), 6);
+    assert_eq!(taken("mac_type: [\"!global\"]").len(), 3);
+    assert_eq!(taken("mac_type: [unicast, \"!local\"]").len(), 6);
     assert!(taken("mac_type: [multicast]").is_empty());
 }
 
@@ -180,6 +187,31 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
         ["93.184.216.9"]
     );
     assert_eq!(taken("address:\n  type: [ula]"), ["fd00::5"]);
+    // For a public zone: of both families, what the internet reaches alone, and no private
+    // IPv4, shared one, ULA or link-local one.
+    assert_eq!(
+        taken("address:\n  type: [global]"),
+        [
+            "93.184.216.9",
+            "2001:db8:1::1",
+            "2001:db8:1::5",
+            "2001:db8:1::7e57",
+            "2001:db8:1::abcd",
+            "2001:db8:1:0:211:22ff:fe33:4455"
+        ]
+    );
+    assert_eq!(
+        taken("address:\n  family: [6]"),
+        [
+            "2001:db8:1::1",
+            "2001:db8:1::5",
+            "2001:db8:1::7e57",
+            "2001:db8:1::abcd",
+            "2001:db8:1:0:211:22ff:fe33:4455",
+            "fd00::5"
+        ],
+        "as it was by default"
+    );
     assert_eq!(
         taken("address:\n  type: [global, eui64]"),
         ["2001:db8:1:0:211:22ff:fe33:4455"]
@@ -198,7 +230,7 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
 #[test]
 fn this_machine_is_taken_or_left_out() {
     assert_eq!(taken("self: true"), ["2001:db8:1::1", "2001:db8:1::7e57"]);
-    assert_eq!(taken("self: false").len(), 4);
+    assert_eq!(taken("self: false").len(), 7);
 }
 
 #[test]
@@ -233,7 +265,7 @@ fn an_address_is_told_by_how_it_was_seen() {
     );
     assert_eq!(
         taken("address:\n  seen:\n    - reported:\n        by: router"),
-        ["2001:db8:1::abcd"]
+        ["192.168.1.5", "2001:db8:1::abcd"]
     );
     assert_eq!(
         taken("address:\n  family: [4]\n  seen:\n    - reported:\n        from: leases"),

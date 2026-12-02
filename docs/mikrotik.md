@@ -3,7 +3,7 @@
 ipv6ddns works with MikroTik RouterOS in three ways, which you can use separately or together:
 
 1. **[DNS provider](#dns-provider):** it keeps static DNS records (`/ip/dns/static`) on the router for the hosts it discovers, for example `nas.lan` -> `fd00::1`.
-2. **[Discovery plugin](#discovery-plugin):** it reads the router's neighbor tables to find the hosts of the network. It finds IPv6 hosts, and IPv4 hosts too with `discovery.ipv4`.
+2. **[Discovery plugin](#discovery-plugin):** it reads the router's neighbor tables to find the hosts of the network. It finds the hosts of both families.
 3. **[Container host](#running-as-a-container-on-routeros):** it runs on the router itself, so you need no separate server.
 
 For example, you run ipv6ddns in a container on your MikroTik router. When your NAS and your IoT devices come online, it finds them and at once gives them local names in the router's DNS, such as `nas.lan` and `cam.lan`. All your Wi-Fi clients can then reach them by name.

@@ -892,8 +892,13 @@ fn discovery_settings(settings: &discovery::Settings) -> Line {
             kept(settings.table.ipv6, "not kept")
         )),
         Line::new(format!(
-            "IPv4 addresses: {}",
-            kept(settings.table.ipv4, "not looked for")
+            "IPv4 addresses: {}; {}",
+            kept(settings.table.ipv4, "not kept"),
+            if settings.ipv4 {
+                "looked for over ARP"
+            } else {
+                "not looked for, only those told of"
+            }
         )),
         Line::new(format!(
             "Names: {}",

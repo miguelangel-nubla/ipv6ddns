@@ -15,6 +15,10 @@ use crate::run::{Hosts, Reports};
 pub struct Settings {
     /// The lifetimes of what the table keeps.
     pub table: Config,
+    /// Whether this machine looks for IPv4 hosts itself: asks for them over ARP, hears ARP, and
+    /// asks their names over IPv4. The IPv4 addresses told otherwise, by the system's own
+    /// neighbor table, a plugin or a DHCP server, are kept without it.
+    pub ipv4: bool,
     /// The interfaces it runs on.
     pub interfaces: Selection,
     /// How often every host is asked for again, whether or not something is about to expire.
@@ -31,6 +35,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             table: Config::default(),
+            ipv4: false,
             interfaces: Selection::default(),
             rediscover: Duration::from_secs(1200),
             name_servers: Vec::new(),
@@ -155,7 +160,7 @@ mod system {
                 crate::names::worker::Settings {
                     rediscover: settings.rediscover,
                     lifetime,
-                    ipv4: settings.table.ipv4.is_some(),
+                    ipv4: settings.ipv4,
                     servers: settings.name_servers.clone(),
                 },
                 links_rx.clone(),
@@ -206,11 +211,7 @@ mod system {
 
         /// Opens the sockets, before anything starts.
         pub(super) fn open(settings: &Settings) -> io::Result<Packets> {
-            let arp = match settings
-                .table
-                .ipv4
-                .map(|_| PacketSocket::open(ETHERTYPE_ARP))
-            {
+            let arp = match settings.ipv4.then(|| PacketSocket::open(ETHERTYPE_ARP)) {
                 Some(Ok(socket)) => Some(socket),
                 // Linux finds no IPv4 host without it.
                 #[cfg(target_os = "linux")]
@@ -264,7 +265,7 @@ mod system {
                     stop.clone(),
                 ));
             }
-            if settings.table.ipv4.is_none() {
+            if !settings.ipv4 {
                 return;
             }
             let (reports, traffic, rediscover, stop) = (

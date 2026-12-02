@@ -222,11 +222,32 @@ fn a_record_that_ends_leaves_the_others() {
 
 #[test]
 fn a_family_the_table_does_not_take_is_left_out() {
-    let mut t = Table::new(Config::default());
+    let mut t = Table::new(Config {
+        ipv4: None,
+        ..both()
+    });
     let now = Instant::now() + HOUR;
     assert!(!t.apply(seen(mac(1), "192.168.1.10", ndp(0)), now).changed);
     assert!(t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now).changed);
     assert_eq!(t.snapshot().address_count(), 1);
+}
+
+#[test]
+fn an_ipv4_address_told_is_kept_by_default() {
+    // Whether the discovery looks for IPv4 hosts itself or not, what tells one is kept: a
+    // router's neighbors, and the names of a DHCP server.
+    let mut t = Table::new(Config::default());
+    let now = Instant::now() + HOUR;
+    assert!(
+        t.apply(seen(mac(1), "192.168.1.10", neighbors("router")), now)
+            .changed
+    );
+    let dhcp = NameOrigin::Reported {
+        by: Reporter::plugin("kea", "update"),
+        from: None,
+    };
+    t.apply(named("nas", dhcp, Whose::Address(ip("192.168.1.10"))), now);
+    assert_eq!(names(&mut t, mac(1)), ["nas"]);
 }
 
 #[test]
@@ -440,6 +461,7 @@ fn an_address_moves_to_the_mac_that_showed_it_last_on_a_link() {
                 on: Some(eth(0)),
             },
             whose: Whose::Mac(mac(1)),
+            lifetime: None,
         }),
         now,
     );
@@ -751,6 +773,7 @@ fn named(name: &str, origin: NameOrigin, whose: Whose) -> Event {
         name: name.into(),
         origin,
         whose,
+        lifetime: None,
     })
 }
 
@@ -891,6 +914,84 @@ fn a_name_withdrawn_goes_at_once_unless_another_says_it() {
         t.names.len() == 1 && t.said.len() == 1,
         "the name mDNS says alone"
     );
+}
+
+fn lasting(name: &str, whose: Whose, lifetime: Duration) -> Event {
+    Event::Name(Claim {
+        name: name.into(),
+        origin: mdns(0),
+        whose,
+        lifetime: Some(lifetime),
+    })
+}
+
+#[test]
+fn a_goodbye_takes_the_name_from_its_host_alone() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
+    // Two devices that say one name, as two of a kind that came with the same.
+    t.apply(named("printer", mdns(0), sender("2001:db8::1")), now);
+    t.apply(named("printer", mdns(0), sender("2001:db8::2")), now);
+    t.apply(named("printer", router_lease(), Whose::Mac(mac(2))), now);
+    assert_eq!(names(&mut t, mac(1)), ["printer"]);
+
+    let goodbye = |from| lasting("printer", sender(from), Duration::ZERO);
+    let effects = t.apply(goodbye("2001:db8::1"), now + secs(1));
+    assert!(effects.changed);
+    assert_eq!(
+        effects.notices,
+        [Notice::NameWithdrawn {
+            of: Holder::Mac(mac(1)),
+            name: HostName::clean("printer").unwrap(),
+            origin: mdns(0),
+        }]
+    );
+    assert!(names(&mut t, mac(1)).is_empty());
+    assert_eq!(names(&mut t, mac(2)), ["printer"], "the other device's");
+
+    let effects = t.apply(goodbye("2001:db8::2"), now + secs(2));
+    assert!(effects.changed && effects.notices.is_empty());
+    assert_eq!(
+        names(&mut t, mac(2)),
+        ["printer"],
+        "the router still says it"
+    );
+    assert!(
+        !t.apply(goodbye("2001:db8::2"), now + secs(3)).changed,
+        "said already"
+    );
+}
+
+#[test]
+fn a_name_lasts_as_long_as_its_claim_says() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
+    t.apply(lasting("nas", Whose::Mac(mac(1)), secs(120)), now);
+    // A zero from a DNS server is no goodbye: it is told as a second, which is kept a minute.
+    t.apply(lasting("tv", Whose::Mac(mac(2)), secs(1)), now);
+    let expires = |t: &mut Table, m: Mac| {
+        t.snapshot().hosts[&m]
+            .names
+            .values()
+            .next()
+            .map(|n| n.expires)
+    };
+    assert_eq!(expires(&mut t, mac(1)), Some(now + secs(120)));
+    assert_eq!(expires(&mut t, mac(2)), Some(now + secs(60)));
+    let effects = run(&mut t, now + secs(121));
+    assert_eq!(effects.notices.len(), 2, "{:?}", effects.notices);
+    assert!(names(&mut t, mac(1)).is_empty() && names(&mut t, mac(2)).is_empty());
+
+    // One without a lifetime of its own lasts the table's, and the latest claim says.
+    t.apply(named("nas", mdns(0), Whose::Mac(mac(1))), now + secs(200));
+    assert_eq!(expires(&mut t, mac(1)), Some(now + secs(200) + HOUR));
+    t.apply(
+        lasting("nas", Whose::Mac(mac(1)), secs(4500)),
+        now + secs(300),
+    );
+    assert_eq!(expires(&mut t, mac(1)), Some(now + secs(4800)));
 }
 
 #[test]

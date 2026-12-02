@@ -62,14 +62,14 @@ See the example [this machine](#6-this-machine-ipv6ddns-runs-on).
 
 | Key | Takes | Matches |
 |---|---|---|
-| `family` | A list of `4` and `6` | An address of one of these families. Default: `6` alone |
+| `family` | A list of `4` and `6` | An address of one of these families. Default: both |
 | `type` | A list of kinds | An address of every kind in the list, and of none written with a `!` |
 | `prefix` | One network | An address inside it |
 | `prefix_source` | A push source | An address inside the IPv6 prefix that source's router sent last |
 | `mask` | A list of `VALUE/MASK` | An address that matches every one of them |
 | `seen`, `not_seen` | Lists of ways | An address by how it was seen: see [`seen`](#seen-and-not_seen) |
 
-**`family`** is IPv6 alone by default. That way, a filter that names a device's MAC doesn't also send the device's private IPv4 addresses to a public DNS once IPv4 discovery finds them. Give `4`, or both, for IPv4. For example, `family` `4` with `type` `private` takes a device's `192.168.x.x` address, for a local DNS.
+**`family`** is both by default: a filter that names a device's MAC takes its IPv4 addresses and its IPv6 ones. For a public zone, take `type` `global`, which keeps only the addresses the internet reaches, and drops a private IPv4, a ULA and a link-local address. Give `4` or `6` for one family alone. For example, `family` `4` with `type` `private` takes a device's `192.168.x.x` address, for a local DNS.
 
 **`prefix`** is a network, for example `2001:db8::/32`. The address must be inside it.
 
@@ -380,4 +380,4 @@ discovery:
     - hassio
 ```
 
-For a local DNS, use the machine's LAN address instead: `self: true` with `address` `family` `4` and `type` `private`, and `discovery.ipv4: true`.
+For a local DNS, use the machine's LAN address instead: `self: true` with `address` `family` `4` and `type` `private`.

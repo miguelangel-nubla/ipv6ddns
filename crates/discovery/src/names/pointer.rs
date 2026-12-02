@@ -33,7 +33,8 @@ pub enum Answer {
     Other,
     /// It answers, with no name.
     Nothing,
-    Name(String),
+    /// The name, and how long the answer may be kept, in seconds.
+    Name(String, u32),
 }
 
 pub fn read(packet: &[u8], asked: IpAddr) -> Answer {
@@ -55,7 +56,9 @@ pub fn read(packet: &[u8], asked: IpAddr) -> Answer {
         .iter()
         .take(usize::from(message.answers))
         .find_map(|record| match &record.data {
-            Data::Ptr(target) if record.name == name => Some(Answer::Name(target.clone())),
+            Data::Ptr(target) if record.name == name => {
+                Some(Answer::Name(target.clone(), record.ttl))
+            }
             _ => None,
         })
         .unwrap_or(Answer::Nothing)
@@ -76,7 +79,7 @@ mod tests {
         let question = question(7, asked, true).unwrap();
         let name = dns::reverse_name(asked);
         let named = answer(&question, &[(&name, 1, 30, Data::Ptr("nas.lan".into()))]);
-        assert_eq!(read(&named, asked), Answer::Name("nas.lan".into()));
+        assert_eq!(read(&named, asked), Answer::Name("nas.lan".into(), 30));
         assert_eq!(
             read(&named, ip("192.168.1.8")),
             Answer::Other,

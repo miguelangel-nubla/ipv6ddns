@@ -111,9 +111,15 @@ fn a_configuration_is_read_into_its_types() {
         Duration::from_secs(600),
         "a third of the lifetime"
     );
-    assert_eq!(config.discovery.table.ipv4, None, "not unless it is asked");
+    assert!(!config.discovery.ipv4, "not looked for unless it is asked");
+    assert_eq!(
+        config.discovery.table.ipv4,
+        Some(Duration::from_secs(1800)),
+        "kept whatever tells them, as long as IPv6 ones"
+    );
     let with_ipv4 = load("discovery:\n  ipv4: true\n  lifetime: 10m\n", &sources())
         .unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert!(with_ipv4.discovery.ipv4);
     assert_eq!(
         with_ipv4.discovery.table.ipv4,
         Some(Duration::from_secs(600))

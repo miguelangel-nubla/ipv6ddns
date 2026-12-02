@@ -205,6 +205,7 @@ impl Asked {
             return Vec::new();
         }
         let on = link.interface.clone();
+        // Kept for the discovery's lifetime of names.
         let answered = |protocol, name: String, about| {
             vec![
                 Event::Hint(Hint {
@@ -226,6 +227,7 @@ impl Asked {
                         about,
                         via: None,
                     },
+                    lifetime: None,
                 }),
             ]
         };
@@ -263,7 +265,7 @@ impl Asked {
                     }
                     // A host answers from an address of its choice: the table gives the name
                     // only when it has the one asked about too.
-                    pointer::Answer::Name(name) => {
+                    pointer::Answer::Name(name, _) => {
                         self.waiting.remove(&(socket, id));
                         answered(Protocol::Llmnr, name, asked)
                     }
@@ -304,7 +306,7 @@ impl Asked {
                 self.waiting.remove(&(Socket::Dns, id));
                 Vec::new()
             }
-            pointer::Answer::Name(name) => {
+            pointer::Answer::Name(name, ttl) => {
                 self.waiting.remove(&(Socket::Dns, id));
                 vec![Event::Name(Claim {
                     name,
@@ -313,6 +315,9 @@ impl Asked {
                         on: None,
                     },
                     whose: Whose::Address(asked),
+                    // Kept as long as the server says, and not taken back by a zero, which says only
+                    // that the answer is not to be kept: the table keeps it a while yet.
+                    lifetime: Some(Duration::from_secs(u64::from(ttl.max(1)))),
                 })]
             }
         }
@@ -352,6 +357,9 @@ mod tests {
     }
 
     fn told(events: Vec<Event>) -> Vec<String> {
+        let lasting = |lifetime: Option<Duration>| {
+            lifetime.map_or(String::new(), |l| format!(", for {}s", l.as_secs()))
+        };
         events
             .into_iter()
             .map(|event| match event {
@@ -360,12 +368,17 @@ mod tests {
                     name,
                     origin,
                     whose: Whose::Sender { from, about, .. },
-                }) => format!("{name} is {about}, says {from} by {origin}"),
+                    lifetime,
+                }) => format!(
+                    "{name} is {about}, says {from} by {origin}{}",
+                    lasting(lifetime)
+                ),
                 Event::Name(Claim {
                     name,
                     origin,
                     whose: Whose::Address(about),
-                }) => format!("{name} is {about} by {origin}"),
+                    lifetime,
+                }) => format!("{name} is {about} by {origin}{}", lasting(lifetime)),
                 other => format!("{other:?}"),
             })
             .collect()
@@ -551,7 +564,21 @@ mod tests {
         );
         assert_eq!(
             told(asked.heard(Socket::Dns, &packet, servers[0], None, &links(), now)),
-            ["nas.lan is 2001:db8:1::9 by dns"]
+            ["nas.lan is 2001:db8:1::9 by dns, for 30s"],
+            "as long as the server's answer says"
+        );
+
+        // A server that says its answer is not to be kept says nothing of the name.
+        let sends = asked.ask(&question(Protocol::Dns, "2001:db8:1::9"), &links(), now);
+        let reverse = dns::reverse_name("2001:db8:1::9".parse().unwrap());
+        let packet = answer(
+            &sends[0].data,
+            &[(&reverse, 1, 0, Data::Ptr("nas.lan".into()))],
+        );
+        assert_eq!(
+            told(asked.heard(Socket::Dns, &packet, servers[0], None, &links(), now)),
+            ["nas.lan is 2001:db8:1::9 by dns, for 1s"],
+            "no goodbye: the table keeps it its least"
         );
     }
 
@@ -576,7 +603,7 @@ mod tests {
             hear(&mut asked, "192.168.1.7:5353"),
             [
                 "hint 192.168.1.7 mdns:heard",
-                "tv.local is 192.168.1.7, says 192.168.1.7 by mdns on eth0"
+                "tv.local is 192.168.1.7, says 192.168.1.7 by mdns on eth0, for 120s"
             ]
         );
         assert!(

@@ -36,9 +36,10 @@ async fn discover(interface: &str, seconds: u64, ipv4: bool) {
     let settings = Settings {
         table: Config {
             ipv6: Some(hour),
-            ipv4: ipv4.then_some(hour),
+            ipv4: Some(hour),
             names: Some(hour),
         },
+        ipv4,
         interfaces: Selection {
             only: vec![interface.to_string()],
             except: Vec::new(),

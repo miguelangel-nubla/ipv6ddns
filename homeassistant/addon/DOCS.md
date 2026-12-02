@@ -132,8 +132,7 @@ The names of all your apps can be names of this one task, such as `ha`,
   at the host's addresses, on the ports they publish.
 
 For a local DNS, use the machine's LAN address instead: `self: true` with
-`address` `family` `4` and `type` `private`, and `discovery.ipv4: true`. The
-other filters and options are in
+`address` `family` `4` and `type` `private`. The other filters and options are in
 [filtering](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/filtering.md).
 
 ## In Home Assistant

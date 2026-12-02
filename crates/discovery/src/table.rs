@@ -36,6 +36,10 @@ const CLAIMS_MOST: usize = 256;
 /// thousand: past that, the one said longest ago goes.
 const NAMES_MOST: usize = 65_536;
 
+/// The least a name is kept for when its claim tells how long: a DNS server can say zero, that
+/// its answer is not to be kept, which would lose the name before it is asked again.
+const SHORTEST_NAME: Duration = Duration::from_secs(60);
+
 /// How soon after a move one back counts as the address going back and forth, and how often
 /// the log is told of it: once in that time, of each address.
 const FLAPPING: Duration = Duration::from_secs(600);
@@ -775,30 +779,49 @@ impl Table {
             .map(|(holder, _)| *holder)
             .collect();
         for holder in holders {
-            effects.changed |= self.shows(holder);
-            self.reshow(holder);
-            let Some(names) = self.names.get_mut(&holder) else {
-                continue;
-            };
-            let Some(state) = names.names.get_mut(&name) else {
-                continue;
-            };
-            state.said.retain(|said| said.origin != *origin);
-            if !state.said.is_empty() {
-                continue;
-            }
-            let last = state.last;
-            names.names.remove(&name);
+            self.withdraw(holder, &name, origin, effects);
+        }
+    }
+
+    /// Takes what the origin said of the name from the holder alone: the name goes once nothing
+    /// else says it.
+    fn withdraw(
+        &mut self,
+        holder: Holder,
+        name: &HostName,
+        origin: &NameOrigin,
+        effects: &mut Effects,
+    ) {
+        let shown = self.shows(holder);
+        let Some(names) = self.names.get_mut(&holder) else {
+            return;
+        };
+        let Some(state) = names.names.get_mut(name) else {
+            return;
+        };
+        let before = state.said.len();
+        state.said.retain(|said| said.origin != *origin);
+        if state.said.len() == before {
+            return;
+        }
+        effects.changed |= shown;
+        let gone = state.said.is_empty().then_some(state.last);
+        self.reshow(holder);
+        let Some(last) = gone else {
+            return;
+        };
+        if let Some(names) = self.names.get_mut(&holder) {
+            names.names.remove(name);
             if names.names.is_empty() {
                 self.names.remove(&holder);
             }
-            self.said.remove(&(last, holder, name.clone()));
-            effects.notices.push(Notice::NameWithdrawn {
-                of: holder,
-                name: name.clone(),
-                origin: origin.clone(),
-            });
         }
+        self.said.remove(&(last, holder, name.clone()));
+        effects.notices.push(Notice::NameWithdrawn {
+            of: holder,
+            name: name.clone(),
+            origin: origin.clone(),
+        });
     }
 
     /// Tries the claims that wait again: an address came, which may tell whose they are.
@@ -857,8 +880,11 @@ impl Table {
                 Holder::Address(ip)
             }
         };
-        if let Some(name) = HostName::clean(&claim.name) {
-            self.name(holder, name, claim.origin, now, effects);
+        // No name: nothing to keep, nor to wait for.
+        let name = HostName::clean(&claim.name)?;
+        match claim.lifetime {
+            Some(Duration::ZERO) => self.withdraw(holder, &name, &claim.origin, effects),
+            lifetime => self.name(holder, name, claim.origin, lifetime, now, effects),
         }
         None
     }
@@ -898,13 +924,14 @@ impl Table {
         holder: Holder,
         name: HostName,
         origin: NameOrigin,
+        lifetime: Option<Duration>,
         now: Instant,
         effects: &mut Effects,
     ) {
-        let Some(lifetime) = self.config.names else {
+        let Some(default) = self.config.names else {
             return;
         };
-        let expires = now + lifetime;
+        let expires = now + lifetime.map_or(default, |lifetime| lifetime.max(SHORTEST_NAME));
         let shown = self.shows(holder);
         let names = self.names.entry(holder).or_default();
         let new = !names.names.contains_key(&name);

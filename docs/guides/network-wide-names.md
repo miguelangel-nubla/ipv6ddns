@@ -17,7 +17,7 @@ The examples use `192.168.1.0/24` for the LAN, `192.168.1.1` for the router, and
 
 ```yaml
 discovery:
-  ipv4: true               # find IPv4 addresses too; the default is IPv6 only
+  ipv4: true               # look for IPv4 hosts too, by ARP; the default is IPv6 only
 
 listeners:
   lan:
@@ -58,7 +58,7 @@ web:
 
 What each part does:
 
-- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: true` adds the IPv4 addresses, so that a name also works for devices and clients without IPv6.
+- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: true` looks for the IPv4 addresses too, by ARP, so that a name also works for devices and clients without IPv6. A router plugin's IPv4 addresses are kept without it.
 - **`resolvers.lan`** makes ipv6ddns a DNS server, which answers on the machine's LAN address, the `dns://` entry of its [listener](../resolver.md#listeners) `lan`. When it's asked a name it doesn't have itself, such as `github.com`, it asks `upstream`, and keeps the answer in a cache.
 - **`zones.home`** is the zone the resolver answers: `lan.example.com`. Write a subdomain of a domain you own there. No domain of your own? Use `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. See [choosing a domain](../resolver.md#choosing-a-domain).
 - **`tasks.lan`** gives every host a name. Its `hosts` takes every address of every host, of both families. Link-local addresses, which only work on one link, are left out unless a filter asks for them. `{hostname}` is the name the host says it has, and `-{n}` numbers the hosts that say the same one, from the second.

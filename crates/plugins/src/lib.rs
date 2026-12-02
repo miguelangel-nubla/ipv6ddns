@@ -182,6 +182,7 @@ pub fn events(report: Report, by: &Reporter) -> Vec<Event> {
                     from: Some(Listing::Leases),
                 },
                 whose,
+                lifetime: None,
             }));
         }
     }

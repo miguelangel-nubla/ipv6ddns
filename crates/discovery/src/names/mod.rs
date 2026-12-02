@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::Mac;
-use crate::model::{Host, Interface, NameOrigin, Protocol, Snapshot};
+use crate::model::{Host, Interface, Name, NameOrigin, Protocol, Snapshot};
 
 /// The protocols a host is asked its name by, in the order they are tried. LLMNR is the last:
 /// every host of the link hears its question, and any of them can answer it.
@@ -117,18 +117,29 @@ impl Plan {
         }
     }
 
-    /// Whether a name that expires then stays for a while yet, and is not asked for.
-    fn stays(&self, expires: Instant, now: Instant) -> bool {
-        expires.saturating_duration_since(now) > (self.rediscover * 3).min(self.lifetime / 2)
+    /// How long the name lasts after it was said: as the claim that keeps it longest told, or
+    /// the lifetime of names.
+    fn lasts(&self, name: &Name) -> Duration {
+        name.said
+            .iter()
+            .max_by_key(|said| said.expires)
+            .map_or(self.lifetime, |said| {
+                said.expires.saturating_duration_since(said.last_seen)
+            })
     }
 
-    /// How long after it was asked a host is asked again: sooner, of one with a name about to
-    /// expire, so that it is asked twice before.
-    fn again(&self, named: bool) -> Duration {
-        if named {
-            self.rediscover.min(self.lifetime / 3)
-        } else {
-            self.rediscover
+    /// Whether the name stays for a while yet, and is not asked for.
+    fn stays(&self, name: &Name, now: Instant) -> bool {
+        name.expires.saturating_duration_since(now)
+            > (self.rediscover * 3).min(self.lasts(name) / 2)
+    }
+
+    /// How long after it was asked a host is asked again: sooner, of one with a name that
+    /// lasts `lasts`, so that it is asked twice before it expires.
+    fn again(&self, lasts: Option<Duration>) -> Duration {
+        match lasts {
+            Some(lasts) => self.rediscover.min(lasts / 3),
+            None => self.rediscover,
         }
     }
 
@@ -139,10 +150,7 @@ impl Plan {
             .retain(|mac, _| snapshot.hosts.contains_key(mac));
         let mut due = Vec::new();
         for (mac, host) in &snapshot.hosts {
-            let named = host
-                .names
-                .values()
-                .any(|name| self.stays(name.expires, now));
+            let named = host.names.values().any(|name| self.stays(name, now));
             if named || host.addresses.values().any(|a| a.own) {
                 self.rounds.remove(mac);
                 continue;
@@ -158,14 +166,22 @@ impl Plan {
         }
         // Who waited the longest first: a host never asked is before one asked again.
         due.sort();
-        let (soon, later) = (self.again(true), self.again(false));
         let mut questions = Vec::new();
         for (_, mac) in due {
             if self.allowance == 0 {
                 break;
             }
-            let (Some(host), Some(round)) = (snapshot.hosts.get(&mac), self.rounds.get_mut(&mac))
-            else {
+            let Some(host) = snapshot.hosts.get(&mac) else {
+                continue;
+            };
+            let lasts = host
+                .names
+                .values()
+                .filter(|name| name.expires > now)
+                .map(|name| self.lasts(name))
+                .min();
+            let again = self.again(lasts);
+            let Some(round) = self.rounds.get_mut(&mac) else {
                 continue;
             };
             // The next protocol that has an address of the host to ask about.
@@ -177,8 +193,7 @@ impl Plan {
             if round.step >= ORDER.len() {
                 round.step = 0;
                 round.turn += 1;
-                let named = host.names.values().any(|name| name.expires > now);
-                round.next = now + if named { soon } else { later };
+                round.next = now + again;
             } else {
                 round.next = now + STEP;
             }
@@ -207,7 +222,7 @@ impl Plan {
         if self.documents.len() >= DOCUMENTS_MOST && !self.documents.contains_key(&key) {
             return;
         }
-        let next = now + self.again(true);
+        let next = now + self.again(Some(self.lifetime));
         self.documents.insert(key, Document { fetch, next });
     }
 
@@ -251,7 +266,7 @@ impl Plan {
             true
         });
         due.sort();
-        let again = self.again(true);
+        let again = self.again(Some(self.lifetime));
         let mut fetches = Vec::new();
         for (_, key) in due {
             if self.allowance == 0 || fetches.len() >= most {
@@ -281,7 +296,8 @@ fn ask(host: &Host, protocol: Protocol, turn: usize, dns: bool, ipv4: bool) -> O
             .filter_map(|address| {
                 let on = address.interfaces().into_iter().next();
                 let rank = match address.ip {
-                    IpAddr::V4(_) if !ipv4 => return None,
+                    // A server is asked of any address: without IPv4 discovery, the link is not.
+                    IpAddr::V4(_) if !ipv4 && protocol != Protocol::Dns => return None,
                     IpAddr::V4(_) => 0,
                     IpAddr::V6(v6) if v6.is_unicast_link_local() => 2,
                     IpAddr::V6(_) => 1,
@@ -398,6 +414,16 @@ mod tests {
 
     /// The host with a name that the origin said last at `said`, for the lifetime.
     fn named_by(addresses: &[&str], origin: NameOrigin, said: Instant) -> Arc<Host> {
+        named_for(addresses, origin, said, LIFETIME)
+    }
+
+    /// The same, for as long as `lasts`.
+    fn named_for(
+        addresses: &[&str],
+        origin: NameOrigin,
+        said: Instant,
+        lasts: Duration,
+    ) -> Arc<Host> {
         let mut one = Host::clone(&host(9, addresses, false, None));
         let name = HostName::clean("nas").unwrap();
         one.names.insert(
@@ -408,10 +434,10 @@ mod tests {
                     origin,
                     first_seen: said,
                     last_seen: said,
-                    expires: said + LIFETIME,
+                    expires: said + lasts,
                 }],
                 first_seen: said,
-                expires: said + LIFETIME,
+                expires: said + lasts,
             },
         );
         Arc::new(one)
@@ -480,6 +506,30 @@ mod tests {
             .map(|(at, _)| *at)
             .collect();
         assert_eq!(mdns_at, [1800, 3002]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_name_said_for_less_than_the_lifetime_is_asked_for_before_it_expires() {
+        // As an mDNS record's own lifetime, of two minutes.
+        let began = Instant::now();
+        let mdns = NameOrigin::Protocol {
+            protocol: Protocol::Mdns,
+            on: Some(Interface::new("eth0")),
+        };
+        let lasts = Duration::from_secs(120);
+        let mut hosts = snapshot(vec![named_for(&["2001:db8::9"], mdns, began, lasts)]);
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
+        let asked = ask_until(&mut plan, &mut hosts, began, lasts, |_| false).await;
+        assert_eq!(
+            asked,
+            [
+                (60, "mdns".into()),
+                (62, "llmnr".into()),
+                (102, "mdns".into()),
+                (104, "llmnr".into())
+            ],
+            "at a half and at five sixths of its own"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -648,9 +698,14 @@ mod tests {
             "no server knows a link-local address, and NetBIOS is of IPv4"
         );
 
-        // IPv4 left out: its address is not asked about.
+        // Without IPv4 discovery, its address is not asked about on the link: of a server alone.
         let hosts = snapshot(vec![host(9, &["192.168.1.9"], false, None)]);
         let mut plan = Plan::new(REDISCOVER, LIFETIME, false, false, Instant::now());
+        assert!(asked(&mut plan, &hosts).is_empty());
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, true, false, Instant::now());
+        tokio::time::advance(STEP).await;
+        assert_eq!(asked(&mut plan, &hosts), ["dns 192.168.1.9"]);
+        tokio::time::advance(STEP).await;
         assert!(asked(&mut plan, &hosts).is_empty());
     }
 
