@@ -4254,7 +4254,7 @@
               }
             }
           ],
-          "description": "By one of these: a plugin's name, or `kernel`.",
+          "description": "By one of these: a plugin's name, a type of plugin, as `mikrotik`, for every plugin of\nit, or `kernel`.",
           "default": []
         },
         "from": {

@@ -165,6 +165,11 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let discovery: DiscoverySection =
         section(&mut top, "discovery", &mut problems).unwrap_or_default();
     let web: Option<WebSection> = section(&mut top, "web", &mut problems);
+    // A filter that names a plugin whose settings are wrong has no second problem for it.
+    let written_plugins: Vec<String> = match top.get("plugins") {
+        Some(Value::Object(map)) => map.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
     let plugins = plugins(top.remove("plugins"), &mut problems);
     // From the configuration's folder, when it doesn't start at the root.
     let state_dir = match top.remove("state_dir") {
@@ -269,6 +274,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         &origins,
         &written,
         &kinds,
+        &written_plugins,
         &mut problems,
     );
     let web = web.and_then(|web| listen(web, &listeners, &mut problems));
@@ -871,6 +877,8 @@ fn tasks(
     sources: &[String],
     // Each source written, with its type where its settings are right.
     kinds: &[(String, Option<&'static str>)],
+    // Each plugin written.
+    plugins: &[String],
     problems: &mut Vec<Problem>,
 ) -> IndexMap<String, Task> {
     let mut tasks = IndexMap::new();
@@ -908,6 +916,25 @@ fn tasks(
                 None => problems.push(Problem::at(&at, format!("there is no source {source}: write the name of a push source of sources:"))),
                 Some((_, Some(kind))) if *kind != "push" => problems.push(Problem::at(&at, format!("the source {source} is of type {kind}, which has no prefix: only a push source has one, sent by its router"))),
                 Some(_) => {}
+            }
+        }
+        for (i, filter) in task.hosts.iter().enumerate() {
+            let address = &filter.address;
+            for (key, ways) in [("seen", &address.seen), ("not_seen", &address.not_seen)] {
+                for (j, way) in ways.iter().enumerate() {
+                    let Some(reported) = &way.reported else {
+                        continue;
+                    };
+                    for (k, by) in reported.by.iter().enumerate() {
+                        let mut at = format!("{path}.hosts[{i}].address.{key}[{j}].reported.by");
+                        if reported.by.len() > 1 {
+                            at.push_str(&format!("[{k}]"));
+                        }
+                        if let Some(problem) = reporter(by, plugins) {
+                            problems.push(Problem::at(&at, problem));
+                        }
+                    }
+                }
             }
         }
         // A source has no host, which a template takes its name of.
@@ -957,6 +984,26 @@ fn tasks(
         );
     }
     tasks
+}
+
+/// What is wrong with a reporter that a filter's `reported.by` names: none, of a plugin by the
+/// name `plugins:` gives it, of a type of plugin, for every plugin of it, or of `kernel`, this
+/// machine's own.
+fn reporter(by: &str, plugins: &[String]) -> Option<String> {
+    if by == "kernel" || plugins.iter().any(|name| name == by) || plugins::TYPES.contains(&by) {
+        return None;
+    }
+    let types = plugins::TYPES.join(", ");
+    Some(if plugins.is_empty() {
+        format!(
+            "{by:?} is no plugin: write a type of plugin, one of {types}, for every plugin of it, or kernel for this machine's own"
+        )
+    } else {
+        format!(
+            "{by:?} is no plugin: write a plugin's name, one of {}; a type of plugin, one of {types}, for every plugin of it; or kernel for this machine's own",
+            plugins.join(", ")
+        )
+    })
 }
 
 /// The value of a key that is a map of names, as `zones:` is.

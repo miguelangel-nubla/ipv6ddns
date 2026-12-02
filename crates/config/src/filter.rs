@@ -338,7 +338,8 @@ pub struct SeenBy {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reported {
-    /// By one of these: a plugin's name, or `kernel`.
+    /// By one of these: a plugin's name, a type of plugin, as `mikrotik`, for every plugin of
+    /// it, or `kernel`.
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<String>")]
     pub by: Vec<String>,
@@ -431,7 +432,11 @@ impl SeenBy {
                 };
                 self.protocol.is_none()
                     && self.way.is_none()
-                    && (reported.by.is_empty() || reported.by.iter().any(|name| **name == *by.name))
+                    && (reported.by.is_empty()
+                        || reported
+                            .by
+                            .iter()
+                            .any(|word| **word == *by.name || **word == *by.kind))
                     && (reported.from.is_empty()
                         || reported.from.iter().any(|table| {
                             matches!(
