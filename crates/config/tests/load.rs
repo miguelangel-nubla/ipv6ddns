@@ -1601,7 +1601,8 @@ resolvers:
             .iter()
             .any(|p| p.contains("has a CNAME and other records")),
         "{problems:#?}"
-
+    );
+}
 
 /// Whether a problem is said at `key`, of the configuration written in `text`.
 fn said_at(text: &str, key: &str) -> bool {

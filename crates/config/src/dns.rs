@@ -510,8 +510,6 @@ pub(crate) struct ZoneSection {
     records: Vec<String>,
 }
 
-/// A host and a port as they are written, with the port of the scheme without one: `host`,
-/// `host:port`, `[v6]`, `[v6]:port` or a bare IPv6 address.
 /// A port: digits alone, with no sign, and not 0.
 fn port_of(text: &str) -> Option<u16> {
     text.bytes()
@@ -521,6 +519,8 @@ fn port_of(text: &str) -> Option<u16> {
         .filter(|port| *port != 0)
 }
 
+/// A host and a port as they are written, with the port of the scheme without one: `host`,
+/// `host:port`, `[v6]`, `[v6]:port` or a bare IPv6 address.
 fn host_and_port(text: &str, port: u16) -> Option<(String, u16)> {
     if let Ok(ip) = text.parse::<IpAddr>() {
         return Some((ip.to_string(), port));

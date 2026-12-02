@@ -835,6 +835,7 @@ tasks:
         // The sections have a blank line between them.
         assert!(shown[0].contains("\n\nConfig:\n"), "{}", shown[0]);
         assert!(shown[0].contains("Tasks:"), "{}", shown[0]);
+    }
 
     #[tokio::test]
     async fn the_health_is_bad_while_a_resolver_has_no_socket_open() {
