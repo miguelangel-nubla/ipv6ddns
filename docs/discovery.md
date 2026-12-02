@@ -12,7 +12,7 @@ discovery:
 ```
 
 - **IPv6:** a ping to every host of each link at once, every `rediscover`, and neighbor discovery, which tells each address's MAC. Before an address expires, its host is asked for it again.
-- **IPv4:** the ARP messages the hosts send, heard as they ask for each other, and a sweep of each link's networks every `rediscover`: an ARP request for each address, of the whole network up to a /22, and in a larger one of the /24 around this machine's address.
+- **IPv4:** the ARP messages the hosts send, heard as they ask for each other, and a sweep of each link's networks every `rediscover`: an ARP request for each address, a hundred a second, of the whole network up to a /22, and in a larger one of the /24 around this machine's address.
 - **On both:** this machine's own addresses, and the kernel's neighbor table, and the [plugins](#plugins), which read the routers' tables.
 
 The protocols have no switches: each runs where the system has it. What they need:
@@ -129,6 +129,22 @@ tasks:
 - **Off by default.** With it on and no filter that asks for such an address, the configuration is refused, as it would ask for nothing.
 
 An address that answers is discovered like any other, as answered by NDP. One that doesn't answer is never published. IPv4 has no switch: the discovery asks by ARP every address of a local network of a /22 or smaller, 1024 addresses, and in a larger one the 256 around this machine's own address. A quiet host past those, in a larger network, is found by a [plugin](#plugins) that reads the router's table.
+
+## What it sends
+
+Discovery asks the network, so it sends. It keeps that small, and spread out, so that it is no burden to the network, even to Wi-Fi, which sends each broadcast at its slowest rate and wakes every device for it:
+
+| What | When | How much |
+|---|---|---|
+| An ARP request for each address of a network | At the start, then every `rediscover` | 100 a second: a /24 in two and a half seconds |
+| A ping to all hosts | At the start, then every `rediscover` | One from each of this machine's IPv6 addresses |
+| A check of an address that nothing showed again | Three times, near the end of its lifetime | With the questions for an address heard without its MAC: 100 a second together |
+| A question for a host's name | While it has none, by each protocol in turn, then again every `rediscover` | 10 a second |
+| A [solicitation](#solicitation) | Every minute, when on | One for each MAC in each network |
+
+The rest it only hears. On a network of 150 hosts, after the first few seconds, it sends two or three packets a second. When many checks fall due together, as when the hosts all came at the start, they wait their turn, up to 4096, and the rest are dropped: an address that is not checked expires at its time.
+
+The report's `Traffic:` section shows what it sent and received, by interface and protocol, in all and in the last minute, and the most it sent in one second. `/metrics` has the same counts, as `ipv6ddns_discovery_packets_sent_total` and `ipv6ddns_discovery_packets_received_total`, and `ipv6ddns_discovery_busiest_second_packets`.
 
 ## Lifetimes
 

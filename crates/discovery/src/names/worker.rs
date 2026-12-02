@@ -20,6 +20,7 @@ use crate::links::Link;
 use crate::model::{Claim, Event, NameOrigin, Protocol, Whose};
 use crate::run::{Hosts, Reports};
 use crate::sys::LinkUdp;
+use crate::traffic::Traffic;
 
 /// What the names' protocols are told to do.
 #[derive(Clone, Debug)]
@@ -136,6 +137,7 @@ pub(crate) async fn run(
     mut links: watch::Receiver<Arc<Vec<Link>>>,
     hosts: Hosts,
     reports: Reports,
+    traffic: Traffic,
     stop: CancellationToken,
 ) {
     let (heard_tx, mut heard) = mpsc::channel::<Heard>(256);
@@ -224,6 +226,8 @@ pub(crate) async fn run(
             () = stop.cancelled() => return,
             Some(datagram) = heard.recv() => {
                 let now = Instant::now();
+                let on = datagram.index.and_then(|index| current.iter().find(|link| link.index == index)).map(|link| &link.interface);
+                traffic.received(on, protocol(datagram.socket));
                 if !matches!(datagram.socket, Socket::Ssdp | Socket::Wsd) {
                     let events = asked.heard(datagram.socket, &datagram.data, datagram.from, datagram.index, &current, now);
                     for event in events {
@@ -255,6 +259,8 @@ pub(crate) async fn run(
                 let Ok(permit) = Arc::clone(&fetching).try_acquire_owned() else { continue };
                 fetched.insert(key, now);
                 let reports = reports.clone();
+                // The request of the document over HTTP, of the protocol that told where it is.
+                traffic.sent(Some(&document.on), document.protocol);
                 tokio::spawn(async move {
                     let _permit = permit;
                     let Some(text) = fetch::document(&document).await else { return };
@@ -302,10 +308,10 @@ pub(crate) async fn run(
                     for &v6 in families {
                         if has(link, v6) && browsed.insert((link.index, v6)) {
                             let browse = asked.browse(link, v6, Instant::now());
-                            send(&sockets, browse).await;
+                            send(&sockets, &traffic, &current, browse).await;
                             if v6 {
                                 for search in upnp.search(link, Instant::now()) {
-                                    send(&sockets, Some(search)).await;
+                                    send(&sockets, &traffic, &current, Some(search)).await;
                                 }
                             }
                         }
@@ -317,10 +323,10 @@ pub(crate) async fn run(
                     for &v6 in families {
                         if has(link, v6) {
                             let browse = asked.browse(link, v6, Instant::now());
-                            send(&sockets, browse).await;
+                            send(&sockets, &traffic, &current, browse).await;
                             if v6 {
                                 for search in upnp.search(link, Instant::now()) {
-                                    send(&sockets, Some(search)).await;
+                                    send(&sockets, &traffic, &current, Some(search)).await;
                                 }
                             }
                         }
@@ -331,7 +337,7 @@ pub(crate) async fn run(
                 let now = Instant::now();
                 for question in plan.questions(&hosts.now(), now) {
                     for datagram in asked.ask(&question, &current, now) {
-                        send(&sockets, Some(datagram)).await;
+                        send(&sockets, &traffic, &current, Some(datagram)).await;
                     }
                 }
                 look = plan.next().map_or(now + LOOK, |next| next.clamp(now + Duration::from_millis(100), now + LOOK));
@@ -354,15 +360,34 @@ fn group_v6(index: u32) -> io::Result<LinkUdp> {
     Ok(socket)
 }
 
-async fn send(sockets: &Sockets, datagram: Option<Send>) {
+/// The protocol of what comes or goes by a socket.
+fn protocol(socket: Socket) -> Protocol {
+    match socket {
+        Socket::Mdns | Socket::MdnsGroup => Protocol::Mdns,
+        Socket::Llmnr => Protocol::Llmnr,
+        Socket::Netbios => Protocol::Netbios,
+        Socket::Dns => Protocol::Dns,
+        Socket::Ssdp => Protocol::Ssdp,
+        Socket::Wsd => Protocol::Wsd,
+    }
+}
+
+async fn send(sockets: &Sockets, traffic: &Traffic, links: &[Link], datagram: Option<Send>) {
     let Some(datagram) = datagram else { return };
+    let on = datagram
+        .index
+        .and_then(|index| links.iter().find(|link| link.index == index))
+        .map(|link| &link.interface);
     let at = usize::from(datagram.to.is_ipv6());
     let sent = match (datagram.socket, datagram.index) {
         (Socket::Dns, _) => match &sockets.dns[at] {
-            Some(socket) => socket
-                .send_to(&datagram.data, datagram.to)
-                .await
-                .map(|_| ()),
+            Some(socket) => {
+                traffic.sent(None, Protocol::Dns);
+                socket
+                    .send_to(&datagram.data, datagram.to)
+                    .await
+                    .map(|_| ())
+            }
             None => return,
         },
         (kind, Some(index)) => {
@@ -375,7 +400,10 @@ async fn send(sockets: &Sockets, datagram: Option<Send>) {
                 Socket::MdnsGroup | Socket::Dns => return,
             };
             match socket {
-                Some(socket) => socket.send(&datagram.data, datagram.to, index).await,
+                Some(socket) => {
+                    traffic.sent(on, protocol(kind));
+                    socket.send(&datagram.data, datagram.to, index).await
+                }
                 None => return,
             }
         }

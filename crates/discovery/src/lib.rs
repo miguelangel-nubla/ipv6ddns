@@ -13,11 +13,13 @@ mod mac;
 mod model;
 pub mod names;
 pub mod ndp;
+pub mod pace;
 mod run;
 pub mod solicit;
 pub mod sys;
 mod table;
 pub mod tables;
+pub mod traffic;
 pub mod wire;
 
 pub use discover::{Discovery, Settings};
@@ -30,3 +32,4 @@ pub use model::{
 };
 pub use run::{Hosts, Reports, start};
 pub use table::Table;
+pub use traffic::Traffic;

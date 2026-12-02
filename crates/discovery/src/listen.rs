@@ -142,6 +142,7 @@ mod worker {
     use tracing::{debug, warn};
 
     use crate::links::Link;
+    use crate::model::Protocol;
     use crate::run::Reports;
     use crate::sys::{Frame, LinkUdp, PacketSocket};
     use crate::wire::{dhcp, lldp};
@@ -210,6 +211,7 @@ mod worker {
         sockets: Sockets,
         mut links: watch::Receiver<Arc<Vec<Link>>>,
         reports: Reports,
+        traffic: crate::traffic::Traffic,
         stop: CancellationToken,
     ) {
         // The interfaces whose groups are heard.
@@ -217,11 +219,11 @@ mod worker {
         sockets.follow(&links.borrow(), &mut joined);
         loop {
             let current = Arc::clone(&links.borrow());
-            let heard: io::Result<(Frame, Reader)> = tokio::select! {
+            let heard: io::Result<(Frame, Reader, Protocol)> = tokio::select! {
                 () = stop.cancelled() => return,
-                frame = sockets.dhcp4.receive() => frame.map(|f| (f, super::dhcp4 as _)),
-                frame = sockets.dhcp6.receive() => frame.map(|f| (f, super::dhcp6 as _)),
-                frame = sockets.lldp.receive() => frame.map(|f| (f, super::lldp as _)),
+                frame = sockets.dhcp4.receive() => frame.map(|f| (f, super::dhcp4 as _, Protocol::Dhcp)),
+                frame = sockets.dhcp6.receive() => frame.map(|f| (f, super::dhcp6 as _, Protocol::Dhcp)),
+                frame = sockets.lldp.receive() => frame.map(|f| (f, super::lldp as _, Protocol::Lldp)),
                 changed = links.changed() => {
                     if changed.is_err() {
                         return;
@@ -232,10 +234,11 @@ mod worker {
                 }
             };
             match heard {
-                Ok((frame, read)) => {
+                Ok((frame, read, protocol)) => {
                     let Some(link) = current.iter().find(|l| l.index == frame.index) else {
                         continue;
                     };
+                    traffic.received(Some(&link.interface), protocol);
                     for event in read(&frame.data, frame.from, link) {
                         reports.tell(event).await;
                     }

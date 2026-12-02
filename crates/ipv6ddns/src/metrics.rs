@@ -431,6 +431,44 @@ pub fn metrics(state: &State) -> String {
         "The addresses of the hosts the discovery has.",
         vec![(String::new(), addresses.to_string())],
     );
+    // What the discovery sent and received, by interface and protocol: a DNS server is reached
+    // by no interface of its own.
+    let traffic = state.traffic.report();
+    let of = |on: &Option<String>, protocol: discovery::Protocol| {
+        labels(&[
+            ("interface", on.as_deref().unwrap_or("")),
+            ("protocol", protocol.name()),
+        ])
+    };
+    metric(
+        &mut out,
+        "ipv6ddns_discovery_packets_sent_total",
+        "counter",
+        "The packets the discovery sent, by interface and protocol.",
+        traffic
+            .each
+            .iter()
+            .map(|(on, protocol, counts)| (of(on, *protocol), counts.sent.to_string()))
+            .collect(),
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_discovery_packets_received_total",
+        "counter",
+        "The packets the discovery received, by interface and protocol.",
+        traffic
+            .each
+            .iter()
+            .map(|(on, protocol, counts)| (of(on, *protocol), counts.received.to_string()))
+            .collect(),
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_discovery_busiest_second_packets",
+        "gauge",
+        "The most packets the discovery sent in one second since it started, of all protocols.",
+        vec![(String::new(), traffic.all.busiest_second.to_string())],
+    );
     out
 }
 
@@ -451,12 +489,13 @@ mod tests {
         let text = metrics(&State::empty());
         assert!(text.contains("# HELP ipv6ddns_hostname_addresses The addresses a host name has.\n# TYPE ipv6ddns_hostname_addresses gauge\n"));
         assert!(text.contains("ipv6ddns_discovered_hosts 0\n"));
+        assert!(text.contains("ipv6ddns_discovery_busiest_second_packets 0\n"));
         let (helps, types) = (
             text.matches("# HELP ").count(),
             text.matches("# TYPE ").count(),
         );
         let own = if cfg!(target_os = "linux") { 2 } else { 0 };
-        assert_eq!((helps, types), (23 + own, 23 + own));
+        assert_eq!((helps, types), (26 + own, 26 + own));
         for line in text.lines().filter(|line| !line.starts_with('#')) {
             assert!(
                 line.rsplit_once(' ')

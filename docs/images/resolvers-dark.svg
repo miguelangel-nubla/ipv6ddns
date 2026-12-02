@@ -1,7 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 742 254" width="742" height="254" role="img" aria-label="The report of ipv6ddns, with its colors">
 <rect x="0.5" y="0.5" width="741" height="253" rx="6" fill="#0d1117" stroke="#30363d"/>
 <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#e6edf3" xml:space="preserve">
-<text x="16.0" y="29" textLength="179.4" lengthAdjust="spacingAndGlyphs" fill="#f85149" font-weight="600">Resolvers: 2, 1 serving</text>
+<text x="16.0" y="29" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#f0f6fc" font-weight="600">Resolvers:</text>
+<text x="101.8" y="29" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#f85149" font-weight="600">2, 1 serving</text>
 <text x="47.2" y="48" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#3fb950">lan: serving</text>
 <text x="78.4" y="67" textLength="241.8" lengthAdjust="spacingAndGlyphs">Listening: dns://192.168.1.2:53</text>
 <text x="78.4" y="86" textLength="405.6" lengthAdjust="spacingAndGlyphs">Zones: lan.example.com (2 names, 0 records, TTL 60s)</text>

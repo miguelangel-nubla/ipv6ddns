@@ -32,7 +32,7 @@ const ORDER: [Protocol; 4] = [
 /// The time a protocol has to answer before the next is tried.
 const STEP: Duration = Duration::from_secs(2);
 /// How many questions are asked in a second, at most, of all hosts together.
-const EACH_SECOND: u32 = 10;
+pub const EACH_SECOND: u32 = 10;
 
 /// A question for the name of the host that has an address.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,7 +197,7 @@ fn is_link_local_v4(ip: IpAddr) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::sync::Arc;
 
     use super::*;
@@ -253,6 +253,14 @@ mod tests {
             addresses,
             names,
         })
+    }
+
+    /// A host without a name, of one of thousands.
+    fn host_of(n: u16, addresses: &[&str]) -> Arc<Host> {
+        let [high, low] = n.to_be_bytes();
+        let mut one = Host::clone(&host(0, addresses, false, None));
+        one.mac = Mac::new([2, 0, 0, 0, high, low]);
+        Arc::new(one)
     }
 
     fn snapshot(hosts: Vec<Arc<Host>>) -> Snapshot {
@@ -377,5 +385,55 @@ mod tests {
             third[..5].iter().all(|q| q.starts_with("mdns")),
             "those not asked yet before those asked again: {third:?}"
         );
+    }
+
+    /// The worst a network of a thousand hosts makes the names ask: none of them ever answers,
+    /// so that each is asked by every protocol, every round, for two hours.
+    #[tokio::test(start_paused = true)]
+    async fn a_thousand_hosts_that_never_answer_are_asked_within_the_budget() {
+        let hosts: Vec<_> = (0..1000u16)
+            .map(|n| {
+                let addresses = [
+                    format!("fe80::{n:x}"),
+                    format!("2001:db8::{n:x}"),
+                    format!("10.0.{}.{}", n / 250, n % 250 + 1),
+                ];
+                let addresses: Vec<&str> = addresses.iter().map(String::as_str).collect();
+                host_of(n, &addresses)
+            })
+            .collect();
+        let hosts = snapshot(hosts);
+        let began = Instant::now();
+        let mut plan = Plan::new(REDISCOVER, true, true, began);
+        let mut each_second: HashMap<u64, usize> = HashMap::new();
+        let mut each_host: HashMap<IpAddr, usize> = HashMap::new();
+        let end = began + Duration::from_secs(2 * 3600);
+        while Instant::now() < end {
+            for question in plan.questions(&hosts, Instant::now()) {
+                *each_second.entry(began.elapsed().as_secs()).or_default() += 1;
+                *each_host.entry(question.ip).or_default() += 1;
+            }
+            let Some(next) = plan.next() else { break };
+            tokio::time::sleep_until(next.max(Instant::now() + Duration::from_millis(1))).await;
+        }
+        assert_eq!(
+            each_second.values().max(),
+            Some(&EACH_SECOND.try_into().unwrap())
+        );
+        // Four protocols a round, and a round each REDISCOVER: seven rounds in two hours.
+        let asked: usize = each_host.values().sum();
+        assert!(asked <= 1000 * 4 * 7, "{asked} questions");
+        // Every host was asked: none waited behind the others for ever.
+        let hosts_asked: std::collections::HashSet<u16> = each_host
+            .keys()
+            .map(|ip| match ip {
+                IpAddr::V4(v4) => {
+                    let [_, _, high, low] = v4.octets();
+                    u16::from(high) * 250 + u16::from(low) - 1
+                }
+                IpAddr::V6(v6) => v6.segments()[7],
+            })
+            .collect();
+        assert_eq!(hosts_asked.len(), 1000);
     }
 }

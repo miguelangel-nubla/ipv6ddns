@@ -1,12 +1,12 @@
-<span class="fails">Resolvers: 2, 1 serving</span>
+<span class="heading">Resolvers:</span><span class="fails"> 2, 1 serving</span>
     <span class="works">lan: serving</span>
-        <span>Listening: dns://192.168.1.2:53</span>
-        <span>Zones: lan.example.com (2 names, 0 records, TTL 60s)</span>
-        <span>Upstream: 9.9.9.9 (0 failed)</span>
-        <span>Queries: local 2, nodata 0, forwarded 2, cached 1, blocked 0, refused 0, servfail 0</span>
-        <span>Cache: 2 of 10000</span>
+        Listening: dns://192.168.1.2:53
+        Zones: lan.example.com (2 names, 0 records, TTL 60s)
+        Upstream: 9.9.9.9 (0 failed)
+        Queries: local 2, nodata 0, forwarded 2, cached 1, blocked 0, refused 0, servfail 0
+        Cache: 2 of 10000
     <span class="fails">guests: not serving: none of its addresses is listened on</span>
-        <span>Zones: lan.example.com (2 names, 0 records, TTL 60s)</span>
-        <span>Upstream: 9.9.9.9 (0 failed)</span>
-        <span>Queries: local 0, nodata 0, forwarded 0, cached 0, blocked 0, refused 0, servfail 0</span>
-        <span>Cache: 0 of 10000</span>
+        Zones: lan.example.com (2 names, 0 records, TTL 60s)
+        Upstream: 9.9.9.9 (0 failed)
+        Queries: local 0, nodata 0, forwarded 0, cached 0, blocked 0, refused 0, servfail 0
+        Cache: 0 of 10000

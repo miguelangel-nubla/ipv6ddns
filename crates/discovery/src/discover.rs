@@ -45,6 +45,8 @@ pub struct Discovery {
     pub hosts: Hosts,
     /// Where anything else that finds hosts tells them: a plugin, or a test.
     pub reports: Reports,
+    /// What it sent and received.
+    pub traffic: crate::traffic::Traffic,
     tasks: JoinSet<()>,
 }
 
@@ -57,10 +59,14 @@ impl Discovery {
         tasks.spawn(async move {
             let _ = table.await;
         });
-        system::start(&settings, &reports, &hosts, requests, &stop, &mut tasks)?;
+        let traffic = crate::traffic::Traffic::new();
+        system::start(
+            &settings, &reports, &hosts, &traffic, requests, &stop, &mut tasks,
+        )?;
         Ok(Self {
             hosts,
             reports,
+            traffic,
             tasks,
         })
     }
@@ -89,6 +95,7 @@ mod system {
     use crate::model::Request;
     use crate::run::{Hosts, Reports};
     use crate::sys::{Icmp6Socket, watch_links};
+    use crate::traffic::Traffic;
 
     /// How many requests wait for a protocol at most.
     const REQUESTS: usize = 256;
@@ -97,6 +104,7 @@ mod system {
         settings: &Settings,
         reports: &Reports,
         hosts: &Hosts,
+        traffic: &Traffic,
         requests: mpsc::Receiver<Request>,
         stop: &CancellationToken,
         tasks: &mut JoinSet<()>,
@@ -127,11 +135,17 @@ mod system {
                 stop.clone(),
             ));
         }
-        tasks.spawn(by_family(requests, ndp_tx, arp_tx, stop.clone()));
+        tasks.spawn(crate::pace::by_family(
+            requests,
+            ndp_tx,
+            arp_tx,
+            stop.clone(),
+        ));
         tasks.spawn(crate::ndp::run(
             socket,
             links_rx.clone(),
             reports.clone(),
+            traffic.clone(),
             ndp_requests,
             settings.rediscover,
             stop.clone(),
@@ -146,6 +160,7 @@ mod system {
                 links_rx.clone(),
                 hosts.clone(),
                 reports.clone(),
+                traffic.clone(),
                 stop.clone(),
             ));
         }
@@ -153,7 +168,7 @@ mod system {
             packets,
             settings,
             links_rx,
-            reports,
+            (reports, traffic),
             arp_requests,
             stop,
             tasks,
@@ -179,6 +194,7 @@ mod system {
         use crate::model::Request;
         use crate::run::Reports;
         use crate::sys::PacketSocket;
+        use crate::traffic::Traffic;
 
         const ETHERTYPE_ARP: u16 = 0x0806;
 
@@ -232,7 +248,8 @@ mod system {
             packets: Packets,
             settings: &Settings,
             links: watch::Receiver<Arc<Vec<Link>>>,
-            reports: &Reports,
+            // Where what is seen is told, and what is sent and received is counted.
+            (reports, traffic): (&Reports, &Traffic),
             requests: mpsc::Receiver<Request>,
             stop: &CancellationToken,
             tasks: &mut JoinSet<()>,
@@ -242,50 +259,34 @@ mod system {
                     sockets,
                     links.clone(),
                     reports.clone(),
+                    traffic.clone(),
                     stop.clone(),
                 ));
             }
             if settings.table.ipv4.is_none() {
                 return;
             }
-            let (reports, rediscover, stop) = (reports.clone(), settings.rediscover, stop.clone());
+            let (reports, traffic, rediscover, stop) = (
+                reports.clone(),
+                traffic.clone(),
+                settings.rediscover,
+                stop.clone(),
+            );
             match packets.arp {
                 Some(arp) => {
                     tasks.spawn(crate::arp::run(
-                        arp, links, reports, requests, rediscover, stop,
+                        arp, links, reports, traffic, requests, rediscover, stop,
                     ));
                 }
                 #[cfg(target_vendor = "apple")]
                 None => {
                     tasks.spawn(crate::arp::by_kernel::run(
-                        links, reports, requests, rediscover, stop,
+                        links, reports, traffic, requests, rediscover, stop,
                     ));
                 }
                 #[cfg(not(target_vendor = "apple"))]
                 None => {}
             }
-        }
-    }
-
-    /// Gives each request of the table to the protocol of its address's family. One that a
-    /// protocol has no room for, or that nothing takes, is dropped: an address not asked
-    /// again expires on time.
-    async fn by_family(
-        mut requests: mpsc::Receiver<Request>,
-        ndp: mpsc::Sender<Request>,
-        arp: mpsc::Sender<Request>,
-        stop: CancellationToken,
-    ) {
-        loop {
-            let request = tokio::select! {
-                () = stop.cancelled() => return,
-                request = requests.recv() => match request {
-                    Some(request) => request,
-                    None => return,
-                },
-            };
-            let (Request::Probe { ip, .. } | Request::Resolve { ip, .. }) = &request;
-            let _ = if ip.is_ipv4() { &arp } else { &ndp }.try_send(request);
         }
     }
 
@@ -358,6 +359,7 @@ mod system {
         _: &Settings,
         _: &Reports,
         _: &Hosts,
+        _: &crate::traffic::Traffic,
         mut requests: mpsc::Receiver<Request>,
         stop: &CancellationToken,
         tasks: &mut JoinSet<()>,
