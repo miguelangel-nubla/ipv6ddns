@@ -366,7 +366,14 @@ impl View {
             }
         };
         for zone in &self.zones {
-            for (name, addresses) in zone.hosts.iter().filter(|(name, _)| !name.is_wildcard()) {
+            // A name of a deeper zone is not this one's to answer, nor its reverse.
+            let ours = |name: &Name| {
+                !name.is_wildcard()
+                    && self
+                        .zone_of(name)
+                        .is_some_and(|deepest| deepest.origin == zone.origin)
+            };
+            for (name, addresses) in zone.hosts.iter().filter(|(name, _)| ours(name)) {
                 for address_of in addresses {
                     if let Some(ttl) = left(address_of.expires, now, zone.ttl) {
                         named.push((address_of.ip, name.clone(), ttl));
