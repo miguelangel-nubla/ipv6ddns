@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use hickory_proto::rr::{Name, RData, Record, RecordType};
+use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use hickory_proto::serialize::txt::Parser;
 
 /// Reads the records of a zone, or with no zone those of a resolver, whose names are written
@@ -42,6 +42,17 @@ pub fn parse(
         let parsed = Parser::new(format!("$TTL {ttl}\n{text}\n"), None, Some(origin.clone()))
             .parse()
             .map_err(|error| wrong(format!("it is not a record: {error}. Write a name, a type and its data, as printer A 192.168.1.20")))?;
+        // With no zone, a name written relative would be taken as of the root: read again
+        // with another origin, the record would differ.
+        if zone.is_none() {
+            let elsewhere = Name::from_ascii("relative.invalid.").ok();
+            let again = Parser::new(format!("$TTL {ttl}\n{text}\n"), None, elsewhere).parse();
+            if again.is_ok_and(|again| again.1 != parsed.1) {
+                return Err(wrong(
+                    "every name in these records must be in full, with a dot at its end: they are of no zone".into(),
+                ));
+            }
+        }
         let mut any = false;
         for set in parsed.1.values() {
             for record in set.records_without_rrsigs() {
@@ -52,6 +63,12 @@ pub fn parse(
                 {
                     return Err(wrong(format!(
                         "{name} is not of the zone {zone}: a zone's records are of its names, relative to it or in full within it"
+                    )));
+                }
+                if record.dns_class != DNSClass::IN {
+                    return Err(wrong(format!(
+                        "the class {} is not answered: a record is of IN, or of no class written",
+                        record.dns_class
                     )));
                 }
                 match record.record_type() {
@@ -170,6 +187,17 @@ mod tests {
         assert!(
             error(&["www.example.com CNAME nas.lan.example.com."], None)
                 .contains("must be in full, with a dot at its end, as www.example.com.")
+        );
+        assert!(error(&["printer A"], Some(&zone)).contains("it is not a record"));
+        assert!(error(&["printer CH A 192.168.1.20"], Some(&zone)).starts_with("\"printer CH A"));
+        assert!(error(&[""], Some(&zone)).contains("a record is one line"));
+        assert!(
+            error(&["www.example.com. CNAME nas"], None)
+                .contains("every name in these records must be in full")
+        );
+        assert_eq!(
+            told(&parse(&lines(&["note TXT \"a, b\" \"c\""]), Some(&zone), 60).unwrap()),
+            ["note.lan.example.com. 60 TXT a, bc"]
         );
         assert_eq!(
             told(
