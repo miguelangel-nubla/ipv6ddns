@@ -332,7 +332,10 @@ mod tests {
         assert!(cache.get(&no_rd, now).is_none());
         let mut with_cd = question("a.example.org.");
         with_cd.metadata.checking_disabled = true;
-        assert!(cache.get(&with_cd, now).is_none(), "CD is an entry of its own");
+        assert!(
+            cache.get(&with_cd, now).is_none(),
+            "CD is an entry of its own"
+        );
 
         cache.put(
             &question("b.example.org."),
@@ -379,7 +382,11 @@ mod tests {
                 .get(&question(asked), now + Duration::from_secs(seconds))
                 .map(|answer| answer.authorities[0].ttl)
         };
-        assert_eq!(soa_ttl("x.example.org.", 0), Some(300), "the minimum, not 900");
+        assert_eq!(
+            soa_ttl("x.example.org.", 0),
+            Some(300),
+            "the minimum, not 900"
+        );
         assert_eq!(soa_ttl("x.example.org.", 100), Some(200));
         assert_eq!(soa_ttl("x.example.org.", 299), Some(1), "never 0");
         assert_eq!(soa_ttl("x.example.org.", 300), None);
