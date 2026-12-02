@@ -565,4 +565,107 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&folder);
     }
+
+    #[tokio::test]
+    async fn without_a_password_it_accepts_none_not_even_an_empty_one() {
+        let (tx, _rx) = watch::channel(Status::default());
+        let push = Push::new(
+            "wan",
+            &serde_json::from_value(serde_json::json!({})).unwrap(),
+            &folder("no-password"),
+            tx,
+            Arc::new(Notify::new()),
+        )
+        .unwrap();
+        for password in ["", "s3cret", "\0"] {
+            assert!(!push.accepts(password), "{password:?}");
+        }
+        assert!(
+            push.update(&ips(&["203.0.113.5"]), None),
+            "a key's updates are taken"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_prefix_alone_is_an_update_and_stays_until_another() {
+        let folder = folder("prefix");
+        let (push, status, _) = source(None, &folder);
+        let prefix = |text: &str| text.parse::<Prefix>().ok();
+        let kept = || -> Option<String> {
+            let text = std::fs::read_to_string(folder.join("push-wan.json")).unwrap();
+            let kept: Kept = serde_json::from_str(&text).unwrap();
+            kept.prefix.map(|prefix| prefix.to_string())
+        };
+        assert!(push.update(&[], prefix("2001:db8:1::/64")), "a change");
+        assert_eq!(status.borrow().prefix, prefix("2001:db8:1::/64"));
+        assert!(push.update(&ips(&["203.0.113.5"]), None));
+        assert_eq!(status.borrow().prefix, prefix("2001:db8:1::/64"), "kept");
+        assert!(push.update(&[], prefix("2001:db8:2::/64")));
+        assert_eq!(status.borrow().prefix, prefix("2001:db8:2::/64"));
+        assert_eq!(kept().as_deref(), Some("2001:db8:2::/64"));
+        assert_eq!(told(&status), ["203.0.113.5"]);
+    }
+
+    #[tokio::test]
+    async fn an_update_that_cant_be_kept_is_taken_still() {
+        let folder = folder("unwritable");
+        let (push, status, _) = source(None, &folder);
+        // A folder where the file goes: it can't be written.
+        std::fs::create_dir_all(folder.join("push-wan.json/inside")).unwrap();
+        assert!(push.update(&ips(&["203.0.113.5"]), None));
+        assert_eq!(told(&status), ["203.0.113.5"]);
+        assert!(
+            folder.join("push-wan.json/inside").is_dir(),
+            "the folder stays"
+        );
+        assert!(!folder.join("push-wan.json.new").exists(), "nothing beside");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn updates_at_once_of_both_families_each_build_on_the_one_before() {
+        let folder = folder("concurrent");
+        let (push, status, _) = source(None, &folder);
+        let mut tasks = Vec::new();
+        for i in 0..50u8 {
+            let push = Arc::clone(&push);
+            tasks.push(tokio::task::spawn_blocking(move || {
+                push.update(&ips(&[&format!("203.0.113.{i}")]), None);
+                push.update(&ips(&[&format!("2001:db8::{i:x}")]), None);
+            }));
+        }
+        for task in tasks {
+            task.await.unwrap();
+        }
+        let now = push.addresses();
+        assert_eq!(
+            (
+                now.iter().filter(|ip| ip.is_ipv4()).count(),
+                now.iter().filter(|ip| ip.is_ipv6()).count()
+            ),
+            (1, 1)
+        );
+        assert_eq!(status.borrow().addresses, now);
+        let text = std::fs::read_to_string(folder.join("push-wan.json")).unwrap();
+        let kept: Kept = serde_json::from_str(&text).unwrap();
+        assert_eq!(kept.addresses.keys().copied().collect::<BTreeSet<_>>(), now);
+    }
+
+    #[test]
+    fn a_file_is_written_whole_or_not_at_all() {
+        let folder = folder("whole");
+        let file = folder.join("push-wan.json");
+        write_whole(&file, "one").unwrap();
+        write_whole(&file, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+        let over = folder.join("over.json");
+        std::fs::create_dir_all(over.join("inside")).unwrap();
+        assert!(write_whole(&over, "text").is_err());
+        assert!(over.join("inside").is_dir());
+        let left: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".new"))
+            .collect();
+        assert_eq!(left, Vec::<String>::new());
+    }
 }

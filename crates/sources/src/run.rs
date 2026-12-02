@@ -232,4 +232,44 @@ mod tests {
         stop.cancel();
         task.await.unwrap();
     }
+
+    /// A source that hangs at its second asking, until it is stopped.
+    struct Hangs(bool);
+
+    #[async_trait::async_trait]
+    impl Source for Hangs {
+        async fn ask(&mut self, _: Duration) -> Outcome {
+            if std::mem::replace(&mut self.0, true) {
+                std::future::pending::<()>().await;
+            }
+            told(&["203.0.113.5"], None)
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_while_it_asks_is_no_failure() {
+        let (tx, mut status) = watch::channel(Status::default());
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(run(
+            "wan".into(),
+            Box::new(Hangs(false)),
+            Duration::from_secs(60),
+            tx,
+            Arc::new(Notify::new()),
+            stop.clone(),
+        ));
+        status.changed().await.unwrap();
+        // In the second asking.
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        stop.cancel();
+        task.await.unwrap();
+        let status = status.borrow();
+        assert_eq!((status.asked, status.failed), (1, 0));
+        assert_eq!(status.error, None);
+        assert_eq!(addresses_of(&status), ["203.0.113.5"]);
+    }
+
+    fn addresses_of(status: &Status) -> Vec<String> {
+        status.addresses.iter().map(ToString::to_string).collect()
+    }
 }

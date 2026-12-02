@@ -112,3 +112,21 @@ pub struct Server {
     /// How many clients that have the key are connected.
     pub trusted: std::sync::atomic::AtomicUsize,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_entitys_key_is_esphomes_hash_of_its_id() {
+        let entity = |id: &str| Entity {
+            id: id.into(),
+            name: String::new(),
+            kind: Kind::Problem,
+            diagnostic: false,
+        };
+        // FNV-1 of "addresses", as ESPHome's fnv1_hash gives it. Go's ipv6ddns took FNV-1a.
+        assert_eq!(entity("addresses").key(), 0xb79c_71db);
+        assert_ne!(entity("addresses").key(), entity("hosts").key());
+    }
+}

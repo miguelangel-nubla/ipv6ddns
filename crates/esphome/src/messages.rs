@@ -236,3 +236,143 @@ pub struct NoiseEncryptionSetKeyResponse {
 /// A message with no field, as a request to list the entities is.
 #[derive(Clone, PartialEq, Message)]
 pub struct Empty {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The bytes of a message, in hex.
+    fn hex<M: Message>(message: &M) -> String {
+        message
+            .encode_to_vec()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The bytes of the messages the device writes are those of `api.proto`'s fields: a
+    /// number that slips shows here, without Home Assistant's library.
+    #[test]
+    fn a_message_is_written_with_the_numbers_of_its_fields() {
+        let key = 0x0403_0201;
+        // The object id is 1, the key 2 (fixed32), the name 3.
+        let head = "0a026964".to_string() + "1501020304" + "1a024e6d";
+        assert_eq!(
+            hex(&HelloResponse {
+                api_version_major: 1,
+                api_version_minor: 10,
+                server_info: "x".into(),
+                name: "n".into(),
+            }),
+            "0801100a1a0178".to_string() + "22016e"
+        );
+        assert_eq!(
+            hex(&DeviceInfoResponse {
+                uses_password: false,
+                name: "ddns".into(),
+                mac_address: "02:00:5E:10:00:01".into(),
+                esphome_version: "2026.11.0".into(),
+                compilation_time: String::new(),
+                model: "md".into(),
+                project_name: "a.b".into(),
+                project_version: "1.2".into(),
+                manufacturer: "mf".into(),
+                friendly_name: "DDNS".into(),
+                api_encryption_supported: true,
+                api_encryption_provisionable: true,
+            }),
+            "120464646e73".to_string()
+                + "1a1130323a30303a35453a31303a30303a3031"
+                + "2209323032362e31312e30"
+                + "32026d64"
+                + "4203612e62"
+                + "4a03312e32"
+                + "62026d66"
+                + "6a0444444e53"
+                + "9801"
+                + "01"
+                + "d001"
+                + "01"
+        );
+        let text = ListEntitiesTextSensor {
+            object_id: "id".into(),
+            key,
+            name: "Nm".into(),
+            icon: "mdi:x".into(),
+            entity_category: DIAGNOSTIC,
+            device_class: "dc".into(),
+        };
+        assert_eq!(
+            hex(&text),
+            head.clone() + "2a056d64693a78" + "3802" + "42026463"
+        );
+        let button = ListEntitiesButton {
+            object_id: "id".into(),
+            key,
+            name: "Nm".into(),
+            icon: "mdi:x".into(),
+            entity_category: DIAGNOSTIC,
+            device_class: "dc".into(),
+        };
+        assert_eq!(
+            hex(&button),
+            head.clone() + "2a056d64693a78" + "3802" + "42026463"
+        );
+        let sensor = ListEntitiesSensor {
+            object_id: "id".into(),
+            key,
+            name: "Nm".into(),
+            icon: "mdi:x".into(),
+            unit_of_measurement: "u".into(),
+            accuracy_decimals: 0,
+            device_class: "dc".into(),
+            state_class: 1,
+            entity_category: DIAGNOSTIC,
+        };
+        assert_eq!(
+            hex(&sensor),
+            head.clone() + "2a056d64693a78" + "320175" + "4a026463" + "5001" + "6802"
+        );
+        let binary = ListEntitiesBinarySensor {
+            object_id: "id".into(),
+            key,
+            name: "Nm".into(),
+            device_class: "dc".into(),
+            icon: "mdi:x".into(),
+            entity_category: DIAGNOSTIC,
+        };
+        assert_eq!(hex(&binary), head + "2a026463" + "42056d64693a78" + "4802");
+        let state = |state: &str, missing_state: bool| TextSensorState {
+            key,
+            state: state.into(),
+            missing_state,
+        };
+        assert_eq!(
+            hex(&state("ab", false)),
+            "0d01020304".to_string() + "12026162"
+        );
+        assert_eq!(hex(&state("", true)), "0d01020304".to_string() + "1801");
+        let number = SensorState {
+            key,
+            state: 3.0,
+            missing_state: false,
+        };
+        assert_eq!(hex(&number), "0d01020304".to_string() + "1500004040");
+        let on = BinarySensorState {
+            key,
+            state: true,
+            missing_state: false,
+        };
+        assert_eq!(hex(&on), "0d01020304".to_string() + "1001");
+        assert_eq!(
+            hex(&NoiseEncryptionSetKeyResponse { success: true }),
+            "0801"
+        );
+        let wanted = SubscribeHomeAssistantState {
+            entity_id: "a".into(),
+            attribute: "b".into(),
+            once: false,
+        };
+        assert_eq!(hex(&wanted), "0a0161".to_string() + "120162");
+    }
+}

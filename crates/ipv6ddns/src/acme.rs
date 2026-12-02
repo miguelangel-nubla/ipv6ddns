@@ -666,6 +666,18 @@ mod tests {
             Some("*.dns.example.com".to_string()),
             "a wildcard above is not for one below"
         );
+        let plain: Vec<Fqdn> = vec!["dns.example.com".parse().unwrap()];
+        assert_eq!(
+            not_for(&has(&["*.example.com"]), &plain),
+            None,
+            "a wildcard is for a name one label under it"
+        );
+        let wildcard: Vec<Fqdn> = vec!["*.example.com".parse().unwrap()];
+        assert_eq!(
+            not_for(&has(&["a.example.com"]), &wildcard).map(ToString::to_string),
+            Some("*.example.com".to_string()),
+            "a name under a wildcard is not the wildcard"
+        );
     }
 
     /// A certificate of those names, got by acme of others, from an authority that is not
@@ -719,8 +731,18 @@ mod tests {
         let folder = folder("acme-account");
         let file = folder.join(ACCOUNT);
         let _ = std::fs::remove_file(&file);
-        // Made the first time, in PEM, as Go's ipv6ddns wrote it.
-        let made = account_key(&folder).unwrap();
+        // Made the first time, in PEM, as Go's ipv6ddns wrote it, in a folder made for it.
+        let made = account_key(&folder.join("not-yet")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(folder.join("not-yet").join(ACCOUNT))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        std::fs::copy(folder.join("not-yet").join(ACCOUNT), &file).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.starts_with("-----BEGIN PRIVATE KEY-----\n"), "{text}");
         assert_eq!(account_key(&folder).unwrap(), made, "and read again");
@@ -897,5 +919,58 @@ mod tests {
             "one of six days, as the short-lived ones are"
         );
         assert_eq!(due(5, 5), 5);
+    }
+
+    #[tokio::test]
+    async fn a_certificate_whose_files_are_no_pair_is_asked_for_at_the_start() {
+        let provider: Arc<dyn Provider> = Arc::new(Kept::default());
+        let stop = CancellationToken::new();
+        let other = write(&folder("acme-other-key"), "other", &["x.example.com"]);
+        for of in ["acme-no-key", "acme-key-of-another", "acme-no-certificate"] {
+            let (_, files) = of_acme(of, &["dns.example.com"], &["dns"]);
+            match of {
+                "acme-no-key" => std::fs::remove_file(&files.key).unwrap(),
+                "acme-key-of-another" => {
+                    std::fs::copy(&other.key, &files.key).unwrap();
+                }
+                _ => std::fs::remove_file(&files.certificate).unwrap(),
+            }
+            let certificate = Cert::new(of, &files).unwrap();
+            assert!(certificate.shown().is_none(), "{of}");
+            tokio::spawn(run(
+                Arc::clone(&certificate),
+                files,
+                Arc::clone(&provider),
+                stop.clone(),
+            ));
+            assert!(attempted(&certificate).await, "{of}");
+        }
+        stop.cancel();
+    }
+
+    #[test]
+    fn a_file_is_written_whole_or_not_at_all() {
+        let folder = folder("acme-whole");
+        let file = folder.join("file");
+        write_whole(&file, "one").unwrap();
+        write_whole(&file, "two").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
+
+        // Over a folder: it fails, and the folder stays with what it has.
+        let over = folder.join("over");
+        std::fs::create_dir_all(&over).unwrap();
+        std::fs::write(over.join("inside"), "kept").unwrap();
+        assert!(write_whole(&over, "text").is_err());
+        assert_eq!(
+            std::fs::read_to_string(over.join("inside")).unwrap(),
+            "kept"
+        );
+        let left: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().ends_with(".new"))
+            .collect();
+        assert_eq!(left, Vec::<std::ffi::OsString>::new(), "nothing beside");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

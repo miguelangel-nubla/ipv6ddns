@@ -422,4 +422,115 @@ mod tests {
         assert!(connect(&mut client, &[0; 32]).await.is_ok());
         assert_eq!(served.await.unwrap(), Some(false));
     }
+
+    /// What `read` makes of these bytes, of a plain connection whose first byte was not read.
+    async fn plain(bytes: &[u8]) -> io::Result<(u32, Vec<u8>)> {
+        match read(&mut &bytes[..], true, false).await? {
+            Raw::Plain(kind, data) => Ok((kind, data)),
+            Raw::Sealed(_) => panic!("sealed"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_plain_frame_that_is_broken_is_an_error() {
+        let written = seal(300, &[1, 2, 3], &mut Mode::Plain).unwrap();
+        assert_eq!(plain(&written).await.unwrap(), (300, vec![1, 2, 3]));
+        let mut too_long = vec![PLAIN];
+        varint(LONGEST as u64 + 1, &mut too_long);
+        too_long.push(1);
+        let mut varint_too_long = vec![PLAIN];
+        varint_too_long.extend([0xff; 11]);
+        for (broken, bytes) in [
+            ("a length over the longest", too_long),
+            ("a number too long", varint_too_long),
+            ("a length cut off", vec![PLAIN, 0x80]),
+            ("no type", vec![PLAIN, 1]),
+            ("data cut off", vec![PLAIN, 4, 1, 1, 2]),
+            ("a frame of Noise", vec![NOISE, 0, 0]),
+        ] {
+            assert!(plain(&bytes).await.is_err(), "{broken}");
+        }
+        assert_eq!(
+            plain(&[]).await.unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    /// Both sides of a connection over Noise with the key.
+    async fn both() -> (Mode, Mode) {
+        let (mut client, mut device) = tokio::io::duplex(4096);
+        let served = tokio::spawn(async move {
+            accept(
+                &mut device,
+                "ipv6ddns",
+                "02:11:22:33:44:55",
+                Some(&KEY),
+                false,
+            )
+            .await
+            .unwrap()
+            .0
+        });
+        let (mode, _, _) = connect(&mut client, &KEY).await.unwrap();
+        (mode, served.await.unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_noise_frame_that_is_broken_is_an_error() {
+        for cut in [vec![NOISE], vec![NOISE, 0], vec![NOISE, 0, 4, 1, 2]] {
+            assert!(read(&mut &cut[..], false, false).await.is_err(), "{cut:?}");
+        }
+
+        // A first byte of no kind of frame.
+        let (mut client, mut device) = tokio::io::duplex(4096);
+        client.write_all(&[2, 0, 0]).await.unwrap();
+        let refused = accept(
+            &mut device,
+            "ipv6ddns",
+            "02:11:22:33:44:55",
+            Some(&KEY),
+            false,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(refused, Refused::Broken(_)));
+        // A second frame of the handshake that is not of Noise.
+        let (mut client, mut device) = tokio::io::duplex(4096);
+        client.write_all(&[NOISE, 0, 0, PLAIN, 0, 0]).await.unwrap();
+        let refused = accept(
+            &mut device,
+            "ipv6ddns",
+            "02:11:22:33:44:55",
+            Some(&KEY),
+            false,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(matches!(refused, Refused::Broken(_)));
+
+        // What is too long for a frame of Noise is not sealed.
+        let (mut client, mut device) = both().await;
+        assert!(seal(7, &vec![0; 65536], &mut client).is_err());
+        assert!(seal(0x10000, b"hello", &mut client).is_err());
+        // Nothing was sealed: what is sealed next is the next the device opens.
+        let frame = seal(7, b"hello", &mut client).unwrap();
+        let raw = read(&mut &frame[..], false, false).await.unwrap();
+        assert_eq!(open(raw, &mut device).unwrap(), (7, b"hello".to_vec()));
+
+        // A message shorter than it says.
+        let Mode::Noise(noise) = &mut client else {
+            panic!()
+        };
+        let mut sealed = [0u8; 64];
+        let length = noise
+            .write_message(&[0, 7, 0, 10, 1, 2], &mut sealed)
+            .unwrap();
+        let error = open(Raw::Sealed(sealed[..length].to_vec()), &mut device).unwrap_err();
+        assert!(
+            error.to_string().contains("shorter than it says"),
+            "{error}"
+        );
+    }
 }
