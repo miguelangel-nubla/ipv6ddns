@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::net::IpAddr;
 
-use hickory_proto::op::{Message, MessageType, OpCode, Query};
+use hickory_proto::op::{Message, MessageType, OpCode};
 use hickory_proto::rr::rdata::{A, AAAA, PTR, SRV, TXT};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 
@@ -223,7 +223,10 @@ impl Announced {
 #[cfg(any(target_os = "linux", target_vendor = "apple", test))]
 fn who() -> Message {
     let mut message = Message::new(0, MessageType::Query, OpCode::Query);
-    message.add_query(Query::query(name(SERVICE), RecordType::PTR));
+    message.add_query(hickory_proto::op::Query::query(
+        name(SERVICE),
+        RecordType::PTR,
+    ));
     message
 }
 
@@ -584,7 +587,7 @@ mod tests {
     fn a_query_of_the_device_is_answered_and_one_of_others_is_not() {
         let query = |asked: &str, kind: RecordType| {
             let mut message = Message::new(42, MessageType::Query, OpCode::Query);
-            message.add_query(Query::query(name(asked), kind));
+            message.add_query(hickory_proto::op::Query::query(name(asked), kind));
             message
         };
         let answer = device()
