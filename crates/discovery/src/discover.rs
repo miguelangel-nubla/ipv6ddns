@@ -345,13 +345,25 @@ async fn follow<W, F>(
         let started = tokio::time::Instant::now();
         // The links as they are told again from nothing, until they are whole.
         let mut fresh = Some(links.empty());
+        // The neighbors told with them, of links that may not be known before they are whole.
+        let mut neighbors: Vec<Change> = Vec::new();
         let error = loop {
             tokio::select! {
                 () = stop.cancelled() => return,
                 result = &mut watcher => break result.err(),
                 Some(change) = changes.recv() => {
                     let events = match (&mut fresh, change) {
-                        (Some(_), Change::Whole) => links.replace(fresh.take().unwrap_or_default()),
+                        (Some(_), Change::Whole) => {
+                            let mut events = links.replace(fresh.take().unwrap_or_default());
+                            for neighbor in neighbors.drain(..) {
+                                events.extend(links.apply(neighbor));
+                            }
+                            events
+                        }
+                        (Some(_), neighbor @ Change::Neighbor { .. }) => {
+                            neighbors.push(neighbor);
+                            continue;
+                        }
                         (Some(fresh), change @ (Change::Link { .. } | Change::LinkGone { .. } | Change::Address { .. } | Change::AddressGone { .. })) => {
                             fresh.apply(change);
                             continue;
@@ -576,6 +588,24 @@ mod tests {
         assert_eq!(names(&usable), ["eth2"]);
         assert_eq!(usable[0].addresses, [("2001:db8::2".parse().unwrap(), 64)]);
         drop(usable);
+        f.stop.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_neighbors_told_with_the_links_are_seen_once_they_are_whole() {
+        let mut changes = eth(2, &["192.168.1.2"]);
+        changes.push(Change::Neighbor {
+            index: 2,
+            ip: "192.168.1.7".parse().unwrap(),
+            mac: Mac::new([2, 0, 0, 0, 0, 7]),
+            age: Duration::ZERO,
+        });
+        let mut f = following(vec![(whole(changes), None)]);
+        sleep(Duration::from_millis(500)).await;
+        let told = told(&mut f.events);
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0], "own 192.168.1.2 on eth2");
+        assert!(told[1].contains("192.168.1.7"), "{told:?}");
         f.stop.cancel();
     }
 
