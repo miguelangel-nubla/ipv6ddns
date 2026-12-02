@@ -202,8 +202,10 @@ mod tests {
             problems[0],
             "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here"
         );
+        // On Windows, with the drive it is on: C:/no/such/file.
         assert!(
-            problems[1].starts_with("zones.a.list[1]: the file /no/such/file can't be read: "),
+            problems[1].starts_with("zones.a.list[1]: the file ")
+                && problems[1].contains("/no/such/file can't be read: "),
             "{}",
             problems[1]
         );
