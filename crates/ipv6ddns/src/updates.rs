@@ -2,10 +2,13 @@
 //!
 //! - A challenge goes to the provider of its zone, as TXT records: each value added to, or
 //!   removed from, what the name has there, so that another writer's values stay.
-//! - The addresses of a name go to a push source.
+//! - The addresses of a name go to a push source: an update changes what the source has,
+//!   whoever sent it, and what the update doesn't name stays.
 //! - The names of the hosts of a zone go to the discovery, each to the host of its address.
-//!   A name stays until its DHCP server deletes it, kept in a file for a restart, and is told
-//!   again every minute: a host found later gets it too.
+//!   A name lasts a lease after its DHCP server last sent it, unless the server deletes it
+//!   first: three times its TTL, as Kea's TTL is a third of the lease. It is kept in a file for
+//!   a restart, and told the discovery once with what is left of it, which keeps it by its
+//!   address for a host found later too.
 //!
 //! An update is of one permission, whole: the first of its key that holds all of it. What it
 //! changes is written before it is answered, and one that can't be written changes nothing.
@@ -16,6 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 // A count of 64 bits where the processor has none, as ARMv5.
 use portable_atomic::AtomicU64;
@@ -48,8 +52,12 @@ const A_MINUTE: usize = 60;
 pub const EXPIRY: Duration = Duration::from_secs(3600);
 /// How long until a removal of one that failed is tried again.
 const RETRY: Duration = Duration::from_secs(60);
-/// How often the names of DHCP servers are told the discovery again.
-pub const NAMES_AGAIN: Duration = Duration::from_secs(60);
+/// How many times its TTL a DHCP server's name lasts after the server last sent it: a lease,
+/// as Kea's TTL is a third of it, as RFC 4702 suggests.
+const TTLS_A_LEASE: u32 = 3;
+/// The least a DHCP server's name lasts: a TTL of zero says the answer is not to be cached,
+/// not that the lease is over. A minute, as the discovery keeps a name at the least.
+const SHORTEST_LEASE: Duration = Duration::from_secs(60);
 
 /// What a key may change, and where it goes.
 pub enum Grant {
@@ -557,9 +565,9 @@ pub struct KeyAtWork {
     key: Key,
     /// Where it may be used from: none, of one that is used from where the resolver answers.
     allow: Option<Allow>,
-    /// Each permission, with the records the key changed by it: none of challenges, whose
-    /// records are the provider's.
-    grants: Vec<(Grant, Arc<Mutex<Store>>)>,
+    /// Each permission, with the names it keeps: none but of names, as a challenge's records
+    /// are the provider's and the addresses the push source's.
+    grants: Vec<(Grant, Arc<Held>)>,
     applied: AtomicU64,
     refused: AtomicU64,
     last: AtomicU64,
@@ -576,19 +584,23 @@ impl KeyAtWork {
     ) -> Result<Self, String> {
         let mut with_stores = Vec::new();
         for grant in grants {
-            let store = match &grant {
+            let names = match &grant {
                 Grant::Challenges { written, .. } => {
                     written.load()?;
-                    Store::new()
+                    Names::default()
                 }
                 Grant::Names {
                     origin,
                     file: Some(file),
                     ..
                 } => load_names(file, origin)?,
-                _ => Store::new(),
+                _ => Names::default(),
             };
-            with_stores.push((grant, Arc::new(Mutex::new(store))));
+            let held = Held {
+                names: Mutex::new(names),
+                wake: Notify::new(),
+            };
+            with_stores.push((grant, Arc::new(held)));
         }
         Ok(Self {
             name: name.to_string(),
@@ -602,23 +614,36 @@ impl KeyAtWork {
         })
     }
 
-    /// The tasks that remove the challenges its clients left, until `stop`: one of each
-    /// permission of challenges.
+    /// The tasks that remove the challenges its clients left, and the names whose lease is
+    /// over, until `stop`: one of each permission of challenges or of names.
     pub fn expiries(
         &self,
         stop: &CancellationToken,
-    ) -> Vec<impl Future<Output = ()> + Send + 'static> {
+    ) -> Vec<Pin<Box<dyn Future<Output = ()> + Send + 'static>>> {
         self.grants
             .iter()
-            .filter_map(|(grant, _)| match grant {
+            .filter_map(|(grant, held)| match grant {
                 Grant::Challenges {
                     provider, written, ..
-                } => Some(Arc::clone(written).expire(
+                } => Some(Box::pin(Arc::clone(written).expire(
                     self.name.clone(),
                     Arc::clone(provider),
                     stop.clone(),
-                )),
-                _ => None,
+                ))
+                    as Pin<Box<dyn Future<Output = ()> + Send>>),
+                Grant::Names {
+                    reports,
+                    reporter,
+                    file,
+                    ..
+                } => Some(Box::pin(Arc::clone(held).expire(
+                    self.name.clone(),
+                    reports.clone(),
+                    reporter.clone(),
+                    file.clone(),
+                    stop.clone(),
+                ))),
+                Grant::Addresses { .. } => None,
             })
             .collect()
     }
@@ -680,17 +705,100 @@ pub fn names_file(state_dir: &Path, key: &str, zone: &Name) -> PathBuf {
     ))
 }
 
-/// A file of names: each name's records, as they go on the wire, in base64.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct NamesFile {
-    names: BTreeMap<String, Vec<String>>,
+/// The names a permission of names keeps: each name's records, and its lease.
+#[derive(Default)]
+struct Names {
+    records: Store,
+    leases: BTreeMap<Name, Lease>,
 }
 
-/// The records a file of names kept: none, without one.
-fn load_names(file: &Path, origin: &Name) -> Result<Store, String> {
+/// How long a name lasts: a lease after its server last sent it.
+#[derive(Clone, Copy)]
+struct Lease {
+    /// The second, of the clock of the wall, the server last sent the name: what the file has.
+    sent: u64,
+    /// The TTL it was sent with.
+    ttl: u32,
+    until: tokio::time::Instant,
+}
+
+impl Lease {
+    /// A name sent now, with that TTL.
+    fn now(ttl: u32) -> Self {
+        Self {
+            sent: seconds_now(),
+            ttl,
+            until: tokio::time::Instant::now() + lease_of(ttl),
+        }
+    }
+
+    /// What is left of it.
+    fn left(&self) -> Duration {
+        self.until
+            .saturating_duration_since(tokio::time::Instant::now())
+    }
+}
+
+/// How long a name sent with that TTL lasts: three times it, a minute at the least. A TTL with
+/// its highest bit set is zero, as RFC 2181 has it.
+fn lease_of(ttl: u32) -> Duration {
+    let ttl = if ttl > i32::MAX.unsigned_abs() {
+        0
+    } else {
+        ttl
+    };
+    (Duration::from_secs(u64::from(ttl)) * TTLS_A_LEASE).max(SHORTEST_LEASE)
+}
+
+/// What a permission holds: the names of a permission of names, and nothing of the others.
+struct Held {
+    names: Mutex<Names>,
+    /// Told at each change, for the next expiry to be counted again.
+    wake: Notify,
+}
+
+/// The names an update sends, each with its TTL: those it adds a record to. The TTL is that of
+/// the addresses it adds, else of what it adds.
+fn sent(read: &Update<'_>) -> BTreeMap<Name, u32> {
+    let mut ttls: BTreeMap<Name, (Option<u32>, u32)> = BTreeMap::new();
+    for record in read.changes {
+        if record.dns_class != DNSClass::IN {
+            continue;
+        }
+        let (of_address, any) = ttls.entry(record.name.to_lowercase()).or_default();
+        *any = (*any).max(record.ttl);
+        if matches!(record.record_type(), RecordType::A | RecordType::AAAA) {
+            *of_address = Some(of_address.unwrap_or(0).max(record.ttl));
+        }
+    }
+    ttls.into_iter()
+        .map(|(name, (of_address, any))| (name, of_address.unwrap_or(any)))
+        .collect()
+}
+
+/// A file of names: each name's records, as they go on the wire, in base64, and when its
+/// server last sent it, with what TTL.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct NamesFile {
+    names: BTreeMap<String, NameKept>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NameKept {
+    records: Vec<String>,
+    sent: u64,
+    ttl: u32,
+}
+
+/// The names a file kept, with what is left of their lease: none, without one. A name whose
+/// lease ended before is left out.
+fn load_names(file: &Path, origin: &Name) -> Result<Names, String> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Store::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Names::default());
+        }
         Err(error) => return Err(format!("{} can't be read: {error}", file.display())),
     };
     let wrong = |what: &str| {
@@ -700,36 +808,57 @@ fn load_names(file: &Path, origin: &Name) -> Result<Store, String> {
         )
     };
     let read: NamesFile = serde_json::from_str(&text).map_err(|error| wrong(&error.to_string()))?;
-    let mut store = Store::new();
-    for (name, records) in read.names {
+    let (now, wall) = (tokio::time::Instant::now(), seconds_now());
+    let mut names = Names::default();
+    for (name, kept) in read.names {
         let owner = Name::from_ascii(&name)
             .map_err(|_| wrong(&name))?
             .to_lowercase();
         if !of_a_host(&owner, origin) {
             return Err(wrong(&name));
         }
-        for record in records {
+        let mut records = Vec::new();
+        for record in kept.records {
             let read = base64::engine::general_purpose::STANDARD
                 .decode(&record)
                 .ok()
                 .and_then(|bytes| Record::from_bytes(&bytes).ok())
                 .filter(|read| read.name.to_lowercase() == owner)
                 .ok_or_else(|| wrong(&record))?;
-            store.entry(owner.clone()).or_default().push(read);
+            records.push(read);
         }
+        let left = lease_of(kept.ttl)
+            .checked_sub(Duration::from_secs(wall.saturating_sub(kept.sent)))
+            .filter(|left| !left.is_zero());
+        let Some(left) = left.filter(|_| !records.is_empty()) else {
+            continue;
+        };
+        names.records.insert(owner.clone(), records);
+        let lease = Lease {
+            sent: kept.sent,
+            ttl: kept.ttl,
+            until: now + left,
+        };
+        names.leases.insert(owner, lease);
     }
-    Ok(store)
+    Ok(names)
 }
 
-fn save_names(file: &Path, store: &Store) -> Result<(), String> {
+fn save_names(file: &Path, names: &Names) -> Result<(), String> {
     let mut kept = NamesFile::default();
-    for (name, records) in store {
+    for (name, records) in &names.records {
         let mut all = Vec::new();
         for record in records {
             let bytes = record.to_bytes().map_err(|error| error.to_string())?;
             all.push(base64::engine::general_purpose::STANDARD.encode(bytes));
         }
-        kept.names.insert(name.to_string(), all);
+        let lease = names.leases.get(name);
+        let name_kept = NameKept {
+            records: all,
+            sent: lease.map_or_else(seconds_now, |lease| lease.sent),
+            ttl: lease.map_or(0, |lease| lease.ttl),
+        };
+        kept.names.insert(name.to_string(), name_kept);
     }
     let text = serde_json::to_string(&kept).map_err(|error| error.to_string())?;
     let mut beside = file.as_os_str().to_owned();
@@ -756,13 +885,38 @@ fn addresses(records: &[Record]) -> Vec<IpAddr> {
         .collect()
 }
 
-/// Tells the discovery a name, at each of its addresses: the host of each has it.
+/// The records of a name at those addresses, as a store has them.
+fn records_at(name: &Name, addresses: &BTreeSet<IpAddr>) -> Store {
+    let records: Vec<Record> = addresses
+        .iter()
+        .map(|ip| {
+            let data = match ip {
+                IpAddr::V4(v4) => RData::A((*v4).into()),
+                IpAddr::V6(v6) => RData::AAAA((*v6).into()),
+            };
+            Record::from_rdata(name.clone(), 0, data)
+        })
+        .collect();
+    if records.is_empty() {
+        Store::new()
+    } else {
+        Store::from([(name.clone(), records)])
+    }
+}
+
+/// Tells the discovery a name, at each of its addresses, for what is left of its lease: the
+/// host of each has it, now or when it is found.
 async fn tell_name(
     reports: &discovery::Reports,
     reporter: &discovery::Reporter,
     name: &Name,
     records: &[Record],
+    left: Duration,
 ) {
+    // Zero would say goodbye: a lease just over goes by its expiry.
+    if left.is_zero() {
+        return;
+    }
     for ip in addresses(records) {
         let claim = discovery::Claim {
             name: host_of(name),
@@ -771,9 +925,91 @@ async fn tell_name(
                 from: None,
             },
             whose: discovery::Whose::Address(ip),
-            lifetime: None,
+            lifetime: Some(left),
         };
         reports.tell(discovery::Event::Name(claim)).await;
+    }
+}
+
+/// Tells the discovery that a DHCP server no longer gives a name: it goes at once.
+async fn untell_name(reports: &discovery::Reports, reporter: &discovery::Reporter, name: &Name) {
+    let origin = discovery::NameOrigin::Reported {
+        by: reporter.clone(),
+        from: None,
+    };
+    reports
+        .tell(discovery::Event::Unnamed {
+            name: host_of(name),
+            origin,
+        })
+        .await;
+}
+
+impl Held {
+    /// Tells the discovery each name kept, for what is left of its lease, and takes each away
+    /// when its lease is over, until `stop`: its server didn't send it again in time, nor
+    /// delete it.
+    async fn expire(
+        self: Arc<Self>,
+        key: String,
+        reports: discovery::Reports,
+        reporter: discovery::Reporter,
+        file: Option<PathBuf>,
+        stop: CancellationToken,
+    ) {
+        {
+            let names = self.names.lock().await;
+            for (name, records) in &names.records {
+                if let Some(lease) = names.leases.get(name) {
+                    tell_name(&reports, &reporter, name, records, lease.left()).await;
+                }
+            }
+        }
+        loop {
+            let next = self
+                .names
+                .lock()
+                .await
+                .leases
+                .values()
+                .map(|lease| lease.until)
+                .min();
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = self.wake.notified() => continue,
+                () = async {
+                    match next {
+                        Some(at) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
+            }
+            let mut names = self.names.lock().await;
+            let now = tokio::time::Instant::now();
+            let due: Vec<Name> = names
+                .leases
+                .iter()
+                .filter(|(_, lease)| lease.until <= now)
+                .map(|(name, _)| name.clone())
+                .collect();
+            if due.is_empty() {
+                continue;
+            }
+            for name in &due {
+                names.records.remove(name);
+                names.leases.remove(name);
+            }
+            if let Some(file) = &file
+                && let Err(error) = save_names(file, &names)
+            {
+                warn!(key = %key, "key {key}: {error}");
+            }
+            drop(names);
+            for name in due {
+                untell_name(&reports, &reporter, &name).await;
+                info!(key = %key, "key {key}: the name {name} is removed: its DHCP server did not send it again within its lease, three times its TTL, nor delete it");
+            }
+        }
     }
 }
 
@@ -857,7 +1093,7 @@ impl Updates {
         // The first permission that holds all of it: one message can't change records of two.
         let touched = read.touched();
         let mut granted = None;
-        for (grant, store) in &key.grants {
+        for (grant, held) in &key.grants {
             let (origin, names) = match grant.scope().await {
                 Ok(scope) => scope,
                 Err(error) => {
@@ -874,11 +1110,11 @@ impl Updates {
                         }
                 });
             if holds {
-                granted = Some((grant, store));
+                granted = Some((grant, held));
                 break;
             }
         }
-        let Some((grant, store)) = granted else {
+        let Some((grant, held)) = granted else {
             return refuse(format!(
                 "an update of the zone {} has a record that is of none of its permissions",
                 read.zone
@@ -908,25 +1144,13 @@ impl Updates {
             Grant::Challenges {
                 provider, written, ..
             } => change_challenges(provider.as_ref(), written, &read).await,
-            _ => {
-                // One update of a permission at a time: what it changes is written before the
-                // next.
-                let mut store = store.lock().await;
-                match read.holds(&store) {
-                    Err(code) => Err(Failed::Prerequisite(code)),
-                    Ok(()) => {
-                        let mut after = store.clone();
-                        let changed = read.apply(&mut after);
-                        match write(grant, &store, &after, &changed).await {
-                            Ok(()) => {
-                                *store = after;
-                                Ok(changed)
-                            }
-                            Err(error) => Err(Failed::Write(error)),
-                        }
-                    }
-                }
-            }
+            Grant::Addresses { name, push, .. } => change_addresses(name, push, &read),
+            Grant::Names {
+                reports,
+                reporter,
+                file,
+                ..
+            } => change_names(held, reports, reporter, file.as_deref(), &read).await,
         };
         let changed = match changed {
             Ok(changed) => changed,
@@ -951,7 +1175,7 @@ impl Updates {
     async fn about(&self, key: &KeyAtWork, message: &Message) -> Option<Message> {
         let question = message.queries.first()?;
         let asked = question.name().to_lowercase();
-        for (grant, store) in &key.grants {
+        for (grant, held) in &key.grants {
             let Ok((origin, names)) = grant.scope().await else {
                 continue;
             };
@@ -1004,16 +1228,23 @@ impl Updates {
                     }
                     _ => Vec::new(),
                 },
-                _ => store
+                // What the push source has, whoever sent it.
+                Grant::Addresses { name, push, .. } => records_at(name, &push.addresses())
+                    .remove(&asked)
+                    .unwrap_or_default(),
+                Grant::Names { .. } => held
+                    .names
                     .lock()
                     .await
+                    .records
                     .get(&asked)
-                    .into_iter()
-                    .flatten()
-                    .filter(|record| record.record_type() == kind)
                     .cloned()
-                    .collect(),
+                    .unwrap_or_default(),
             };
+            let records: Vec<Record> = records
+                .into_iter()
+                .filter(|record| record.record_type() == kind)
+                .collect();
             if records.is_empty() {
                 reply.authorities.push(soa);
             }
@@ -1028,25 +1259,6 @@ impl Updates {
         match self.keys.get(at) {
             Some(key) => resolver::update::sign(reply, &key.key, mac, seconds_now(), limit),
             None => resolver::wire(reply, limit),
-        }
-    }
-
-    /// Tells the discovery again every name of the DHCP servers: so that it stays, and a host
-    /// found since gets its own.
-    pub async fn tell_names(&self) {
-        for key in &self.keys {
-            for (grant, store) in &key.grants {
-                let Grant::Names {
-                    reports, reporter, ..
-                } = grant
-                else {
-                    continue;
-                };
-                let store = store.lock().await.clone();
-                for (name, records) in &store {
-                    tell_name(reports, reporter, name, records).await;
-                }
-            }
         }
     }
 
@@ -1154,56 +1366,81 @@ async fn change_challenges(
     Ok(changed)
 }
 
-/// Writes what an update changed where it belongs: `before` is what the key had.
-async fn write(
-    grant: &Grant,
-    before: &Store,
-    after: &Store,
-    changed: &BTreeSet<Name>,
-) -> Result<(), String> {
+/// An update of addresses, made of what the push source has, whoever sent it: a router's
+/// `/nic/update` or a run before a restart. Its prerequisites are checked against that, and
+/// what it adds or deletes changes it: what it doesn't name stays as it is.
+fn change_addresses(
+    name: &Name,
+    push: &sources::Push,
+    read: &Update<'_>,
+) -> Result<BTreeSet<Name>, Failed> {
+    let mut changed = BTreeSet::new();
+    push.change(|before| {
+        let mut store = records_at(name, before);
+        read.holds(&store).map_err(Failed::Prerequisite)?;
+        changed = read.apply(&mut store);
+        let after = store
+            .get(name)
+            .map(|records| addresses(records).into_iter().collect())
+            .unwrap_or_default();
+        // The addresses it sends again start their lifetime again.
+        let renewed: Vec<Record> = read
+            .changes
+            .iter()
+            .filter(|record| record.dns_class == DNSClass::IN)
+            .cloned()
+            .collect();
+        Ok((after, addresses(&renewed).into_iter().collect()))
+    })?;
+    Ok(changed)
+}
+
+/// An update of a DHCP server's names. What it changes is written to the file first, and one
+/// that can't be written changes nothing. Each name it sends starts its lease again, of the TTL
+/// it sends: its addresses are told the discovery for that long.
+async fn change_names(
+    held: &Held,
+    reports: &discovery::Reports,
+    reporter: &discovery::Reporter,
+    file: Option<&Path>,
+    read: &Update<'_>,
+) -> Result<BTreeSet<Name>, Failed> {
+    // One update of a permission at a time: what it changes is written before the next.
+    let mut names = held.names.lock().await;
+    read.holds(&names.records).map_err(Failed::Prerequisite)?;
+    let mut records = names.records.clone();
+    let changed = read.apply(&mut records);
+    let mut leases = names.leases.clone();
+    let sent = sent(read);
+    for (name, ttl) in &sent {
+        leases.insert(name.clone(), Lease::now(*ttl));
+    }
+    leases.retain(|name, _| records.contains_key(name));
+    let after = Names { records, leases };
+    if let Some(file) = file {
+        save_names(file, &after).map_err(Failed::Write)?;
+    }
+    let before = std::mem::replace(&mut *names, after);
     let of = |store: &Store, name: &Name| store.get(name).cloned().unwrap_or_default();
-    match grant {
-        // Written by change_challenges, from what the provider has.
-        Grant::Challenges { .. } => {}
-        Grant::Addresses { name, push, .. } => {
-            if changed.contains(name) {
-                push.replace(&addresses(&of(after, name)));
-            }
+    let told: BTreeSet<&Name> = changed.iter().chain(sent.keys()).collect();
+    for name in told {
+        let now = of(&names.records, name);
+        let addresses_now = addresses(&now);
+        // A name deleted, or that lost an address, goes at once: and comes again at the
+        // addresses it still has.
+        if addresses(&of(&before.records, name))
+            .iter()
+            .any(|ip| !addresses_now.contains(ip))
+        {
+            untell_name(reports, reporter, name).await;
         }
-        Grant::Names {
-            reports,
-            reporter,
-            file,
-            ..
-        } => {
-            // The file first: one that can't be written changes nothing.
-            if let Some(file) = file {
-                save_names(file, after)?;
-            }
-            for name in changed {
-                let now = addresses(&of(after, name));
-                // A name deleted, or that lost an address, goes at once: and comes again at
-                // the addresses it still has.
-                if addresses(&of(before, name))
-                    .iter()
-                    .any(|ip| !now.contains(ip))
-                {
-                    let origin = discovery::NameOrigin::Reported {
-                        by: reporter.clone(),
-                        from: None,
-                    };
-                    reports
-                        .tell(discovery::Event::Unnamed {
-                            name: host_of(name),
-                            origin,
-                        })
-                        .await;
-                }
-                tell_name(reports, reporter, name, &of(after, name)).await;
-            }
+        if let Some(lease) = names.leases.get(name) {
+            tell_name(reports, reporter, name, &now, lease.left()).await;
         }
     }
-    Ok(())
+    drop(names);
+    held.wake.notify_one();
+    Ok(changed)
 }
 
 #[cfg(test)]
@@ -2204,6 +2441,7 @@ mod tests {
         // asks for.
         let kept = load_names(&folder.join("names.json"), &name("lan.example.com.")).unwrap();
         let kept: Vec<(String, RecordType)> = kept
+            .records
             .values()
             .flatten()
             .map(|record| (record.name.to_string(), record.record_type()))
@@ -2246,63 +2484,209 @@ mod tests {
         assert!(
             load_names(&folder.join("names.json"), &name("lan.example.com."))
                 .unwrap()
+                .records
                 .is_empty()
         );
         stop.cancel();
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    #[tokio::test]
-    async fn a_name_kept_is_told_again_until_its_server_deletes_it() {
-        let folder =
-            std::env::temp_dir().join(format!("ipv6ddns-names-again-{}", std::process::id()));
+    /// An update of a zone, with those prerequisites, signed with a key as a client signs.
+    fn update_with(
+        zone: &str,
+        prerequisites: Vec<Record>,
+        changes: Vec<Record>,
+        key: &str,
+    ) -> Vec<u8> {
+        use hickory_proto::rr::rdata::tsig::TsigAlgorithm;
+        let mut message = Message::new(77, MessageType::Query, OpCode::Update);
+        message.add_query(Query::query(name(zone), RecordType::SOA));
+        message.answers = prerequisites;
+        message.authorities = changes;
+        let signer =
+            TSigner::new(SECRET.to_vec(), TsigAlgorithm::HmacSha256, name(key), 300).unwrap();
+        let (record, _) = signer.sign_message(&message, seconds_now()).unwrap();
+        message.set_signature(record);
+        message.to_vec().unwrap()
+    }
+
+    /// A folder of the test's own, empty.
+    fn folder_of(of: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("ipv6ddns-{of}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
-        let origin = name("lan.example.com.");
-        let file = names_file(&folder, "kea/dhcp", &origin);
-        assert_eq!(
-            file.file_name().unwrap().to_string_lossy(),
-            "names-kea_dhcp,lan.example.com.json"
-        );
-        // As a start finds it, from before a restart.
-        let mut store = Store::new();
-        store.insert(
-            name("nas.lan.example.com."),
-            vec![Record::from_rdata(
-                name("nas.lan.example.com."),
-                0,
-                RData::AAAA(AAAA("fd00::77".parse().unwrap())),
-            )],
-        );
-        save_names(&file, &store).unwrap();
+        folder
+    }
 
-        let stop = tokio_util::sync::CancellationToken::new();
-        let (reports, mut hosts, _requests, _task) =
-            discovery::start(discovery::Config::default(), stop.clone());
-        let updates = Updates {
-            keys: vec![
-                KeyAtWork::new(
-                    "kea",
-                    SECRET.to_vec(),
-                    None,
-                    vec![Grant::Names {
-                        origin: origin.clone(),
-                        reports: reports.clone(),
-                        reporter: discovery::Reporter::plugin("kea", "update"),
-                        file: Some(file.clone()),
-                    }],
-                )
-                .unwrap(),
-            ],
-            allow: None,
+    fn push_in(folder: &Path) -> (Arc<sources::Push>, watch::Receiver<sources::Status>) {
+        let (tx, status) = watch::channel(sources::Status::default());
+        let push = sources::Push::new(
+            "vps",
+            &serde_json::from_value(json!({})).unwrap(),
+            folder,
+            tx,
+            Arc::new(Notify::new()),
+        )
+        .unwrap();
+        (push, status)
+    }
+
+    fn addresses_of(push: &Arc<sources::Push>) -> Updates {
+        let grant = Grant::Addresses {
+            origin: name("example.com."),
+            name: name("vps.example.com."),
+            push: Arc::clone(push),
         };
-        // Its host is found after the name was told: the next telling names it.
-        updates.tell_names().await;
-        let mac = discovery::Mac::new([0, 0x11, 0x22, 0x33, 0x44, 0x77]);
+        Updates {
+            keys: vec![KeyAtWork::new("vps", SECRET.to_vec(), None, vec![grant]).unwrap()],
+            allow: None,
+        }
+    }
+
+    fn told(status: &watch::Receiver<sources::Status>) -> Vec<String> {
+        status
+            .borrow()
+            .addresses
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn an_update_of_addresses_changes_what_the_source_has_and_leaves_the_rest() {
+        let folder = folder_of("addresses");
+        let (push, status) = push_in(&folder);
+        let vps = "vps.example.com.";
+        let v4 = |ip: &str| RData::A(A(ip.parse().unwrap()));
+        let v6 = |ip: &str| RData::AAAA(AAAA(ip.parse().unwrap()));
+        let update =
+            |prerequisites, changes| update_with("example.com.", prerequisites, changes, "vps.");
+        let client = "192.168.1.1";
+
+        // The router's IPv4 address, as /nic/update takes it.
+        push.update(&["198.51.100.42".parse().unwrap()], None);
+        let updates = addresses_of(&push);
+        // A signed question has it, and a prerequisite sees it.
+        let a = signed(OpCode::Query, vps, RecordType::A, vec![], "vps.", SECRET);
+        assert_eq!(
+            send(&updates, &a, client, true).await,
+            format!("NoError signed [A {vps}]")
+        );
+        let mut not_in_use = Record::from_rdata(name(vps), 0, RData::Update0(RecordType::ANY));
+        not_in_use.dns_class = DNSClass::NONE;
+        assert_eq!(
+            send(
+                &updates,
+                &update(vec![not_in_use], vec![add(vps, v6("2001:db8:2::42"))]),
+                client,
+                true
+            )
+            .await,
+            "YXDomain signed []"
+        );
+        assert_eq!(told(&status), ["198.51.100.42"], "nothing changed");
+
+        // An update of the IPv6 address alone leaves the IPv4 one.
+        let aaaa = |ip: &str| {
+            update(
+                vec![],
+                vec![delete(vps, RecordType::AAAA), add(vps, v6(ip))],
+            )
+        };
+        assert_eq!(
+            send(&updates, &aaaa("2001:db8:2::42"), client, true).await,
+            "NoError signed []"
+        );
+        assert_eq!(told(&status), ["198.51.100.42", "2001:db8:2::42"]);
+
+        // After a restart too: the source's file has it.
+        drop((updates, push, status));
+        let (push, status) = push_in(&folder);
+        let updates = addresses_of(&push);
+        assert_eq!(
+            send(&updates, &aaaa("2001:db8:2::43"), client, true).await,
+            "NoError signed []"
+        );
+        assert_eq!(told(&status), ["198.51.100.42", "2001:db8:2::43"]);
+
+        // A deletion of the A records, whose prerequisite is the IPv4 address there, takes
+        // that one alone.
+        let there = Record::from_rdata(name(vps), 0, v4("198.51.100.42"));
+        assert_eq!(
+            send(
+                &updates,
+                &update(vec![there], vec![delete(vps, RecordType::A)]),
+                client,
+                true
+            )
+            .await,
+            "NoError signed []"
+        );
+        assert_eq!(told(&status), ["2001:db8:2::43"]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    fn names_of(reports: &discovery::Reports, file: &Path) -> Result<KeyAtWork, String> {
+        KeyAtWork::new(
+            "kea",
+            SECRET.to_vec(),
+            None,
+            vec![Grant::Names {
+                origin: name("lan.example.com."),
+                reports: reports.clone(),
+                reporter: discovery::Reporter::plugin("kea", "update"),
+                file: Some(file.to_path_buf()),
+            }],
+        )
+    }
+
+    /// A key at work, with its expiries until `stop`.
+    fn at_work(key: KeyAtWork, stop: &CancellationToken) -> Updates {
+        for task in key.expiries(stop) {
+            tokio::spawn(task);
+        }
+        Updates {
+            keys: vec![key],
+            allow: None,
+        }
+    }
+
+    /// A lease of a host's name, sent with that TTL, as Kea sends it at the lease and at each
+    /// renewal.
+    fn lease(host: &str, ip: &str, ttl: u32) -> Vec<u8> {
+        let owner = format!("{host}.lan.example.com.");
+        let mut record = add(&owner, RData::AAAA(AAAA(ip.parse().unwrap())));
+        record.ttl = ttl;
+        update_with(
+            "lan.example.com.",
+            vec![],
+            vec![delete(&owner, RecordType::AAAA), record],
+            "kea.",
+        )
+    }
+
+    /// Whether the key has the name, as its server asks it.
+    async fn has(updates: &Updates, host: &str) -> bool {
+        let query = signed(
+            OpCode::Query,
+            &format!("{host}.lan.example.com."),
+            RecordType::AAAA,
+            vec![],
+            "kea.",
+            SECRET,
+        );
+        send(updates, &query, "192.168.1.1", true)
+            .await
+            .contains("AAAA")
+    }
+
+    /// A host the discovery found at that address.
+    async fn found(reports: &discovery::Reports, last: u8, ip: &str) -> discovery::Mac {
+        let mac = discovery::Mac::new([0, 0x11, 0x22, 0x33, 0x44, last]);
         reports
             .tell(discovery::Event::Seen(discovery::Sighting::now(
                 mac,
-                "fd00::77".parse().unwrap(),
+                ip.parse().unwrap(),
                 discovery::Origin::Protocol {
                     protocol: discovery::Protocol::Ndp,
                     way: discovery::Way::Answered,
@@ -2310,14 +2694,18 @@ mod tests {
                 },
             )))
             .await;
-        updates.tell_names().await;
+        mac
+    }
+
+    /// Waits until the host has a name, or none.
+    async fn named(hosts: &mut discovery::Hosts, mac: discovery::Mac, is: bool) {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if hosts
                     .now()
                     .hosts
                     .get(&mac)
-                    .is_some_and(|host| !host.names.is_empty())
+                    .is_some_and(|host| host.names.is_empty() != is)
                 {
                     return;
                 }
@@ -2325,25 +2713,147 @@ mod tests {
             }
         })
         .await
-        .unwrap();
+        .unwrap_or_else(|_| panic!("the host has a name: {}, not {is}", !is));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dhcp_servers_name_lasts_a_lease_after_it_last_sent_it() {
+        let folder = folder_of("lease");
+        let file = names_file(&folder, "kea", &name("lan.example.com."));
+        let stop = CancellationToken::new();
+        let (reports, mut hosts, _requests, _task) =
+            discovery::start(discovery::Config::default(), stop.clone());
+        let updates = at_work(names_of(&reports, &file).unwrap(), &stop);
+        let mac = found(&reports, 0x55, "fd00::55").await;
+        let client = "192.168.1.1";
+
+        // A TTL of five minutes: a lease of fifteen, as Kea's TTL is a third of it.
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            send(&updates, &lease("laptop", "fd00::55", 300), client, true).await,
+            "NoError signed []"
+        );
+        named(&mut hosts, mac, true).await;
+        tokio::time::sleep_until(start + Duration::from_secs(600)).await;
+        assert!(has(&updates, "laptop").await);
+        // Sent again, as Kea does at a renewal with ddns-update-on-renew: fifteen minutes more.
+        assert_eq!(
+            send(&updates, &lease("laptop", "fd00::55", 300), client, true).await,
+            "NoError signed []"
+        );
+        tokio::time::sleep_until(start + Duration::from_secs(1499)).await;
+        assert!(has(&updates, "laptop").await, "renewed");
+        tokio::time::sleep_until(start + Duration::from_secs(1501)).await;
+        assert!(!has(&updates, "laptop").await, "its lease is over");
+        named(&mut hosts, mac, false).await;
+        assert!(
+            load_names(&file, &name("lan.example.com."))
+                .unwrap()
+                .records
+                .is_empty()
+        );
+
+        // A TTL of zero lasts a minute.
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            send(&updates, &lease("tv", "fd00::66", 0), client, true).await,
+            "NoError signed []"
+        );
+        tokio::time::sleep_until(start + Duration::from_secs(59)).await;
+        assert!(has(&updates, "tv").await);
+        tokio::time::sleep_until(start + Duration::from_secs(61)).await;
+        assert!(!has(&updates, "tv").await);
+
+        // A deletion takes it at once.
+        assert_eq!(
+            send(&updates, &lease("printer", "fd00::77", 300), client, true).await,
+            "NoError signed []"
+        );
+        assert!(has(&updates, "printer").await);
+        let deleted = update_with(
+            "lan.example.com.",
+            vec![],
+            vec![delete("printer.lan.example.com.", RecordType::ANY)],
+            "kea.",
+        );
+        assert_eq!(
+            send(&updates, &deleted, client, true).await,
+            "NoError signed []"
+        );
+        assert!(!has(&updates, "printer").await);
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_restart_keeps_what_is_left_of_a_names_lease() {
+        let folder = folder_of("lease-restart");
+        let origin = name("lan.example.com.");
+        let file = names_file(&folder, "kea/dhcp", &origin);
+        assert_eq!(
+            file.file_name().unwrap().to_string_lossy(),
+            "names-kea_dhcp,lan.example.com.json"
+        );
+        let before = CancellationToken::new();
+        let (reports, _, _, _) = discovery::start(discovery::Config::default(), before.clone());
+        let updates = at_work(names_of(&reports, &file).unwrap(), &before);
+        for (host, ip) in [("laptop", "fd00::55"), ("old", "fd00::56")] {
+            assert_eq!(
+                send(&updates, &lease(host, ip, 300), "192.168.1.1", true).await,
+                "NoError signed []"
+            );
+        }
+        drop(updates);
+        before.cancel();
+        // Sent ten minutes before the restart, and the other twenty, past its lease.
+        let mut kept: Value =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        kept["names"]["laptop.lan.example.com."]["sent"] = json!(seconds_now() - 600);
+        kept["names"]["old.lan.example.com."]["sent"] = json!(seconds_now() - 1200);
+        std::fs::write(&file, kept.to_string()).unwrap();
+
+        let stop = CancellationToken::new();
+        let (reports, mut hosts, _requests, _task) =
+            discovery::start(discovery::Config::default(), stop.clone());
+        let start = tokio::time::Instant::now();
+        let updates = at_work(names_of(&reports, &file).unwrap(), &stop);
+        assert!(
+            !has(&updates, "old").await,
+            "its lease ended before the start"
+        );
+        assert!(has(&updates, "laptop").await);
+        // Told the discovery at the start: a host found after gets it.
+        let mac = found(&reports, 0x55, "fd00::55").await;
+        named(&mut hosts, mac, true).await;
+        tokio::time::sleep_until(start + Duration::from_secs(290)).await;
+        assert!(has(&updates, "laptop").await);
+        tokio::time::sleep_until(start + Duration::from_secs(301)).await;
+        assert!(!has(&updates, "laptop").await, "five minutes were left");
+        named(&mut hosts, mac, false).await;
 
         // A file that is not what ipv6ddns writes stops the start, and says which.
-        std::fs::write(&file, r#"{"names":{"a.b.lan.example.com.":[]}}"#).unwrap();
-        let Err(error) = KeyAtWork::new(
-            "kea",
-            SECRET.to_vec(),
-            None,
-            vec![Grant::Names {
-                origin,
-                reports,
-                reporter: discovery::Reporter::plugin("kea", "update"),
-                file: Some(file),
-            }],
-        ) else {
+        std::fs::write(
+            &file,
+            r#"{"names":{"a.b.lan.example.com.":{"records":[],"sent":0,"ttl":0}}}"#,
+        )
+        .unwrap();
+        let Err(error) = names_of(&reports, &file) else {
             panic!("a file of a name of two labels was read");
         };
         assert!(error.contains("a.b.lan.example.com."), "{error}");
         stop.cancel();
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_lease_is_three_ttls_a_minute_at_the_least() {
+        assert_eq!(lease_of(300), Duration::from_secs(900));
+        assert_eq!(lease_of(0), SHORTEST_LEASE);
+        assert_eq!(lease_of(10), SHORTEST_LEASE);
+        assert_eq!(lease_of(u32::MAX), SHORTEST_LEASE, "as RFC 2181's zero");
+        assert_eq!(
+            lease_of(i32::MAX.unsigned_abs()),
+            Duration::from_secs(3 * u64::from(i32::MAX.unsigned_abs()))
+        );
     }
 }

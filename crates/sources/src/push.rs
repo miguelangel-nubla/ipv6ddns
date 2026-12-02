@@ -265,30 +265,38 @@ impl Push {
         before != after
     }
 
-    /// Takes the addresses a key's update leaves the name with: all there is, of both
-    /// families, as such an update says exactly what changes. It returns whether what the
-    /// source gives changed.
-    pub fn replace(&self, addresses: &[IpAddr]) -> bool {
+    /// Takes a key's update, which says what changes and leaves the rest as it is: `change` is
+    /// given the addresses the source has now, whoever sent them, and returns those it is to
+    /// have and those the update sent, whose lifetime starts again. The others that stay keep
+    /// theirs. Nothing else changes the source between: an error of `change` leaves it as it
+    /// was. It returns whether what the source gives changed.
+    pub fn change<E>(
+        &self,
+        change: impl FnOnce(&BTreeSet<IpAddr>) -> Result<(BTreeSet<IpAddr>, BTreeSet<IpAddr>), E>,
+    ) -> Result<bool, E> {
         let now = Instant::now();
         let until = self.lifetime.map(|lifetime| now + lifetime);
         let mut sent = self.sent.lock().unwrap_or_else(PoisonError::into_inner);
         let before = sent.addresses(now);
+        let (after, renewed) = change(&before)?;
         let wall = seconds_now();
-        let addresses: BTreeSet<IpAddr> = addresses.iter().map(IpAddr::to_canonical).collect();
-        sent.addresses.retain(|ip, _| addresses.contains(ip));
-        let there: BTreeSet<IpAddr> = sent.addresses.keys().copied().collect();
-        sent.at.retain(|ip, _| there.contains(ip));
-        for ip in addresses {
-            sent.addresses.insert(ip, until);
-            sent.at.insert(ip, wall);
+        let after: BTreeSet<IpAddr> = after.iter().map(IpAddr::to_canonical).collect();
+        let renewed: BTreeSet<IpAddr> = renewed.iter().map(IpAddr::to_canonical).collect();
+        sent.addresses.retain(|ip, _| after.contains(ip));
+        sent.at.retain(|ip, _| after.contains(ip));
+        for ip in &after {
+            if renewed.contains(ip) || !sent.addresses.contains_key(ip) {
+                sent.addresses.insert(*ip, until);
+                sent.at.insert(*ip, wall);
+            }
         }
         sent.updates += 1;
-        let after = sent.addresses(now);
+        let changed = before != sent.addresses(now);
         self.publish(&sent, now);
         self.keep(&sent, now);
         drop(sent);
         self.updated.notify_one();
-        before != after
+        Ok(changed)
     }
 
     fn publish(&self, sent: &Sent, now: Instant) {
@@ -458,6 +466,38 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(start.elapsed(), Duration::from_secs(3600));
+        stop.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_keys_change_leaves_what_it_doesnt_name_with_its_own_lifetime() {
+        let (push, mut status, _) = source(Some("1h"), &folder("change"));
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(Arc::clone(&push).run(stop.clone()));
+        push.update(&ips(&["203.0.113.5"]), None);
+        tokio::time::sleep(Duration::from_secs(1800)).await;
+        let v6: BTreeSet<IpAddr> = ips(&["2001:db8::1"]).into_iter().collect();
+        let changed = push.change(|before| {
+            assert_eq!(before.len(), 1, "what the router sent is there");
+            let mut after = before.clone();
+            after.extend(&v6);
+            Ok::<_, ()>((after, v6.clone()))
+        });
+        assert_eq!(changed, Ok(true));
+        assert_eq!(told(&status), ["203.0.113.5", "2001:db8::1"]);
+        let failed: Result<bool, &str> = push.change(|_| Err("refused"));
+        assert_eq!(failed, Err("refused"));
+        assert_eq!(told(&status), ["203.0.113.5", "2001:db8::1"], "as it was");
+
+        // The IPv4 one expires an hour after the router sent it, not after the key's update.
+        let start = Instant::now();
+        status
+            .wait_for(|status| status.addresses.len() == 1)
+            .await
+            .unwrap();
+        assert_eq!(start.elapsed(), Duration::from_secs(1800));
+        assert_eq!(told(&status), ["2001:db8::1"]);
         stop.cancel();
         task.await.unwrap();
     }

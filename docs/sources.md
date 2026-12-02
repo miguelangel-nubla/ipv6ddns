@@ -235,6 +235,7 @@ EOF
 
 - **The name the client updates** is the source's name in the zone, `vps.example.com`, unless the permission gives another `name`. It only says what the update is of: the names published are the tasks', as above, where the task gives it the same name.
 - **An update says exactly what changes**: an address added, one removed, or all of a family removed. Unlike dyndns2, sending IPv4 leaves the IPv6 addresses as they are, and removing them takes `update delete vps.example.com AAAA`.
+- **An update changes what the source has, whoever sent it**: an address sent to `/nic/update`, or kept from before a restart, stays until an update removes it. Its prerequisites, and the signed questions of a client, see those addresses too.
 - **Without a `password`,** the source takes the key's updates alone, and refuses every request at `/nic/update`. It needs no web server then. With one, it takes both.
 - **The addresses stay until the next update**, and a restart keeps them, as a router's. The TTL sent is ignored: the zone sets its own.
 - **Only A and AAAA records of that name**: an update of anything else is refused, unless the key has a permission of it.
