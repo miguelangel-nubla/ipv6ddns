@@ -15,7 +15,8 @@ use tokio::time::Instant;
 
 use crate::model::{
     Address, Claim, Config, Effects, Event, Hint, Holder, Host, Interface, Name, NameOrigin,
-    Notice, Origin, Protocol, Record, Request, Said, Scope, Sighting, Snapshot, Way, Whose,
+    Notice, Offer, Origin, Protocol, Record, Request, Said, Scope, Service, Sighting, Snapshot,
+    Way, Whose,
 };
 use crate::{HostName, Mac};
 
@@ -40,6 +41,14 @@ const NAMES_MOST: usize = 65_536;
 /// its answer is not to be kept, which would lose the name before it is asked again.
 const SHORTEST_NAME: Duration = Duration::from_secs(60);
 
+/// The least a service is kept for: longer than a round of the discovery's browse, which says
+/// it again, so that a service whose records live two minutes doesn't come and go each round.
+const SHORTEST_SERVICE: Duration = Duration::from_secs(25 * 60);
+/// How long a service is kept when its records don't tell, without a lifetime of names.
+const SERVICE_DEFAULT: Duration = Duration::from_secs(3600);
+/// How many services a host keeps at most: past that, the one that ends first goes.
+const SERVICES_EACH: usize = 64;
+
 /// How soon after a move one back counts as the address going back and forth, and how often
 /// the log is told of it: once in that time, of each address.
 const FLAPPING: Duration = Duration::from_secs(600);
@@ -59,6 +68,8 @@ pub struct Table {
     hints: HashMap<(Interface, IpAddr), Vec<Waiting>>,
     /// The names said from an address whose MAC the table doesn't have yet.
     claims: VecDeque<(Instant, Claim)>,
+    /// The services said from an address whose MAC the table doesn't have yet.
+    offers: VecDeque<(Instant, Offer)>,
     /// The names, of each MAC and each address, whether a host has it or not.
     names: HashMap<Holder, Names>,
     /// Every name, by when it was last said: the first is the one to go when there are too
@@ -72,11 +83,16 @@ pub struct Table {
 enum Deadline {
     Address(Mac, IpAddr),
     Names(Holder),
+    Services(Mac),
 }
 
 #[derive(Default)]
 struct HostState {
     addresses: BTreeMap<IpAddr, AddressState>,
+    /// Its services, by type and instance in lower case: they go with the host.
+    services: BTreeMap<(String, String), Service>,
+    /// The time of the entry of the queue that looks at the services next.
+    services_queued: Option<Instant>,
     /// The host as the last snapshot showed it, while nothing of it changed since.
     view: Option<Arc<Host>>,
 }
@@ -197,6 +213,7 @@ impl Table {
             deadlines: BinaryHeap::new(),
             hints: HashMap::new(),
             claims: VecDeque::new(),
+            offers: VecDeque::new(),
             names: HashMap::new(),
             said: BTreeSet::new(),
             moves: HashMap::new(),
@@ -219,6 +236,14 @@ impl Table {
             Event::Hint(hint) => self.hint(hint, now, &mut effects),
             Event::Name(claim) => self.claim(claim, now, &mut effects),
             Event::Unnamed { name, origin } => self.unname(&name, &origin, &mut effects),
+            Event::Service(offer) => {
+                if let Some(offer) = self.offer(offer, now, &mut effects) {
+                    if self.offers.len() >= CLAIMS_MOST {
+                        self.offers.pop_front();
+                    }
+                    self.offers.push_back((now, offer));
+                }
+            }
         }
         if effects.changed {
             self.generation += 1;
@@ -244,6 +269,7 @@ impl Table {
             match deadline {
                 Deadline::Address(mac, ip) => self.address_due(mac, ip, at, now, &mut effects),
                 Deadline::Names(holder) => self.names_due(holder, at, now, &mut effects),
+                Deadline::Services(mac) => self.services_due(mac, at, now, &mut effects),
             }
         }
         if effects.changed {
@@ -826,6 +852,15 @@ impl Table {
 
     /// Tries the claims that wait again: an address came, which may tell whose they are.
     fn settle_claims(&mut self, now: Instant, effects: &mut Effects) {
+        let offers = std::mem::take(&mut self.offers);
+        for (at, offer) in offers {
+            if now.saturating_duration_since(at) > CLAIM_WAIT {
+                continue;
+            }
+            if let Some(offer) = self.offer(offer, now, effects) {
+                self.offers.push_back((at, offer));
+            }
+        }
         let waiting = std::mem::take(&mut self.claims);
         for (at, claim) in waiting {
             if now.saturating_duration_since(at) > CLAIM_WAIT {
@@ -887,6 +922,103 @@ impl Table {
             lifetime => self.name(holder, name, claim.origin, lifetime, now, effects),
         }
         None
+    }
+
+    /// Keeps the service for the host that has the address it was said from, or takes it back
+    /// from it. It gives the offer back when the table can't tell yet whose it is.
+    fn offer(&mut self, offer: Offer, now: Instant, effects: &mut Effects) -> Option<Offer> {
+        let from = canonical(offer.from);
+        let Some(mac) = self.mac_at(from, &offer.on) else {
+            // A goodbye of a host the table doesn't have takes nothing.
+            return (offer.lifetime != Some(Duration::ZERO)).then_some(offer);
+        };
+        let host = self.hosts.get_mut(&mac)?;
+        let key = (
+            offer.service.kind.clone(),
+            offer.service.instance.to_lowercase(),
+        );
+        let lifetime = match offer.lifetime {
+            Some(Duration::ZERO) => {
+                if host.services.remove(&key).is_some() {
+                    host.view = None;
+                    effects.changed = true;
+                }
+                return None;
+            }
+            Some(lifetime) => lifetime.max(SHORTEST_SERVICE),
+            None => self.config.names.unwrap_or(SERVICE_DEFAULT),
+        };
+        let expires = now + lifetime;
+        match host.services.get_mut(&key) {
+            Some(service) => {
+                if service.service != offer.service || !service.on.contains(&offer.on) {
+                    effects.changed = true;
+                    host.view = None;
+                }
+                service.service = offer.service;
+                if !service.on.contains(&offer.on) {
+                    service.on.push(offer.on);
+                }
+                service.last_seen = now;
+                service.expires = service.expires.max(expires);
+            }
+            None => {
+                if host.services.len() >= SERVICES_EACH {
+                    let first = host
+                        .services
+                        .iter()
+                        .min_by_key(|(_, s)| s.expires)
+                        .map(|(key, _)| key.clone());
+                    if let Some(first) = first {
+                        host.services.remove(&first);
+                    }
+                }
+                host.services.insert(
+                    key,
+                    Service {
+                        service: offer.service,
+                        on: vec![offer.on],
+                        first_seen: now,
+                        last_seen: now,
+                        expires,
+                    },
+                );
+                host.view = None;
+                effects.changed = true;
+            }
+        }
+        // A snapshot that shows the service shows when it ends.
+        host.view = None;
+        let next = host.services.values().map(|s| s.expires).min();
+        if let Some(next) = next
+            && host.services_queued.is_none_or(|queued| next < queued)
+        {
+            host.services_queued = Some(next);
+            self.deadlines
+                .push(Reverse((next, Deadline::Services(mac))));
+        }
+        None
+    }
+
+    fn services_due(&mut self, mac: Mac, at: Instant, now: Instant, effects: &mut Effects) {
+        let Some(host) = self.hosts.get_mut(&mac) else {
+            return;
+        };
+        if host.services_queued != Some(at) {
+            return;
+        }
+        host.services_queued = None;
+        let before = host.services.len();
+        host.services.retain(|_, s| s.expires > now);
+        if host.services.len() != before {
+            host.view = None;
+            effects.changed = true;
+        }
+        if let Some(next) = host.services.values().map(|s| s.expires).min() {
+            host.services_queued = Some(next);
+            self.deadlines
+                .push(Reverse((next, Deadline::Services(mac))));
+        }
     }
 
     /// Whether a host shows the names of the holder now.
@@ -1105,6 +1237,7 @@ impl Table {
                 })
                 .collect(),
             names,
+            services: state.services.values().cloned().collect(),
         }
     }
 }

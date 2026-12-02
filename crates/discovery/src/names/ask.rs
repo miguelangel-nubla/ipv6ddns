@@ -60,7 +60,14 @@ struct Waiting {
 pub struct Asked {
     servers: Vec<SocketAddr>,
     waiting: HashMap<(Socket, u16), Waiting>,
+    /// The types of services the answers to a browse told, of each interface's index and
+    /// family, until the worker takes them.
+    types: Vec<(u32, bool, String)>,
 }
+
+/// How many types of services wait for the worker at most: an answer that tells more names no
+/// more.
+const TYPES_MOST: usize = 64;
 
 /// A number nobody can tell before it is used, of the system's own randomness.
 fn random() -> u64 {
@@ -74,6 +81,7 @@ impl Asked {
         Self {
             servers,
             waiting: HashMap::new(),
+            types: Vec::new(),
         }
     }
 
@@ -178,6 +186,32 @@ impl Asked {
         })
     }
 
+    /// The question every host of the link with a service of that type answers, over one
+    /// family, as the answers to [`Asked::browse`] tell the types.
+    pub fn browse_type(&mut self, link: &Link, v6: bool, kind: &str, now: Instant) -> Option<Send> {
+        let id = self.wait(
+            Socket::Mdns,
+            Waiting {
+                ip: None,
+                on: Some(link.interface.clone()),
+                server: None,
+                at: now,
+            },
+        )?;
+        Some(Send {
+            socket: Socket::Mdns,
+            data: mdns::browse_type(id, kind)?,
+            to: mdns::group(v6),
+            index: Some(link.index),
+        })
+    }
+
+    /// The types of services the answers told since last taken, each with the index of its
+    /// interface and its family.
+    pub fn take_types(&mut self) -> Vec<(u32, bool, String)> {
+        std::mem::take(&mut self.types)
+    }
+
     /// What a datagram tells the table of hosts. `index` is that of the interface it came by:
     /// none of a server's.
     pub fn heard(
@@ -243,6 +277,13 @@ impl Asked {
                 // A host asked alone answers once: every host answers the other question.
                 if waiting.ip.is_some() {
                     self.waiting.remove(&(socket, id));
+                } else {
+                    for kind in mdns::types(data) {
+                        let key = (link.index, ip.is_ipv6(), kind);
+                        if self.types.len() < TYPES_MOST && !self.types.contains(&key) {
+                            self.types.push(key);
+                        }
+                    }
                 }
                 mdns::read(data, ip, link, true)
             }
@@ -465,6 +506,14 @@ mod tests {
             );
             assert_eq!(told(events).len(), 1, "{host} is heard");
         }
+        // Each type the answers told is the worker's to browse once, of that link and family.
+        assert_eq!(asked.take_types(), [(2, true, "_http._tcp".to_string())]);
+        assert!(asked.take_types().is_empty());
+        let browse = asked
+            .browse_type(&links()[0], true, "_http._tcp", now)
+            .unwrap();
+        assert_eq!(browse.to, "[ff02::fb]:5353".parse().unwrap());
+        assert_eq!(browse.index, Some(2));
     }
 
     #[tokio::test(start_paused = true)]

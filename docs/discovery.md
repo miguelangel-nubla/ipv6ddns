@@ -28,7 +28,7 @@ Discovery keeps the names the hosts go by. They come from:
 
 | Where | How |
 |---|---|
-| mDNS | What a host announces to the link, and its answer when asked for the name of its address. A service's host name made of its instance's, as Home Assistant, ESPHome's builder or a container makes one up, such as `esphome-builder-1a2b`, is not taken |
+| mDNS | What a host announces to the link, and its answer when asked for the name of its address: the owner of an address record of the address it came from. See [services](#services) for how its services' names count |
 | LLMNR | A host's answer when asked for the name of its address |
 | NetBIOS | A host's answer when asked for its names, over IPv4, as `nmblookup -A` asks |
 | SSDP and WS-Discovery | The document a device that answers a search names itself in, asked of that device alone over HTTP: a television, a printer or a router answers the first, a Windows machine the second |
@@ -55,6 +55,37 @@ Names are useful in two ways:
 
 - When you write a filter, they tell you which host a MAC belongs to.
 - A task can name its hosts by them, with a [template](hostnames.md) such as `{hostname}` among its `names`.
+
+## Services
+
+Discovery keeps the [DNS-SD](https://www.rfc-editor.org/rfc/rfc6763) services each host announces over mDNS, by its MAC: a Chromecast's `_googlecast._tcp`, an ESPHome device's `_esphomelib._tcp`, a printer's `_ipp._tcp`. For each it keeps:
+
+| What | From |
+|---|---|
+| Its type, as `_googlecast._tcp` | The service's name |
+| Its instance, as `Living Room` | The service's name, in its own case |
+| Its port, and its host, as `7cd95c57e190.local` | The SRV record |
+| Its text, as `id=7cd9…` | The TXT record: up to 16 keys, a key up to 32 bytes and a value up to 96 characters, the rest left out or cut |
+| The interfaces it was heard on | |
+
+They come from what discovery already hears: the services hosts announce unasked, and the answers to its browse. Each round of the browse, once every `rediscover`, the answers tell the types of services on the link, and each type is browsed once on that link, whatever number of hosts tell it. Those answers are what tells the instances.
+
+A service stays for its records' longest lifetime, at least 25 minutes, more than a round of the browse, which says it again. One told in an answer to discovery's own question, whose lifetimes mDNS cuts to ten seconds, stays for `discovery.lifetime`. A service that says goodbye, with a lifetime of zero, goes at once, and a host's services go with the host. A host keeps up to 64: past that, the one that ends first goes.
+
+The web report and `--live` show a host's services under its MAC, one a line. `/status.json` has them as the host's `services`, and a [filter](filtering.md#service) can take hosts by them.
+
+### Services and names
+
+A host's name over mDNS is its own host name: the name of an address record it sends of the address it sends from. A service's instance is service data, not a name, and the host has the name of its address record whether it is made of the instance's or not:
+
+| The host | Its instance | Its name |
+|---|---|---|
+| avahi's default services, named `%h` | `raspberrypi` | `raspberrypi` |
+| An Apple TV | `Living Room` | `Living-Room` |
+| A Chromecast | `Chromecast-…` | `7cd95c57e190`, as its SRV record and address record say |
+| An ESPHome device | `kitchen` | `kitchen` |
+
+A name such as a Chromecast's string of hex digits, or the one Home Assistant or a container makes up for a service, is the one its host answers for, so it is kept. Such a host often says it only beside its services, at the start, and answers for another name when asked for the name of its address. The browse of each type of service, each round, hears it again, so it doesn't expire and come back.
 
 ## Local IPv4 addresses
 
@@ -173,6 +204,7 @@ Discovery asks the network, so it sends. It keeps that small, and spread out, so
 | A check of an address that nothing showed again | Three times, near the end of its lifetime | With the questions for an address heard without its MAC: 100 a second together |
 | A question for a host's name | While it has none, by each protocol in turn, then again every `rediscover`; and twice before a name expires, unless it is said again. A protocol a host doesn't answer asks it four times less often each round, up to every six hours, until it answers or its addresses change; one nobody on a link ever answered, after three rounds, asks each host there every six hours | 10 a second, with the documents asked for again |
 | A request of a device's document, of SSDP and WS-Discovery | When it answers a search and has no name, and twice before the name it told expires | 4 at once |
+| An mDNS browse, of the types of services | At the start, then every `rediscover` | One on each interface, over each family; then one for each type of [service](#services) the answers tell, once a round, up to 256 types remembered at once |
 | A [solicitation](#solicitation) | Every minute, when on, and for a new network | One for each MAC in each network, with the checks: 100 a second together |
 
 Whatever each of these paces itself to, an interface is sent at most 80 of the ARP requests, pings, checks and solicitations a second together, after a first 16 at once: past that they wait their turn.

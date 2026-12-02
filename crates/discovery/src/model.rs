@@ -298,6 +298,36 @@ pub enum Event {
     /// Something no longer says a name, of any host: it goes at once, as a DHCP server's name of
     /// a lease released. What else says it keeps it.
     Unnamed { name: String, origin: NameOrigin },
+    /// A host said, over mDNS, that it offers a DNS-SD service, or that it no longer does.
+    Service(Offer),
+}
+
+/// A DNS-SD service a host said it offers, from the address `from` on `on`: the host that has
+/// that address offers it.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    pub on: Interface,
+    pub from: IpAddr,
+    pub service: Announced,
+    /// How long it stays, as its records tell: the table keeps it at least a round of the
+    /// discovery's browse. None, of an answer to a question of ours, whose lifetimes are cut
+    /// short: the discovery's lifetime of names. Zero says goodbye: it goes at once.
+    pub lifetime: Option<Duration>,
+}
+
+/// What a host says of a service of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Announced {
+    /// Its type, in lower case, without the domain: `_googlecast._tcp`.
+    pub kind: String,
+    /// Its instance's name, as it was said: `Living Room`.
+    pub instance: String,
+    pub port: u16,
+    /// The name of the host that offers it, in lower case, as `7cd95c57e190.local`: empty,
+    /// when the message didn't say.
+    pub target: String,
+    /// Its text's keys and values, as many as are kept: a key alone has no value.
+    pub txt: Vec<(String, Option<String>)>,
 }
 
 /// A host seen with an address.
@@ -437,12 +467,27 @@ impl Snapshot {
     }
 }
 
-/// A host: a MAC, with the addresses it was seen with and the names it was given.
+/// A host: a MAC, with the addresses it was seen with, the names it was given and the services
+/// it offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Host {
     pub mac: Mac,
     pub addresses: BTreeMap<IpAddr, Address>,
     pub names: BTreeMap<HostName, Name>,
+    /// By type, then by instance.
+    pub services: Vec<Service>,
+}
+
+/// A DNS-SD service a host offers, as it said over mDNS.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Service {
+    pub service: Announced,
+    /// The interfaces it was heard on, each once, in order.
+    pub on: Vec<Interface>,
+    pub first_seen: Instant,
+    pub last_seen: Instant,
+    /// When it goes unless it is said again.
+    pub expires: Instant,
 }
 
 /// An address of a host.

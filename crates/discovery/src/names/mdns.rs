@@ -5,8 +5,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use crate::links::Link;
-use crate::model::{Claim, Event, Hint, NameOrigin, Protocol, Way, Whose};
-use crate::wire::dns::{self, CLASS_IN, Data, Message, TYPE_PTR};
+use crate::model::{Announced, Claim, Event, Hint, NameOrigin, Offer, Protocol, Way, Whose};
+use crate::wire::dns::{self, CLASS_IN, Data, Message, Record, TYPE_PTR};
 
 pub const PORT: u16 = 5353;
 pub const GROUP_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
@@ -34,9 +34,59 @@ pub fn question(id: u16, ip: IpAddr) -> Option<Vec<u8>> {
     dns::query(id, &dns::reverse_name(ip), TYPE_PTR, 0)
 }
 
+/// How many of a service's text's keys are kept, and how long a key and a value are at most:
+/// the rest is left out, or cut.
+pub const TXT_KEYS: usize = 16;
+pub const TXT_KEY_BYTES: usize = 32;
+pub const TXT_VALUE_CHARS: usize = 96;
+
 /// The question every host with a service answers.
 pub fn browse(id: u16) -> Option<Vec<u8>> {
     dns::query(id, SERVICES, TYPE_PTR, 0)
+}
+
+/// The question every host with a service of that type answers, as `_googlecast._tcp`: with
+/// its instances, and their SRV, TXT and address records.
+pub fn browse_type(id: u16, kind: &str) -> Option<Vec<u8>> {
+    dns::query(id, &format!("{kind}.local"), TYPE_PTR, 0)
+}
+
+/// The types of services an answer to [`browse`] tells, as `_googlecast._tcp`.
+pub fn types(packet: &[u8]) -> Vec<String> {
+    let Some(message) = Message::parse(packet, MOST_RECORDS) else {
+        return Vec::new();
+    };
+    let mut types: Vec<String> = message
+        .records
+        .iter()
+        .filter(|record| record.name == SERVICES && record.ttl > 0)
+        .filter_map(|record| match &record.data {
+            Data::Ptr(target) => service_type(target),
+            _ => None,
+        })
+        .collect();
+    types.sort();
+    types.dedup();
+    types
+}
+
+/// The type of a service's name, as `_googlecast._tcp` of `_googlecast._tcp.local`: none of
+/// another name.
+fn service_type(name: &str) -> Option<String> {
+    let kind = name.strip_suffix(".local")?;
+    let (service, protocol) = kind.split_once('.')?;
+    (service.len() > 1
+        && service.starts_with('_')
+        && !service[1..].contains(['_', '.'])
+        && matches!(protocol, "_tcp" | "_udp"))
+    .then(|| kind.to_string())
+}
+
+/// The instance and the type of an instance's name, as `living room` and `_airplay._tcp` of
+/// `living room._airplay._tcp.local`.
+fn instance(name: &str) -> Option<(&str, String)> {
+    let (instance, kind) = name.split_once('.')?;
+    Some((instance, service_type(kind)?))
 }
 
 /// What an mDNS message that came by `link` from `from` tells the table of hosts. `answers` is
@@ -54,12 +104,15 @@ pub fn browse(id: u16) -> Option<Vec<u8>> {
 ///   own address. One of another address says that address left, and the sender keeps its
 ///   name, as it does when the message says the name again.
 ///
-/// - **A service's host name, made of its instance's**, names nobody: a service says the name
-///   of its host in its SRV record, and the address records of that name come with it. Most
-///   hosts give their own name there; but a program that offers a service for itself, as Home
-///   Assistant, ESPHome's builder or one in a container does, makes up a name of its instance's,
-///   such as `esphome-builder-1a2b` or a container's identifier, that it says only beside its
-///   service and never answers for: taken, it would come and expire with each announcement.
+/// - **A host's name is its own host name**: the owner of an address record of the address it
+///   came from, whatever its services are called. A service's instance's name is service data,
+///   not a name, even when the host's name is made of it, as avahi's `raspberrypi` offers
+///   `raspberrypi`'s services, an Apple TV `Living Room` is `Living-Room.local`, and a
+///   Chromecast's or a container's name is a string of hex digits: each answers for that name.
+/// - **A service**, of DNS-SD (RFC 6763), is told by its SRV record: its type, its instance, its
+///   port and its host, with its TXT record's keys and values when the message has it. Its
+///   lifetime is its records' longest; one that says goodbye, with a pointer or an SRV record
+///   whose lifetime is zero and nothing of the instance that lives, takes it back.
 ///
 /// A question's records are what its sender knows of others, and are not read.
 pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Event> {
@@ -81,20 +134,18 @@ pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Even
     if !message.response {
         return events;
     }
-    let made_up = made_up(&message.records);
     // The name each record says, of which address, and for how long.
     let said: Vec<(&String, IpAddr, u32, bool)> = message
         .records
         .iter()
         .filter(|record| record.class == CLASS_IN)
         .filter_map(|record| match &record.data {
-            _ if made_up.contains(&record.name.as_str()) => None,
             Data::A(ip) => Some((&record.name, IpAddr::V4(*ip), record.ttl, false)),
             Data::Aaaa(ip) => Some((&record.name, IpAddr::V6(*ip), record.ttl, false)),
             Data::Ptr(target) => {
                 dns::reverse_address(&record.name).map(|ip| (target, ip, record.ttl, true))
             }
-            Data::Srv(_) | Data::Other => None,
+            Data::Srv { .. } | Data::Txt(_) | Data::Other => None,
         })
         .collect();
     for &(name, about, ttl, pointer) in &said {
@@ -127,33 +178,124 @@ pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Even
             lifetime,
         }));
     }
+    for (service, lifetime) in services(&message.records, answers) {
+        events.push(Event::Service(Offer {
+            on: on.clone(),
+            from,
+            service,
+            lifetime,
+        }));
+    }
     events
 }
 
-/// The host names of a message's services that are made of their instances' names: the target
-/// of an SRV record whose first label is the instance's, as a host name's characters allow.
-fn made_up(records: &[dns::Record]) -> Vec<&str> {
-    // A label as a host name has it: letters and digits, and a hyphen for anything else.
-    fn host_label(label: &str) -> String {
-        label
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect::<String>()
-            .trim_matches('-')
-            .to_string()
+/// The services a message's records tell, of its sender: said, or taken back.
+fn services(records: &[Record], answers: bool) -> Vec<(Announced, Option<Duration>)> {
+    let records: Vec<&Record> = records.iter().filter(|r| r.class == CLASS_IN).collect();
+    // Each instance a record is of, once, in the order said.
+    let mut instances: Vec<&str> = Vec::new();
+    for record in &records {
+        let name = match &record.data {
+            Data::Srv { .. } => record.name.as_str(),
+            Data::Ptr(target) if service_type(&record.name).is_some() => target.as_str(),
+            _ => continue,
+        };
+        if !instances.contains(&name) {
+            instances.push(name);
+        }
     }
-    records
-        .iter()
-        .filter_map(|record| match &record.data {
-            Data::Srv(target) => {
-                let instance = record.name.split('.').next()?;
-                let host = target.split('.').next()?;
-                (!host.is_empty() && host_label(instance) == host_label(host))
-                    .then_some(target.as_str())
-            }
+    let mut services = Vec::new();
+    for name in instances {
+        let Some((lower, kind)) = instance(name) else {
+            continue;
+        };
+        let of = |record: &&&Record| record.name == name;
+        let pointed = |record: &&&Record| {
+            record.name == format!("{kind}.local")
+                && matches!(&record.data, Data::Ptr(target) if target == name)
+        };
+        let srv = records.iter().filter(of).find_map(|r| match &r.data {
+            Data::Srv { target, port } => Some((*r, target, *port)),
             _ => None,
-        })
-        .collect()
+        });
+        let txt = records.iter().filter(of).find_map(|r| match &r.data {
+            Data::Txt(strings) => Some((*r, strings)),
+            _ => None,
+        });
+        let ttls: Vec<u32> = records
+            .iter()
+            .filter(|r| of(r) || pointed(r))
+            .filter(|r| matches!(r.data, Data::Srv { .. } | Data::Txt(_) | Data::Ptr(_)))
+            .map(|r| r.ttl)
+            .collect();
+        let longest = ttls.iter().copied().max().unwrap_or(0);
+        if longest == 0 {
+            // Goodbye: of the type and the instance alone, as a pointer says it in lower case.
+            services.push((
+                Announced {
+                    kind,
+                    instance: srv.map_or_else(|| lower.to_string(), |(r, ..)| r.label.clone()),
+                    port: 0,
+                    target: String::new(),
+                    txt: Vec::new(),
+                },
+                Some(Duration::ZERO),
+            ));
+            continue;
+        }
+        // A service is known by its SRV record: without one, its port and its host are not.
+        let Some((record, target, port)) = srv.filter(|(r, ..)| r.ttl > 0) else {
+            continue;
+        };
+        let txt = txt
+            .filter(|(r, _)| r.ttl > 0)
+            .map(|(_, strings)| text(strings))
+            .unwrap_or_default();
+        let lifetime = (!answers).then(|| Duration::from_secs(u64::from(longest)));
+        services.push((
+            Announced {
+                kind,
+                instance: record.label.clone(),
+                port,
+                target: target.clone(),
+                txt,
+            },
+            lifetime,
+        ));
+    }
+    services
+}
+
+/// A TXT record's keys and values (RFC 6763, 6.3): at most [`TXT_KEYS`] of them, each cut to
+/// its length at most. A string with no key, or a key said again, is left out; a lone empty
+/// string is no text at all.
+fn text(strings: &[Vec<u8>]) -> Vec<(String, Option<String>)> {
+    let mut pairs: Vec<(String, Option<String>)> = Vec::new();
+    for string in strings {
+        if pairs.len() >= TXT_KEYS {
+            break;
+        }
+        let (key, value) = match string.iter().position(|&b| b == b'=') {
+            Some(at) => (&string[..at], Some(&string[at + 1..])),
+            None => (&string[..], None),
+        };
+        if key.is_empty() || key.len() > TXT_KEY_BYTES || !key.iter().all(u8::is_ascii_graphic) {
+            continue;
+        }
+        let key = String::from_utf8_lossy(key).to_ascii_lowercase();
+        if pairs.iter().any(|(other, _)| *other == key) {
+            continue;
+        }
+        let value = value.map(|value| {
+            String::from_utf8_lossy(value)
+                .chars()
+                .map(|c| if c.is_control() { '?' } else { c })
+                .take(TXT_VALUE_CHARS)
+                .collect()
+        });
+        pairs.push((key, value));
+    }
+    pairs
 }
 
 #[cfg(test)]
@@ -196,6 +338,33 @@ mod tests {
                     }
                     None => format!("{name} is {about}, says {from}"),
                 },
+                Event::Service(Offer {
+                    service, lifetime, ..
+                }) => {
+                    let txt: Vec<String> = service
+                        .txt
+                        .iter()
+                        .map(|(k, v)| match v {
+                            Some(v) => format!("{k}={v}"),
+                            None => k.clone(),
+                        })
+                        .collect();
+                    match lifetime {
+                        Some(Duration::ZERO) => {
+                            format!("no {} {:?}", service.kind, service.instance)
+                        }
+                        lifetime => format!(
+                            "{} {:?} at {}:{} [{}] for {}",
+                            service.kind,
+                            service.instance,
+                            service.target,
+                            service.port,
+                            txt.join(" "),
+                            lifetime
+                                .map_or("names' lifetime".into(), |l| format!("{}s", l.as_secs()))
+                        ),
+                    }
+                }
                 other => format!("{other:?}"),
             })
             .collect()
@@ -366,49 +535,205 @@ mod tests {
         );
     }
 
-    /// A service's announcement: its pointer, its SRV record and its host's address.
+    /// A service's announcement: its pointer, its SRV record, its text and its host's address.
     fn service(instance: &str, kind: &str, host: &str, ip: &str) -> Vec<u8> {
         let instance = format!("{instance}.{kind}");
         response(
             0,
             &[
                 (kind, 1, 4500, Data::Ptr(instance.clone())),
-                (&instance, 0x8001, 120, Data::Srv(host.into())),
+                (
+                    &instance,
+                    0x8001,
+                    120,
+                    Data::Srv {
+                        target: host.into(),
+                        port: 8009,
+                    },
+                ),
+                (
+                    &instance,
+                    0x8001,
+                    4500,
+                    Data::Txt(vec![b"id=7cd9".to_vec(), b"fn=Den TV".to_vec()]),
+                ),
                 (host, 0x8001, 120, Data::A(ip.parse().unwrap())),
             ],
         )
     }
 
     #[test]
-    fn a_host_name_made_of_a_service_instance_names_nobody() {
-        for (instance, host) in [
-            ("esphome-builder-1a2b", "esphome-builder-1a2b.local"),
-            ("7cd95c57e190", "7cd95c57e190.local"),
-            ("Home Assistant", "home-assistant.local"),
-        ] {
-            let packet = service(instance, "_http._tcp.local", host, "192.168.1.9");
-            assert_eq!(
-                told(&packet, "192.168.1.9", false),
-                ["hint 192.168.1.9 mdns:heard"],
-                "{instance}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_service_named_apart_from_its_host_names_the_host() {
+    fn a_service_is_told_with_its_type_instance_port_host_and_text() {
         let packet = service(
             "Living Room",
-            "_airplay._tcp.local",
-            "tv.local",
+            "_googlecast._tcp.local",
+            "7cd95c57e190.local",
             "192.168.1.9",
         );
         assert_eq!(
             told(&packet, "192.168.1.9", false),
             [
                 "hint 192.168.1.9 mdns:heard",
-                "tv.local is 192.168.1.9, says 192.168.1.9"
+                "7cd95c57e190.local is 192.168.1.9, says 192.168.1.9",
+                "_googlecast._tcp \"Living Room\" at 7cd95c57e190.local:8009 [id=7cd9 fn=Den TV] for 4500s",
             ]
         );
+        assert_eq!(
+            told(&packet, "192.168.1.9", true).last().unwrap(),
+            "_googlecast._tcp \"Living Room\" at 7cd95c57e190.local:8009 [id=7cd9 fn=Den TV] for names' lifetime",
+            "an answer to a question of ours has its lifetimes cut short"
+        );
+    }
+
+    #[test]
+    fn a_service_without_its_srv_record_is_not_told() {
+        let packet = response(
+            0,
+            &[(
+                "_http._tcp.local",
+                1,
+                4500,
+                Data::Ptr("nas._http._tcp.local".into()),
+            )],
+        );
+        assert_eq!(
+            told(&packet, "192.168.1.9", false),
+            ["hint 192.168.1.9 mdns:heard"]
+        );
+    }
+
+    #[test]
+    fn a_service_that_says_goodbye_is_taken_back() {
+        let packet = response(
+            0,
+            &[
+                (
+                    "_esphomelib._tcp.local",
+                    1,
+                    0,
+                    Data::Ptr("Kitchen._esphomelib._tcp.local".into()),
+                ),
+                (
+                    "Kitchen._esphomelib._tcp.local",
+                    0x8001,
+                    0,
+                    Data::Srv {
+                        target: "kitchen.local".into(),
+                        port: 6053,
+                    },
+                ),
+            ],
+        );
+        assert_eq!(
+            told(&packet, "192.168.1.9", false),
+            [
+                "hint 192.168.1.9 mdns:heard",
+                "no _esphomelib._tcp \"Kitchen\""
+            ]
+        );
+        // A pointer alone says goodbye too, in lower case.
+        let packet = response(
+            0,
+            &[(
+                "_esphomelib._tcp.local",
+                1,
+                0,
+                Data::Ptr("Kitchen._esphomelib._tcp.local".into()),
+            )],
+        );
+        assert_eq!(
+            told(&packet, "192.168.1.9", false),
+            [
+                "hint 192.168.1.9 mdns:heard",
+                "no _esphomelib._tcp \"kitchen\""
+            ]
+        );
+    }
+
+    #[test]
+    fn a_text_is_kept_bounded() {
+        let mut strings: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"=novalue".to_vec(),
+            b"k=1".to_vec(),
+            b"K=2".to_vec(),
+            format!("long={}", "x".repeat(500)).into_bytes(),
+            format!("{}=1", "k".repeat(TXT_KEY_BYTES + 1)).into_bytes(),
+        ];
+        strings.extend((0..40).map(|n| format!("n{n}").into_bytes()));
+        let pairs = text(&strings);
+        assert_eq!(pairs.len(), TXT_KEYS);
+        assert_eq!(
+            pairs[0],
+            ("k".into(), Some("1".into())),
+            "a key said again is left out"
+        );
+        assert_eq!(
+            pairs[1].1.as_ref().unwrap().chars().count(),
+            TXT_VALUE_CHARS
+        );
+        assert_eq!(pairs[2], ("n0".into(), None));
+    }
+
+    #[test]
+    fn the_types_of_services_are_read_of_an_answer_to_the_browse() {
+        let packet = response(
+            0,
+            &[
+                (
+                    SERVICES,
+                    1,
+                    4500,
+                    Data::Ptr("_googlecast._tcp.local".into()),
+                ),
+                (
+                    SERVICES,
+                    1,
+                    4500,
+                    Data::Ptr("_esphomelib._tcp.local".into()),
+                ),
+                (
+                    SERVICES,
+                    1,
+                    4500,
+                    Data::Ptr("_googlecast._tcp.local".into()),
+                ),
+                (SERVICES, 1, 4500, Data::Ptr("not a type.local".into())),
+                (SERVICES, 1, 0, Data::Ptr("_gone._tcp.local".into())),
+            ],
+        );
+        assert_eq!(types(&packet), ["_esphomelib._tcp", "_googlecast._tcp"]);
+        let asked = browse_type(1, "_googlecast._tcp").unwrap();
+        let message = Message::parse(&asked, 1).unwrap();
+        assert_eq!(message.questions[0].name, "_googlecast._tcp.local");
+    }
+
+    /// A host's name is the owner of its address record, whatever its service's instance is
+    /// called: equal to the instance's, or not.
+    #[test]
+    fn a_host_name_is_the_owner_of_its_address_record() {
+        for (instance, kind, host) in [
+            // A Chromecast: its host is named with hex digits.
+            (
+                "7cd95c57e190",
+                "_googlecast._tcp.local",
+                "7cd95c57e190.local",
+            ),
+            // avahi's services, of %h: the host's own name.
+            ("raspberrypi", "_ssh._tcp.local", "raspberrypi.local"),
+            // An Apple TV, whose host is named as its instance, with hyphens.
+            ("Living Room", "_airplay._tcp.local", "living-room.local"),
+            // ESPHome: its node's name, for both.
+            ("kitchen", "_esphomelib._tcp.local", "kitchen.local"),
+            // A service named apart from its host.
+            ("Living Room", "_airplay._tcp.local", "tv.local"),
+        ] {
+            let packet = service(instance, kind, host, "192.168.1.9");
+            assert_eq!(
+                told(&packet, "192.168.1.9", false)[1],
+                format!("{host} is 192.168.1.9, says 192.168.1.9"),
+                "{instance} at {host}"
+            );
+        }
     }
 }
