@@ -512,6 +512,15 @@ pub(crate) struct ZoneSection {
 
 /// A host and a port as they are written, with the port of the scheme without one: `host`,
 /// `host:port`, `[v6]`, `[v6]:port` or a bare IPv6 address.
+/// A port: digits alone, with no sign, and not 0.
+fn port_of(text: &str) -> Option<u16> {
+    text.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| text.parse().ok())
+        .flatten()
+        .filter(|port| *port != 0)
+}
+
 fn host_and_port(text: &str, port: u16) -> Option<(String, u16)> {
     if let Ok(ip) = text.parse::<IpAddr>() {
         return Some((ip.to_string(), port));
@@ -519,17 +528,14 @@ fn host_and_port(text: &str, port: u16) -> Option<(String, u16)> {
     if let Some(rest) = text.strip_prefix('[') {
         let (host, after) = rest.split_once(']')?;
         let port = match after.strip_prefix(':') {
-            Some(port) => port.parse().ok().filter(|port| *port != 0)?,
+            Some(port) => port_of(port)?,
             None if after.is_empty() => port,
             None => return None,
         };
         return host.parse::<IpAddr>().ok().map(|ip| (ip.to_string(), port));
     }
     match text.rsplit_once(':') {
-        Some((host, port)) => Some((
-            host.to_string(),
-            port.parse().ok().filter(|port| *port != 0)?,
-        )),
+        Some((host, port)) => Some((host.to_string(), port_of(port)?)),
         None => Some((text.to_string(), port)),
     }
 }
@@ -568,10 +574,8 @@ fn entry(text: &str) -> Result<Entry, String> {
         )
     };
     let written = text.to_string();
-    if let Ok(port) = rest.parse::<u16>() {
-        if port == 0 {
-            return Err(wrong());
-        }
+    if rest.bytes().all(|b| b.is_ascii_digit()) {
+        let port = port_of(rest).ok_or_else(wrong)?;
         return Ok(Entry {
             scheme,
             at: At::Every,
@@ -582,13 +586,9 @@ fn entry(text: &str) -> Result<Entry, String> {
     // A network, with a port after it or without.
     if rest.contains('/') {
         let (network, port) = match rest.rsplit_once(':') {
-            Some((network, port)) if !port.contains(['/', ']']) && network.contains('/') => (
-                network,
-                port.parse::<u16>()
-                    .ok()
-                    .filter(|port| *port != 0)
-                    .ok_or_else(wrong)?,
-            ),
+            Some((network, port)) if !port.contains(['/', ']']) && network.contains('/') => {
+                (network, port_of(port).ok_or_else(wrong)?)
+            }
             _ => (rest, scheme.port()),
         };
         let network = network.trim_start_matches('[').replace("]/", "/");
@@ -1561,6 +1561,15 @@ mod tests {
             "dns://192.168.1.0/33",
             "dns://a b",
             "dns://192.168.1.2:x",
+            "dns://[2001:db8::1",
+            "dns://2001:db8::1]:80",
+            "dns://a:b:c",
+            "dns://host:http",
+            "dns://65536",
+            "dns://myhost/24",
+            "dns://+8053",
+            "dns://-8053",
+            "dns://host:+8053",
         ] {
             assert!(
                 told(wrong).unwrap_err().contains("is not where to listen"),
@@ -1569,6 +1578,8 @@ mod tests {
         }
         assert!(told("http://127.0.0.1:70000").is_err());
         assert!(told("dns://[fd00::2]:65536").is_err());
+
+        assert_eq!(told("dns://08053").unwrap(), "dns Every 8053");
     }
 
     #[test]
