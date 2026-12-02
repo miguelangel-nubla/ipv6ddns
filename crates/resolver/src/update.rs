@@ -118,29 +118,34 @@ pub fn sign(
     now: u64,
     limit: Option<usize>,
 ) -> Vec<u8> {
+    let signed = |reply: &mut Message| {
+        reply.signature = None;
+        let unsigned = reply.to_vec().unwrap_or_default();
+        let context = TSigResponseContext::new(
+            reply.metadata.id,
+            now,
+            key.signer.clone(),
+            request_mac.clone(),
+            None,
+        );
+        if let Ok(record) = context.sign(&unsigned) {
+            reply.set_signature(record);
+        }
+        reply.to_vec().unwrap_or(unsigned)
+    };
     let mut reply = reply.clone();
-    reply.signature = None;
-    // What doesn't fit goes without its records, before it is signed.
-    if let (Some(limit), Ok(whole)) = (limit, reply.to_vec())
-        && whole.len() + 100 > limit
-    {
-        reply.answers.clear();
-        reply.authorities.clear();
-        reply.additionals.clear();
-        reply.metadata.truncation = true;
+    let whole = signed(&mut reply);
+    // What doesn't fit with its signature goes without its records, signed again.
+    match limit {
+        Some(limit) if whole.len() > limit => {
+            reply.answers.clear();
+            reply.authorities.clear();
+            reply.additionals.clear();
+            reply.metadata.truncation = true;
+            signed(&mut reply)
+        }
+        _ => whole,
     }
-    let unsigned = reply.to_vec().unwrap_or_default();
-    let context = TSigResponseContext::new(
-        reply.metadata.id,
-        now,
-        key.signer.clone(),
-        request_mac,
-        None,
-    );
-    if let Ok(record) = context.sign(&unsigned) {
-        reply.set_signature(record);
-    }
-    reply.to_vec().unwrap_or(unsigned)
 }
 
 /// The reply to an update, with that code, and nothing else: unsigned.
@@ -626,6 +631,38 @@ mod tests {
                 .unwrap();
             assert_eq!(tsig.mac, sender.signer.sign(&tbs).unwrap(), "{off}");
         }
+    }
+
+    #[test]
+    fn a_signed_answer_with_a_long_key_name_stays_within_the_limit() {
+        let long = format!("{}.{}.{}", "k".repeat(60), "e".repeat(60), "y".repeat(60));
+        let key = Key::new(&long, b"0123456789abcdef0123456789abcdef".to_vec()).unwrap();
+        let mut reply = replied(&update("example.com.", &[], &[]), ResponseCode::NoError);
+        let owner = name("_acme-challenge.nas.example.com.");
+        let mut truncated = Vec::new();
+        for i in 0..40 {
+            let text = format!("value number {i}, long enough");
+            reply.add_answer(Record::from_rdata(
+                owner.clone(),
+                60,
+                RData::TXT(
+                    hickory_proto::rr::rdata::TXT::try_new([text.into_bytes()].into_iter())
+                        .unwrap(),
+                ),
+            ));
+            let bytes = sign(&reply, &key, vec![1; 32], 1_800_000_000, Some(512));
+            assert!(
+                bytes.len() <= 512,
+                "{} answers: {} bytes",
+                i + 1,
+                bytes.len()
+            );
+            let read = Message::from_vec(&bytes).unwrap();
+            assert!(read.signature.is_some());
+            truncated.push(read.metadata.truncation);
+        }
+        assert!(!truncated[0], "one answer fits");
+        assert!(truncated[39], "forty don't");
     }
 
 }
