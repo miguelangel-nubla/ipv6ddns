@@ -245,8 +245,10 @@ impl Forwarder {
             idle.retain(|(_, used)| now.duration_since(*used) < KEPT_OPEN);
             idle.pop()
         };
+        // A kept one gone silent, as past a firewall that forgot it, has its time, and the new
+        // one has a time of its own.
         if let Some((mut stream, _)) = kept
-            && let Ok(whole) = exchange(&mut stream, &bytes).await
+            && let Ok(Ok(whole)) = timeout(EACH, exchange(&mut stream, &bytes)).await
         {
             server
                 .idle
@@ -261,16 +263,25 @@ impl Forwarder {
             .ok_or("TLS can't be set up: the certificates the system trusts can't be read")?)
         .clone();
         config.alpn_protocols = vec![b"dot".to_vec()];
-        let tcp = TcpStream::connect(address)
+        let name = Self::name_of(server)?;
+        let new = async {
+            let tcp = TcpStream::connect(address)
+                .await
+                .map_err(|error| error.to_string())?;
+            let mut stream = tokio_rustls::TlsConnector::from(Arc::new(config))
+                .connect(name, tcp)
+                .await
+                .map_err(|error| {
+                    format!("its certificate is not believed, or TLS failed: {error}")
+                })?;
+            let whole = exchange(&mut stream, &bytes)
+                .await
+                .map_err(|error| error.to_string())?;
+            Ok::<_, String>((stream, whole))
+        };
+        let (stream, whole) = timeout(EACH, new)
             .await
-            .map_err(|error| error.to_string())?;
-        let mut stream = tokio_rustls::TlsConnector::from(Arc::new(config))
-            .connect(Self::name_of(server)?, tcp)
-            .await
-            .map_err(|error| format!("its certificate is not believed, or TLS failed: {error}"))?;
-        let whole = exchange(&mut stream, &bytes)
-            .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|_| format!("no answer within {} seconds", EACH.as_secs()))??;
         server
             .idle
             .lock()
@@ -369,12 +380,17 @@ impl Forwarder {
                 Transport::Https(path) => self.over_https(server, all, path, question).await,
             }
         };
-        match timeout(EACH, asked).await {
+        // Over TLS a kept connection and a new one each have their time.
+        let within = match server.upstream.transport {
+            Transport::Tls => EACH * 2,
+            _ => EACH,
+        };
+        match timeout(within, asked).await {
             Ok(Ok(answer)) if u16::from(answer.metadata.response_code) > 15 => {
                 Err(format!("it answered {}", answer.metadata.response_code))
             }
             Ok(result) => result,
-            Err(_) => Err(format!("no answer within {} seconds", EACH.as_secs())),
+            Err(_) => Err(format!("no answer within {} seconds", within.as_secs())),
         }
     }
 
