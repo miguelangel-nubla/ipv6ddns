@@ -75,7 +75,8 @@ pub enum At {
     Address(IpAddr),
     /// Each of the machine's addresses in this network.
     Network(Prefix),
-    /// Each address a host name resolves to at the start.
+    /// Each of the machine's addresses a host name resolves to: looked up again as the
+    /// machine's addresses are read again.
     Host(String),
 }
 
@@ -93,7 +94,7 @@ pub struct Entry {
 #[derive(Clone, Debug)]
 pub struct Listener {
     pub listen: Vec<Entry>,
-    /// The clients its servers answer: a server's own replaces it.
+    /// The clients its servers answer: a resolver's own replaces it for DNS.
     pub allow: Option<Vec<Prefix>>,
     /// The certificate of its encrypted entries, one of `certificates`.
     pub tls: Option<String>,
@@ -270,8 +271,9 @@ pub(crate) struct ListenerSection {
     /// machine's address in it, a host name, or none, as `dns://:53` for every address; with
     /// the scheme's port without one: 53, 853, 443, 8053 and 6053.
     listen: OneOrMany,
-    /// The clients its servers answer, each a network, as `192.168.1.0/24`: a server's own
-    /// replaces it. Without either, every client that reaches it: `listen` says where that is.
+    /// The clients its servers answer, each a network, as `192.168.1.0/24`: the web server's,
+    /// Home Assistant's device's and the resolver's. A resolver's own `allow` replaces it for
+    /// DNS. Without any, every client that reaches it: `listen` says where that is.
     #[serde(default)]
     allow: Option<OneOrMany>,
     /// The certificate its encrypted addresses show, one of `certificates`.
@@ -308,8 +310,9 @@ pub(crate) struct ResolverSection {
     /// The listeners it answers on, each one of `listeners`.
     #[serde(default)]
     listeners: Vec<String>,
-    /// The clients it answers, on all its listeners, each a network, as `192.168.1.0/24`:
-    /// without it, each listener's.
+    /// The clients it answers with DNS, on all its listeners, each a network, as
+    /// `192.168.1.0/24`: without it, each listener's. It replaces theirs, wider or narrower; the
+    /// web server keeps the listener's.
     #[serde(default)]
     allow: Option<OneOrMany>,
     /// The servers it asks for every name outside its zones, in order: each an address, as
@@ -349,7 +352,8 @@ pub(crate) struct ResolverSection {
 /// The dynamic updates a resolver takes.
 pub(crate) struct UpdatesSection {
     /// Where the keys may be used from, each a network: a key's own replaces it. Without
-    /// either, the resolver's clients.
+    /// either, the clients the resolver answers. It may be wider than those: a client outside
+    /// them can use a key, and is refused every other query.
     #[serde(default)]
     allow: Option<OneOrMany>,
     /// The TSIG keys, by their name, which the client signs with.
@@ -363,7 +367,8 @@ pub(crate) struct UpdatesSection {
 pub(crate) struct KeySection {
     /// The key, in base64, as `tsig-keygen` or `openssl rand -base64 32` makes it.
     secret: values::Secret,
-    /// Where it may be used from, each a network.
+    /// Where it may be used from, each a network, wider or narrower than that of `updates`:
+    /// without it, that of `updates`.
     #[serde(default)]
     allow: Option<OneOrMany>,
     /// What it may change: each one of `challenges`, `addresses` and `names`.

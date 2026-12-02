@@ -1099,6 +1099,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_keys_allow_is_its_own_else_that_of_updates_else_the_resolvers() {
+        let provider = Arc::new(Kept::default());
+        let mut updates = challenges(&provider, "allow");
+        let soa = signed(
+            OpCode::Query,
+            "_acme-challenge.nas.lan.example.com.",
+            RecordType::SOA,
+            vec![],
+            "nas.",
+            SECRET,
+        );
+        let message = Message::from_vec(&soa).unwrap();
+        // Whether a client may use the key, and whether the resolver answers it.
+        let used = async |updates: &Updates, client: &str, of_resolver: bool| match updates
+            .handle(
+                &soa,
+                &message,
+                client.parse().unwrap(),
+                true,
+                of_resolver,
+                None,
+            )
+            .await
+        {
+            Handled::Reply(reply) => {
+                Message::from_vec(&reply).unwrap().metadata.response_code != ResponseCode::Refused
+            }
+            _ => true,
+        };
+        // The key's own: wider than the resolver's, and narrower.
+        assert!(used(&updates, "192.168.1.9", false).await);
+        assert!(!used(&updates, "10.0.0.9", true).await);
+        // Without it, that of updates.
+        updates.keys[0].allow = None;
+        updates.allow = Some(Arc::new(vec!["10.0.0.0/8".parse().unwrap()]));
+        assert!(used(&updates, "10.0.0.9", false).await);
+        assert!(!used(&updates, "192.168.1.9", true).await);
+        // Without either, the resolver's.
+        updates.allow = None;
+        assert!(used(&updates, "192.168.1.9", true).await);
+        assert!(!used(&updates, "192.168.1.9", false).await);
+        let _ = std::fs::remove_dir_all(kept_in("allow").parent().unwrap());
+    }
+
+    #[tokio::test]
     async fn a_challenge_is_written_at_the_provider_before_it_is_answered() {
         let provider = Arc::new(Kept::default());
         let updates = challenges(&provider, "written");

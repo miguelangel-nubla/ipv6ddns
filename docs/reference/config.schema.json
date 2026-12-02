@@ -3389,7 +3389,7 @@
               "type": "null"
             }
           ],
-          "description": "The clients its servers answer, each a network, as `192.168.1.0/24`: a server's own\nreplaces it. Without either, every client that reaches it: `listen` says where that is."
+          "description": "The clients its servers answer, each a network, as `192.168.1.0/24`: the web server's,\nHome Assistant's device's and the resolver's. A resolver's own `allow` replaces it for\nDNS. Without any, every client that reaches it: `listen` says where that is."
         },
         "tls": {
           "type": [
@@ -3457,7 +3457,7 @@
               "type": "null"
             }
           ],
-          "description": "The clients it answers, on all its listeners, each a network, as `192.168.1.0/24`:\nwithout it, each listener's."
+          "description": "The clients it answers with DNS, on all its listeners, each a network, as\n`192.168.1.0/24`: without it, each listener's. It replaces theirs, wider or narrower; the\nweb server keeps the listener's."
         },
         "upstream": {
           "anyOf": [
@@ -3639,7 +3639,7 @@
               "type": "null"
             }
           ],
-          "description": "Where the keys may be used from, each a network: a key's own replaces it. Without\neither, the resolver's clients."
+          "description": "Where the keys may be used from, each a network: a key's own replaces it. Without\neither, the clients the resolver answers. It may be wider than those: a client outside\nthem can use a key, and is refused every other query."
         },
         "keys": {
           "type": "object",
@@ -3668,7 +3668,7 @@
               "type": "null"
             }
           ],
-          "description": "Where it may be used from, each a network."
+          "description": "Where it may be used from, each a network, wider or narrower than that of `updates`:\nwithout it, that of `updates`."
         },
         "permissions": {
           "type": "array",

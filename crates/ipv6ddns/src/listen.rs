@@ -3,7 +3,8 @@
 //! An entry that is a network, or a port alone, is the machine's addresses there: each has a
 //! socket of its own, so that an answer leaves from the address that was asked. The machine's
 //! addresses are read again every few seconds: one that comes gets its socket, and one that
-//! goes loses it, as when the provider changes the IPv6 prefix.
+//! goes loses it, as when the provider changes the IPv6 prefix. An entry that is a host name is
+//! looked up again then too.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
@@ -25,6 +26,9 @@ use crate::encrypted::Member;
 
 /// How often the machine's addresses are read again.
 const AGAIN: Duration = Duration::from_secs(10);
+
+/// How long the lookup of an entry's host name may take.
+const LOOKUP: Duration = Duration::from_secs(5);
 
 /// An address of the machine, with its network.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,8 +119,11 @@ struct Plan {
     /// What its listener shows on its encrypted entries.
     certificate: Option<Arc<Cert>>,
     server_name: Option<String>,
-    /// The addresses of an entry that is a host name, as found at the start.
+    /// The addresses of an entry that is a host name, as last found.
     host: Vec<IpAddr>,
+    /// Why its host name was not found at its last lookup, told once: it keeps the addresses
+    /// it had.
+    lost: Option<String>,
 }
 
 impl Plan {
@@ -337,8 +344,12 @@ pub async fn bind(
         for entry in &listener.listen {
             let mut host = Vec::new();
             if let At::Host(name) = &entry.at {
-                let found = tokio::net::lookup_host((name.as_str(), entry.port)).await.map_err(|error| format!("listeners: {} can't be listened on: the name {name} is not found: {error}", entry.written))?;
-                host = found.map(|address| address.ip().to_canonical()).collect();
+                host = look_up(name.clone()).await.map_err(|error| {
+                    format!(
+                        "listeners: {} can't be listened on: the name {name} is not found: {error}",
+                        entry.written
+                    )
+                })?;
             }
             plans.push(Plan {
                 entry: entry.clone(),
@@ -367,6 +378,7 @@ pub async fn bind(
                     .as_ref()
                     .map(|name| name.as_str().to_string()),
                 host,
+                lost: None,
             });
         }
     }
@@ -430,6 +442,72 @@ pub async fn bind(
         open: opened,
         certificates: certificates.into_values().collect(),
     })
+}
+
+/// The addresses of a host name, each once.
+async fn look_up(name: String) -> std::io::Result<Vec<IpAddr>> {
+    let found = tokio::time::timeout(LOOKUP, tokio::net::lookup_host((name.as_str(), 0)))
+        .await
+        .map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::TimedOut, "no answer in 5 seconds")
+        })??;
+    let mut found: Vec<IpAddr> = found.map(|address| address.ip().to_canonical()).collect();
+    found.sort();
+    found.dedup();
+    if found.is_empty() {
+        return Err(std::io::Error::other("it has no address"));
+    }
+    Ok(found)
+}
+
+/// Looks up the host names of the entries again, each name once: an entry gets the addresses
+/// found, and one whose name is not found keeps those it had, and is told once.
+async fn look_up_again<F, Found>(plans: &mut [Plan], look_up: F)
+where
+    F: Fn(String) -> Found,
+    Found: Future<Output = std::io::Result<Vec<IpAddr>>>,
+{
+    let mut found: BTreeMap<String, Result<Vec<IpAddr>, String>> = BTreeMap::new();
+    for plan in plans.iter_mut() {
+        let At::Host(name) = &plan.entry.at else {
+            continue;
+        };
+        if !found.contains_key(name) {
+            let result = look_up(name.clone())
+                .await
+                .map_err(|error| error.to_string());
+            found.insert(name.clone(), result);
+        }
+        match &found[name] {
+            Ok(addresses) => {
+                if plan.lost.take().is_some() {
+                    info!("{}: the name {name} is found again", plan.entry.written);
+                }
+                if *addresses != plan.host {
+                    info!(
+                        "{}: the name {name} is now {}",
+                        plan.entry.written,
+                        addresses
+                            .iter()
+                            .map(IpAddr::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    plan.host.clone_from(addresses);
+                }
+            }
+            Err(error) => {
+                if plan.lost.is_none() {
+                    warn!(
+                        "{}: the name {name} is not found: {error}. It keeps the addresses it had, and is looked up again every {} seconds",
+                        plan.entry.written,
+                        AGAIN.as_secs()
+                    );
+                    plan.lost = Some(error.clone());
+                }
+            }
+        }
+    }
 }
 
 /// The listeners of an encrypted socket, each with its servers.
@@ -541,10 +619,11 @@ impl Bound {
     pub fn run(self, tasks: &mut JoinSet<()>, state: State, stop: CancellationToken) {
         tasks.spawn(crate::certs::watch(self.certificates.clone(), stop.clone()));
         tasks.spawn(async move {
-            let Self { plans, open: opened, .. } = self;
+            let Self { mut plans, open: opened, .. } = self;
             let mut serving: BTreeMap<Key, CancellationToken> = BTreeMap::new();
             let mut ready: BTreeMap<Key, Open> = opened.into_iter().collect();
             loop {
+                look_up_again(&mut plans, look_up).await;
                 let machine = machine();
                 match wants(&plans, &machine) {
                     Err(error) => warn!("{error}"),
@@ -553,7 +632,7 @@ impl Bound {
                         serving.retain(|key, token| {
                             let stays = wanted.contains_key(key);
                             if !stays {
-                                info!(at = %key.1, "an address of the machine went: it is no longer listened on");
+                                info!(at = %key.1, "an address of the machine, or of a host name, went: it is no longer listened on");
                                 token.cancel();
                             }
                             stays
@@ -683,6 +762,7 @@ mod tests {
             certificate: None,
             server_name: None,
             host: Vec::new(),
+            lost: None,
         }
     }
 
@@ -742,6 +822,101 @@ mod tests {
         // The prefix changed: the addresses are others, and so are the sockets.
         let later = [local("192.168.1.2", 24, 0), local("fd00:1::2", 64, 0)];
         assert_eq!(wants(&plans, &later).unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_host_name_is_looked_up_again_and_keeps_its_addresses_while_it_is_not_found() {
+        let machine = [
+            local("192.168.1.2", 24, 0),
+            local("fd00::2", 64, 0),
+            local("fd00:1::2", 64, 0),
+        ];
+        let lan = resolver("lan");
+        let mut plans = [plan(
+            "lan",
+            "dns://myhost.lan",
+            At::Host("myhost.lan".into()),
+            Some(&lan),
+        )];
+        plans[0].host = vec!["fd00::2".parse().unwrap()];
+        let answer: std::sync::Mutex<Option<Vec<IpAddr>>> = std::sync::Mutex::new(None);
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        let fake = |name: String| {
+            assert_eq!(name, "myhost.lan");
+            asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let answer = answer.lock().unwrap().clone();
+            async move { answer.ok_or_else(|| std::io::Error::other("not found")) }
+        };
+        let at = |plans: &[Plan]| -> Vec<String> {
+            wants(plans, &machine)
+                .unwrap()
+                .values()
+                .map(|want| want.at.to_string())
+                .collect()
+        };
+        assert_eq!(at(&plans), ["[fd00::2]:53", "[fd00::2]:53"]);
+
+        // The prefix changed, and the name with it: the new address is listened on, and the
+        // old one no longer.
+        *answer.lock().unwrap() = Some(vec!["fd00:1::2".parse().unwrap()]);
+        look_up_again(&mut plans, fake).await;
+        assert_eq!(at(&plans), ["[fd00:1::2]:53", "[fd00:1::2]:53"]);
+        assert!(plans[0].lost.is_none());
+
+        // Not found: it keeps what it had, and is told once.
+        *answer.lock().unwrap() = None;
+        look_up_again(&mut plans, fake).await;
+        assert_eq!(plans[0].lost.as_deref(), Some("not found"));
+        look_up_again(&mut plans, fake).await;
+        assert_eq!(at(&plans), ["[fd00:1::2]:53", "[fd00:1::2]:53"]);
+
+        // Found again.
+        *answer.lock().unwrap() = Some(vec![
+            "192.168.1.2".parse().unwrap(),
+            "fd00:1::2".parse().unwrap(),
+        ]);
+        look_up_again(&mut plans, fake).await;
+        assert!(plans[0].lost.is_none());
+        assert_eq!(at(&plans).len(), 4);
+        assert_eq!(
+            asked.load(std::sync::atomic::Ordering::Relaxed),
+            4,
+            "once a pass"
+        );
+    }
+
+    #[tokio::test]
+    async fn two_entries_of_one_host_name_look_it_up_once() {
+        let lan = resolver("lan");
+        let mut plans = [
+            plan(
+                "lan",
+                "dns://myhost.lan",
+                At::Host("myhost.lan".into()),
+                Some(&lan),
+            ),
+            plan(
+                "lan",
+                "tls://myhost.lan",
+                At::Host("myhost.lan".into()),
+                Some(&lan),
+            ),
+            plan(
+                "lan",
+                "dns://192.168.1.2",
+                At::Address("192.168.1.2".parse().unwrap()),
+                Some(&lan),
+            ),
+        ];
+        let asked = std::sync::atomic::AtomicUsize::new(0);
+        look_up_again(&mut plans, |_| {
+            asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async { Ok(vec!["192.168.1.2".parse().unwrap()]) }
+        })
+        .await;
+        assert_eq!(asked.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(plans[1].host, plans[0].host);
+        assert!(plans[2].host.is_empty());
     }
 
     #[test]
