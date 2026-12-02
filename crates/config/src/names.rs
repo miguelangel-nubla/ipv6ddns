@@ -68,18 +68,13 @@ impl NameSpec {
         };
         if spec.parts.contains(&Part::Number) && !spec.parts.contains(&Part::Hostname) {
             return Err(NameSpecError(format!(
-                "{text:?} has {{n}} without {{hostname}}: {{n}} tells apart the hosts of one name, as {{hostname}}-{{n}}"
+                "{text:?} has {{n}} without {{hostname}}: {{n}} tells apart the hosts of one name, as {{n}}.{{hostname}}"
             )));
         }
         // What it makes is a name: tried with the longest a host's name and a number can be.
         let sample = spec.expand(Some("a"), 1, Mac::new([0; 6]));
-        check(&sample).map_err(|error| {
-            if spec.parts.contains(&Part::Number) {
-                NameSpecError(format!("{text:?} is not a name for the first host of a name, which has no number: write {{n}} after the name, as {{hostname}}-{{n}}, which is printer and then printer-2"))
-            } else {
-                NameSpecError(format!("{text:?} is not a name: {error}"))
-            }
-        })?;
+        check(&sample)
+            .map_err(|error| NameSpecError(format!("{text:?} is not a name: {error}")))?;
         Ok(spec)
     }
 
@@ -98,27 +93,16 @@ impl NameSpec {
         self.parts.contains(&Part::Hostname)
     }
 
-    /// The name it makes for a host: called `hostname`, the `number`th of that name, of that
-    /// MAC. The first of a name has no number: `{hostname}-{n}` is `printer` and then
-    /// `printer-2`, with what is between the two left out with the number.
+    /// The name it makes for a host: called `hostname`, the `number`th of that name from 1, of
+    /// that MAC. `{n}.{hostname}` is `1.printer`, and then `2.printer`.
     pub fn expand(&self, hostname: Option<&str>, number: usize, mac: Mac) -> String {
         let mut name = String::new();
-        let mut parts = self.parts.iter().peekable();
-        while let Some(part) = parts.next() {
+        for part in &self.parts {
             match part {
-                Part::Text(text) => {
-                    // A separator before a number that is left out goes with it.
-                    let before_number = matches!(parts.peek(), Some(Part::Number));
-                    let separator =
-                        before_number && number <= 1 && text.chars().all(|c| c == '-' || c == '_');
-                    if !separator {
-                        name.push_str(text);
-                    }
-                }
+                Part::Text(text) => name.push_str(text),
                 Part::Hostname => name.push_str(hostname.unwrap_or_default()),
                 Part::Mac => name.extend(mac.bytes().iter().map(|byte| format!("{byte:02x}"))),
-                Part::Number if number > 1 => name.push_str(&number.to_string()),
-                Part::Number => {}
+                Part::Number => name.push_str(&number.to_string()),
             }
         }
         name
@@ -190,13 +174,13 @@ mod tests {
 
     #[test]
     fn a_template_makes_a_name_for_each_host() {
-        let template = NameSpec::parse("{hostname}-{n}.dyn").unwrap();
+        let template = NameSpec::parse("{n}.{hostname}").unwrap();
         assert_eq!(
             template.expand(Some("printer"), 1, mac()),
-            "printer.dyn",
-            "the first of a name has no number"
+            "1.printer",
+            "every host of a name has its number, from 1"
         );
-        assert_eq!(template.expand(Some("printer"), 2, mac()), "printer-2.dyn");
+        assert_eq!(template.expand(Some("printer"), 2, mac()), "2.printer");
         assert_eq!(
             NameSpec::parse("{hostname}{n}")
                 .unwrap()
@@ -215,10 +199,6 @@ mod tests {
             ("{hostname", "without its }"),
             ("{host}", "write {hostname}, {mac} or {n}"),
             ("dev-{n}", "{n} without {hostname}"),
-            (
-                "{n}.{hostname}",
-                "write {n} after the name, as {hostname}-{n}",
-            ),
             ("a b", "is not a name"),
             ("", "is not a name"),
             ("nas..lan", "is not a name"),

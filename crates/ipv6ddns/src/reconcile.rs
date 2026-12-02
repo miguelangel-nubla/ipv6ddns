@@ -114,6 +114,14 @@ impl Reconciler {
                 );
                 continue;
             }
+            if wanted.written && wanted.shadowed {
+                once(
+                    &mut self.said,
+                    format!(
+                        "{name} is written in the configuration, so it keeps its own addresses: hosts with that name, from a template, are left out of it"
+                    ),
+                );
+            }
             match full.get_mut(&name) {
                 None => {
                     full.insert(name, wanted.clone());
@@ -302,6 +310,7 @@ mod tests {
             addresses: set(list),
             written: true,
             tasks: ["t".to_string()].into(),
+            ..Wanted::default()
         }
     }
 
@@ -574,6 +583,21 @@ mod tests {
         assert_eq!(
             write(&mut r, now + secs(11)),
             ["nas.example.com = 2001:db8::1"]
+        );
+    }
+
+    /// Of one spelling, the template's host is left out before: the name says so.
+    #[test]
+    fn a_name_written_that_a_template_gave_a_host_says_so() {
+        let (mut r, now) = reconciler();
+        let mut nas = written(&["2001:db8::1"]);
+        nas.shadowed = true;
+        let warnings = r.want(&want(&[("nas", nas)]), now);
+        assert_eq!(
+            warnings,
+            [
+                "nas.example.com is written in the configuration, so it keeps its own addresses: hosts with that name, from a template, are left out of it"
+            ]
         );
     }
 

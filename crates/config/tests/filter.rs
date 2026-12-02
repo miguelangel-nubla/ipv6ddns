@@ -159,6 +159,11 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
         taken("address:\n  family: [4]\n  type: [private]"),
         ["192.168.1.5"]
     );
+    // Of both families: IPv6's unique local ones too, as 0.31 had it.
+    assert_eq!(
+        taken("address:\n  family: [4, 6]\n  type: [private]"),
+        ["192.168.1.5", "fd00::5"]
+    );
     assert_eq!(
         taken("address:\n  family: [4]\n  type: [cgnat]"),
         ["100.64.0.9"]
@@ -201,9 +206,15 @@ fn an_address_is_told_by_its_network_and_its_bits() {
         taken("address:\n  mask: ['::5/::ffff:ffff:ffff:ffff']"),
         ["2001:db8:1::5", "fd00::5"]
     );
+    // Every mask: of these two, an address that ends in 5, in 192/8.
     assert_eq!(
-        taken("address:\n  family: [4]\n  mask: ['0.0.0.5/0.0.0.255', '0.0.0.9/0.0.0.255']").len(),
-        3
+        taken("address:\n  family: [4]\n  mask: ['0.0.0.5/0.0.0.255', '192.0.0.0/255.0.0.0']"),
+        ["192.168.1.5"]
+    );
+    assert_eq!(
+        taken("address:\n  family: [4]\n  mask: ['0.0.0.5/0.0.0.255', '0.0.0.9/0.0.0.255']"),
+        Vec::<String>::new(),
+        "no address ends in both"
     );
 }
 
@@ -228,6 +239,20 @@ fn an_address_is_told_by_how_it_was_seen() {
     assert_eq!(
         taken("address:\n  seen:\n    - way: heard"),
         Vec::<String>::new()
+    );
+    // Each rule, by a record of its own: the lease and the router's table both told of it.
+    assert_eq!(
+        taken(
+            "address:\n  family: [4]\n  seen:\n    - reported:\n        from: leases\n    - reported:\n        by: router"
+        ),
+        ["192.168.1.5"]
+    );
+    assert_eq!(
+        taken(
+            "address:\n  family: [4]\n  seen:\n    - reported:\n        from: leases\n    - protocol: ndp"
+        ),
+        Vec::<String>::new(),
+        "no address of a lease was seen by NDP too"
     );
     // A protocol and a report are two ways: one entry of both matches neither.
     assert_eq!(

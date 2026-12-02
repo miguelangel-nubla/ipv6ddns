@@ -36,7 +36,8 @@ tasks:
             - 6
     names:
       pihole:
-        - "{hostname}-{n}" # printer.lan.example.com, and printer-2 when a second host says printer
+        - "{hostname}"     # printer.lan.example.com
+        - "{n}.{hostname}" # 1.printer.lan.example.com, 2.printer.lan.example.com when two say printer
 
 listeners:
   web:
