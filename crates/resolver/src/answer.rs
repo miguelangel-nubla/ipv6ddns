@@ -486,11 +486,11 @@ impl View {
             };
             return done(base(query, code), Kind::Refused);
         }
-        if query.edns.as_ref().is_some_and(|edns| edns.version() != 0) {
-            return done(base(query, ResponseCode::BADVERS), Kind::Refused);
-        }
         if !allowed {
             return done(base(query, ResponseCode::Refused), Kind::Refused);
+        }
+        if query.edns.as_ref().is_some_and(|edns| edns.version() != 0) {
+            return done(base(query, ResponseCode::BADVERS), Kind::Refused);
         }
         let question = &query.queries[0];
         let kind = question.query_type();
@@ -998,6 +998,11 @@ mod tests {
         // The code of a version that is not known: 16, with its high bits in the EDNS.
         assert_eq!(u16::from(back.metadata.response_code), 16);
         assert!(back.edns.is_some());
+        // A client it does not answer is refused, whatever version it asks with.
+        assert_eq!(
+            told(view.answer(&versioned, false, now)),
+            "Refused Refused [] []"
+        );
     }
 
     #[test]
