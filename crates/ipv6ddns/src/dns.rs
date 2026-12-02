@@ -265,6 +265,10 @@ impl Runtime {
         who: Option<Asked>,
     ) -> Option<Vec<u8>> {
         let query = Message::from_vec(bytes).ok()?;
+        // A response is no query: answering it could start a loop between two servers.
+        if query.metadata.message_type == hickory_proto::op::MessageType::Response {
+            return None;
+        }
         let limit = udp.then(|| resolver::udp_limit(&query));
         // A message signed with a key, or an update, first: before whom the resolver answers,
         // as a key has its own.
