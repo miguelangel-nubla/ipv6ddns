@@ -58,7 +58,7 @@ pub fn is_for(of_certificate: &str, asked: &str) -> bool {
         Some(above) => asked
             .split_once('.')
             .is_some_and(|(label, rest)| !label.is_empty() && rest == above),
-        None => of_certificate == asked,
+        None => !asked.is_empty() && of_certificate == asked,
     }
 }
 
@@ -272,6 +272,7 @@ mod tests {
         assert!(!is_for("*.lan.example.com", "a.kids.lan.example.com"));
         assert!(!is_for("*.lan.example.com", "lan.example.com"));
         assert!(!is_for("dns.lan.example.com", "lan.example.com"));
+        assert!(!is_for("", ""));
     }
 
     #[test]
