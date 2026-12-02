@@ -272,7 +272,6 @@ mod tests {
         assert!(!is_for("*.lan.example.com", "a.kids.lan.example.com"));
         assert!(!is_for("*.lan.example.com", "lan.example.com"));
         assert!(!is_for("dns.lan.example.com", "lan.example.com"));
-        assert!(!is_for("", ""));
     }
 
     #[test]
@@ -356,6 +355,113 @@ mod tests {
                 .unwrap()
                 .contains("is not read as certificates in PEM")
         );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_name_of_a_certificate_matches_no_empty_label_nor_an_empty_name() {
+        assert!(!is_for("*.lan.example.com", ".lan.example.com"));
+        assert!(!is_for("", ""));
+        assert!(is_for("*.lan.example.com", "KIDS.Lan.Example.com."));
+    }
+
+    /// What is logged while `run` runs.
+    fn logged(run: impl FnOnce()) -> String {
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        let bytes = buffer.0.lock().unwrap().clone();
+        String::from_utf8(bytes).unwrap()
+    }
+
+    /// Marks a file as changed that many seconds from now.
+    fn touch(file: &Path, seconds: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(SystemTime::now() + Duration::from_secs(seconds))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_certificate_acme_has_not_got_yet_does_not_stop_the_start() {
+        let folder = folder("not-yet");
+        let files = config::Certificate {
+            certificate: folder.join("none.pem"),
+            key: folder.join("none.key"),
+            acme: Some(config::dns::Acme {
+                names: vec!["DNS.lan.example.com".into(), "*.Lan.example.com".into()],
+                zone: "example.com".into(),
+                email: None,
+                directory: "https://acme.example/directory".into(),
+                root: None,
+            }),
+        };
+        let certificate = Cert::new("home", &files).unwrap();
+        assert!(certificate.shown().is_none());
+        assert_eq!(
+            certificate.names(),
+            ["dns.lan.example.com", "*.lan.example.com"]
+        );
+        std::fs::write(&files.certificate, "not yet").unwrap();
+        let said = logged(|| certificate.renew());
+        assert!(certificate.error.lock().unwrap().is_none());
+        assert_eq!(said, "");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_renewal_writes_the_key_first_and_the_certificate_after() {
+        let folder = folder("halfway");
+        let files = write(&folder, "home", &["old.example.com"]);
+        let certificate = Cert::new("home", &files).unwrap();
+        let new = write(&folder.join("new"), "home", &["new.example.com"]);
+
+        // The key alone: no pair, the old one is shown, and that is said once however often
+        // it is looked at.
+        std::fs::copy(&new.key, &files.key).unwrap();
+        let said = logged(|| {
+            for second in 1..4 {
+                touch(&files.key, second);
+                certificate.renew();
+            }
+        });
+        assert_eq!(said.matches("don't read").count(), 1, "{said}");
+        assert!(said.contains("are not a pair"), "{said}");
+        assert_eq!(certificate.shown().unwrap().names, ["old.example.com"]);
+        assert!(certificate.error.lock().unwrap().is_some());
+
+        // Then the certificate.
+        std::fs::copy(&new.certificate, &files.certificate).unwrap();
+        touch(&files.certificate, 5);
+        certificate.renew();
+        assert_eq!(certificate.shown().unwrap().names, ["new.example.com"]);
+        assert!(certificate.error.lock().unwrap().is_none());
+
+        // A certificate cut off keeps the one before.
+        let pem = std::fs::read_to_string(&files.certificate).unwrap();
+        std::fs::write(&files.certificate, &pem[..pem.len() / 2]).unwrap();
+        touch(&files.certificate, 6);
+        let said = logged(|| certificate.renew());
+        assert_eq!(said.matches("don't read").count(), 1, "{said}");
+        assert_eq!(certificate.shown().unwrap().names, ["new.example.com"]);
+        assert!(certificate.error.lock().unwrap().is_some());
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

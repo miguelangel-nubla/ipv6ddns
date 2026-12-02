@@ -287,4 +287,44 @@ mod tests {
             "docs/reference/config.schema.json is not what the configuration's types make: run cargo xtask schema, and commit what it writes"
         );
     }
+
+    /// The add-on's starter configuration loads as it is, and the add-on around it agrees
+    /// with it: the port of its page, how it starts, what its docs show.
+    #[test]
+    fn the_addons_starter_configuration_is_the_one_the_addon_serves() {
+        let text =
+            std::fs::read_to_string(root().join("homeassistant/starter.config.yaml")).unwrap();
+        let config = config::load(&text, &config::Sources::none()).unwrap();
+        let device = config.homeassistant.as_ref().unwrap();
+        assert_eq!(device.key, None, "Home Assistant gives it its key");
+        assert_eq!(ipv6ddns::device::STATE_FILE, "homeassistant.state");
+        let web = config.web.as_ref().unwrap();
+        let served: Vec<&str> = web
+            .listeners
+            .iter()
+            .flat_map(|name| config.listeners[name].listen.iter())
+            .map(|entry| entry.written.as_str())
+            .collect();
+        assert_eq!(served, ["http://172.30.32.1:8053"]);
+
+        let manifest =
+            std::fs::read_to_string(root().join("homeassistant/addon/config.yaml")).unwrap();
+        let lines: Vec<&str> = manifest.lines().collect();
+        assert!(lines.contains(&"ingress_port: 8053"), "{manifest}");
+        for key in ["options:", "schema:"] {
+            assert!(!lines.iter().any(|line| line.starts_with(key)), "{key}");
+        }
+        assert!(!root().join("homeassistant/addon/translations").exists());
+        let run = std::fs::read_to_string(root().join("homeassistant/run.sh")).unwrap();
+        let started = ["exec", "ipv6ddns --config \"$config\""].join(" ");
+        assert_eq!(run.trim_end().lines().last(), Some(started.as_str()));
+        let docs = std::fs::read_to_string(root().join("homeassistant/addon/DOCS.md")).unwrap();
+        for line in [
+            "      - http://172.30.32.1:8053",
+            "      - esphome://6053",
+            "  key_provisioning: true",
+        ] {
+            assert!(text.contains(line) && docs.contains(line), "{line}");
+        }
+    }
 }

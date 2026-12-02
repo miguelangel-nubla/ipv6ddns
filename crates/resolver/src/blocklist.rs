@@ -239,11 +239,84 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_for_something_other_than_dns_is_unreadable() {
+        for rule in [
+            "@@||example.com^",
+            "example.com##.ad",
+            "/ads/",
+            "||ads.example.com^|",
+            "||ads.example.com^$important",
+            "address=/ads.example.com/0.0.0.0",
+            "*.*.example.com",
+            "*",
+        ] {
+            assert_eq!(line(rule), None, "{rule}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_is_no_name_is_unreadable() {
+        let long = format!("{}.example", "a".repeat(250));
+        let label = format!("{}.example", "a".repeat(64));
+        for not in [
+            "192.0.2.1",
+            "a..b",
+            label.as_str(),
+            long.as_str(),
+            "bücher.example",
+            "ads\0.example.com",
+        ] {
+            assert_eq!(line(not), None, "{not:?}");
+        }
+        for name in ["xn--bcher-kva.example", "_dmarc.example.com"] {
+            assert_eq!(line(name), Some(vec![name.to_owned()]), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_comment_gives_nothing_and_a_bang_inside_a_line_is_none() {
+        for comment in [
+            "#",
+            "\t# a comment",
+            "[Adblock Plus 2.0]",
+            "0.0.0.0 0.0.0.0",
+        ] {
+            assert_eq!(line(comment), Some(Vec::new()), "{comment:?}");
+        }
+        assert_eq!(line("ads.example.com ! a comment"), None);
+    }
+
+    #[test]
     fn an_address_with_a_zone_is_a_line_of_a_hosts_file() {
         assert_eq!(line("fe80::1%lo0 localhost"), Some(Vec::new()));
         assert_eq!(
             line("fe80::1%lo0 ads.example.com"),
             Some(vec!["ads.example.com".to_owned()])
         );
+    }
+
+    #[test]
+    fn a_byte_order_mark_counts_at_the_start_of_the_file_alone() {
+        assert_eq!(Blocklist::parse("\u{feff}"), Blocklist::default());
+        let later = Blocklist::parse("a.example\n\u{feff}b.example\n");
+        assert_eq!((later.len(), later.unreadable), (1, 1));
+        let comment = Blocklist::parse("\u{feff}# a comment\n");
+        assert_eq!(comment, Blocklist::default());
+    }
+
+    #[test]
+    fn a_line_longer_than_any_name_is_unreadable_and_the_next_is_read() {
+        let list = Blocklist::parse(&format!("{}\nads.example.com\n", "a".repeat(100_000)));
+        assert_eq!(list.unreadable, 1);
+        assert!(list.blocks("ads.example.com"));
+    }
+
+    #[test]
+    fn a_name_is_blocked_by_its_own_labels_alone() {
+        let list = Blocklist::parse("ads.example.com\ncom.example\nxn--bcher-kva.example\n");
+        for not in ["ads.example.com.evil", ".", "com"] {
+            assert!(!list.blocks(not), "{not}");
+        }
+        assert!(list.blocks("shop.xn--bcher-kva.example"));
     }
 }

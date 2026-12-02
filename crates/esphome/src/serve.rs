@@ -343,3 +343,394 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use std::sync::RwLock;
+    use std::sync::atomic::AtomicUsize;
+
+    use tokio::io::DuplexStream;
+    use tokio::sync::watch;
+
+    use super::*;
+    use crate::Device;
+    use crate::frame::testing::connect;
+
+    const KEY: [u8; 32] = [7; 32];
+
+    fn entity(id: &str, kind: Kind) -> Entity {
+        Entity {
+            id: id.into(),
+            name: id.into(),
+            kind,
+            diagnostic: false,
+        }
+    }
+
+    fn button() -> Entity {
+        entity("update", Kind::Button { icon: "" })
+    }
+
+    fn text() -> Entity {
+        entity(
+            "addresses",
+            Kind::Text {
+                device_class: "",
+                icon: "",
+            },
+        )
+    }
+
+    fn count() -> Entity {
+        entity("hosts", Kind::Count { unit: "", icon: "" })
+    }
+
+    /// A device of that key, and what its clients tell, and its entities to change.
+    fn device(
+        key: Option<[u8; 32]>,
+        provisioning: bool,
+    ) -> (Arc<Server>, mpsc::Receiver<Told>, watch::Sender<Entities>) {
+        let (told, heard) = mpsc::channel(64);
+        let (changes, entities) = watch::channel(Arc::new(vec![
+            (text(), State::Text("a".into())),
+            (count(), State::Number(1.0)),
+            (button(), State::None),
+        ]));
+        let server = Server {
+            device: Device {
+                name: "ipv6ddns".into(),
+                friendly_name: "ipv6ddns".into(),
+                mac: "02:11:22:33:44:55".into(),
+                version: "1.0".into(),
+            },
+            entities,
+            wanted: Vec::new(),
+            key: RwLock::new(key),
+            provisioning,
+            told,
+            trusted: AtomicUsize::new(0),
+        };
+        (Arc::new(server), heard, changes)
+    }
+
+    struct Client {
+        stream: DuplexStream,
+        mode: Mode,
+    }
+
+    impl Client {
+        /// A client that speaks plainly.
+        fn plain(server: &Arc<Server>) -> Self {
+            let (stream, device) = tokio::io::duplex(1 << 16);
+            tokio::spawn(serve(device, Arc::clone(server)));
+            Self {
+                stream,
+                mode: Mode::Plain,
+            }
+        }
+
+        /// A client that speaks over Noise with that key.
+        async fn noise(server: &Arc<Server>, key: &[u8; 32]) -> Self {
+            let (mut stream, device) = tokio::io::duplex(1 << 16);
+            tokio::spawn(serve(device, Arc::clone(server)));
+            let (mode, _, _) = connect(&mut stream, key).await.unwrap();
+            Self { stream, mode }
+        }
+
+        async fn send<M: Message>(&mut self, kind: u32, message: &M) {
+            let frame = frame::seal(kind, &message.encode_to_vec(), &mut self.mode).unwrap();
+            self.stream.write_all(&frame).await.unwrap();
+        }
+
+        /// The next message: none, when the device let the client go.
+        async fn next(&mut self) -> Option<(u32, Vec<u8>)> {
+            let plain = matches!(self.mode, Mode::Plain);
+            let raw = tokio::time::timeout(
+                Duration::from_secs(5),
+                frame::read(&mut self.stream, plain, false),
+            )
+            .await
+            .expect("the device said nothing")
+            .ok()?;
+            frame::open(raw, &mut self.mode).ok()
+        }
+
+        async fn hello(&mut self) {
+            self.send(id::HELLO_REQUEST, &m::HelloRequest::default())
+                .await;
+            assert_eq!(self.next().await.unwrap().0, id::HELLO_RESPONSE);
+        }
+
+        /// Pings, and waits for the answer: what was sent before is done.
+        async fn ping(&mut self) -> bool {
+            self.send(id::PING_REQUEST, &m::Empty {}).await;
+            self.next().await.map(|(kind, _)| kind) == Some(id::PING_RESPONSE)
+        }
+
+        /// Gives a key, and tells whether it was taken.
+        async fn give(&mut self, key: &[u8]) -> bool {
+            self.send(
+                id::NOISE_ENCRYPTION_SET_KEY_REQUEST,
+                &m::NoiseEncryptionSetKeyRequest { key: key.to_vec() },
+            )
+            .await;
+            // One let go first, as one of a key that changed meanwhile, was given nothing.
+            let Some((kind, data)) = self.next().await else {
+                return false;
+            };
+            assert_eq!(kind, id::NOISE_ENCRYPTION_SET_KEY_RESPONSE);
+            m::NoiseEncryptionSetKeyResponse::decode(data.as_slice())
+                .unwrap()
+                .success
+        }
+
+        /// Presses the button, and gives a state.
+        async fn act(&mut self) {
+            self.send(
+                id::BUTTON_COMMAND,
+                &m::ButtonCommand {
+                    key: button().key(),
+                },
+            )
+            .await;
+            self.send(
+                id::HOME_ASSISTANT_STATE,
+                &m::HomeAssistantState {
+                    entity_id: "sensor.x".into(),
+                    state: "on".into(),
+                    attribute: String::new(),
+                },
+            )
+            .await;
+        }
+
+        /// Whether the device lets it go.
+        async fn let_go(&mut self) -> bool {
+            loop {
+                match self.next().await {
+                    None => return true,
+                    Some((id::NOISE_ENCRYPTION_SET_KEY_RESPONSE | id::PING_RESPONSE, _)) => {}
+                    Some(other) => panic!("{other:?}"),
+                }
+            }
+        }
+    }
+
+    /// What the clients told, so far.
+    fn heard(told: &mut mpsc::Receiver<Told>) -> Vec<Told> {
+        std::iter::from_fn(|| told.try_recv().ok()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_client_without_the_key_can_give_it_and_do_nothing_else() {
+        use base64::Engine;
+        let (server, mut told, _changes) = device(None, true);
+        let mut plain = Client::plain(&server);
+        plain.hello().await;
+        plain.act().await;
+        assert!(plain.ping().await);
+        assert_eq!(heard(&mut told), [], "a plain client is not trusted");
+        assert!(!plain.give(&[0; 32]).await, "a key of zeros is no key");
+        assert!(!plain.give(b"").await, "only who has the key takes it away");
+        assert!(!plain.give(&[1; 31]).await);
+        let given = base64::engine::general_purpose::STANDARD.encode([9u8; 32]);
+        assert!(plain.give(given.as_bytes()).await, "in base64");
+        assert_eq!(heard(&mut told), [Told::Key(Some([9; 32]))]);
+        assert!(plain.let_go().await);
+
+        // Over Noise with the key of zeros, as one that may be given its key is spoken to.
+        let (server, mut told, _changes) = device(None, true);
+        let mut zeros = Client::noise(&server, &[0; 32]).await;
+        zeros.hello().await;
+        zeros.act().await;
+        assert!(zeros.ping().await);
+        assert_eq!(heard(&mut told), []);
+        assert!(zeros.give(&[5; 32]).await, "as its 32 bytes");
+        assert_eq!(heard(&mut told), [Told::Key(Some([5; 32]))]);
+
+        // Who has the key presses the button, gives states, and may take the key away.
+        let (server, mut told, _changes) = device(Some(KEY), true);
+        let mut trusted = Client::noise(&server, &KEY).await;
+        trusted.hello().await;
+        trusted.act().await;
+        assert!(trusted.ping().await);
+        assert_eq!(
+            heard(&mut told),
+            [
+                Told::Connected(1),
+                Told::Pressed("update".into()),
+                Told::State {
+                    entity: "sensor.x".into(),
+                    attribute: String::new(),
+                    state: "on".into(),
+                },
+            ]
+        );
+        assert!(trusted.give(b"").await);
+        assert_eq!(heard(&mut told), [Told::Key(None)]);
+
+        // Without provisioning, no key is taken, of anyone.
+        let (server, mut told, _changes) = device(Some(KEY), false);
+        let mut trusted = Client::noise(&server, &KEY).await;
+        trusted.hello().await;
+        assert!(!trusted.give(&[5; 32]).await);
+        assert!(!trusted.give(b"").await);
+        assert_eq!(heard(&mut told), [Told::Connected(1)]);
+        let (server, _, _changes) = device(None, false);
+        let mut plain = Client::plain(&server);
+        plain.hello().await;
+        assert!(!plain.give(&[5; 32]).await);
+    }
+
+    #[tokio::test]
+    async fn a_key_that_changes_lets_go_every_connection_of_the_one_before() {
+        let (server, _told, _changes) = device(Some(KEY), true);
+        let mut other = Client::noise(&server, &KEY).await;
+        other.hello().await;
+        // A handshake that started before the change, with the key there was.
+        let (mut started, at_device) = tokio::io::duplex(1 << 16);
+        tokio::spawn(serve(at_device, Arc::clone(&server)));
+        tokio::task::yield_now().await;
+        let mut giver = Client::noise(&server, &KEY).await;
+        giver.hello().await;
+        assert!(giver.give(&[9; 32]).await, "its answer comes first");
+        let (mode, _, _) = connect(&mut started, &KEY).await.unwrap();
+        let mut started = Client {
+            stream: started,
+            mode,
+        };
+        assert!(giver.let_go().await);
+        assert!(other.let_go().await);
+        assert!(started.let_go().await);
+
+        // Of a device without a key: its plain clients, and those of the key of zeros.
+        let (server, _told, _changes) = device(None, true);
+        let mut plain = Client::plain(&server);
+        plain.hello().await;
+        let mut zeros = Client::noise(&server, &[0; 32]).await;
+        zeros.hello().await;
+        let mut giver = Client::plain(&server);
+        giver.hello().await;
+        assert!(giver.give(&[9; 32]).await);
+        assert!(plain.let_go().await);
+        assert!(zeros.let_go().await);
+        assert!(giver.let_go().await);
+    }
+
+    #[tokio::test]
+    async fn what_a_connection_of_the_old_key_sends_after_the_change_is_not_taken() {
+        let (server, mut told, _changes) = device(Some(KEY), true);
+        let mut old = Client::noise(&server, &KEY).await;
+        old.hello().await;
+        let mut giver = Client::noise(&server, &KEY).await;
+        giver.hello().await;
+        assert!(giver.give(&[9; 32]).await);
+        old.act().await;
+        assert!(!old.give(&[8; 32]).await, "nor a key");
+        assert!(old.let_go().await);
+        let all = heard(&mut told);
+        assert!(
+            !all.iter()
+                .any(|told| matches!(told, Told::Pressed(_) | Told::State { .. })),
+            "{all:?}"
+        );
+        assert_eq!(*server.key.read().unwrap(), Some([9; 32]));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn of_two_keys_given_at_once_one_is_taken() {
+        for _ in 0..20 {
+            let (server, _told, _changes) = device(None, true);
+            let (mut a, mut b) = (Client::plain(&server), Client::plain(&server));
+            a.hello().await;
+            b.hello().await;
+            let (a, b) = tokio::join!(a.give(&[1; 32]), b.give(&[2; 32]));
+            assert!(a ^ b, "{a} {b}");
+            let kept = *server.key.read().unwrap();
+            assert_eq!(kept, Some(if a { [1; 32] } else { [2; 32] }));
+        }
+    }
+
+    #[tokio::test]
+    async fn the_trusted_clients_are_counted_after_their_hello() {
+        let (server, mut told, _changes) = device(None, true);
+        let mut plain = Client::plain(&server);
+        plain.hello().await;
+        let mut zeros = Client::noise(&server, &[0; 32]).await;
+        zeros.hello().await;
+        assert_eq!(heard(&mut told), []);
+
+        let (server, mut told, _changes) = device(Some(KEY), true);
+        let mut first = Client::noise(&server, &KEY).await;
+        assert!(first.ping().await);
+        assert_eq!(heard(&mut told), [], "not before its hello");
+        first.hello().await;
+        let mut second = Client::noise(&server, &KEY).await;
+        second.hello().await;
+        assert_eq!(heard(&mut told), [Told::Connected(1), Told::Connected(2)]);
+        drop(first);
+        assert_eq!(told.recv().await, Some(Told::Connected(1)));
+    }
+
+    #[tokio::test]
+    async fn the_states_are_followed_each_once_as_they_are_at_the_end() {
+        let (server, _told, changes) = device(Some(KEY), true);
+        let mut client = Client::noise(&server, &KEY).await;
+        client.hello().await;
+        client
+            .send(id::SUBSCRIBE_STATES_REQUEST, &m::Empty {})
+            .await;
+        let first: Vec<u32> = [client.next().await, client.next().await]
+            .into_iter()
+            .map(|told| told.unwrap().0)
+            .collect();
+        assert_eq!(first, [id::TEXT_SENSOR_STATE, id::SENSOR_STATE]);
+        for i in 0..5 {
+            changes.send_replace(Arc::new(vec![
+                (text(), State::Text(format!("b{i}"))),
+                (count(), State::Number(1.0)),
+                (button(), State::None),
+            ]));
+        }
+        let (kind, data) = client.next().await.unwrap();
+        assert_eq!(kind, id::TEXT_SENSOR_STATE);
+        assert_eq!(
+            m::TextSensorState::decode(data.as_slice()).unwrap().state,
+            "b4"
+        );
+        assert!(client.ping().await, "and nothing else");
+
+        // An entity came: the client is let go, to list them again.
+        changes.send_replace(Arc::new(vec![
+            (text(), State::Text("b4".into())),
+            (count(), State::Number(1.0)),
+            (button(), State::None),
+            (entity("new", Kind::Problem), State::On(true)),
+        ]));
+        assert!(client.let_go().await);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_is_let_go_after_it_says_nothing_for_a_while() {
+        let (server, _told, _changes) = device(None, true);
+        let mut client = Client::plain(&server);
+        // Before its hello, what it asks but hello, connect, ping and disconnect is not
+        // answered.
+        client.send(id::DEVICE_INFO_REQUEST, &m::Empty {}).await;
+        client.send(id::LIST_ENTITIES_REQUEST, &m::Empty {}).await;
+        assert!(client.ping().await);
+        client.hello().await;
+        let start = tokio::time::Instant::now();
+        let plain = true;
+        assert!(
+            tokio::time::timeout(
+                SILENT - Duration::from_secs(5),
+                frame::read(&mut client.stream, plain, false)
+            )
+            .await
+            .is_err(),
+            "not before"
+        );
+        assert!(frame::read(&mut client.stream, plain, false).await.is_err());
+        assert!(start.elapsed() >= SILENT);
+    }
+}

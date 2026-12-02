@@ -214,6 +214,27 @@ mod tests {
             .await;
         assert!(outcome.error.unwrap().contains("did not end within"));
         assert!(start.elapsed() < Duration::from_secs(5));
+        // What it started is killed with it, and is not only no longer waited for.
+        let file = std::env::temp_dir().join(format!("ipv6ddns-child-{}", std::process::id()));
+        let outcome = script(&format!(
+            "sleep 30 & echo $! > {}; sleep 30",
+            file.display()
+        ))
+        .ask(Duration::from_millis(500))
+        .await;
+        assert!(outcome.error.unwrap().contains("did not end within"));
+        let child: i32 = std::fs::read_to_string(&file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let _ = std::fs::remove_file(&file);
+        let alive = || nix::sys::signal::kill(nix::unistd::Pid::from_raw(child), None).is_ok();
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while alive() && std::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive(), "the child {child} still runs");
         // One that ends, and leaves another running with its output: it holds nothing up.
         let start = std::time::Instant::now();
         let outcome = script("echo 203.0.113.5; sleep 30 &")

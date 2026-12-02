@@ -224,7 +224,12 @@ mod tests {
 
     /// A resolver that answers every question with these records, or with nothing.
     async fn serve(data: Vec<RData>, code: ResponseCode) -> SocketAddr {
-        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        serve_at("127.0.0.1:0", data, code).await
+    }
+
+    /// The same, at that address.
+    async fn serve_at(bind: &str, data: Vec<RData>, code: ResponseCode) -> SocketAddr {
+        let socket = UdpSocket::bind(bind).await.unwrap();
         let at = socket.local_addr().unwrap();
         tokio::spawn(async move {
             let mut buffer = [0u8; 1500];
@@ -328,6 +333,49 @@ mod tests {
         assert!(
             error.contains("another resolver relayed the question")
                 && error.contains("no answer within"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn of_several_texts_the_one_that_is_an_address_is_the_answer() {
+        let several = serve(
+            vec![text("a note of the server's"), text("203.0.113.7")],
+            ResponseCode::NoError,
+        )
+        .await;
+        let outcome = source(&[(several, true)])
+            .ask(Duration::from_secs(10))
+            .await;
+        assert_eq!(
+            outcome.addresses,
+            ["203.0.113.7".parse().unwrap()].into(),
+            "{:?}",
+            outcome.error
+        );
+    }
+
+    #[tokio::test]
+    async fn ipv6_asks_the_resolvers_ipv6_address_and_takes_no_ipv4_address() {
+        let v4 = serve(vec![text("2001:db8::7")], ResponseCode::NoError).await;
+        let v6 = serve_at("[::1]:0", vec![text("2001:db8::7")], ResponseCode::NoError).await;
+        let mut dns = source(&[(v4, true)]);
+        dns.families = vec![6];
+        dns.resolvers[0].v4 = "127.0.0.1:1".parse().unwrap();
+        dns.resolvers[0].v6 = v6;
+        let outcome = dns.ask(Duration::from_secs(10)).await;
+        assert_eq!(
+            outcome.addresses,
+            ["2001:db8::7".parse().unwrap()].into(),
+            "{:?}",
+            outcome.error
+        );
+
+        let other = serve_at("[::1]:0", vec![text("203.0.113.6")], ResponseCode::NoError).await;
+        dns.resolvers[0].v6 = other;
+        let error = dns.ask(Duration::from_secs(10)).await.error.unwrap();
+        assert!(
+            error.contains("it answered 203.0.113.6, which is no IPv6 address"),
             "{error}"
         );
     }

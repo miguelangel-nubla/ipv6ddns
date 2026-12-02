@@ -1066,4 +1066,50 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn one_address_in_two_spellings_is_one_socket() {
+        let machine = [local("::1", 128, 0), local("2001:db8::1", 64, 0)];
+        let lan = resolver("lan");
+        for (one, two) in [
+            ("[0:0:0:0:0:0:0:1]:8053", "[::1]:8053"),
+            ("2001:DB8::1", "2001:db8::1"),
+        ] {
+            let address = |written: &str| {
+                let ip = written.trim_start_matches('[').split(']').next().unwrap();
+                At::Address(ip.parse().unwrap())
+            };
+            let plans = [
+                plan("lan", &format!("dns://{one}"), address(one), Some(&lan)),
+                plan("lan", &format!("dns://{two}"), address(two), Some(&lan)),
+            ];
+            assert_eq!(wants(&plans, &machine).unwrap().len(), 2, "{one} {two}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_address_and_port_another_program_has_stops_the_start_and_frees_the_others() {
+        let first = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let free = first.local_addr().unwrap().port();
+        drop(first);
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let taken = held.local_addr().unwrap().port();
+        // The free port is opened first: the sockets are opened in the order of their ports.
+        let (low, high) = (free.min(taken), free.max(taken));
+        let text = format!(
+            "listeners:\n  web:\n    listen:\n      - http://127.0.0.1:{low}\n      - http://127.0.0.1:{high}\nweb:\n  listeners:\n    - web\n"
+        );
+        let config = config::load(&text, &config::Sources::none()).unwrap();
+        let error = bind(&config, &IndexMap::new()).await.err().unwrap();
+        assert!(
+            error.starts_with(&format!(
+                "listeners: http://127.0.0.1:{taken} can't be listened on, at 127.0.0.1:{taken}"
+            )),
+            "{error}"
+        );
+        assert!(error.ends_with(". Another program has it: on port 53 that is often the system's own resolver, or another DNS server"), "{error}");
+        drop(held);
+        std::net::TcpListener::bind(("127.0.0.1", free))
+            .expect("the socket opened before is let go");
+    }
 }

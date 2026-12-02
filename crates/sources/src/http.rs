@@ -246,4 +246,42 @@ mod tests {
             start.elapsed()
         );
     }
+
+    #[tokio::test]
+    async fn ipv6_is_asked_over_ipv6_and_the_family_that_answers_is_kept() {
+        let only_v4 = serve(&[(200, "203.0.113.5")]).await;
+        let settings: crate::Http =
+            serde_json::from_value(serde_json::json!({"urls": [only_v4], "family": [4, 6]}))
+                .unwrap();
+        let outcome = Http::new(&settings)
+            .unwrap()
+            .ask(Duration::from_secs(10))
+            .await;
+        assert_eq!(outcome.addresses, ["203.0.113.5".parse().unwrap()].into());
+        let error = outcome.error.unwrap();
+        assert!(
+            error.starts_with("no service told the IPv6 address: "),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_longer_than_an_address_is_an_error_that_does_not_show_it() {
+        // What the service answers lives as long as it does.
+        let answer = |body: String| -> &'static [(u16, &'static str)] {
+            Box::leak(Box::new([(200, &*Box::leak(body.into_boxed_str()))]))
+        };
+        let long = serve(answer(format!("203.0.113.5{}", "secret".repeat(50)))).await;
+        let outcome = source(vec![long]).ask(Duration::from_secs(10)).await;
+        let error = outcome.error.unwrap();
+        assert!(error.contains("more than 256 bytes"), "{error}");
+        assert!(!error.contains("secret"), "{error}");
+
+        let padded = format!("{:<256}", " 203.0.113.5");
+        assert_eq!(padded.len(), LONGEST);
+        let padded = serve(answer(padded)).await;
+        let outcome = source(vec![padded]).ask(Duration::from_secs(10)).await;
+        assert_eq!(outcome.error, None);
+        assert_eq!(outcome.addresses, ["203.0.113.5".parse().unwrap()].into());
+    }
 }

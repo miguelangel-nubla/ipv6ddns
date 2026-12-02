@@ -634,4 +634,234 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&state);
     }
+
+    /// Starts a list over a copy of these, and waits for its first download.
+    async fn started(
+        settings: config::dns::Blocklist,
+        state: &Path,
+    ) -> (
+        watch::Receiver<Loaded>,
+        CancellationToken,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (tx, mut loaded) = watch::channel(Loaded::default());
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(run(
+            "pro".into(),
+            settings,
+            state.to_path_buf(),
+            tx,
+            Arc::new(Notify::new()),
+            stop.clone(),
+        ));
+        loaded
+            .wait_for(|loaded| loaded.last_refresh.is_some())
+            .await
+            .unwrap();
+        (loaded, stop, task)
+    }
+
+    #[tokio::test]
+    async fn a_list_that_changed_replaces_the_one_in_use_and_its_copy() {
+        let state = folder("changed");
+        std::fs::create_dir_all(state.join("blocklists")).unwrap();
+        let (url, asked) = serve(vec![(200, "etag: \"v2\"\r\n", "new.example.com\n")]).await;
+        let file =
+            |extension: &str| state.join(format!("blocklists/{}.{extension}", copy_of(&url)));
+        std::fs::write(file("txt"), "old.example.com\n").unwrap();
+        std::fs::write(file("json"), r#"{"etag":"\"v1\"","at":1}"#).unwrap();
+        let settings = config::dns::Blocklist {
+            url: url.clone(),
+            every: Duration::from_secs(3600),
+        };
+        let before = seconds_now();
+        let (loaded, stop, task) = started(settings, &state).await;
+        {
+            let loaded = loaded.borrow();
+            assert!(
+                loaded.list.blocks("new.example.com") && !loaded.list.blocks("old.example.com")
+            );
+            assert_eq!(loaded.last_error, None);
+            let next = loaded.next_refresh.unwrap();
+            assert!(
+                (before + 3600..=seconds_now() + 3600).contains(&next),
+                "after a success, the next is every from now"
+            );
+        }
+        stop.cancel();
+        task.await.unwrap();
+        assert_eq!(*asked.lock().unwrap(), ["if-none-match: \"v1\""]);
+        assert_eq!(
+            std::fs::read_to_string(file("txt")).unwrap(),
+            "new.example.com\n"
+        );
+        let told: Told =
+            serde_json::from_str(&std::fs::read_to_string(file("json")).unwrap()).unwrap();
+        assert_eq!(told.etag.as_deref(), Some("\"v2\""));
+        for left in std::fs::read_dir(state.join("blocklists")).unwrap() {
+            let name = left.unwrap().file_name();
+            assert!(!name.to_string_lossy().ends_with(".new"), "{name:?}");
+        }
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn a_copy_with_no_name_is_not_used_and_the_list_is_asked_for_whole() {
+        let state = folder("nameless");
+        std::fs::create_dir_all(state.join("blocklists")).unwrap();
+        for nameless in ["", "# only\n! comments\n", "<html>\n"] {
+            let (url, asked) = serve(vec![(200, "", "ads.example.com\n")]).await;
+            let file =
+                |extension: &str| state.join(format!("blocklists/{}.{extension}", copy_of(&url)));
+            std::fs::write(file("txt"), nameless).unwrap();
+            let at = seconds_now();
+            std::fs::write(file("json"), format!(r#"{{"etag":"\"v1\"","at":{at}}}"#)).unwrap();
+            let settings = config::dns::Blocklist {
+                url,
+                every: Duration::from_secs(3600),
+            };
+            let (loaded, stop, task) = started(settings, &state).await;
+            assert!(
+                loaded.borrow().list.blocks("ads.example.com"),
+                "{nameless:?}"
+            );
+            stop.cancel();
+            task.await.unwrap();
+            assert_eq!(*asked.lock().unwrap(), [""], "{nameless:?}");
+        }
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn a_failure_is_tried_again_after_the_retry_and_a_copy_of_the_future_is_due_within_every()
+    {
+        let state = folder("schedule");
+        let (url, _) = serve(vec![(503, "", "busy")]).await;
+        let settings = config::dns::Blocklist {
+            url,
+            every: Duration::from_secs(3600),
+        };
+        let before = seconds_now();
+        let (loaded, stop, task) = started(settings, &state).await;
+        let next = loaded.borrow().next_refresh.unwrap();
+        assert!((before + RETRY.as_secs()..=seconds_now() + RETRY.as_secs()).contains(&next));
+        stop.cancel();
+        task.await.unwrap();
+
+        // The clock was set back: the copy says it was downloaded a day from now.
+        std::fs::create_dir_all(state.join("blocklists")).unwrap();
+        let url = "http://127.0.0.1:1/later.txt".to_string();
+        let file =
+            |extension: &str| state.join(format!("blocklists/{}.{extension}", copy_of(&url)));
+        std::fs::write(file("txt"), "ads.example.com\n").unwrap();
+        std::fs::write(
+            file("json"),
+            format!(r#"{{"at":{}}}"#, seconds_now() + 86400),
+        )
+        .unwrap();
+        let (tx, mut loaded) = watch::channel(Loaded::default());
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(run(
+            "pro".into(),
+            config::dns::Blocklist {
+                url,
+                every: Duration::from_secs(3600),
+            },
+            state.clone(),
+            tx,
+            Arc::new(Notify::new()),
+            stop.clone(),
+        ));
+        loaded
+            .wait_for(|loaded| loaded.next_refresh.is_some())
+            .await
+            .unwrap();
+        assert!(loaded.borrow().next_refresh.unwrap() <= seconds_now() + 3600);
+        stop.cancel();
+        task.await.unwrap();
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    #[tokio::test]
+    async fn a_download_longer_than_any_list_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/list.txt", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request).await;
+            let length = LONGEST + (1 << 20);
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n");
+            let _ = stream.write_all(head.as_bytes()).await;
+            let line = "ads.example.com\n".repeat(1 << 16);
+            let mut sent = 0;
+            while sent < length {
+                if stream.write_all(line.as_bytes()).await.is_err() {
+                    return;
+                }
+                sent += line.len();
+            }
+        });
+        let Err(error) = download(&client().unwrap(), &url, None).await else {
+            panic!("taken");
+        };
+        assert!(error.contains("64 MiB"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn more_than_5_redirects_are_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/list.txt", listener.local_addr().unwrap());
+        let again = url.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0u8; 4096];
+                let _ = stream.read(&mut request).await;
+                let answer = format!(
+                    "HTTP/1.1 302 Found\r\nlocation: {again}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+        let Err(error) = download(&client().unwrap(), &url, None).await else {
+            panic!("taken");
+        };
+        assert!(error.contains("more than 5 redirects"), "{error}");
+    }
+
+    #[test]
+    fn a_browser_list_is_taken_and_only_a_page_that_loses_half_its_names_is_not() {
+        let browser = |names: usize, rules: usize| {
+            let mut text: String = (0..names)
+                .map(|i| format!("||ads{i}.example.com^\n"))
+                .collect();
+            text.extend((0..rules).map(|i| format!("example.com##.ad{i}\n")));
+            Blocklist::parse(&text)
+        };
+        let first = browser(100, 1000);
+        assert_eq!((first.len(), first.unreadable), (100, 1000));
+        assert_eq!(is_a_list(&first, 0), Ok(()), "at its first download");
+        assert_eq!(is_a_list(&browser(120, 1100), 100), Ok(()), "larger");
+        assert_eq!(is_a_list(&browser(50, 1000), 100), Ok(()), "half");
+        assert!(is_a_list(&browser(49, 1000), 100).is_err(), "under half");
+        assert_eq!(
+            is_a_list(&Blocklist::parse("one.example.com\n"), 100),
+            Ok(())
+        );
+        for page in [
+            "{\"error\": \"none\"}\n",
+            "<html>\n<body>\n</body>\n</html>\n",
+        ] {
+            assert!(is_a_list(&Blocklist::parse(page), 0).is_err(), "{page}");
+        }
+        for format in [
+            "# hagezi wildcard\n*.ads.example.com\n*.tracker.example.net\n",
+            "# onlydomains\nads.example.com\ntracker.example.net\n",
+            "# hosts\n127.0.0.1 localhost\n::1 localhost\n0.0.0.0 ads.example.com\n0.0.0.0 tracker.example.net\n",
+            "[Adblock Plus]\n! Title: a list for DNS\n||ads.example.com^\n||tracker.example.net^\n",
+        ] {
+            let list = Blocklist::parse(format);
+            assert_eq!((list.len(), list.unreadable), (2, 0), "{format}");
+        }
+    }
 }

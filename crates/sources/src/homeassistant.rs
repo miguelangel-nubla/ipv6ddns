@@ -221,6 +221,15 @@ mod tests {
             Read::Told(Outcome::default()),
             "a cleared helper is no address"
         );
+        assert_eq!(read(" \t "), Read::Told(Outcome::default()));
+        assert_eq!(
+            read("::ffff:192.0.2.1"),
+            Read::Told(Outcome {
+                addresses: set(&["192.0.2.1"]),
+                error: None
+            }),
+            "an IPv4 address mapped is the IPv4 one"
+        );
         for none in ["unknown", "unavailable", "None"] {
             assert_eq!(read(none), Read::Waiting, "{none}");
         }
