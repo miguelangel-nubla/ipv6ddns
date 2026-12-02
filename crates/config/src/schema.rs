@@ -6,7 +6,10 @@ use std::borrow::Cow;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 
-use crate::filter::{Family, KindRule, MacPattern, MacTypeRule, MaskedAddress};
+use crate::filter::{
+    Family, InstancePattern, KindRule, MacPattern, MacTypeRule, MaskedAddress, ServiceFilter,
+    ServiceType, ServiceWritten,
+};
 use crate::names::NameSpec;
 
 /// A key that takes one value, or a list of them: one needs no dash.
@@ -77,6 +80,50 @@ impl JsonSchema for MacPattern {
             "description": "A MAC, as `00:11:22:33:44:55`, or a MAC and a mask, as `00:11:22:00:00:00/ff:ff:ff:00:00:00`.",
             "type": "string",
             "pattern": "^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}(/[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5})?$"
+        })
+    }
+}
+
+impl JsonSchema for ServiceType {
+    fn schema_name() -> Cow<'static, str> {
+        "ServiceType".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A type of DNS-SD service, as `_esphomelib._tcp`.",
+            "type": "string",
+            "pattern": "^_[A-Za-z0-9-]{1,15}\\._(tcp|udp|TCP|UDP)(\\.local)?\\.?$"
+        })
+    }
+}
+
+impl JsonSchema for InstancePattern {
+    fn schema_name() -> Cow<'static, str> {
+        "InstancePattern".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "A pattern of a service's instance's name, whatever its case: `*` for any characters, `?` for one.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 63
+        })
+    }
+}
+
+impl JsonSchema for ServiceFilter {
+    fn schema_name() -> Cow<'static, str> {
+        "ServiceFilter".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let types = one_or_many::<ServiceType>(generator);
+        let written = generator.subschema_for::<ServiceWritten>();
+        json_schema!({
+            "description": "A type of service, a list of them, or `type` and `instance`.",
+            "anyOf": [types, written]
         })
     }
 }

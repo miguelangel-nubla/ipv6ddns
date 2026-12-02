@@ -377,6 +377,7 @@ One filter of a task.
 | `mac_type` | list of `global`, `!global`, `local`, `!local`, `unicast`, `!unicast`, `multicast`, `!multicast` | The host's MAC is of every one of these kinds, and of none of those written with a `!` before. |
 | `self` | boolean | Whether the address is of the machine ipv6ddns runs on: true for those alone, false for all but those. |
 | `address` | object | What the address is. |
+| `service` | value | The host offers a DNS-SD service of one of these types, as it announces over mDNS: a type, as `_esphomelib._tcp`, a list of them, or `type` and an `instance` whose name the service's matches. |
 
 #### address
 

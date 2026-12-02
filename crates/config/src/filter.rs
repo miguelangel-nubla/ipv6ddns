@@ -31,6 +31,141 @@ pub struct Filter {
     /// What the address is.
     #[serde(default)]
     pub address: AddressFilter,
+    /// The host offers a DNS-SD service of one of these types, as it announces over mDNS: a
+    /// type, as `_esphomelib._tcp`, a list of them, or `type` and an `instance` whose name the
+    /// service's matches.
+    #[serde(default)]
+    pub service: Option<ServiceFilter>,
+}
+
+/// The services a filter takes a host by: of one of its types, and of an instance whose name
+/// matches its pattern, if it has one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServiceFilter {
+    pub types: Vec<ServiceType>,
+    pub instance: Option<InstancePattern>,
+}
+
+/// A filter of services written out, with its instance.
+#[derive(Clone, Debug, Deserialize, PartialEq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceWritten {
+    /// The service is of one of these types, as `_googlecast._tcp`.
+    #[serde(rename = "type", deserialize_with = "one_or_many")]
+    #[schemars(schema_with = "crate::schema::one_or_many::<ServiceType>")]
+    pub types: Vec<ServiceType>,
+    /// Its instance's name matches this, whatever its case: `*` stands for any characters, and
+    /// `?` for one, as `Living*`.
+    #[serde(default)]
+    pub instance: Option<InstancePattern>,
+}
+
+impl<'de> Deserialize<'de> for ServiceFilter {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let filter = match value {
+            serde_json::Value::Object(_) => {
+                let written = ServiceWritten::deserialize(value).map_err(de::Error::custom)?;
+                Self {
+                    types: written.types,
+                    instance: written.instance,
+                }
+            }
+            one => Self {
+                types: one_or_many(one).map_err(de::Error::custom)?,
+                instance: None,
+            },
+        };
+        if filter.types.is_empty() {
+            return Err(de::Error::custom(
+                "a service filter has no type: write one at least, as _esphomelib._tcp",
+            ));
+        }
+        Ok(filter)
+    }
+}
+
+impl ServiceFilter {
+    fn matches(&self, host: &Host) -> bool {
+        host.services.iter().any(|offered| {
+            self.types.iter().any(|kind| kind.0 == offered.service.kind)
+                && self
+                    .instance
+                    .as_ref()
+                    .is_none_or(|pattern| pattern.matches(&offered.service.instance))
+        })
+    }
+}
+
+/// A type of DNS-SD service, as `_esphomelib._tcp`, in lower case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceType(pub String);
+
+impl<'de> Deserialize<'de> for ServiceType {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        let kind = text.to_ascii_lowercase();
+        let kind = kind.trim_end_matches('.').trim_end_matches(".local");
+        let good = kind.split_once('.').is_some_and(|(service, protocol)| {
+            let name = service.strip_prefix('_').unwrap_or_default();
+            (1..=15).contains(&name.len())
+                && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                && matches!(protocol, "_tcp" | "_udp")
+        });
+        if !good {
+            return Err(de::Error::custom(format!(
+                "{text:?} is not a type of service: write it as DNS-SD names it, an underscore, its name of up to 15 letters, digits or hyphens, then ._tcp or ._udp, as _esphomelib._tcp or _googlecast._tcp"
+            )));
+        }
+        Ok(Self(kind.to_string()))
+    }
+}
+
+/// A pattern of an instance's name: `*` for any characters, `?` for one, whatever the case.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstancePattern(Vec<char>);
+
+impl InstancePattern {
+    pub fn matches(&self, name: &str) -> bool {
+        let name: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+        // Glob matching with the last star to go back to.
+        let pattern = &self.0;
+        let (mut p, mut n) = (0, 0);
+        let mut star: Option<(usize, usize)> = None;
+        while n < name.len() {
+            match pattern.get(p) {
+                Some('*') => {
+                    star = Some((p, n));
+                    p += 1;
+                }
+                Some(&c) if c == '?' || c == name[n] => {
+                    p += 1;
+                    n += 1;
+                }
+                _ => match star {
+                    Some((at, from)) => {
+                        p = at + 1;
+                        n = from + 1;
+                        star = Some((at, from + 1));
+                    }
+                    None => return false,
+                },
+            }
+        }
+        pattern[p..].iter().all(|c| *c == '*')
+    }
+}
+
+impl<'de> Deserialize<'de> for InstancePattern {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        if text.is_empty() || text.chars().count() > 63 {
+            return Err(de::Error::custom(format!(
+                "{text:?} is no pattern of an instance's name: write one of 1 to 63 characters, with * for any characters and ? for one, as \"Living*\""
+            )));
+        }
+        Ok(Self(text.chars().flat_map(char::to_lowercase).collect()))
+    }
 }
 
 /// What a filter says of the address.
@@ -463,6 +598,10 @@ impl Filter {
                 .iter()
                 .all(|rule| rule.kind.of(mac) != rule.not)
             && self.own.is_none_or(|own| own == address.own)
+            && self
+                .service
+                .as_ref()
+                .is_none_or(|service| service.matches(host))
             && self.address.matches(mac, address)
     }
 
