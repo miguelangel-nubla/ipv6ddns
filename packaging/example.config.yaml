@@ -50,9 +50,11 @@ sources:
 tasks:
   home:
     hosts:
+      # Only the addresses the internet reaches: no private IPv4, ULA or link-local one.
       - mac: 00:11:22:33:44:55
         address:
-          prefix: 2000::/3
+          type:
+            - global
     # And the public IPv4, for the A record.
     sources:
       - wan
@@ -79,7 +81,7 @@ tasks:
       gravity:
         - myserver
         - "*.myserver"
-  # A device's local IPv4 addresses: a filter takes IPv6 alone unless its family says.
+  # A device's local IPv4 addresses alone: a filter takes both families unless its family says.
   nas:
     hosts:
       - mac: 00:11:22:33:44:57
@@ -196,7 +198,7 @@ plugins:
 
 discovery:
   lifetime: 1h                  # how long an address stays after it was last seen
-  ipv4: true                    # the hosts' IPv4 addresses too, by ARP
+  ipv4: true                    # look for the IPv4 hosts too, by ARP
   name_servers:                 # asked for the names of the hosts' addresses
     - 192.168.1.1
   # Not on the bridges of containers: their hosts aren't the network's.

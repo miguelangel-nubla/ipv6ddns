@@ -382,7 +382,10 @@ pub(crate) struct DiscoverySection {
     /// How often every host is asked for again: a third of the lifetime, without it.
     #[serde(default)]
     rediscover: Option<Span>,
-    /// Whether the IPv4 addresses of the hosts are found too: not without it.
+    /// Whether this machine looks for the IPv4 hosts itself: asks every address of its networks
+    /// over ARP, hears ARP, and asks their names over IPv4. Off by default. The IPv4 addresses
+    /// told otherwise are kept either way: by the system's own neighbor table, a plugin's
+    /// neighbors and leases, and a DHCP server's updates.
     #[serde(default)]
     ipv4: bool,
     /// The DNS servers asked for the name of an address: each an address, with a port or
@@ -410,16 +413,16 @@ pub(crate) struct SolicitSection {
 
 impl DiscoverySection {
     fn settings(self, problems: &mut Vec<Problem>) -> discovery::Settings {
-        let mut settings = discovery::Settings::default();
-        if self.ipv4 {
-            settings.table.ipv4 = settings.table.ipv6;
-        }
+        let mut settings = discovery::Settings {
+            ipv4: self.ipv4,
+            ..discovery::Settings::default()
+        };
         if let Some(lifetime) = self.lifetime {
             if lifetime.0 < Duration::from_secs(30) {
                 problems.push(Problem::at("discovery.lifetime", "less than 30 seconds is too short a time to ask a host again in before it expires: write 30s at the least, as lifetime: 1h"));
             }
             settings.table.ipv6 = Some(lifetime.0);
-            settings.table.ipv4 = self.ipv4.then_some(lifetime.0);
+            settings.table.ipv4 = Some(lifetime.0);
             settings.table.names = Some(lifetime.0);
             settings.rediscover = lifetime.0 / 3;
         }

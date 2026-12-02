@@ -37,7 +37,7 @@ pub struct Filter {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddressFilter {
-    /// Its family is one of these: IPv6 alone, without it.
+    /// Its family is one of these: 4, 6, or both. Both, without it.
     #[serde(default)]
     pub family: Vec<Family>,
     /// It is of every one of these kinds, and of none of those written with a `!` before.
@@ -486,7 +486,7 @@ impl AddressFilter {
         let ip = address.ip;
         let family = if ip.is_ipv4() { Family::V4 } else { Family::V6 };
         let families: &[Family] = if self.family.is_empty() {
-            &[Family::V6]
+            &[Family::V4, Family::V6]
         } else {
             &self.family
         };

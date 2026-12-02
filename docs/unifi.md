@@ -83,7 +83,7 @@ The keys are in the [configuration reference](reference/configuration.md#type-un
 
 What it registers, of each client the gateway has connected now, UniFi's own devices included:
 
-- **Its IPv4 address**, with `discovery.ipv4` on, **and its IPv6 addresses**, where UniFi has them.
+- **Its IPv4 address and its IPv6 addresses**, where UniFi has them.
 - **Two names**: the host name the client gave the gateway's DHCP server, and the name you gave it in UniFi. A name is written in lower case, and a space or an underscore in it becomes a hyphen, as `living-room-tv`. A name with a character no host name has, such as an apostrophe, is left out.
 
 UniFi doesn't always know a client's IPv6 addresses, the privacy ones in particular. Keep local discovery on to find those: the plugin adds what UniFi knows, and the names.

@@ -567,6 +567,7 @@ async fn tell_name(
                 from: None,
             },
             whose: discovery::Whose::Address(ip),
+            lifetime: None,
         };
         reports.tell(discovery::Event::Name(claim)).await;
     }

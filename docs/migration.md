@@ -75,8 +75,9 @@ In a filter:
 | `ip` | `address`, with the same keys under it |
 | `ip.seen[].interfaces` | `address.seen[].on` |
 
-One kind of a filter means less now, which a configuration doesn't show:
+Two of a filter's keys mean other than they did, which a configuration doesn't show:
 
+- **`family` is both by default**, `4` and `6`, where 0.31 took `6` alone. A filter without it takes a host's IPv4 addresses too. So a task for a public zone with no `type` `global` now publishes a host's private IPv4: give it `type` `global`, which keeps only the addresses the internet reaches, or `family` `6`, as it was.
 - **`private` is IPv4's alone**: `10/8`, `172.16/12` and `192.168/16`. 0.31's took IPv6's unique local addresses too, which are `ula`. The kinds of one filter must all hold, so for both, write a filter for each:
 
 <!-- part -->
@@ -117,6 +118,8 @@ In the names:
 | a plugin's `use_tls` | `tls` |
 
 The protocols have no switches now: each runs where the system has it. So `discovery.protocols`, and each family's `active` and `listen`, are gone. `discovery.interfaces` and `discovery.exclude_interfaces` choose where it runs.
+
+`discovery.ipv4` turns on only what this machine sends and hears of IPv4: ARP, and the questions for the names over IPv4. The IPv4 addresses told otherwise are kept without it: those of the kernel's neighbor table, of a plugin's neighbors and leases, and of a DHCP server's dynamic updates.
 
 `discovery.solicit.ipv6` is as it was. `discovery.solicit.ipv4` is gone: the discovery asks by ARP every address of a local network of a /22 or smaller, and in a larger one the 256 around this machine's own. 0.31 asked, for the MACs the filters named, within their `prefix` up to 4096 addresses.
 

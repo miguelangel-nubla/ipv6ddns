@@ -53,7 +53,7 @@ The keys are in the [configuration reference](reference/configuration.md#type-fr
 
 What it reads:
 
-- **The neighbor tables** of the families the discovery keeps: `ndp -an` for IPv6 and `arp -an` for IPv4. They have the hosts of every network OPNsense routes, its VLANs included.
+- **The neighbor tables**: `ndp -an` for IPv6 and `arp -an` for IPv4. They have the hosts of every network OPNsense routes, its VLANs included.
 - **The DHCP leases**, of whichever server runs: Kea, `/var/db/kea/kea-leases4.csv` and `kea-leases6.csv`; ISC dhcpd; or dnsmasq. Their names become the hosts' [names](discovery.md#names). A file that isn't there is no error.
 
 ## Its updates

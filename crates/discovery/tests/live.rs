@@ -474,6 +474,37 @@ async fn it_reports_the_kernels_neighbors() {
         [format!("reported by kernel from neighbors on {}", lan.ours)]
     );
 
+    // An IPv4 one too, though the discovery doesn't look for IPv4 hosts itself.
+    assert!(!lan.settings().ipv4);
+    let v4 = format!("10.78.{}.77", lan.n % 250);
+    ip(&[
+        "addr",
+        "add",
+        &format!("10.78.{}.1/24", lan.n % 250),
+        "dev",
+        &lan.ours,
+    ]);
+    let silent_v4 = Mac::new([0x02, 0, 0, 0, lan.n as u8, 0x78]);
+    ip(&[
+        "neigh",
+        "replace",
+        &v4,
+        "lladdr",
+        &silent_v4.to_string(),
+        "dev",
+        &lan.ours,
+        "nud",
+        "permanent",
+    ]);
+    let v4: IpAddr = v4.parse().unwrap();
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the kernel's IPv4 neighbor",
+        |s| has(s, silent_v4, v4),
+    )
+    .await;
+
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
@@ -525,6 +556,7 @@ async fn it_finds_a_host_over_ipv4_by_arp_and_keeps_it_while_it_answers() {
             ipv4: Some(lifetime),
             names: None,
         },
+        ipv4: true,
         rediscover: Duration::from_secs(3600),
         ..lan.settings()
     };
@@ -726,6 +758,71 @@ async fn it_asks_by_llmnr_a_host_that_mdns_does_not_name_and_hears_what_it_says(
     .await;
     announcements.abort();
     responder.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
+
+#[tokio::test]
+async fn a_name_said_over_mdns_lasts_as_its_record_says_and_goes_with_its_goodbye() {
+    let lan = Lan::new();
+    let IpAddr::V6(address) = lan.address(2) else {
+        unreachable!()
+    };
+    // The host says its name from its address, as a responder does.
+    let (announcer, index) = {
+        let theirs = lan.theirs.clone();
+        as_the_peer(&lan, move || {
+            let index = nix::net::if_::if_nametoindex(theirs.as_str()).unwrap();
+            // The group's scope, of the address it is sent to, is the interface it leaves by.
+            let socket = std::net::UdpSocket::bind((address, 5353)).unwrap();
+            socket.set_nonblocking(true).unwrap();
+            (socket, index)
+        })
+    };
+    let announcer = Arc::new(tokio::net::UdpSocket::from_std(announcer).unwrap());
+    let group = std::net::SocketAddrV6::new("ff02::fb".parse().unwrap(), 5353, 0, index);
+    let say = |packet: Vec<u8>| {
+        let announcer = Arc::clone(&announcer);
+        tokio::spawn(async move {
+            loop {
+                announcer.send_to(&packet, group).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+        })
+    };
+    let record = |ttl: u8| {
+        let mut packet = vec![0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+        packet.extend_from_slice(&dns_name("tv.local"));
+        packet.extend_from_slice(&[0, 28, 0x80, 1, 0, 0, 0, ttl, 0, 16]);
+        packet.extend_from_slice(&address.octets());
+        packet
+    };
+    let stop = CancellationToken::new();
+    let mut discovery = Discovery::start(quick(&lan), stop.clone()).unwrap();
+    let wanted = format!("tv by mdns on {}", lan.ours);
+    let announcements = say(record(120));
+    let snapshot = until(&mut discovery.hosts, SOON, "the name the host says", |s| {
+        names_of(s, lan.their_mac()).contains(&wanted)
+    })
+    .await;
+    announcements.abort();
+    let name = snapshot.hosts[&lan.their_mac()]
+        .names
+        .values()
+        .next()
+        .unwrap();
+    let lasts = name.expires - name.said[0].last_seen;
+    assert_eq!(lasts, Duration::from_secs(120), "the record's own lifetime");
+
+    let goodbyes = say(record(0));
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the name gone, at its goodbye",
+        |s| !names_of(s, lan.their_mac()).contains(&wanted),
+    )
+    .await;
+    goodbyes.abort();
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
@@ -1076,10 +1173,7 @@ async fn it_sends_within_its_budget_on_a_busy_network() {
     }
     let stop = CancellationToken::new();
     let settings = Settings {
-        table: Config {
-            ipv4: Some(Duration::from_secs(3600)),
-            ..Config::default()
-        },
+        ipv4: true,
         ..lan.settings()
     };
     let mut counts = vec![(Instant::now(), sent_by(&lan.ours))];

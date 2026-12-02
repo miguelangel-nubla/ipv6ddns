@@ -4,15 +4,17 @@ Discovery finds the hosts on the network and their addresses, each with its MAC,
 
 ## Families
 
-IPv6 is discovered always. IPv4 is discovered only when you turn it on:
+IPv6 is looked for always. This machine looks for IPv4 hosts itself only when you turn it on:
 
 ```yaml
 discovery:
   ipv4: true
 ```
 
+The IPv4 addresses told otherwise are kept either way: those of the kernel's neighbor table, of a [plugin](#plugins)'s neighbors and leases, and of a DHCP server's [dynamic updates](guides/dhcp-server-names.md). `discovery.ipv4` only turns on what this machine sends and hears of IPv4 itself: ARP, and the questions for the names over IPv4.
+
 - **IPv6:** a ping to every host of each link at once, every `rediscover`, and neighbor discovery, which tells each address's MAC. Before an address expires, its host is asked for it again.
-- **IPv4:** the ARP messages the hosts send, heard as they ask for each other, and a sweep of each link's networks every `rediscover`: an ARP request for each address, a hundred a second, of the whole network up to a /22, and in a larger one of the /24 around this machine's address.
+- **IPv4, when on:** the ARP messages the hosts send, heard as they ask for each other, and a sweep of each link's networks every `rediscover`: an ARP request for each address, a hundred a second, of the whole network up to a /22, and in a larger one of the /24 around this machine's address.
 - **On both:** this machine's own addresses, and the kernel's neighbor table, and the [plugins](#plugins), which read the routers' tables.
 
 The protocols have no switches: each runs where the system has it. What they need:
@@ -56,9 +58,9 @@ Names are useful in two ways:
 
 ## Local IPv4 addresses
 
-A device's local IPv4 address, such as `192.168.1.10`, comes with its MAC. So once `discovery.ipv4` is on, discovery finds it just as it finds IPv6 addresses.
+A device's local IPv4 address, such as `192.168.1.10`, comes with its MAC. So once `discovery.ipv4` is on, discovery finds it just as it finds IPv6 addresses, and a plugin or the kernel's neighbor table tells it without that.
 
-A filter takes IPv4 addresses only when its `address.family` says so. Turning IPv4 on therefore doesn't send a device's private IPv4 to a public DNS:
+A filter takes both families, unless its `address.family` says one. So a task for a public zone takes `address.type` `global`, which keeps only the addresses the internet reaches: it drops a private IPv4, a ULA and a link-local address. A task for a local DNS can take the private IPv4 alone:
 
 ```yaml
 discovery:
@@ -174,7 +176,9 @@ discovery:
   rediscover: 20m       # every host asked for again: a third of the lifetime, without it
 ```
 
-A name that nothing says again is asked for before it expires: once half its lifetime is left, or three `rediscover`s when that is less, and again a third of its lifetime later at the latest. So one answer lost doesn't lose it. A name told by a device's document, of SSDP or WS-Discovery, is kept so too: the document is asked for again, of that device alone.
+A name that nothing says again is asked for before it expires: once half its own lifetime is left, or three `rediscover`s when that is less, and again a third of its lifetime later at the latest. So one answer lost doesn't lose it. A name told by a device's document, of SSDP or WS-Discovery, is kept so too: the document is asked for again, of that device alone.
+
+A name whose record tells how long it lasts stays that long instead, a minute at the least: a record a host says to the link over mDNS, and a reverse DNS answer. A host's answer to this machine's own mDNS question has its lifetime cut to ten seconds, by the protocol, so its name stays for `discovery.lifetime`. A host that leaves says goodbye over mDNS, with a lifetime of zero: its name goes from that host at once, as mDNS said it, and stays for any other host that says it, and for what else says it of this one. A goodbye of an address other than the one it came from says only that the address left, and the host keeps its name.
 
 An address that another device takes is the exception: on one link an address belongs to one MAC at a time, so when another device shows it, by answering for it, announcing it or using it, the device that had it loses it at once. Its names no longer give the address of the device that took it. A device made again with a new MAC, as a container, has its address and name at the new MAC within seconds. Two devices given the same address make it move back and forth, and the log warns of it.
 

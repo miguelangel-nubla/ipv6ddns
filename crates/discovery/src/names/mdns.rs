@@ -2,6 +2,7 @@
 //! answer a question for the name of their address.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::time::Duration;
 
 use crate::links::Link;
 use crate::model::{Claim, Event, Hint, NameOrigin, Protocol, Way, Whose};
@@ -46,9 +47,15 @@ pub fn browse(id: u16) -> Option<Vec<u8>> {
 ///   The table gives the name only when the sender has that address too: a record of another
 ///   host's, as a sleep proxy sends, names nobody.
 /// - **A pointer record of a reverse name** says the same the other way round.
+/// - **A record's lifetime** is how long the name is kept, of what is said to the group. An
+///   answer to a question of this discovery's comes to a port that is not mDNS's, and RFC 6762
+///   has its lifetime cut to ten seconds there: its name is kept for the discovery's lifetime.
+/// - **A record that says goodbye**, with a lifetime of zero, takes the name back from its
+///   sender, when it is of the address it came from: a host that leaves says goodbye from its
+///   own address. One of another address says that address left, and the sender keeps its
+///   name, as it does when the message says the name again.
 ///
-/// A question's records are what its sender knows of others, and are not read. Neither is a
-/// record that says goodbye, with a lifetime of zero.
+/// A question's records are what its sender knows of others, and are not read.
 pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Event> {
     let Some(message) = Message::parse(packet, MOST_RECORDS) else {
         return Vec::new();
@@ -68,22 +75,35 @@ pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Even
     if !message.response {
         return events;
     }
-    for record in &message.records {
-        if record.class != CLASS_IN || record.ttl == 0 {
-            continue;
-        }
-        let (name, about) = match &record.data {
-            Data::A(ip) => (&record.name, IpAddr::V4(*ip)),
-            Data::Aaaa(ip) => (&record.name, IpAddr::V6(*ip)),
-            Data::Ptr(target) => match dns::reverse_address(&record.name) {
-                Some(ip) => (target, ip),
-                None => continue,
-            },
-            Data::Other => continue,
+    // The name each record says, of which address, and for how long.
+    let said: Vec<(&String, IpAddr, u32, bool)> = message
+        .records
+        .iter()
+        .filter(|record| record.class == CLASS_IN)
+        .filter_map(|record| match &record.data {
+            Data::A(ip) => Some((&record.name, IpAddr::V4(*ip), record.ttl, false)),
+            Data::Aaaa(ip) => Some((&record.name, IpAddr::V6(*ip), record.ttl, false)),
+            Data::Ptr(target) => {
+                dns::reverse_address(&record.name).map(|ip| (target, ip, record.ttl, true))
+            }
+            Data::Other => None,
+        })
+        .collect();
+    for &(name, about, ttl, pointer) in &said {
+        let lifetime = if ttl == 0 {
+            let kept = said
+                .iter()
+                .any(|(other, _, ttl, _)| *other == name && *ttl > 0);
+            if about != from || kept {
+                continue;
+            }
+            Some(Duration::ZERO)
+        } else {
+            if about != from && link.on_link(about) && !pointer {
+                events.push(hint(about, Way::Announced));
+            }
+            (!answers).then(|| Duration::from_secs(u64::from(ttl)))
         };
-        if about != from && link.on_link(about) && !matches!(record.data, Data::Ptr(_)) {
-            events.push(hint(about, Way::Announced));
-        }
         events.push(Event::Name(Claim {
             name: name.clone(),
             origin: NameOrigin::Protocol {
@@ -96,6 +116,7 @@ pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Even
                 about,
                 via: None,
             },
+            lifetime,
         }));
     }
     events
@@ -129,8 +150,18 @@ mod tests {
                 Event::Name(Claim {
                     name,
                     whose: Whose::Sender { from, about, .. },
+                    lifetime,
                     ..
-                }) => format!("{name} is {about}, says {from}"),
+                }) => match lifetime {
+                    Some(Duration::ZERO) => format!("{name} is not {about}, says {from}"),
+                    Some(lifetime) => {
+                        format!(
+                            "{name} is {about}, says {from}, for {}s",
+                            lifetime.as_secs()
+                        )
+                    }
+                    None => format!("{name} is {about}, says {from}"),
+                },
                 other => format!("{other:?}"),
             })
             .collect()
@@ -166,8 +197,8 @@ mod tests {
             [
                 "hint fe80::9 mdns:heard",
                 "hint 2001:db8:1::9 mdns:announced",
-                "nas.local is 2001:db8:1::9, says fe80::9",
-                "nas.local is fe80::9, says fe80::9",
+                "nas.local is 2001:db8:1::9, says fe80::9, for 120s",
+                "nas.local is fe80::9, says fe80::9, for 120s",
             ]
         );
     }
@@ -188,19 +219,95 @@ mod tests {
     }
 
     #[test]
-    fn a_question_and_a_goodbye_tell_only_their_sender() {
+    fn a_question_tells_only_its_sender() {
         let mut asked = browse(0).unwrap();
         assert_eq!(told(&asked, "fe80::9", false), ["hint fe80::9 mdns:heard"]);
         asked.truncate(5);
         assert!(told(&asked, "fe80::9", false).is_empty(), "not a message");
+    }
 
+    #[test]
+    fn a_goodbye_from_the_address_takes_the_name_back() {
         let goodbye = response(
             0,
-            &[("nas.local", 1, 0, Data::Aaaa("fe80::9".parse().unwrap()))],
+            &[
+                ("nas.local", 1, 0, Data::Aaaa("fe80::9".parse().unwrap())),
+                (
+                    "nas.local",
+                    1,
+                    0,
+                    Data::Aaaa("2001:db8:1::9".parse().unwrap()),
+                ),
+            ],
         );
         assert_eq!(
             told(&goodbye, "fe80::9", false),
-            ["hint fe80::9 mdns:heard"]
+            [
+                "hint fe80::9 mdns:heard",
+                "nas.local is not fe80::9, says fe80::9"
+            ],
+            "the record of another address is no announcement of it"
+        );
+        let name = dns::reverse_name(ip("fe80::9"));
+        let pointer = response(0, &[(&name, 1, 0, Data::Ptr("nas.local".into()))]);
+        assert_eq!(
+            told(&pointer, "fe80::9", false),
+            [
+                "hint fe80::9 mdns:heard",
+                "nas.local is not fe80::9, says fe80::9"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_goodbye_of_another_address_keeps_the_name() {
+        // A host whose address left says goodbye to it from another it keeps.
+        let left = response(
+            0,
+            &[(
+                "nas.local",
+                1,
+                0,
+                Data::Aaaa("2001:db8:1::9".parse().unwrap()),
+            )],
+        );
+        assert_eq!(told(&left, "fe80::9", false), ["hint fe80::9 mdns:heard"]);
+        // A message that says the name again, at the new address.
+        let moved = response(
+            0,
+            &[
+                ("nas.local", 1, 0, Data::Aaaa("fe80::9".parse().unwrap())),
+                (
+                    "nas.local",
+                    1,
+                    120,
+                    Data::Aaaa("2001:db8:1::a".parse().unwrap()),
+                ),
+            ],
+        );
+        assert_eq!(
+            told(&moved, "fe80::9", false),
+            [
+                "hint fe80::9 mdns:heard",
+                "hint 2001:db8:1::a mdns:announced",
+                "nas.local is 2001:db8:1::a, says fe80::9, for 120s"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_answer_to_a_question_of_ours_has_no_lifetime_of_its_own() {
+        // It comes to a port that is not mDNS's, where its lifetime is cut to ten seconds.
+        let packet = response(
+            0,
+            &[("nas.local", 1, 10, Data::Aaaa("fe80::9".parse().unwrap()))],
+        );
+        assert_eq!(
+            told(&packet, "fe80::9", true),
+            [
+                "hint fe80::9 mdns:answered",
+                "nas.local is fe80::9, says fe80::9"
+            ]
         );
     }
 
@@ -219,7 +326,7 @@ mod tests {
             told(&packet, "fe80::9", false),
             [
                 "hint fe80::9 mdns:heard",
-                "nas.local is 2606:4700::1111, says fe80::9"
+                "nas.local is 2606:4700::1111, says fe80::9, for 120s"
             ],
             "the name waits for a host with both addresses, which never comes"
         );

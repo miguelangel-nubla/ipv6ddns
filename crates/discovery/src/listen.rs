@@ -48,6 +48,7 @@ pub fn dhcp4(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
                 on: Some(on),
             },
             whose: Whose::Mac(client.mac),
+            lifetime: None,
         }));
     }
     events
@@ -84,6 +85,7 @@ pub fn dhcp6(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
                 about: from,
                 via: Some(frame_from),
             },
+            lifetime: None,
         }),
     ]
 }
@@ -131,6 +133,7 @@ pub fn lldp(frame: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
                     on: Some(on.clone()),
                 },
                 whose: Whose::Mac(mac),
+                lifetime: None,
             }));
         }
     }

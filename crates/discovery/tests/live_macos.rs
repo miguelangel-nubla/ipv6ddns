@@ -85,6 +85,8 @@ impl Wire {
 
     fn settings(&self, table: Config) -> Settings {
         Settings {
+            // ARP, for the table that keeps IPv4.
+            ipv4: table.ipv4.is_some(),
             table,
             interfaces: Selection {
                 only: vec![self.ours.clone()],

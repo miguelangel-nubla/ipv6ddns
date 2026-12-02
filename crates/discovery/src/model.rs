@@ -342,6 +342,11 @@ pub struct Claim {
     pub name: String,
     pub origin: NameOrigin,
     pub whose: Whose,
+    /// How long the name stays after it was said, as the message tells, as the lifetime of a
+    /// DNS record: the discovery's lifetime of names, without one. Zero says goodbye: the name
+    /// is no longer the host's, and goes from that host alone, at once, as what that origin
+    /// said of it. What else said it keeps it.
+    pub lifetime: Option<Duration>,
 }
 
 /// Whose name a claim is.
@@ -394,12 +399,12 @@ pub struct Config {
 }
 
 impl Default for Config {
-    /// IPv6 addresses and the names for an hour, and no IPv4.
+    /// The addresses of both families and the names for an hour.
     fn default() -> Self {
         let hour = Duration::from_secs(3600);
         Self {
             ipv6: Some(hour),
-            ipv4: None,
+            ipv4: Some(hour),
             names: Some(hour),
         }
     }

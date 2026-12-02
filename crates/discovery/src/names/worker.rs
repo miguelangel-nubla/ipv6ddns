@@ -379,6 +379,7 @@ fn ask_document(
                     about: from,
                     via: None,
                 },
+                lifetime: None,
             }))
             .await;
         // A worker with too many to take forgets it, and a search finds it again.

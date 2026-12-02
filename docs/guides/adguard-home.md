@@ -20,7 +20,7 @@ Put the password in a file `adguard_password`, beside the configuration.
 
 ```yaml
 discovery:
-  ipv4: true               # find IPv4 addresses too; the default is IPv6 only
+  ipv4: true               # look for IPv4 hosts too, by ARP; the default is IPv6 only
 
 zones:
   adguard:
@@ -54,7 +54,7 @@ web:
 
 What each part does:
 
-- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: true` adds the IPv4 addresses, so that a name also works for devices and clients without IPv6.
+- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: true` looks for the IPv4 addresses too, by ARP, so that a name also works for devices and clients without IPv6. A router plugin's IPv4 addresses are kept without it.
 - **`zones.adguard`** is your AdGuard Home, at the `url` of its web interface. `zone` is the domain the names are under. AdGuard Home has no zones, so any domain works: a subdomain of a domain you own, or `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`.
 - **`tasks.lan`** gives every host a name. Its `hosts` takes every address of every host, of both families. Link-local addresses, which only work on one link, are left out unless a filter asks for them. `{hostname}` is the name the host says it has, and `-{n}` numbers the hosts that say the same one, from the second.
 - **`web`** serves the [web report](../installation.md#the-web-report), on the listener `web`: the hosts found, their names, and the state of each update. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.

@@ -2069,7 +2069,7 @@
         },
         "ipv4": {
           "type": "boolean",
-          "description": "Whether the IPv4 addresses of the hosts are found too: not without it.",
+          "description": "Whether this machine looks for the IPv4 hosts itself: asks every address of its networks\nover ARP, hears ARP, and asks their names over IPv4. Off by default. The IPv4 addresses\ntold otherwise are kept either way: by the system's own neighbor table, a plugin's\nneighbors and leases, and a DHCP server's updates.",
           "default": false
         },
         "name_servers": {
@@ -3981,7 +3981,7 @@
           "items": {
             "$ref": "#/$defs/Family"
           },
-          "description": "Its family is one of these: IPv6 alone, without it."
+          "description": "Its family is one of these: 4, 6, or both. Both, without it."
         },
         "type": {
           "type": "array",
