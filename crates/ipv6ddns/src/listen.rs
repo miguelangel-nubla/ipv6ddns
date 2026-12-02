@@ -152,8 +152,6 @@ type Key = (Proto, SocketAddr);
 struct Want<'a> {
     scheme: Scheme,
     at: SocketAddr,
-    /// The network of its address, which a resolver answers when no clients are written.
-    network: Prefix,
     /// Whose it is: several listeners', of an encrypted one they share.
     plans: Vec<&'a Plan>,
 }
@@ -208,7 +206,6 @@ fn wants<'a>(plans: &'a [Plan], machine: &[Local]) -> Result<BTreeMap<Key, Want<
                         Want {
                             scheme,
                             at,
-                            network: local.network,
                             plans: vec![plan],
                         },
                     );
@@ -445,7 +442,7 @@ fn members(want: &Want<'_>) -> Vec<Member> {
                 server_name: plan.server_name.clone(),
                 certificate: plan.certificate.clone()?,
                 resolver: plan.resolver.clone(),
-                dns_allow: Arc::new(plan.dns_allow.clone().unwrap_or_else(|| vec![want.network])),
+                dns_allow: Arc::new(plan.dns_allow.clone().unwrap_or_else(everyone)),
                 web: plan.web,
                 web_allow: plan.web_allow.clone().map(Arc::new),
             })
@@ -453,11 +450,20 @@ fn members(want: &Want<'_>) -> Vec<Member> {
         .collect()
 }
 
+/// The clients of a resolver without an `allow`: every one. Its `listen` says where it can be
+/// reached; an `allow` alone refuses anyone.
+fn everyone() -> Vec<Prefix> {
+    vec![
+        Prefix::new(std::net::Ipv4Addr::UNSPECIFIED.into(), 0).expect("a prefix of no bits"),
+        Prefix::new(std::net::Ipv6Addr::UNSPECIFIED.into(), 0).expect("a prefix of no bits"),
+    ]
+}
+
 /// Serves a socket, until its token is cancelled.
 fn serve(want: &Want<'_>, open: Open, state: &State, stop: CancellationToken) {
     let plan = want.plans[0];
-    // Without clients written, a resolver answers those of the network of the address.
-    let dns_allow: Allow = Arc::new(plan.dns_allow.clone().unwrap_or_else(|| vec![want.network]));
+    // Without clients written, a resolver answers everyone: where it listens says who reaches it.
+    let dns_allow: Allow = Arc::new(plan.dns_allow.clone().unwrap_or_else(everyone));
     match (want.scheme, open, &plan.resolver) {
         (Scheme::Dns, Open::Udp(socket), Some(runtime)) => {
             info!(at = %want.at, resolver = %runtime.name, "the resolver {} listens", runtime.name);
@@ -608,7 +614,7 @@ impl Bound {
                                         },
                                         at: key.1,
                                         every: matches!(plan.entry.at, At::Every),
-                                        allow: Arc::new(plan.dns_allow.clone().unwrap_or_else(|| vec![want.network])),
+                                        allow: Arc::new(plan.dns_allow.clone().unwrap_or_else(everyone)),
                                         certificate,
                                         server_name: plan.server_name.clone(),
                                     });
@@ -718,24 +724,32 @@ mod tests {
         let wanted = wants(&plans, &machine).unwrap();
         let told: Vec<String> = wanted
             .iter()
-            .map(|((proto, _), want)| format!("{proto:?} {} of {}", want.at, want.network))
+            .map(|((proto, _), want)| format!("{proto:?} {}", want.at))
             .collect();
         assert_eq!(
             told,
             [
-                "Udp 192.168.1.2:53 of 192.168.1.0/24",
-                "Tcp 10.0.0.2:8053 of 10.0.0.0/8",
-                "Tcp 127.0.0.1:8053 of 127.0.0.0/8",
-                "Tcp 192.168.1.2:53 of 192.168.1.0/24",
-                "Tcp 192.168.1.2:8053 of 192.168.1.0/24",
-                "Tcp [fd00::2]:8053 of fd00::/64",
-                "Tcp [fe80::2%7]:8053 of fe80::/64",
+                "Udp 192.168.1.2:53",
+                "Tcp 10.0.0.2:8053",
+                "Tcp 127.0.0.1:8053",
+                "Tcp 192.168.1.2:53",
+                "Tcp 192.168.1.2:8053",
+                "Tcp [fd00::2]:8053",
+                "Tcp [fe80::2%7]:8053",
             ],
             "the same address and port written two ways is one socket, and DNS is of UDP and of TCP"
         );
         // The prefix changed: the addresses are others, and so are the sockets.
         let later = [local("192.168.1.2", 24, 0), local("fd00:1::2", 64, 0)];
         assert_eq!(wants(&plans, &later).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_resolver_without_an_allow_answers_every_client_that_reaches_it() {
+        let all = everyone();
+        for client in ["192.168.1.9", "203.0.113.7", "2001:db8::9", "::ffff:198.51.100.1"] {
+            assert!(crate::dns::allows(&all, client.parse().unwrap()), "{client}");
+        }
     }
 
     #[test]

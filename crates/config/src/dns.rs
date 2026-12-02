@@ -271,7 +271,7 @@ pub(crate) struct ListenerSection {
     /// the scheme's port without one: 53, 853, 443, 8053 and 6053.
     listen: OneOrMany,
     /// The clients its servers answer, each a network, as `192.168.1.0/24`: a server's own
-    /// replaces it. Without either, the networks it listens on.
+    /// replaces it. Without either, every client that reaches it: `listen` says where that is.
     #[serde(default)]
     allow: Option<OneOrMany>,
     /// The certificate its encrypted addresses show, one of `certificates`.

@@ -52,7 +52,7 @@ resolvers:
 
 - **`keys.nas`** is the key, by the name the client gives it.
 - **`challenges`** lets it write the TXT records of the DNS challenge, `_acme-challenge.nas.lan.example.com`, at the provider of the zone `public`. The names are relative to that zone. A wildcard shares its parent's challenge, so `*.nas.lan` adds nothing to what `nas.lan` allows, but writing it says what the certificate is for.
-- **Who may send.** The key is used from the resolver's `allow`, by default the networks it listens on. To narrow it, give the key an `allow` of its own: see [where updates may come from](../resolver.md#where-updates-may-come-from).
+- **Who may send.** The key is used from the resolver's `allow`, by default from anywhere that reaches the resolver. To narrow it, give the key an `allow` of its own: see [where updates may come from](../resolver.md#where-updates-may-come-from).
 
 Restart ipv6ddns. Its log says nothing more until the first update.
 
