@@ -1276,6 +1276,44 @@ zones:
 }
 
 #[test]
+fn two_keys_whose_names_differ_in_case_alone_are_one() {
+    let text = r#"
+listeners:
+  home:
+    listen: dns://192.168.1.2
+resolvers:
+  home:
+    listeners:
+      - home
+    upstream: 1.1.1.1
+    updates:
+      keys:
+        nas:
+          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          permissions:
+            - names:
+                zone: lan.example.com
+        NAS:
+          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          permissions:
+            - names:
+                zone: lan2.example.com
+"#;
+    let problems: Vec<String> = load(text, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            "resolvers.home.updates.keys.NAS: it is the key nas already, as the name of a key has no case: write each key once"
+        ],
+        "{problems:#?}"
+    );
+}
+
+#[test]
 fn a_certificate_is_got_by_acme_for_names_of_a_zone_that_writes_text() {
     let text = r#"
 state_dir: /var/lib/ipv6ddns

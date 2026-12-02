@@ -403,7 +403,14 @@ mod tests {
 
     #[test]
     fn an_address_is_public_when_the_internet_reaches_it() {
-        for public in ["8.8.8.8", "1.1.1.1", "2606:4700::1111", "2a00:1450::1"] {
+        for public in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "2606:4700::1111",
+            "2a00:1450::1",
+            "::ffff:9.9.9.9",
+            "2620:fe::fe",
+        ] {
             assert!(is_public(public.parse().unwrap()), "{public}");
         }
         for not in [
@@ -424,8 +431,178 @@ mod tests {
             "ff02::1",
             "::",
             "::ffff:192.168.1.1",
+            "198.18.0.1",
+            "192.0.0.8",
+            "240.0.0.1",
+            "64:ff9b:1::1",
+            "::ffff:100.64.0.7",
+            "3fff::1",
+            "3fff:fff::1",
         ] {
             assert!(!is_public(not.parse().unwrap()), "{not}");
         }
+    }
+
+    /// A push source of its own folder, and how it is doing.
+    fn alone(
+        of: &str,
+    ) -> (
+        IndexMap<String, Arc<Push>>,
+        watch::Receiver<sources::Status>,
+    ) {
+        let folder =
+            std::env::temp_dir().join(format!("ipv6ddns-dyndns2-{of}-{}", std::process::id()));
+        let _ = std::fs::remove_file(&folder);
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let settings = serde_json::from_value(serde_json::json!({"password": "s3cret"})).unwrap();
+        let (tx, rx) = watch::channel(sources::Status::default());
+        let push = Push::new("wan", &settings, &folder, tx, Arc::new(Notify::new())).unwrap();
+        ([("wan".to_string(), push)].into(), rx)
+    }
+
+    /// What is logged while `run` runs, on this thread.
+    fn logged(run: impl FnOnce()) -> String {
+        #[derive(Clone)]
+        struct Writer(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Writer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let writer = Writer(Arc::default());
+        let made = writer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || made.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, run);
+        String::from_utf8(writer.0.lock().unwrap().clone()).unwrap()
+    }
+
+    #[test]
+    fn an_address_is_taken_without_its_mapping_or_its_zone() {
+        let pushes = pushes();
+        let lan = "192.168.1.1";
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan&myip=::ffff:203.0.113.9",
+                Some("s3cret"),
+                lan
+            ),
+            (200, "good 203.0.113.9\n".into())
+        );
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=other&myipv6=fe80::1%eth0",
+                Some("s3cret"),
+                lan
+            ),
+            (200, "good fe80::1\n".into())
+        );
+    }
+
+    #[test]
+    fn a_prefix_without_its_length_is_a_64_and_the_same_again_is_no_change() {
+        let (pushes, status) = alone("prefix");
+        let lan = "192.168.1.1";
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan&myip=198.51.100.5&ip6lanprefix=2001:db8:1:3::",
+                Some("s3cret"),
+                lan
+            ),
+            (200, "good 198.51.100.5\n".into())
+        );
+        assert_eq!(
+            status.borrow().prefix,
+            Some("2001:db8:1:3::/64".parse().unwrap())
+        );
+        assert_eq!(
+            send(
+                &pushes,
+                "hostname=wan&myip=198.51.100.5&ip6lanprefix=2001:db8:1:3::/64",
+                Some("s3cret"),
+                lan
+            ),
+            (200, "nochg 198.51.100.5\n".into())
+        );
+    }
+
+    #[test]
+    fn an_update_from_an_address_that_is_not_public_takes_nothing() {
+        let pushes = pushes();
+        for from in [
+            "198.18.0.1",
+            "192.0.0.8",
+            "240.0.0.1",
+            "64:ff9b:1::1",
+            "::ffff:100.64.0.7",
+            "3fff::1",
+        ] {
+            assert_eq!(
+                send(&pushes, "hostname=wan", Some("s3cret"), from),
+                (400, "911\n".into()),
+                "{from}"
+            );
+        }
+        assert!(pushes["wan"].addresses().is_empty());
+        assert_eq!(
+            send(&pushes, "hostname=wan", Some("s3cret"), "2620:fe::fe"),
+            (200, "good 2620:fe::fe\n".into())
+        );
+    }
+
+    #[test]
+    fn no_password_is_logged() {
+        let pushes = pushes();
+        let lan = "192.168.1.1";
+        let log = logged(|| {
+            for (query, basic) in [
+                ("hostname=wan&myip=198.51.100.5&password=w4rong", None),
+                ("hostname=wan&myip=198.51.100.5", Some("w4rong")),
+                ("hostname=nas&myip=198.51.100.5&password=s3cret", None),
+                ("hostname=wan&myip=home&password=s3cret", None),
+                ("hostname=wan&myip=home", Some("s3cret")),
+                ("hostname=wan&myip=198.51.100.5&password=s3cret", None),
+                ("hostname=wan&myip=198.51.100.6", Some("s3cret")),
+            ] {
+                send(&pushes, query, basic, lan);
+            }
+        });
+        assert!(log.contains("198.51.100.6"), "{log}");
+        assert!(!log.contains("s3cret") && !log.contains("w4rong"), "{log}");
+    }
+
+    #[test]
+    fn an_update_that_cant_be_kept_is_taken_and_logged() {
+        let (pushes, _status) = alone("unkept");
+        // The folder is a file now: nothing can be written in it.
+        let folder =
+            std::env::temp_dir().join(format!("ipv6ddns-dyndns2-unkept-{}", std::process::id()));
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, "").unwrap();
+        let mut answer = (0, String::new());
+        let log = logged(|| {
+            answer = send(
+                &pushes,
+                "hostname=wan&myip=198.51.100.5",
+                Some("s3cret"),
+                "192.168.1.1",
+            );
+        });
+        std::fs::remove_file(&folder).unwrap();
+        assert_eq!(answer, (200, "good 198.51.100.5\n".into()));
+        assert!(
+            log.contains("WARN") && log.contains("can't be kept"),
+            "{log}"
+        );
     }
 }

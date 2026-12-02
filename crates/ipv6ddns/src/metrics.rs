@@ -484,6 +484,42 @@ mod tests {
         );
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_name_without_an_address_yet_has_0_of_them() {
+        use std::sync::Arc;
+        let mut state = State::empty();
+        let name = crate::reconcile::NameStatus {
+            name: "www.example.com".parse().unwrap(),
+            tasks: vec!["web".into()],
+            wanted: Vec::new(),
+            error: None,
+            updated: None,
+            updates: 0,
+            failures: 0,
+            due: None,
+            waits: None,
+            writing: false,
+        };
+        let zone = crate::zone::ZoneStatus {
+            zone: Some("example.com".parse().unwrap()),
+            error: None,
+            names: vec![name],
+        };
+        state.zones.insert(
+            "public".into(),
+            ("cloudflare", tokio::sync::watch::channel(Arc::new(zone)).1),
+        );
+        let text = metrics(&state);
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("ipv6ddns_hostname_addresses{"))
+            .unwrap_or_else(|| panic!("{text}"));
+        assert!(
+            line.contains("hostname=\"www.example.com\"") && line.ends_with("} 0"),
+            "{line}"
+        );
+    }
+
     #[tokio::test]
     async fn every_metric_has_its_help_and_its_type_and_each_value_is_a_line() {
         let text = metrics(&State::empty());
