@@ -1276,7 +1276,6 @@ mod tests {
             name: "nas.lan.example.com".parse().unwrap(),
             tasks: vec!["lan".into()],
             wanted: vec!["2001:db8::1".parse().unwrap()],
-            written: None,
             error: Some("the provider answered 403:\n  the token may not write".into()),
             updated: None,
             updates: 1,
