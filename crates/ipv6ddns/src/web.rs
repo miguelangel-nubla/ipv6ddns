@@ -8,7 +8,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::time::Instant;
@@ -16,6 +16,10 @@ use tokio_util::sync::CancellationToken;
 use tracing::debug;
 
 use crate::app::State;
+
+/// How long a client has to send the headers of a request, or the body of an update, and how
+/// long a stop waits for what is being answered: a stalled client holds no task forever.
+const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Serves the connections of a socket, until `stop`.
 pub async fn serve(
@@ -48,6 +52,8 @@ pub async fn serve(
                 async move { Ok::<_, Infallible>(respond(request, &state, from.ip(), refused).await) }
             });
             let connection = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(READ_WAIT)
                 .serve_connection(TokioIo::new(stream), service);
             tokio::pin!(connection);
             tokio::select! {
@@ -55,7 +61,7 @@ pub async fn serve(
                 () = stop.cancelled() => {
                     // What is being answered is answered, and nothing after it.
                     connection.as_mut().graceful_shutdown();
-                    let _ = connection.await;
+                    let _ = tokio::time::timeout(READ_WAIT, connection).await;
                 }
             }
         });
@@ -137,12 +143,16 @@ async fn update(
             .into_owned()
             .collect();
     // Read before any password, and so bounded: anyone the web server answers can send it.
-    match Limited::new(request.into_body(), crate::push::LONGEST)
-        .collect()
-        .await
+    // And in time: a body that never ends holds nothing for long.
+    match tokio::time::timeout(
+        READ_WAIT,
+        Limited::new(request.into_body(), crate::push::LONGEST).collect(),
+    )
+    .await
     {
-        Ok(body) => params.extend(url::form_urlencoded::parse(&body.to_bytes()).into_owned()),
-        Err(_) => return reply(413, "911\n".into()),
+        Ok(Ok(body)) => params.extend(url::form_urlencoded::parse(&body.to_bytes()).into_owned()),
+        Ok(Err(_)) => return reply(413, "911\n".into()),
+        Err(_) => return reply(408, "911\n".into()),
     }
     let answer = crate::push::update(&state.pushes, &params, basic.as_deref(), from);
     if answer.status == 401 {
@@ -450,4 +460,43 @@ pub fn status(state: &State) -> Value {
         "traffic": traffic(state),
         "hosts": hosts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    /// Sends `sent` to a web server and reads what it answers, until it closes.
+    async fn stalled(sent: &[u8]) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        let server = tokio::spawn(serve(listener, State::empty(), None, stop.clone()));
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        client.write_all(sent).await.unwrap();
+        let mut answer = Vec::new();
+        tokio::time::timeout(READ_WAIT * 3, client.read_to_end(&mut answer))
+            .await
+            .expect("a stalled client is let go")
+            .ok();
+        stop.cancel();
+        server.await.unwrap();
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_request_whose_headers_never_end_is_let_go() {
+        stalled(b"GET / HTTP/1.1\r\nHost: x\r\n").await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_whose_body_never_ends_is_let_go() {
+        let answer = stalled(
+            b"POST /nic/update HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: 100\r\n\r\nhost",
+        )
+        .await;
+        assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+    }
 }
