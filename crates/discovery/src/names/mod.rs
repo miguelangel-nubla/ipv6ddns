@@ -12,7 +12,7 @@ pub mod upnp;
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub(crate) mod worker;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv6Addr};
 use std::time::Duration;
 
@@ -34,6 +34,15 @@ const STEP: Duration = Duration::from_secs(2);
 /// How many questions are asked in a second, at most, of all hosts together: the documents
 /// asked for again count among them.
 pub const EACH_SECOND: u32 = 10;
+/// How many times longer a host waits to be asked by a protocol again, for each round it
+/// didn't answer that protocol past the first.
+const BACKOFF: u32 = 4;
+/// The longest a host waits to be asked by a protocol again: or `rediscover`, when that is
+/// longer.
+const LONGEST: Duration = Duration::from_secs(6 * 3600);
+/// How many rounds a protocol is asked on a link where nobody ever answered it, before it is
+/// asked there only every [`LONGEST`].
+const SILENT_ROUNDS: u32 = 3;
 /// How many documents that told a device's name are kept, to ask for again.
 const DOCUMENTS_MOST: usize = 1024;
 
@@ -56,6 +65,24 @@ struct Round {
     next: Instant,
 }
 
+/// How a host answered a protocol: kept while the host is, and named or not.
+#[derive(Debug, Default, Clone, Copy)]
+struct Try {
+    /// When it was last asked by the protocol.
+    asked: Option<Instant>,
+    /// How many times in a row it was asked and did not answer.
+    misses: u32,
+}
+
+/// How a host answered each protocol, of the addresses it had.
+#[derive(Debug)]
+struct Tries {
+    /// The addresses of the host, which, when they change, make a host that never answered be
+    /// asked as a new one.
+    addresses: Vec<IpAddr>,
+    protocols: [Try; ORDER.len()],
+}
+
 /// A device's document that told its name, asked for again before that name expires: a device
 /// that answers a search once is not searched for its name again.
 #[derive(Debug)]
@@ -74,6 +101,11 @@ struct Document {
 /// by being asked is asked twice before it expires, and one answer lost doesn't lose it. This
 /// machine itself is never asked.
 ///
+/// A host that doesn't answer a protocol is asked by it less often: after a round it didn't
+/// answer, it waits [`BACKOFF`] times longer for each further round, up to [`LONGEST`], until it
+/// answers or its addresses change. A protocol nobody on a link ever answered, after
+/// [`SILENT_ROUNDS`] rounds, is asked there of each host once every [`LONGEST`].
+///
 /// The document that told a device's name is asked for again so too.
 #[derive(Debug)]
 pub struct Plan {
@@ -85,6 +117,13 @@ pub struct Plan {
     /// Whether IPv4 addresses are asked about.
     ipv4: bool,
     rounds: HashMap<Mac, Round>,
+    tries: HashMap<Mac, Tries>,
+    /// The protocols someone answered on a link, or, of reverse DNS, a server: ever.
+    answered: HashSet<(Protocol, Option<Interface>)>,
+    /// When each protocol was first asked on a link, or of the servers.
+    first_asked: HashMap<(Protocol, Option<Interface>), Instant>,
+    /// The generation of the snapshot the answers were last read from.
+    read: Option<u64>,
     documents: HashMap<(Protocol, u32, Ipv6Addr), Document>,
     allowance: u32,
     refilled: Instant,
@@ -104,6 +143,10 @@ impl Plan {
             dns,
             ipv4,
             rounds: HashMap::new(),
+            tries: HashMap::new(),
+            answered: HashSet::new(),
+            first_asked: HashMap::new(),
+            read: None,
             documents: HashMap::new(),
             allowance: EACH_SECOND,
             refilled: now,
@@ -143,11 +186,33 @@ impl Plan {
         }
     }
 
+    /// Reads, of a snapshot it has not read, which protocols were answered on which links.
+    fn read_answers(&mut self, snapshot: &Snapshot) {
+        if self.read == Some(snapshot.generation) {
+            return;
+        }
+        self.read = Some(snapshot.generation);
+        for host in snapshot.hosts.values() {
+            for said in host.names.values().flat_map(|name| &name.said) {
+                if let NameOrigin::Protocol { protocol, on } = &said.origin {
+                    let on = if *protocol == Protocol::Dns {
+                        None
+                    } else {
+                        on.clone()
+                    };
+                    self.answered.insert((*protocol, on));
+                }
+            }
+        }
+    }
+
     /// The questions to ask now.
     pub fn questions(&mut self, snapshot: &Snapshot, now: Instant) -> Vec<Question> {
         self.refill(now);
+        self.read_answers(snapshot);
         self.rounds
             .retain(|mac, _| snapshot.hosts.contains_key(mac));
+        self.tries.retain(|mac, _| snapshot.hosts.contains_key(mac));
         let mut due = Vec::new();
         for (mac, host) in &snapshot.hosts {
             let named = host.names.values().any(|name| self.stays(name, now));
@@ -181,14 +246,51 @@ impl Plan {
                 .map(|name| self.lasts(name))
                 .min();
             let again = self.again(lasts);
+            let addresses: Vec<IpAddr> = host
+                .addresses
+                .values()
+                .filter(|address| !address.temporary)
+                .map(|address| address.ip)
+                .collect();
+            let tries = self.tries.entry(mac).or_insert_with(|| Tries {
+                addresses: addresses.clone(),
+                protocols: Default::default(),
+            });
+            if tries.addresses != addresses {
+                *tries = Tries {
+                    addresses,
+                    protocols: Default::default(),
+                };
+            }
             let Some(round) = self.rounds.get_mut(&mac) else {
                 continue;
             };
-            // The next protocol that has an address of the host to ask about.
+            // The next protocol that has an address of the host to ask about, and is not
+            // waited for.
             let mut question = None;
             while question.is_none() && round.step < ORDER.len() {
-                question = ask(host, ORDER[round.step], round.turn, self.dns, self.ipv4);
+                let step = round.step;
                 round.step += 1;
+                let Some(asked) = ask(host, ORDER[step], round.turn, self.dns, self.ipv4) else {
+                    continue;
+                };
+                let link = (asked.protocol, asked.on.clone());
+                let silent = !self.answered.contains(&link)
+                    && self.first_asked.get(&link).is_some_and(|first| {
+                        now.saturating_duration_since(*first) >= self.rediscover * SILENT_ROUNDS
+                    });
+                let wait = waits(
+                    &mut tries.protocols[step],
+                    host,
+                    asked.protocol,
+                    silent,
+                    self.rediscover,
+                    now,
+                );
+                if !wait {
+                    self.first_asked.entry(link).or_insert(now);
+                    question = Some(asked);
+                }
             }
             if round.step >= ORDER.len() {
                 round.step = 0;
@@ -281,6 +383,49 @@ impl Plan {
         }
         fetches
     }
+}
+
+/// Whether the host waits yet to be asked by the protocol, or else is asked now: counts whether
+/// it answered when it was last asked, as a name it said by the protocol since.
+fn waits(
+    tried: &mut Try,
+    host: &Host,
+    protocol: Protocol,
+    silent: bool,
+    rediscover: Duration,
+    now: Instant,
+) -> bool {
+    let Some(asked) = tried.asked else {
+        tried.asked = Some(now);
+        return false;
+    };
+    let answered = host.names.values().flat_map(|name| &name.said).any(|said| {
+        said.last_seen >= asked
+            && matches!(&said.origin, NameOrigin::Protocol { protocol: p, .. } if *p == protocol)
+    });
+    let misses = if answered {
+        0
+    } else {
+        tried.misses.saturating_add(1)
+    };
+    let longest = LONGEST.max(rediscover);
+    let wait = if silent && !answered {
+        longest
+    } else if misses <= 1 {
+        Duration::ZERO
+    } else {
+        rediscover
+            .saturating_mul(BACKOFF.saturating_pow(misses - 1))
+            .min(longest)
+    };
+    // A round comes a little after the last, as its protocols are asked in turn.
+    let early = STEP * ORDER.len() as u32;
+    if now.saturating_duration_since(asked) + early < wait {
+        return true;
+    }
+    tried.misses = misses;
+    tried.asked = Some(now);
+    false
 }
 
 /// The question of a protocol for a host, if it has an address the protocol asks about.
@@ -814,5 +959,150 @@ mod tests {
             })
             .collect();
         assert_eq!(hosts_asked.len(), 1000);
+    }
+
+    /// Asks until `until`, from `began`, and returns when each protocol asked: `hosts` gives the
+    /// hosts at each time.
+    async fn asked_over(
+        plan: &mut Plan,
+        hosts: impl Fn(u64) -> Snapshot,
+        began: Instant,
+        until: Duration,
+    ) -> Vec<(u64, String)> {
+        let mut asked = Vec::new();
+        while began.elapsed() < until {
+            let snapshot = hosts(began.elapsed().as_secs());
+            for question in plan.questions(&snapshot, Instant::now()) {
+                asked.push((began.elapsed().as_secs(), question.protocol.to_string()));
+            }
+            let next = plan
+                .next()
+                .unwrap_or(began + until)
+                .min(Instant::now() + Duration::from_secs(1));
+            tokio::time::sleep_until(next.max(Instant::now() + Duration::from_millis(1))).await;
+        }
+        asked
+    }
+
+    fn times(asked: &[(u64, String)], protocol: &str) -> Vec<u64> {
+        asked
+            .iter()
+            .filter(|(_, p)| p == protocol)
+            .map(|(at, _)| *at)
+            .collect()
+    }
+
+    fn answered_on_eth0(plan: &mut Plan) {
+        for protocol in ORDER {
+            plan.answered
+                .insert((protocol, Some(Interface::new("eth0"))));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_never_answers_is_asked_less_and_less_often() {
+        let began = Instant::now();
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
+        answered_on_eth0(&mut plan);
+        let hosts = snapshot(vec![host(9, &["fe80::9"], false, None)]);
+        let day = Duration::from_secs(24 * 3600);
+        let asked = asked_over(&mut plan, |_| hosts.clone(), began, day).await;
+        // A rediscover, four, sixteen, then six hours.
+        assert_eq!(times(&asked, "mdns"), [0, 1202, 6004, 25206, 46808, 68410]);
+        assert_eq!(times(&asked, "llmnr"), [2, 1204, 6006, 25208, 46810, 68412]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_whose_addresses_change_is_asked_as_a_new_one() {
+        let began = Instant::now();
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
+        answered_on_eth0(&mut plan);
+        let before = snapshot(vec![host(9, &["fe80::9"], false, None)]);
+        let after = snapshot(vec![host(9, &["fe80::9", "2001:db8::9"], false, None)]);
+        let asked = asked_over(
+            &mut plan,
+            |at| {
+                if at < 10_000 {
+                    before.clone()
+                } else {
+                    after.clone()
+                }
+            },
+            began,
+            Duration::from_secs(14_000),
+        )
+        .await;
+        // Backed off to sixteen rediscovers after 6004; a new address at 10000 makes the next
+        // round, which comes every rediscover, ask again, and the one after.
+        assert_eq!(times(&asked, "mdns"), [0, 1202, 6004, 10_806, 12_008]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_protocol_a_host_answers_again_is_asked_again_as_ever() {
+        let began = Instant::now();
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
+        answered_on_eth0(&mut plan);
+        let unnamed = snapshot(vec![host(9, &["fe80::9"], false, None)]);
+        // Backed off after 6004, it announces its name by mDNS at 7000.
+        let mdns = NameOrigin::Protocol {
+            protocol: Protocol::Mdns,
+            on: Some(Interface::new("eth0")),
+        };
+        let named = snapshot(vec![named_by(
+            &["fe80::9"],
+            mdns,
+            began + Duration::from_secs(7000),
+        )]);
+        let asked = asked_over(
+            &mut plan,
+            |at| {
+                if at < 7000 {
+                    unnamed.clone()
+                } else {
+                    named.clone()
+                }
+            },
+            began,
+            Duration::from_secs(10_000),
+        )
+        .await;
+        // Asked by mDNS as soon as the name no longer stays, half its lifetime later; LLMNR,
+        // which it never answered, waits on.
+        assert_eq!(times(&asked, "mdns"), [0, 1202, 6004, 8800]);
+        assert_eq!(times(&asked, "llmnr"), [2, 1204, 6006]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_protocol_nobody_on_the_link_answers_is_asked_rarely() {
+        let began = Instant::now();
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
+        // mDNS is answered on the link, by another host; LLMNR never is.
+        plan.answered
+            .insert((Protocol::Mdns, Some(Interface::new("eth0"))));
+        let hosts: Vec<_> = (1..=3)
+            .map(|n| host(n, &[&format!("fe80::{n:x}")], false, None))
+            .collect();
+        let hosts = snapshot(hosts);
+        let day = Duration::from_secs(24 * 3600);
+        let asked = asked_over(&mut plan, |_| hosts.clone(), began, day).await;
+        let llmnr = times(&asked, "llmnr");
+        // Two rounds of the three hosts; the third waits, as each host would alone; and after
+        // three rounds unanswered on the link, each is asked every six hours.
+        assert_eq!(
+            llmnr,
+            [
+                2, 2, 2, 1204, 1204, 1204, 22_806, 22_806, 22_806, 44_408, 44_408, 44_408, 66_010,
+                66_010, 66_010
+            ]
+        );
+        // What the link answers is asked as it would be of a host alone.
+        let mdns = times(&asked, "mdns");
+        assert_eq!(
+            mdns,
+            [
+                0, 0, 0, 1202, 1202, 1202, 6004, 6004, 6004, 25_206, 25_206, 25_206, 46_808,
+                46_808, 46_808, 68_410, 68_410, 68_410
+            ]
+        );
     }
 }
