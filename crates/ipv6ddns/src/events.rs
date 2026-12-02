@@ -320,7 +320,9 @@ const LOOK: Duration = Duration::from_secs(1);
 /// Tells an event when a source, a plugin, a blocklist, a certificate or Home Assistant
 /// changes, until `stop`: each is looked at every second, as the report would.
 pub async fn follow(state: State, stop: CancellationToken) {
-    let mut before = Seen::default();
+    // What is there at the start, as a certificate read from its file, is no event: only what
+    // changes after.
+    let mut before = seen(&state);
     loop {
         let now = seen(&state);
         if now != before {
