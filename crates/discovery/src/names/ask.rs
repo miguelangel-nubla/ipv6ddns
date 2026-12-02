@@ -306,7 +306,7 @@ impl Asked {
                 self.waiting.remove(&(Socket::Dns, id));
                 Vec::new()
             }
-            pointer::Answer::Name(name, ttl) => {
+            pointer::Answer::Name(name, _) => {
                 self.waiting.remove(&(Socket::Dns, id));
                 vec![Event::Name(Claim {
                     name,
@@ -315,9 +315,9 @@ impl Asked {
                         on: None,
                     },
                     whose: Whose::Address(asked),
-                    // Kept as long as the server says, and not taken back by a zero, which says only
-                    // that the answer is not to be kept: the table keeps it a while yet.
-                    lifetime: Some(Duration::from_secs(u64::from(ttl.max(1)))),
+                    // Kept for the discovery's lifetime: a server's TTL, as dnsmasq's zero, would
+                    // have it asked again and again.
+                    lifetime: None,
                 })]
             }
         }
@@ -564,11 +564,11 @@ mod tests {
         );
         assert_eq!(
             told(asked.heard(Socket::Dns, &packet, servers[0], None, &links(), now)),
-            ["nas.lan is 2001:db8:1::9 by dns, for 30s"],
-            "as long as the server's answer says"
+            ["nas.lan is 2001:db8:1::9 by dns"],
+            "for the discovery's lifetime, whatever the server's answer says"
         );
 
-        // A server that says its answer is not to be kept says nothing of the name.
+        // A server that says its answer is not to be kept doesn't take the name back.
         let sends = asked.ask(&question(Protocol::Dns, "2001:db8:1::9"), &links(), now);
         let reverse = dns::reverse_name("2001:db8:1::9".parse().unwrap());
         let packet = answer(
@@ -577,8 +577,8 @@ mod tests {
         );
         assert_eq!(
             told(asked.heard(Socket::Dns, &packet, servers[0], None, &links(), now)),
-            ["nas.lan is 2001:db8:1::9 by dns, for 1s"],
-            "no goodbye: the table keeps it its least"
+            ["nas.lan is 2001:db8:1::9 by dns"],
+            "no goodbye: the name is kept as any other"
         );
     }
 
@@ -603,7 +603,7 @@ mod tests {
             hear(&mut asked, "192.168.1.7:5353"),
             [
                 "hint 192.168.1.7 mdns:heard",
-                "tv.local is 192.168.1.7, says 192.168.1.7 by mdns on eth0, for 120s"
+                "tv.local is 192.168.1.7, says 192.168.1.7 by mdns on eth0"
             ]
         );
         assert!(
