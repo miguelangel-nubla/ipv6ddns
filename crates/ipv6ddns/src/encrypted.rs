@@ -669,4 +669,649 @@ mod tests {
         served.await.unwrap().unwrap();
         let _ = std::fs::remove_dir_all(&folder);
     }
+
+    /// A resolver of those records, which asks that upstream server.
+    fn resolver_of(name: &str, records: &[String], upstream: &str) -> Arc<Runtime> {
+        let mut text = format!(
+            "listeners:\n  l:\n    listen: dns://127.0.0.1\nresolvers:\n  {name}:\n    listeners: [l]\n    upstream: {upstream}\n    records:\n      - who.test. TXT {name}\n"
+        );
+        for record in records {
+            text.push_str(&format!("      - '{record}'\n"));
+        }
+        let config = config::load(&text, &config::Sources::none()).unwrap();
+        Runtime::new(name, &config.resolvers[name])
+    }
+
+    /// Serves those members on a socket of each scheme: TLS, HTTPS and QUIC, in that order.
+    async fn serve_all(members: &[Member], stop: &CancellationToken) -> [std::net::SocketAddr; 3] {
+        let mut at = Vec::new();
+        for scheme in [Scheme::Tls, Scheme::Https] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            at.push(listener.local_addr().unwrap());
+            tokio::spawn(serve(
+                listener,
+                scheme,
+                members.to_vec(),
+                crate::app::State::empty(),
+                stop.clone(),
+            ));
+        }
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.set_nonblocking(true).unwrap();
+        at.push(socket.local_addr().unwrap());
+        tokio::spawn(serve_quic(socket, members.to_vec(), stop.clone()));
+        [at[0], at[1], at[2]]
+    }
+
+    /// One message over TLS, as the client of that name: the reply, or why there is none.
+    async fn over_tls(
+        at: std::net::SocketAddr,
+        config: &Arc<rustls::ClientConfig>,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let stream = tokio::net::TcpStream::connect(at)
+            .await
+            .map_err(|error| error.to_string())?;
+        let name = rustls::pki_types::ServerName::try_from(name.to_string()).unwrap();
+        let mut stream = tokio_rustls::TlsConnector::from(Arc::clone(config))
+            .connect(name, stream)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut framed = (bytes.len() as u16).to_be_bytes().to_vec();
+        framed.extend_from_slice(bytes);
+        stream
+            .write_all(&framed)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut length = [0u8; 2];
+        stream
+            .read_exact(&mut length)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut reply = vec![0u8; usize::from(u16::from_be_bytes(length))];
+        stream
+            .read_exact(&mut reply)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(reply)
+    }
+
+    /// A client of QUIC that believes those certificates.
+    fn quic_client(tls: &Arc<rustls::ClientConfig>) -> quinn::Endpoint {
+        let mut tls = (**tls).clone();
+        tls.alpn_protocols = vec![b"doq".to_vec()];
+        let crypto = quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap();
+        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(crypto)));
+        endpoint
+    }
+
+    /// One message on a stream of its own, with an identifier of zero: the reply, without its
+    /// length.
+    async fn over_quic_stream(connection: &quinn::Connection, query: &Message) -> Vec<u8> {
+        let mut query = query.clone();
+        query.metadata.id = 0;
+        let bytes = query.to_vec().unwrap();
+        let (mut send, mut receive) = connection.open_bi().await.unwrap();
+        let mut framed = (bytes.len() as u16).to_be_bytes().to_vec();
+        framed.extend_from_slice(&bytes);
+        send.write_all(&framed).await.unwrap();
+        send.finish().unwrap();
+        let reply = receive.read_to_end(1 << 17).await.unwrap();
+        assert_eq!(
+            usize::from(u16::from_be_bytes([reply[0], reply[1]])),
+            reply.len() - 2
+        );
+        reply[2..].to_vec()
+    }
+
+    /// A client of HTTPS that believes the certificate of that listener, at that name.
+    fn https_client(
+        folder: &std::path::Path,
+        listener: &str,
+        name: &str,
+        at: std::net::SocketAddr,
+        http1: bool,
+    ) -> reqwest::Client {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let pem = std::fs::read(folder.join(format!("{listener}.pem"))).unwrap();
+        let mut builder = reqwest::Client::builder()
+            .tls_certs_only([reqwest::Certificate::from_pem(&pem).unwrap()])
+            .resolve(name, at)
+            .no_proxy();
+        if http1 {
+            builder = builder.http1_only();
+        }
+        builder.build().unwrap()
+    }
+
+    /// What a reply says: its first answer, or else its code.
+    fn said(reply: &[u8]) -> String {
+        let reply = Message::from_vec(reply).unwrap();
+        reply.answers.first().map_or_else(
+            || format!("{:?}", reply.metadata.response_code),
+            |record| record.data.to_string(),
+        )
+    }
+
+    /// A query over HTTPS by POST: its body.
+    async fn posted(http: &reqwest::Client, url: &str, bytes: Vec<u8>) -> Bytes {
+        let response = http
+            .post(url)
+            .header("content-type", "application/dns-message")
+            .body(bytes)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status().as_u16(), 200);
+        response.bytes().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_client_outside_the_allow_is_refused_over_tls_https_and_quic_and_nothing_goes_upstream()
+     {
+        let folder = folder("refused");
+        // An upstream server that tells whether it was asked.
+        let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let name = "dns.lan.example.com";
+        let mut lan = member(&folder, "lan", &[name], None);
+        lan.resolver = Some(resolver_of(
+            "lan",
+            &[],
+            &upstream.local_addr().unwrap().to_string(),
+        ));
+        lan.dns_allow = Arc::new(vec!["10.0.0.0/8".parse().unwrap()]);
+        let members = vec![lan];
+        let stop = CancellationToken::new();
+        let [tls, https, quic] = serve_all(&members, &stop).await;
+        let config = client(&members, &[b"dot"]);
+        let connection = quic_client(&config)
+            .connect(quic, name)
+            .unwrap()
+            .await
+            .unwrap();
+        let http = https_client(&folder, "lan", name, https, false);
+        let url = format!("https://{name}:{}{PATH}", https.port());
+        for asked in ["who.test.", "www.example.org."] {
+            let query = question(asked, RecordType::TXT);
+            let bytes = query.to_vec().unwrap();
+            let reply = over_tls(tls, &config, name, &bytes).await.unwrap();
+            assert_eq!(said(&reply), "Refused", "TLS, {asked}");
+            assert_eq!(
+                said(&posted(&http, &url, bytes).await),
+                "Refused",
+                "HTTPS, {asked}"
+            );
+            assert_eq!(
+                said(&over_quic_stream(&connection, &query).await),
+                "Refused",
+                "QUIC, {asked}"
+            );
+        }
+        let mut buffer = [0u8; 512];
+        assert!(
+            timeout(Duration::from_millis(300), upstream.recv_from(&mut buffer))
+                .await
+                .is_err(),
+            "nothing went upstream"
+        );
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn the_listeners_of_one_https_port_are_told_apart_by_name_each_with_its_own_allow() {
+        let folder = folder("https-shared");
+        let mut kids = member(
+            &folder,
+            "kids",
+            &["*.dns.local.example.com"],
+            Some("kids.dns.local.example.com"),
+        );
+        kids.dns_allow = Arc::new(vec!["10.0.0.0/8".parse().unwrap()]);
+        let members = vec![member(&folder, "lan", &["dns.lan.example.com"], None), kids];
+        let stop = CancellationToken::new();
+        let [tls, https, quic] = serve_all(&members, &stop).await;
+        let config = client(&members, &[b"dot"]);
+        let query = question("who.test.", RecordType::TXT);
+        for (listener, name, told) in [
+            ("lan", "dns.lan.example.com", "lan"),
+            ("kids", "kids.dns.local.example.com", "Refused"),
+        ] {
+            let http = https_client(&folder, listener, name, https, false);
+            let url = format!("https://{name}:{}{PATH}", https.port());
+            assert_eq!(
+                said(&posted(&http, &url, query.to_vec().unwrap()).await),
+                told,
+                "HTTPS, {name}"
+            );
+            assert_eq!(who(tls, &config, name).await.unwrap(), told, "TLS, {name}");
+            let connection = quic_client(&config)
+                .connect(quic, name)
+                .unwrap()
+                .await
+                .unwrap();
+            assert_eq!(
+                said(&over_quic_stream(&connection, &query).await),
+                told,
+                "QUIC, {name}"
+            );
+        }
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn an_https_entry_of_the_web_server_too_is_dns_at_its_path_and_the_web_elsewhere() {
+        let folder = folder("https-web");
+        let name = "dns.lan.example.com";
+        let mut lan = member(&folder, "lan", &[name], None);
+        lan.web = true;
+        let mut refusing = lan.clone();
+        refusing.web_allow = Some(Arc::new(vec!["10.0.0.0/8".parse().unwrap()]));
+        for (members, web_status) in [(vec![lan], 200), (vec![refusing], 403)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap();
+            let stop = CancellationToken::new();
+            tokio::spawn(serve(
+                listener,
+                Scheme::Https,
+                members,
+                crate::app::State::empty(),
+                stop.clone(),
+            ));
+            let http = https_client(&folder, "lan", name, at, false);
+            let url = format!("https://{name}:{}", at.port());
+            let bytes = question("who.test.", RecordType::TXT).to_vec().unwrap();
+            assert_eq!(
+                said(&posted(&http, &format!("{url}{PATH}"), bytes).await),
+                "lan",
+                "DNS, whatever the web server's allow"
+            );
+            let page = http.get(format!("{url}/status.json")).send().await.unwrap();
+            assert_eq!(page.status().as_u16(), web_status);
+            if web_status == 200 {
+                assert!(
+                    page.headers()["content-type"]
+                        .to_str()
+                        .unwrap()
+                        .starts_with("application/json")
+                );
+            }
+            stop.cancel();
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn dns_over_https_bounds_a_body_reads_padding_and_refuses_what_is_no_base64url() {
+        let folder = folder("https-messages");
+        let name = "dns.lan.example.com";
+        let members = vec![member(&folder, "lan", &[name], None)];
+        let stop = CancellationToken::new();
+        let [_, https, _] = serve_all(&members, &stop).await;
+        let http = https_client(&folder, "lan", name, https, false);
+        let url = format!("https://{name}:{}{PATH}", https.port());
+        let post = |body: Vec<u8>| {
+            let request = http
+                .post(&url)
+                .header("content-type", "application/dns-message")
+                .body(body);
+            async move { request.send().await.unwrap().status().as_u16() }
+        };
+        assert_eq!(post(vec![0; 65536]).await, 413, "a body too large");
+        let mut response = question("who.test.", RecordType::TXT);
+        response.metadata.message_type = hickory_proto::op::MessageType::Response;
+        assert_eq!(
+            post(response.to_vec().unwrap()).await,
+            400,
+            "a response is no query"
+        );
+
+        let mut query = question("who.test.", RecordType::TXT);
+        query.metadata.id = 0;
+        let encoded = base64::engine::general_purpose::URL_SAFE.encode(query.to_vec().unwrap());
+        assert!(encoded.ends_with('='), "{encoded}");
+        let got = http
+            .get(format!("{url}?dns={encoded}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(got.status().as_u16(), 200, "with its padding");
+        assert_eq!(said(&got.bytes().await.unwrap()), "lan");
+        let refused = http.get(format!("{url}?dns=!!")).send().await.unwrap();
+        assert_eq!(refused.status().as_u16(), 400);
+        assert_eq!(
+            refused.text().await.unwrap(),
+            "dns= is not base64url\n",
+            "and not what is no message"
+        );
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn a_large_answer_comes_whole_over_https_of_either_version_tls_and_quic() {
+        let folder = folder("large");
+        let name = "dns.lan.example.com";
+        let records: Vec<String> = (0..40)
+            .map(|i| format!("big.example.com. TXT \"{i:03} {}\"", "x".repeat(200)))
+            .collect();
+        // And one forwarded, which the upstream cuts over UDP and gives whole over TCP.
+        let upstream = crate::forward::testing::serve(
+            "203.0.113.9",
+            60,
+            hickory_proto::op::ResponseCode::NoError,
+        )
+        .await;
+        let mut lan = member(&folder, "lan", &[name], None);
+        lan.resolver = Some(resolver_of("lan", &records, &upstream.to_string()));
+        let members = vec![lan];
+        let stop = CancellationToken::new();
+        let [tls, https, quic] = serve_all(&members, &stop).await;
+        let config = client(&members, &[b"dot"]);
+        let connection = quic_client(&config)
+            .connect(quic, name)
+            .unwrap()
+            .await
+            .unwrap();
+        let url = format!("https://{name}:{}{PATH}", https.port());
+        for (asked, count) in [("big.example.com.", 40), ("big.example.org.", 60)] {
+            let mut query = question(asked, RecordType::TXT);
+            query.set_edns(hickory_proto::op::Edns::new());
+            query.metadata.id = 0;
+            let bytes = query.to_vec().unwrap();
+            let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&bytes);
+            for (http1, version) in [
+                (false, reqwest::Version::HTTP_2),
+                (true, reqwest::Version::HTTP_11),
+            ] {
+                let http = https_client(&folder, "lan", name, https, http1);
+                for request in [
+                    http.get(format!("{url}?dns={encoded}")),
+                    http.post(&url)
+                        .header("content-type", "application/dns-message")
+                        .body(bytes.clone()),
+                ] {
+                    let response = request.send().await.unwrap();
+                    let what = format!("{asked} {version:?}");
+                    assert_eq!(
+                        (response.status().as_u16(), response.version()),
+                        (200, version),
+                        "{what}"
+                    );
+                    let length = response.content_length();
+                    let body = response.bytes().await.unwrap();
+                    assert!(body.len() > 4096, "{what}: {}", body.len());
+                    assert_eq!(length, Some(body.len() as u64), "{what}");
+                    assert_eq!(
+                        Message::from_vec(&body).unwrap().answers.len(),
+                        count,
+                        "{what}"
+                    );
+                }
+            }
+            let reply = over_tls(tls, &config, name, &bytes).await.unwrap();
+            assert_eq!(
+                Message::from_vec(&reply).unwrap().answers.len(),
+                count,
+                "TLS"
+            );
+            let reply = Message::from_vec(&over_quic_stream(&connection, &query).await).unwrap();
+            assert_eq!(reply.answers.len(), count, "QUIC");
+        }
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn a_quic_stream_cut_short_is_not_answered_and_its_connection_answers_on() {
+        let folder = folder("quic-short");
+        let name = "dns.lan.example.com";
+        let members = vec![member(&folder, "lan", &[name], None)];
+        let stop = CancellationToken::new();
+        let [_, _, quic] = serve_all(&members, &stop).await;
+        let connection = quic_client(&client(&members, &[]))
+            .connect(quic, name)
+            .unwrap()
+            .await
+            .unwrap();
+        let bytes = question("who.test.", RecordType::TXT).to_vec().unwrap();
+        let (mut send, mut receive) = connection.open_bi().await.unwrap();
+        // A length of more than is sent.
+        let mut framed = ((bytes.len() + 10) as u16).to_be_bytes().to_vec();
+        framed.extend_from_slice(&bytes);
+        send.write_all(&framed).await.unwrap();
+        send.finish().unwrap();
+        let read = timeout(Duration::from_secs(5), receive.read_to_end(65537))
+            .await
+            .expect("the stream ends");
+        assert!(
+            read.as_ref().map_or(true, Vec::is_empty),
+            "nothing is answered: {read:?}"
+        );
+        let reply = over_quic_stream(&connection, &question("who.test.", RecordType::TXT)).await;
+        assert_eq!(said(&reply), "lan");
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn an_answer_past_65535_bytes_is_sent_truncated_over_tls_https_and_quic() {
+        let folder = folder("huge");
+        let name = "dns.lan.example.com";
+        let records: Vec<String> = (0..330)
+            .map(|i| format!("huge.example.com. TXT \"{i:03} {}\"", "x".repeat(200)))
+            .collect();
+        let mut lan = member(&folder, "lan", &[name], None);
+        lan.resolver = Some(resolver_of("lan", &records, "127.0.0.1:1"));
+        let members = vec![lan];
+        let stop = CancellationToken::new();
+        let [tls, https, quic] = serve_all(&members, &stop).await;
+        let config = client(&members, &[b"dot"]);
+        let query = question("huge.example.com.", RecordType::TXT);
+        let bytes = query.to_vec().unwrap();
+        let reply = over_tls(tls, &config, name, &bytes)
+            .await
+            .expect("an answer over TLS");
+        assert!(
+            Message::from_vec(&reply).unwrap().metadata.truncation,
+            "TLS"
+        );
+        let connection = quic_client(&config)
+            .connect(quic, name)
+            .unwrap()
+            .await
+            .unwrap();
+        let reply = Message::from_vec(&over_quic_stream(&connection, &query).await).unwrap();
+        assert!(reply.metadata.truncation, "QUIC");
+        let http = https_client(&folder, "lan", name, https, false);
+        let url = format!("https://{name}:{}{PATH}", https.port());
+        let body = posted(&http, &url, bytes).await;
+        assert!(body.len() <= 65535, "{}", body.len());
+        assert!(
+            Message::from_vec(&body).unwrap().metadata.truncation,
+            "HTTPS"
+        );
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A client of TLS that believes the certificates of those files.
+    fn believing(files: &[&config::Certificate]) -> Arc<rustls::ClientConfig> {
+        use rustls::pki_types::pem::PemObject;
+        let mut roots = rustls::RootCertStore::empty();
+        for files in files {
+            for der in rustls::pki_types::CertificateDer::pem_file_iter(&files.certificate).unwrap()
+            {
+                roots.add(der.unwrap()).unwrap();
+            }
+        }
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"dot".to_vec()];
+        Arc::new(config)
+    }
+
+    #[tokio::test]
+    async fn a_renewed_certificate_is_shown_to_the_next_client_and_one_not_got_yet_to_no_one() {
+        let folder = folder("reload");
+        let mut lan = member(&folder, "lan", &["old.example.com"], None);
+        let files = write(&folder, "lan", &["old.example.com"]);
+        lan.certificate = Cert::new("lan", &files).unwrap();
+        // One that something else writes, as ACME, not there yet.
+        let pending = config::Certificate {
+            certificate: folder.join("pending.pem"),
+            key: folder.join("pending.key"),
+            acme: Some(config::dns::Acme {
+                names: vec!["pending.example.com".into()],
+                zone: "example.com".into(),
+                email: None,
+                directory: "https://acme.example/directory".into(),
+                root: None,
+            }),
+        };
+        let mut later = member(&folder, "later", &["unused.example.com"], None);
+        later.certificate = Cert::new("later", &pending).unwrap();
+        assert!(later.certificate.shown().is_none());
+
+        let stop = CancellationToken::new();
+        let [tls, _, quic] = serve_all(std::slice::from_ref(&lan), &stop).await;
+        let [later_tls, _, later_quic] = serve_all(std::slice::from_ref(&later), &stop).await;
+        let bytes = question("who.test.", RecordType::TXT).to_vec().unwrap();
+
+        let new = write(&folder.join("new"), "lan", &["new.example.com"]);
+        let config = believing(&[&files, &new]);
+        assert!(
+            over_tls(tls, &config, "old.example.com", &bytes)
+                .await
+                .is_ok()
+        );
+        assert!(
+            over_tls(tls, &config, "new.example.com", &bytes)
+                .await
+                .is_err()
+        );
+        // The renewal writes its files: the next client is shown the new one, with no restart.
+        let config = believing(&[&new]);
+        std::fs::copy(&new.key, &files.key).unwrap();
+        std::fs::copy(&new.certificate, &files.certificate).unwrap();
+        for file in [&files.key, &files.certificate] {
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+                .unwrap();
+        }
+        lan.certificate.renew();
+        assert_eq!(
+            said(
+                &over_tls(tls, &config, "new.example.com", &bytes)
+                    .await
+                    .unwrap()
+            ),
+            "lan"
+        );
+        let endpoint = quic_client(&config);
+        let connection = endpoint
+            .connect(quic, "new.example.com")
+            .unwrap()
+            .await
+            .expect("QUIC shows the new one too");
+        assert_eq!(
+            said(&over_quic_stream(&connection, &question("who.test.", RecordType::TXT)).await),
+            "lan"
+        );
+
+        // One not got yet ends its connections, then serves once its files are written.
+        let got = write(&folder.join("got"), "pending", &["pending.example.com"]);
+        let config = believing(&[&got]);
+        assert!(
+            over_tls(later_tls, &config, "pending.example.com", &bytes)
+                .await
+                .is_err()
+        );
+        let endpoint = quic_client(&config);
+        assert!(
+            endpoint
+                .connect(later_quic, "pending.example.com")
+                .unwrap()
+                .await
+                .is_err()
+        );
+        std::fs::copy(&got.key, &pending.key).unwrap();
+        std::fs::copy(&got.certificate, &pending.certificate).unwrap();
+        later.certificate.renew();
+        let reply = over_tls(later_tls, &config, "pending.example.com", &bytes)
+            .await
+            .expect("served once the files are written");
+        assert_eq!(said(&reply), "later");
+        let connection = endpoint
+            .connect(later_quic, "pending.example.com")
+            .unwrap()
+            .await
+            .expect("over QUIC too");
+        assert_eq!(
+            said(&over_quic_stream(&connection, &question("who.test.", RecordType::TXT)).await),
+            "later"
+        );
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn after_a_stop_the_sockets_no_longer_accept_and_quic_closes_its_connections() {
+        let folder = folder("stop");
+        let name = "dns.lan.example.com";
+        let members = vec![member(&folder, "lan", &[name], None)];
+        let stop = CancellationToken::new();
+        let [tls, https, quic] = serve_all(&members, &stop).await;
+        let connection = quic_client(&client(&members, &[]))
+            .connect(quic, name)
+            .unwrap()
+            .await
+            .unwrap();
+        assert_eq!(
+            said(&over_quic_stream(&connection, &question("who.test.", RecordType::TXT)).await),
+            "lan"
+        );
+        // A connection of TLS open at the stop.
+        let mut open = tokio::net::TcpStream::connect(tls).await.unwrap();
+
+        stop.cancel();
+        timeout(Duration::from_secs(5), connection.closed())
+            .await
+            .expect("the QUIC connection is closed for its client");
+        let mut buffer = [0u8; 1];
+        assert_eq!(
+            timeout(Duration::from_secs(5), open.read(&mut buffer))
+                .await
+                .expect("the connection open at the stop ends")
+                .unwrap_or(0),
+            0
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        for at in [tls, https] {
+            assert!(
+                tokio::net::TcpStream::connect(at).await.is_err(),
+                "{at} accepts no more"
+            );
+        }
+        let mut free = None;
+        for _ in 0..50 {
+            free = std::net::UdpSocket::bind(quic).ok();
+            if free.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(free.is_some(), "the UDP socket of QUIC is free again");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }
