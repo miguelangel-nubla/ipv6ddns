@@ -1198,6 +1198,8 @@ pub(crate) fn loops(
             .filter(|zone| zone.resolvers.contains(name))
             .flat_map(|zone| zone.records.iter())
             .chain(resolver.records.iter());
+        let owners: std::collections::BTreeSet<&Name> =
+            all.clone().map(|(owner, _)| owner).collect();
         let targets: BTreeMap<Name, Name> = all
             .filter_map(|(owner, records)| {
                 records.iter().find_map(|record| match &record.data {
@@ -1208,12 +1210,37 @@ pub(crate) fn loops(
                 })
             })
             .collect();
+        // The CNAME a name is answered with: its own, or a wildcard's above it when the name has
+        // nothing of its own, as the resolver answers.
+        let cname_of = |name: &Name| -> Option<&Name> {
+            if let Some((owner, _)) = targets.get_key_value(name) {
+                return Some(owner);
+            }
+            if owners.contains(name) {
+                return None;
+            }
+            let mut above = name.base_name();
+            while !above.is_root() {
+                let star = Name::from_ascii("*").ok()?.append_domain(&above).ok()?;
+                if let Some((owner, _)) = targets.get_key_value(&star) {
+                    return Some(owner);
+                }
+                if owners.iter().any(|other| above.zone_of(other)) {
+                    return None;
+                }
+                above = above.base_name();
+            }
+            None
+        };
         for start in targets.keys() {
             let mut path = vec![start.clone()];
             let mut at = start;
             while let Some(next) = targets.get(at) {
                 path.push(next.clone());
-                if next == start {
+                let Some(owner) = cname_of(next) else {
+                    break;
+                };
+                if owner == start {
                     // Said once, at the first name of the loop in their order.
                     if path.iter().min() == Some(start) {
                         let told: Vec<String> = path.iter().map(ToString::to_string).collect();
@@ -1230,7 +1257,7 @@ pub(crate) fn loops(
                 if path.len() > targets.len() + 1 {
                     break;
                 }
-                at = next;
+                at = owner;
             }
         }
     }

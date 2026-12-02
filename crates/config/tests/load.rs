@@ -1519,5 +1519,31 @@ resolvers:
             .iter()
             .any(|p| p.contains("has a CNAME and other records")),
         "{problems:#?}"
+
+/// A resolver of the listener lan, which asks 192.168.1.1, and then `more` of its keys.
+fn resolver(more: &str) -> String {
+    format!(
+        "listeners:\n  lan:\n    listen: dns://192.168.1.2\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: 192.168.1.1\n{more}"
+    )
+}
+
+#[test]
+fn a_loop_of_cnames_is_found_through_the_resolver_and_a_wildcard() {
+    let zone = |records: &str| {
+        resolver(&format!(
+            "    records:\n      - www.example.com. CNAME a.home.arpa.\nzones:\n  home:\n    provider: resolver\n    zone: home.arpa\n    records:\n{records}"
+        ))
+    };
+    assert!(
+        problems(&zone("      - a CNAME www.example.com.\n"))
+            .iter()
+            .any(|p| p.contains("are a loop")),
+        "through a record of the resolver's and one of the zone's"
+    );
+    assert!(
+        problems(&zone("      - \"*.lab CNAME x.lab\"\n"))
+            .iter()
+            .any(|p| p.contains("are a loop")),
+        "through a wildcard"
     );
 }
