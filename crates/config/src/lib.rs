@@ -117,7 +117,7 @@ pub struct Log {
 }
 
 /// The device ipv6ddns is in Home Assistant, by its ESPHome integration.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct HomeAssistant {
     /// The listeners Home Assistant connects on: their entries of `esphome://`.
     pub listeners: Vec<String>,
@@ -130,6 +130,19 @@ pub struct HomeAssistant {
     pub key: Option<[u8; 32]>,
     /// Whether it announces itself, so that Home Assistant finds it.
     pub announce: bool,
+}
+
+/// Without the key, which no dump of the configuration shows.
+impl std::fmt::Debug for HomeAssistant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HomeAssistant")
+            .field("listeners", &self.listeners)
+            .field("name", &self.name)
+            .field("friendly_name", &self.friendly_name)
+            .field("key", &self.key.map(|_| "[hidden]"))
+            .field("announce", &self.announce)
+            .finish()
+    }
 }
 
 /// The web server: the report, and `/status.json`.

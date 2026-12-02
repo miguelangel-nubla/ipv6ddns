@@ -416,12 +416,23 @@ pub struct Updates {
     pub keys: IndexMap<String, UpdateKey>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct UpdateKey {
     /// The key itself, as its bytes.
     pub secret: Vec<u8>,
     pub allow: Option<Vec<Prefix>>,
     pub permissions: Vec<Permission>,
+}
+
+/// Without the secret, which no dump of the configuration shows.
+impl std::fmt::Debug for UpdateKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateKey")
+            .field("secret", &"[hidden]")
+            .field("allow", &self.allow)
+            .field("permissions", &self.permissions)
+            .finish()
+    }
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
