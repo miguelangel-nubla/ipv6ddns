@@ -120,7 +120,9 @@ pub fn update(
             .map(str::trim)
             .filter(|value| !value.is_empty())
         {
-            match value.parse::<IpAddr>() {
+            // An address of a zone, as fe80::1%eth0, is the address: the zone is the router's.
+            let address = value.split_once('%').map_or(value, |(address, _)| address);
+            match address.parse::<IpAddr>() {
                 Ok(ip) => addresses.push(ip.to_canonical()),
                 Err(_) => {
                     return fail(

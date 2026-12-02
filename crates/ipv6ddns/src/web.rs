@@ -223,7 +223,7 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
                 .headers()
                 .get(hyper::header::ACCEPT)
                 .and_then(|value| value.to_str().ok())
-                .is_some_and(|accept| accept.contains("text/html"));
+                .is_some_and(takes_html);
             let sections = crate::report::report(state);
             if browser {
                 reply(
@@ -245,6 +245,23 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
             "there is /, /status.txt, /status.json, /metrics and /healthz\n".into(),
         ),
     }
+}
+
+/// Whether an Accept header names HTML, and not with a quality of 0, which refuses it.
+fn takes_html(accept: &str) -> bool {
+    accept.split(',').any(|range| {
+        let mut parts = range.split(';').map(str::trim);
+        parts
+            .next()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("text/html"))
+            && !parts.any(|param| {
+                param
+                    .split_once('=')
+                    .filter(|(key, _)| key.trim().eq_ignore_ascii_case("q"))
+                    .and_then(|(_, value)| value.trim().parse::<f32>().ok())
+                    .is_some_and(|q| q <= 0.0)
+            })
+    })
 }
 
 fn seconds_now() -> u64 {

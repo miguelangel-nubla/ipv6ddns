@@ -993,8 +993,17 @@ pub(crate) fn resolvers(
             }
             for (key_name, key) in section.keys {
                 let at = format!("{at}.keys.{key_name}");
-                if plain_name(&key_name).is_none() {
+                let Some(name) = plain_name(&key_name) else {
                     problems.push(Problem::at(&at, "the name of a key is the name its client signs with, a name of DNS: write it with letters, digits, hyphens and dots, as nas"));
+                    continue;
+                };
+                // A name of DNS has no case: NAS is the key nas.
+                if let Some(other) = updates
+                    .keys
+                    .keys()
+                    .find(|other| plain_name(other).as_ref() == Some(&name))
+                {
+                    problems.push(Problem::at(&at, format!("it is the key {other} already, as the name of a key has no case: write each key once")));
                     continue;
                 }
                 use base64::Engine;
