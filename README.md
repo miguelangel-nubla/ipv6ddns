@@ -33,14 +33,14 @@ There is more in the [guides](docs/guides/README.md), and in the [guides for the
 
 ## What it looks like
 
-The web report, or `--live` in a terminal, shows each name, with its addresses and the state of its updates, then the built-in DNS server if you use it, and each host found, with its names and how each address was seen.
+The web report, or `--live` in a terminal, shows each name, with its addresses, the tasks that give it, and the state of its updates, then the built-in DNS server if you use it, and each host found, with its names and how each address was seen.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.svg">
   <img src="docs/images/report-light.svg" alt="The report: every name with its addresses, the names in green, then the built-in DNS server, serving, in green, with its queries and its cache, then the listeners, then the hosts found, each with its names and addresses and how each was seen.">
 </picture>
 
-Under the hosts found, the two times of each name and address are how long ago it was first seen, and how long it has left before it expires. Under them is what discovery sent and received, and the most it sent in one second: see [what it sends](docs/discovery.md#what-it-sends). In a browser and in a terminal the report has colors: red for what fails, amber for what waits or has no address, green for what works; the titles in bold, names in blue, addresses in purple, and the details, such as the times, in grey. The words say the same without them. The same state is served as JSON at `/status.json`, and as Prometheus metrics at `/metrics`.
+Under the hosts found, the two times of each name and address are how long ago it was first seen, and how long it has left before it expires. Under them is what discovery sent and received, and the most it sent in one second: see [what it sends](docs/discovery.md#what-it-sends). In a browser and in a terminal the report has colors: red for what fails, amber for what waits or has no address, green for what works; the titles in bold, names in blue, addresses in purple, and the details, such as the times, in grey. The words say the same without them. Above the names are the warnings, what in the configuration does nothing, if any, and after the blocklists what happened lately: see [what it serves](docs/installation.md#what-it-serves). The page draws itself again every 5 seconds. The same state is served as JSON at `/status.json`, and as Prometheus metrics at `/metrics`.
 
 ## How it works
 

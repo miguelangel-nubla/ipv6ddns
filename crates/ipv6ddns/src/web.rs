@@ -290,6 +290,8 @@ pub fn status(state: &State) -> Value {
                         "error": n.error,
                         "updated_seconds_ago": n.updated.map(since),
                         "next_update_in_seconds": n.due.map(until),
+                        "next_update_reason": n.waits.map(crate::reconcile::Why::as_str),
+                        "writing": n.writing,
                     })
                 })
                 .collect();
@@ -408,8 +410,30 @@ pub fn status(state: &State) -> Value {
             json!({"mac": host.mac.to_string(), "names": names, "addresses": addresses})
         })
         .collect();
+    let warnings: Vec<Value> = state
+        .events
+        .warnings()
+        .iter()
+        .map(|warning| json!({"text": warning.text, "since": crate::report::date(warning.at)}))
+        .collect();
+    let events: Vec<Value> = state
+        .events
+        .recent()
+        .iter()
+        .map(|event| {
+            let mood = match event.mood {
+                crate::report::Mood::Plain => "info",
+                crate::report::Mood::Works => "works",
+                crate::report::Mood::Waits => "waits",
+                crate::report::Mood::Fails => "fails",
+            };
+            json!({"at": crate::report::date(event.at), "mood": mood, "text": event.text})
+        })
+        .collect();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "warnings": warnings,
+        "events": events,
         "zones": zones,
         "plugins": plugins,
         "sources": sources,

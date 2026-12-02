@@ -1,0 +1,430 @@
+//! What happened lately, and the warnings: what the report shows of the past, which `--live`
+//! shows in place of the log.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+use tokio_util::sync::CancellationToken;
+
+use crate::app::State;
+use crate::report::Mood;
+
+/// How many of the last events are kept.
+pub const KEPT: usize = 30;
+
+/// How long an error is in an event at the most: the report has it whole.
+const SHORT: usize = 120;
+
+/// Something that happened, at a second of the clock of the wall.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Event {
+    pub at: i64,
+    pub mood: Mood,
+    pub text: String,
+}
+
+/// Something of the configuration that runs, and does nothing: said once, from when it first
+/// was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Warning {
+    pub at: i64,
+    pub text: String,
+}
+
+#[derive(Default)]
+struct Kept {
+    recent: VecDeque<Event>,
+    warnings: Vec<Warning>,
+}
+
+/// The last events and the warnings, shared by whoever tells them and the report.
+#[derive(Clone, Default)]
+pub struct Events(Arc<Mutex<Kept>>);
+
+impl Events {
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps an event: the oldest goes past [`KEPT`].
+    pub fn push(&self, mood: Mood, text: impl Into<String>) {
+        let mut kept = self.kept();
+        if kept.recent.len() == KEPT {
+            kept.recent.pop_back();
+        }
+        kept.recent.push_front(Event {
+            at: seconds_now(),
+            mood,
+            text: text.into(),
+        });
+    }
+
+    /// Keeps a warning, once: it is an event too. The caller logs it.
+    pub fn warn(&self, text: impl Into<String>) {
+        let text = text.into();
+        {
+            let mut kept = self.kept();
+            if kept.warnings.iter().any(|warning| warning.text == text) {
+                return;
+            }
+            kept.warnings.push(Warning {
+                at: seconds_now(),
+                text: text.clone(),
+            });
+        }
+        self.push(Mood::Waits, format!("warning: {text}"));
+    }
+
+    /// The last events, the newest first.
+    pub fn recent(&self) -> Vec<Event> {
+        self.kept().recent.iter().cloned().collect()
+    }
+
+    /// The warnings, in the order they were first said.
+    pub fn warnings(&self) -> Vec<Warning> {
+        self.kept().warnings.clone()
+    }
+}
+
+fn seconds_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+/// An error in one line, cut where it is long.
+pub fn short(error: &str) -> String {
+    let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(SHORT) {
+        Some((at, _)) => format!("{}...", &line[..at]),
+        None => line,
+    }
+}
+
+/// The names of the hosts, each by its MAC, with what said it: to tell those given and those
+/// withdrawn.
+pub fn host_names(snapshot: &discovery::Snapshot) -> BTreeMap<(String, String), String> {
+    snapshot
+        .hosts
+        .values()
+        .flat_map(|host| {
+            host.names.values().map(|name| {
+                let by: Vec<String> = name
+                    .said
+                    .iter()
+                    .map(|said| said.origin.to_string())
+                    .collect();
+                (
+                    (host.mac.to_string(), name.name.as_str().to_string()),
+                    by.join(", "),
+                )
+            })
+        })
+        .collect()
+}
+
+/// Tells the names a host was given, and those it lost, from one snapshot to the next.
+pub fn names_changed(
+    events: &Events,
+    before: &BTreeMap<(String, String), String>,
+    now: &BTreeMap<(String, String), String>,
+) {
+    for ((mac, name), by) in now {
+        if !before.contains_key(&(mac.clone(), name.clone())) {
+            events.push(Mood::Plain, format!("host {mac} named {name}, by {by}"));
+        }
+    }
+    for (mac, name) in before.keys() {
+        if !now.contains_key(&(mac.clone(), name.clone())) {
+            events.push(Mood::Plain, format!("host {mac} no longer named {name}"));
+        }
+    }
+}
+
+/// What the report shows of a part, which an event is told of when it changes.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Seen {
+    sources: BTreeMap<String, (Vec<String>, Option<String>)>,
+    plugins: BTreeMap<String, Option<String>>,
+    blocklists: BTreeMap<String, (Option<u64>, usize, Option<String>)>,
+    certificates: BTreeMap<String, (Option<i64>, Option<String>)>,
+    home_assistant: Option<bool>,
+}
+
+fn seen(state: &State) -> Seen {
+    let sources = state
+        .sources
+        .iter()
+        .map(|(name, (_, status))| {
+            let status = status.borrow();
+            let addresses = status.addresses.iter().map(ToString::to_string).collect();
+            (name.clone(), (addresses, status.error.clone()))
+        })
+        .collect();
+    let plugins = state
+        .plugins
+        .iter()
+        .map(|(name, (_, status))| (name.clone(), status.borrow().error.clone()))
+        .collect();
+    let blocklists = state
+        .blocklists
+        .iter()
+        .map(|(name, loaded)| {
+            let loaded = loaded.borrow();
+            (
+                name.clone(),
+                (
+                    loaded.last_success,
+                    loaded.list.len(),
+                    loaded.last_error.clone(),
+                ),
+            )
+        })
+        .collect();
+    let certificates = state
+        .certificates
+        .iter()
+        .map(|certificate| {
+            let getting = certificate
+                .getting
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .error
+                .clone();
+            let files = certificate
+                .error
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            (
+                certificate.name.clone(),
+                (
+                    certificate.shown().map(|shown| shown.not_after),
+                    files.or(getting),
+                ),
+            )
+        })
+        .collect();
+    Seen {
+        sources,
+        plugins,
+        blocklists,
+        certificates,
+        home_assistant: state
+            .home_assistant
+            .as_ref()
+            .map(|connected| *connected.borrow()),
+    }
+}
+
+/// Of an error before and now: what to tell, when it started or ended.
+fn turned(before: Option<&String>, now: Option<&String>) -> Option<Option<String>> {
+    match (before, now) {
+        (None, Some(error)) => Some(Some(short(error))),
+        (Some(_), None) => Some(None),
+        _ => None,
+    }
+}
+
+/// The events of what changed from `before` to `now`.
+fn compare(events: &Events, before: &Seen, now: &Seen) {
+    for (name, (addresses, error)) in &now.sources {
+        let (had, failed) = before
+            .sources
+            .get(name)
+            .map_or((None, None), |(had, failed)| (Some(had), failed.as_ref()));
+        if had.is_none_or(|had| had != addresses) && (had.is_some() || !addresses.is_empty()) {
+            let told = if addresses.is_empty() {
+                "no address".to_string()
+            } else {
+                addresses.join(", ")
+            };
+            events.push(Mood::Plain, format!("source {name}: {told}"));
+        }
+        match turned(failed, error.as_ref()) {
+            Some(Some(error)) => events.push(Mood::Fails, format!("source {name} failed: {error}")),
+            Some(None) => events.push(Mood::Works, format!("source {name} works again")),
+            None => {}
+        }
+    }
+    for (name, error) in &now.plugins {
+        let failed = before.plugins.get(name).and_then(Option::as_ref);
+        match turned(failed, error.as_ref()) {
+            Some(Some(error)) => {
+                events.push(
+                    Mood::Fails,
+                    format!("plugin {name}: reading failed: {error}"),
+                );
+            }
+            Some(None) => events.push(Mood::Works, format!("plugin {name} reads again")),
+            None => {}
+        }
+    }
+    for (name, (success, names, error)) in &now.blocklists {
+        let (had, failed) = before
+            .blocklists
+            .get(name)
+            .map_or((None, None), |(had, _, failed)| (*had, failed.as_ref()));
+        if success.is_some() && *success != had {
+            events.push(
+                Mood::Works,
+                format!("blocklist {name}: downloaded, {names} names"),
+            );
+        }
+        if let Some(Some(error)) = turned(failed, error.as_ref()) {
+            events.push(
+                Mood::Fails,
+                format!("blocklist {name}: its download failed: {error}"),
+            );
+        }
+    }
+    for (name, (until, error)) in &now.certificates {
+        let (had, failed) = before
+            .certificates
+            .get(name)
+            .map_or((None, None), |(had, failed)| (*had, failed.as_ref()));
+        if let Some(until) = until
+            && Some(*until) != had
+        {
+            events.push(
+                Mood::Works,
+                format!(
+                    "certificate {name}: {}, until {}",
+                    if had.is_some() { "renewed" } else { "got" },
+                    crate::report::date(*until)
+                ),
+            );
+        }
+        if let Some(Some(error)) = turned(failed, error.as_ref()) {
+            events.push(Mood::Fails, format!("certificate {name}: {error}"));
+        }
+    }
+    if let Some(connected) = now.home_assistant
+        && now.home_assistant != before.home_assistant
+        && (connected || before.home_assistant.is_some())
+    {
+        if connected {
+            events.push(Mood::Works, "Home Assistant connected");
+        } else {
+            events.push(Mood::Waits, "Home Assistant went away");
+        }
+    }
+}
+
+/// How often the parts are looked at for what changed.
+const LOOK: Duration = Duration::from_secs(1);
+
+/// Tells an event when a source, a plugin, a blocklist, a certificate or Home Assistant
+/// changes, until `stop`: each is looked at every second, as the report would.
+pub async fn follow(state: State, stop: CancellationToken) {
+    let mut before = Seen::default();
+    loop {
+        let now = seen(&state);
+        if now != before {
+            compare(&state.events, &before, &now);
+            before = now;
+        }
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(LOOK) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_events_are_kept_the_newest_first() {
+        let events = Events::default();
+        for i in 0..KEPT + 5 {
+            events.push(Mood::Plain, format!("event {i}"));
+        }
+        let recent = events.recent();
+        assert_eq!(recent.len(), KEPT);
+        assert_eq!(recent[0].text, format!("event {}", KEPT + 4));
+        assert_eq!(recent[KEPT - 1].text, "event 5", "the oldest went");
+    }
+
+    #[test]
+    fn a_warning_is_kept_once_and_is_an_event() {
+        let events = Events::default();
+        events.warn("zone lan: the name \"a b\" is left out");
+        events.warn("zone lan: the name \"a b\" is left out");
+        events.warn("there is a push source, and no web server");
+        let warnings: Vec<String> = events.warnings().into_iter().map(|w| w.text).collect();
+        assert_eq!(
+            warnings,
+            [
+                "zone lan: the name \"a b\" is left out",
+                "there is a push source, and no web server"
+            ]
+        );
+        assert_eq!(events.recent().len(), 2);
+        assert_eq!(events.recent()[1].mood, Mood::Waits);
+    }
+
+    #[test]
+    fn an_error_in_an_event_is_short() {
+        assert_eq!(
+            short("the server\n  answered 500"),
+            "the server answered 500"
+        );
+        let long = "x".repeat(300);
+        assert_eq!(short(&long).len(), SHORT + 3);
+    }
+
+    #[tokio::test]
+    async fn a_source_that_changes_or_fails_is_told_once() {
+        use tokio::sync::watch;
+        let mut state = State::empty();
+        let (tx, rx) = watch::channel(sources::Status::default());
+        state.sources.insert("wan".into(), ("http", rx));
+        let mut before = seen(&state);
+        let mut look = |state: &State| {
+            let now = seen(state);
+            compare(&state.events, &before, &now);
+            before = now;
+        };
+        look(&state);
+        assert!(state.events.recent().is_empty(), "no address yet: nothing");
+        tx.send_modify(|status| status.addresses = ["203.0.113.5".parse().unwrap()].into());
+        look(&state);
+        tx.send_modify(|status| status.error = Some("timed out".into()));
+        look(&state);
+        tx.send_modify(|status| status.error = Some("timed out again".into()));
+        look(&state);
+        tx.send_modify(|status| status.error = None);
+        look(&state);
+        let told: Vec<String> = state.events.recent().into_iter().map(|e| e.text).collect();
+        assert_eq!(
+            told,
+            [
+                "source wan works again",
+                "source wan failed: timed out",
+                "source wan: 203.0.113.5"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_given_and_withdrawn_is_told() {
+        let events = Events::default();
+        let key = |name: &str| ("00:11:22:33:44:55".to_string(), name.to_string());
+        let before = [(key("nas.local"), "mdns".to_string())].into();
+        let now = [(key("printer.local"), "dhcp".to_string())].into();
+        names_changed(&events, &before, &now);
+        let told: Vec<String> = events.recent().into_iter().map(|e| e.text).collect();
+        assert_eq!(
+            told,
+            [
+                "host 00:11:22:33:44:55 no longer named nas.local",
+                "host 00:11:22:33:44:55 named printer.local, by dhcp"
+            ]
+        );
+    }
+}

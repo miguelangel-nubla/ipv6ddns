@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::app::State;
+use crate::reconcile::Why;
 
 /// How what a line says is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,16 +230,25 @@ fn zones(state: &State, now: Instant) -> Line {
         let mut names = Vec::new();
         for name in &status.names {
             all += 1;
-            let when = match (name.updated, name.due) {
-                (_, Some(due)) => format!(
-                    "next update in {}",
-                    lasting(due.saturating_duration_since(now))
-                ),
-                (Some(updated), None) => format!(
+            let in_ = |due: Instant| lasting(due.saturating_duration_since(now));
+            let when = match (name.writing, name.due, name.waits, name.updated) {
+                (true, _, _, _) => "writing now".to_string(),
+                (false, Some(_), Some(Why::Asked), _) => "next update now, as asked".to_string(),
+                (false, Some(due), Some(Why::Retry), _) => {
+                    format!("retry in {}, after an error", in_(due))
+                }
+                (false, Some(due), _, _) => format!("next update in {}, after a change", in_(due)),
+                (false, None, _, Some(updated)) => format!(
                     "last update {} ago",
                     lasting(now.saturating_duration_since(updated))
                 ),
-                (None, None) => "never written".to_string(),
+                (false, None, _, None) => "never written".to_string(),
+            };
+            // The tasks that give it, before when.
+            let when = match name.tasks.len() {
+                0 => when,
+                1 => format!("task {}; {when}", name.tasks[0]),
+                _ => format!("tasks {}; {when}", name.tasks.join(", ")),
             };
             let (said, mood) = if name.error.is_some() {
                 failing += 1;
@@ -247,7 +257,7 @@ fn zones(state: &State, now: Instant) -> Line {
                 (": no address ".to_string(), Mood::Waits)
             } else {
                 with += 1;
-                let mood = if name.due.is_some() {
+                let mood = if name.due.is_some() || name.writing {
                     Mood::Waits
                 } else {
                     Mood::Works
@@ -807,6 +817,48 @@ fn discovery(state: &State, now: Instant) -> Line {
     .with(under)
 }
 
+/// What in the configuration runs, and does nothing: as the log said it, once.
+fn warnings(state: &State) -> Option<Line> {
+    let warnings = state.events.warnings();
+    if warnings.is_empty() {
+        return None;
+    }
+    let under = warnings
+        .iter()
+        .map(|warning| {
+            let since = format!(" (since {})", date(warning.at));
+            let mut line = Line::new(format!("{}{since}", warning.text))
+                .mood(Mood::Waits)
+                .quiet_from(warning.text.len() + 1);
+            line.wraps = true;
+            line
+        })
+        .collect();
+    Some(
+        Line::new(format!("Warnings: {}", warnings.len()))
+            .mood(Mood::Waits)
+            .with(under),
+    )
+}
+
+/// The last things that happened, the newest first, each with its time.
+fn recent(state: &State) -> Option<Line> {
+    let events = state.events.recent();
+    if events.is_empty() {
+        return None;
+    }
+    let under = events
+        .iter()
+        .map(|event| {
+            let at = date(event.at);
+            Line::new(format!("{at} {}", event.text))
+                .mark(0..at.len(), Role::Quiet)
+                .mood(event.mood)
+        })
+        .collect();
+    Some(Line::new("Recent:").with(under))
+}
+
 /// The configuration as it was read, with nothing of it that is a secret: what each task
 /// takes and names, and what each zone is.
 fn configuration(state: &State) -> Option<Line> {
@@ -1036,7 +1088,8 @@ fn device(state: &State) -> Option<Line> {
 /// The report of the state as it is now: its sections, each with what is under it.
 pub fn report(state: &State) -> Vec<Line> {
     let now = Instant::now();
-    let mut sections = vec![zones(state, now)];
+    let mut sections: Vec<Line> = warnings(state).into_iter().collect();
+    sections.push(zones(state, now));
     sections.extend(resolvers(state));
     sections.extend(certificates(state));
     sections.extend(listeners(state));
@@ -1044,6 +1097,7 @@ pub fn report(state: &State) -> Vec<Line> {
     sections.extend(plugins(state));
     sections.extend(device(state));
     sections.extend(blocklists(state));
+    sections.extend(recent(state));
     sections.push(discovery(state, now));
     sections.push(traffic(state));
     sections.extend(configuration(state));
@@ -1112,6 +1166,35 @@ pub const COLORS: &[(&str, &str, &str)] = &[
     ("quiet", "#59636e", "#9198a1"),
 ];
 
+/// How the page draws itself again: every five seconds, it asks for itself, and puts the new
+/// report's lines in place of its own, where one is in it. It waits while text is selected,
+/// and while the page is not seen. Without scripts, the page is as it was sent.
+pub const REFRESH: &str = r#"<script>
+(function () {
+  var pre = document.querySelector("pre");
+  if (!pre || !window.fetch || !window.DOMParser) return;
+  var selecting = function () {
+    var selection = window.getSelection && window.getSelection();
+    return selection && !selection.isCollapsed;
+  };
+  setInterval(function () {
+    if (document.hidden || selecting()) return;
+    fetch(location.href, { headers: { Accept: "text/html" }, cache: "no-store" })
+      .then(function (response) { return response.ok ? response.text() : null; })
+      .then(function (html) {
+        if (html === null || selecting()) return;
+        var fresh = new DOMParser().parseFromString(html, "text/html").querySelector("pre");
+        if (!fresh) return;
+        var x = window.scrollX, y = window.scrollY, left = pre.scrollLeft;
+        pre.innerHTML = fresh.innerHTML;
+        window.scrollTo(x, y);
+        pre.scrollLeft = left;
+      })
+      .catch(function () {});
+  }, 5000);
+})();
+</script>"#;
+
 /// The report as a page: the same lines, with red for what fails, amber for what waits or
 /// has no address, and green for what works; the titles in bold, the names in blue, the
 /// addresses in purple and the details in grey; in the browser's light or dark theme.
@@ -1147,7 +1230,7 @@ pub fn page(sections: &[Line]) -> String {
     };
     let (light, dark) = (variables(false), variables(true));
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\n.works {{ color: var(--works); }}\n.waits {{ color: var(--waits); }}\n.fails {{ color: var(--fails); font-weight: 600; }}\n.heading {{ color: var(--heading); font-weight: 600; }}\n.name {{ color: var(--name); }}\n.address {{ color: var(--address); }}\n.quiet {{ color: var(--quiet); }}\n</style>\n</head>\n<body>\n<pre>{body}</pre>\n</body>\n</html>\n"
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\n.works {{ color: var(--works); }}\n.waits {{ color: var(--waits); }}\n.fails {{ color: var(--fails); font-weight: 600; }}\n.heading {{ color: var(--heading); font-weight: 600; }}\n.name {{ color: var(--name); }}\n.address {{ color: var(--address); }}\n.quiet {{ color: var(--quiet); }}\n</style>\n</head>\n<body>\n<pre>{body}</pre>\n{REFRESH}\n</body>\n</html>\n"
     )
 }
 
@@ -1198,6 +1281,9 @@ mod tests {
         ] {
             assert!(page.contains(drawn), "{drawn} in {page}");
         }
+        // It draws itself again, by a script of its own, with nothing from elsewhere.
+        assert!(page.contains(REFRESH), "{page}");
+        assert!(!page.contains("src="), "{page}");
         // The page with its marks taken out is the text.
         let body = page
             .split("<pre>")
@@ -1286,6 +1372,8 @@ mod tests {
             updates: 1,
             failures: 1,
             due: Some(Instant::now() + Duration::from_secs(60)),
+            waits: Some(Why::Retry),
+            writing: false,
         };
         let zone = crate::zone::ZoneStatus {
             zone: Some("lan.example.com".parse().unwrap()),
@@ -1341,7 +1429,7 @@ mod tests {
 
         let drawn = text(&report(&state));
         for said in [
-            "    lan: lan.example.com, at technitium\n        nas.lan.example.com: it failed (next update in 1m0s)\n            the provider answered 403: the token may not write\n            2001:db8::1\n",
+            "    lan: lan.example.com, at technitium\n        nas.lan.example.com: it failed (task lan; retry in 1m0s, after an error)\n            the provider answered 403: the token may not write\n            2001:db8::1\n",
             "    public: its name is not known yet: asking for it failed, at cloudflare\n        no answer from 192.0.2.1\n",
             "    wan (http): it failed; 203.0.113.5; asked 3, failed 1\n        api.ipify.org: the connection timed out\n",
             "    ha (homeassistant): waiting for Home Assistant to connect, for 0s; 203.0.113.7; asked 0, failed 0\n",
@@ -1351,12 +1439,80 @@ mod tests {
             assert!(drawn.contains(said), "{said}\nin\n{drawn}");
         }
         assert!(!drawn.contains("the log"), "{drawn}");
+        assert!(
+            !drawn.contains("Warnings:") && !drawn.contains("Recent:"),
+            "none yet"
+        );
         // The page has the same errors, in the color of a detail.
         let page = page(&report(&state));
         assert!(
             page.contains("<span class=\"quiet\">api.ipify.org: the connection timed out</span>"),
             "{page}"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_name_says_why_it_waits_and_the_warnings_and_events_are_shown() {
+        use std::sync::Arc;
+        use tokio::sync::watch;
+        let mut state = State::empty();
+        let now = Instant::now();
+        let name = |text: &str, waits: Option<Why>, writing| crate::reconcile::NameStatus {
+            name: text.parse().unwrap(),
+            tasks: vec!["lan".into(), "nas".into()],
+            wanted: vec!["2001:db8::1".parse().unwrap()],
+            error: None,
+            updated: Some(now),
+            updates: 1,
+            failures: 0,
+            due: waits.map(|_| now + Duration::from_secs(8)),
+            waits,
+            writing,
+        };
+        let zone = crate::zone::ZoneStatus {
+            zone: Some("lan.example.com".parse().unwrap()),
+            error: None,
+            names: vec![
+                name("a.lan.example.com", None, true),
+                name("b.lan.example.com", Some(Why::Change), false),
+                name("c.lan.example.com", Some(Why::Asked), false),
+                name("d.lan.example.com", None, false),
+            ],
+        };
+        state.zones.insert(
+            "lan".into(),
+            ("technitium", watch::channel(Arc::new(zone)).1),
+        );
+        state.events.warn("zone lan: the name \"a b\" is left out");
+        state
+            .events
+            .push(Mood::Works, "a.lan.example.com written in lan: 2001:db8::1");
+        let sections = report(&state);
+        assert!(sections[0].text.starts_with("Warnings: 1"), "near the top");
+        let drawn = text(&sections);
+        for said in [
+            "a.lan.example.com: (tasks lan, nas; writing now)\n",
+            "b.lan.example.com: (tasks lan, nas; next update in 8s, after a change)\n",
+            "c.lan.example.com: (tasks lan, nas; next update now, as asked)\n",
+            "d.lan.example.com: (tasks lan, nas; last update 0s ago)\n",
+            "Warnings: 1\n    zone lan: the name \"a b\" is left out (since ",
+            "Recent:\n    ",
+            "Z a.lan.example.com written in lan: 2001:db8::1\n",
+            "Z warning: zone lan: the name \"a b\" is left out\n",
+        ] {
+            assert!(drawn.contains(said), "{said}\nin\n{drawn}");
+        }
+        // The newest first.
+        assert!(drawn.find("written in lan").unwrap() < drawn.find("Z warning:").unwrap());
+        // The tasks and the time are details; the warning's time too.
+        let page = page(&sections);
+        assert!(
+            page.contains("<span class=\"quiet\">(tasks lan, nas; writing now)</span>"),
+            "{page}"
+        );
+        assert!(
+            page.contains("<span class=\"waits\">zone lan: the name \"a b\" is left out </span><span class=\"quiet\">(since "),
+            "{page}");
     }
 
     #[tokio::test]
