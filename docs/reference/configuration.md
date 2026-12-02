@@ -41,7 +41,7 @@ How the hosts of the network are found: on which interfaces, by which protocols,
 
 | Key | Takes | |
 |---|---|---|
-| `interfaces` | list of string | The interfaces the discovery runs on: all of them, without it. Each is a name, or a pattern of names, as `eth*` or `wlan[0-9]`. |
+| `interfaces` | list of string | The interfaces the discovery runs on, each a name or a pattern of names, as `eth*` or `wlan[0-9]`. Without it, all of them but the bridges and virtual cables of containers and virtual machines, as `docker*`, `br-` and twelve hex digits, `veth*`, `cni*`, `podman*` and `virbr*`: name one here to have it. |
 | `exclude_interfaces` | list of string | The interfaces it doesn't run on, each a name or a pattern of names, as `docker*`. |
 | `lifetime` | duration | How long an address stays after it was last seen. |
 | `rediscover` | duration | How often every host is asked for again: a third of the lifetime, without it. |

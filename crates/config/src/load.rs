@@ -369,8 +369,10 @@ pub(crate) struct LogSection {
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DiscoverySection {
-    /// The interfaces the discovery runs on: all of them, without it. Each is a name, or a
-    /// pattern of names, as `eth*` or `wlan[0-9]`.
+    /// The interfaces the discovery runs on, each a name or a pattern of names, as `eth*` or
+    /// `wlan[0-9]`. Without it, all of them but the bridges and virtual cables of containers
+    /// and virtual machines, as `docker*`, `br-` and twelve hex digits, `veth*`, `cni*`,
+    /// `podman*` and `virbr*`: name one here to have it.
     #[serde(default)]
     interfaces: Vec<String>,
     /// The interfaces it doesn't run on, each a name or a pattern of names, as `docker*`.

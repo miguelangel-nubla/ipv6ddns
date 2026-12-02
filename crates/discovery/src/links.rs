@@ -160,10 +160,47 @@ pub fn of(pattern: &str, name: &str) -> bool {
     parts(pattern).is_ok_and(|parts| from(&parts, &name.chars().collect::<Vec<_>>()))
 }
 
+/// The interfaces that are plainly not a LAN, by their names, which the discovery leaves out
+/// unless [`Selection::only`] names them: the bridges and virtual cables of containers and
+/// virtual machines, where nothing answers that is worth a name. `br-` is followed by the
+/// twelve hex digits of a Docker network, so that OpenWrt's `br-lan` stays in.
+pub const VIRTUAL: &[&str] = &[
+    "docker*",
+    "br-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]",
+    "veth*",
+    "cni*",
+    "podman*",
+    "virbr*",
+    "vnet*",
+    "lxcbr*",
+    "lxdbr*",
+    "incusbr*",
+    "hassio",
+    "flannel*",
+    "cali*",
+    "cilium*",
+    "weave*",
+    "kube-*",
+    "vboxnet*",
+    "vmnet*",
+];
+
+/// Whether the name is of an interface that is plainly not a LAN: see [`VIRTUAL`].
+pub fn is_virtual(name: &str) -> bool {
+    VIRTUAL.iter().any(|pattern| of(pattern, name))
+}
+
 impl Selection {
+    /// Whether the discovery runs on the interface of that name. With no `only`, the
+    /// [`VIRTUAL`] ones are left out; with `only`, it alone decides, so a virtual interface
+    /// it names is taken.
     fn takes(&self, name: &str) -> bool {
-        (self.only.is_empty() || self.only.iter().any(|n| of(n, name)))
-            && !self.except.iter().any(|n| of(n, name))
+        let chosen = if self.only.is_empty() {
+            !is_virtual(name)
+        } else {
+            self.only.iter().any(|n| of(n, name))
+        };
+        chosen && !self.except.iter().any(|n| of(n, name))
     }
 }
 
@@ -440,6 +477,49 @@ mod tests {
     }
 
     #[test]
+    fn container_and_vm_links_are_left_out_unless_named() {
+        let default = Selection::default();
+        for name in [
+            "docker0",
+            "br-3f2a1b4c5d6e",
+            "veth3a1b2c",
+            "cni0",
+            "podman0",
+            "virbr0",
+            "vnet3",
+            "lxcbr0",
+            "lxdbr0",
+            "incusbr0",
+            "hassio",
+            "flannel.1",
+            "cali1234",
+            "cilium_host",
+            "weave",
+            "kube-ipvs0",
+            "vboxnet0",
+            "vmnet8",
+        ] {
+            assert!(!default.takes(name), "{name} is taken by default");
+        }
+        for name in [
+            "eth0", "enp3s0", "wlan0", "en0", "br-lan", "br0", "bridge0", "lan",
+        ] {
+            assert!(default.takes(name), "{name} is left out by default");
+        }
+        let named = Selection {
+            only: vec!["docker0".into(), "br-*".into()],
+            except: vec![],
+        };
+        assert!(named.takes("docker0") && named.takes("br-3f2a1b4c5d6e"));
+        assert!(!named.takes("veth1") && !named.takes("eth0"));
+        let all = Selection {
+            only: vec!["*".into()],
+            except: vec!["veth*".into()],
+        };
+        assert!(all.takes("docker0") && all.takes("eth0") && !all.takes("veth1"));
+    }
+
+    #[test]
     fn a_pattern_is_a_shells() {
         for (pattern, name, takes) in [
             ("eth0", "eth0", true),
@@ -670,6 +750,29 @@ mod tests {
         only.apply(link(5, "eth0", true));
         only.apply(link(6, "eth1", true));
         assert_eq!(only.usable_links().len(), 1);
+
+        let mut plain = Links::default();
+        plain.apply(link(4, "docker0", true));
+        plain.apply(link(5, "eth0", true));
+        assert!(
+            plain.apply(address(4, "172.17.0.1", false)).is_empty(),
+            "a bridge of containers is not a LAN"
+        );
+        let usable: Vec<String> = plain
+            .usable_links()
+            .iter()
+            .map(|l| l.interface.to_string())
+            .collect();
+        assert_eq!(usable, ["eth0"]);
+        let mut named = Links::new(Selection {
+            only: vec!["docker0".into()],
+            except: vec![],
+        });
+        named.apply(link(4, "docker0", true));
+        assert_eq!(
+            told(&named.apply(address(4, "172.17.0.1", false))),
+            ["own 172.17.0.1 on docker0"]
+        );
     }
 
     #[test]
