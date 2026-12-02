@@ -905,4 +905,173 @@ mod tests {
             assert!(Message::from_vec(&bytes).is_ok());
         }
     }
+
+    #[tokio::test]
+    async fn a_server_that_echoes_the_question_or_answers_another_is_no_answer() {
+        use hickory_proto::op::MessageType;
+        // It sends the question back as it came, then an answer of another id, then one of
+        // another question: none is the answer.
+        let echo = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let at = echo.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 2048];
+            while let Ok((length, from)) = echo.recv_from(&mut buffer).await {
+                let _ = echo.send_to(&buffer[..length], from).await;
+                let asked = Message::from_vec(&buffer[..length]).unwrap();
+                let mut other = asked.clone();
+                other.metadata.message_type = MessageType::Response;
+                other.metadata.id = asked.metadata.id.wrapping_add(1);
+                let _ = echo.send_to(&other.to_vec().unwrap(), from).await;
+                let mut elsewhere = question("bank.example.", RecordType::A);
+                elsewhere.metadata.id = asked.metadata.id;
+                elsewhere.metadata.message_type = MessageType::Response;
+                let _ = echo.send_to(&elsewhere.to_vec().unwrap(), from).await;
+            }
+        });
+        let good = serve("203.0.113.2", 0, ResponseCode::NoError).await;
+        let forwarder = Forwarder::new(&[upstream(at), upstream(good)], &[]);
+        let answer = forwarder
+            .ask(&question("www.example.org.", RecordType::A))
+            .await
+            .unwrap();
+        assert_eq!(answer.answers[0].data.to_string(), "203.0.113.2");
+        assert_eq!(forwarder.status()[0].1, 1, "a failure of the echo");
+        let alone = Forwarder::new(&[upstream(at)], &[]);
+        assert!(
+            alone
+                .ask(&question("www.example.org.", RecordType::A))
+                .await
+                .is_none()
+        );
+    }
+
+    /// A bootstrap server that counts the questions of each type, and tells 127.0.0.1 for A
+    /// with that TTL, or fails while `failing` is set.
+    async fn counted(
+        ttl: u32,
+    ) -> (
+        SocketAddr,
+        Arc<[AtomicU64; 2]>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        use hickory_proto::op::MessageType;
+        use hickory_proto::rr::rdata::A;
+        use hickory_proto::rr::{RData, Record};
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let at = socket.local_addr().unwrap();
+        let counts = Arc::new([AtomicU64::new(0), AtomicU64::new(0)]);
+        let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (counted, fails) = (counts.clone(), failing.clone());
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 2048];
+            while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
+                let asked = Message::from_vec(&buffer[..length]).unwrap();
+                let query = asked.queries[0].clone();
+                let mut answer = asked.clone();
+                answer.metadata.message_type = MessageType::Response;
+                if fails.load(Ordering::Relaxed) {
+                    answer.metadata.response_code = ResponseCode::ServFail;
+                } else if query.query_type() == RecordType::A {
+                    counted[0].fetch_add(1, Ordering::Relaxed);
+                    answer.add_answer(Record::from_rdata(
+                        query.name().clone(),
+                        ttl,
+                        RData::A(A("127.0.0.1".parse().unwrap())),
+                    ));
+                } else {
+                    counted[1].fetch_add(1, Ordering::Relaxed);
+                }
+                let _ = socket.send_to(&answer.to_vec().unwrap(), from).await;
+            }
+        });
+        (at, counts, failing)
+    }
+
+    #[tokio::test]
+    async fn the_addresses_of_a_server_by_name_are_kept_and_what_was_found_outlives_a_failure() {
+        let server = serve("203.0.113.7", 0, ResponseCode::NoError).await;
+        let (bootstrap, counts, failing) = counted(5).await;
+        // One that is down is passed over for the next.
+        let down = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let by_name = Upstream {
+            host: UpstreamHost::Name("dns.example.net".into()),
+            port: server.port(),
+            transport: config::Transport::Plain,
+            written: "dns.example.net".into(),
+        };
+        let forwarder = Forwarder::new(
+            std::slice::from_ref(&by_name),
+            &[down.local_addr().unwrap(), bootstrap],
+        );
+        for _ in 0..3 {
+            assert!(
+                forwarder
+                    .ask(&question("www.example.org.", RecordType::A))
+                    .await
+                    .is_some()
+            );
+        }
+        let asked = |counts: &[AtomicU64; 2]| {
+            [
+                counts[0].load(Ordering::Relaxed),
+                counts[1].load(Ordering::Relaxed),
+            ]
+        };
+        assert_eq!(asked(&counts), [1, 1], "once for the three");
+        let until = || {
+            let found = forwarder.servers[0].found.lock().unwrap();
+            found
+                .until
+                .unwrap()
+                .saturating_duration_since(Instant::now())
+        };
+        assert!(
+            until() > KEPT_LEAST - Duration::from_secs(10) && until() <= KEPT_LEAST,
+            "a TTL of 5 is kept a minute: {:?}",
+            until()
+        );
+
+        // Past then, the bootstrap servers fail: what was found is still used, and asked
+        // again a little later.
+        failing.store(true, Ordering::Relaxed);
+        forwarder.servers[0].found.lock().unwrap().until = Some(Instant::now());
+        let answer = forwarder
+            .ask(&question("www.example.org.", RecordType::A))
+            .await
+            .unwrap();
+        assert_eq!(answer.answers[0].data.to_string(), "203.0.113.7");
+        assert_eq!(
+            forwarder.status()[0].2,
+            ["127.0.0.1".parse::<IpAddr>().unwrap()]
+        );
+        assert!(
+            until() <= ASK_AGAIN && until() > Duration::ZERO,
+            "{:?}",
+            until()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_status_does_not_wait_for_a_server_name_being_looked_up() {
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let by_name = Upstream {
+            host: UpstreamHost::Name("dns.example.net".into()),
+            port: 53,
+            transport: config::Transport::Plain,
+            written: "dns.example.net".into(),
+        };
+        let forwarder = Arc::new(Forwarder::new(&[by_name], &[silent.local_addr().unwrap()]));
+        let asking = forwarder.clone();
+        let asked = tokio::spawn(async move {
+            asking
+                .ask(&question("www.example.org.", RecordType::A))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let start = std::time::Instant::now();
+        let status = forwarder.status();
+        assert!(start.elapsed() < Duration::from_millis(100));
+        assert!(status[0].2.is_empty() && !asked.is_finished());
+        asked.abort();
+    }
 }
