@@ -443,6 +443,20 @@ pub fn view_of(
                 }
             }
         }
+        // A name the zone has records of an address or a CNAME for is answered by them alone,
+        // as they are written: a host that says it is called so changes nothing.
+        hosts.retain(|name, _| {
+            !zone.records.get(name).is_some_and(|records| {
+                records.iter().any(|record| {
+                    matches!(
+                        record.record_type(),
+                        hickory_proto::rr::RecordType::A
+                            | hickory_proto::rr::RecordType::AAAA
+                            | hickory_proto::rr::RecordType::CNAME
+                    )
+                })
+            })
+        });
         zones.push(Zone {
             origin: config::dns::name_of(&zone.zone).to_lowercase(),
             ttl: u32::try_from(zone.ttl.as_secs()).unwrap_or(60),
@@ -660,6 +674,39 @@ tasks:
         }
         runtime.set_view(view_of(&config, "lan", &desired, &lists, &|_| None));
         runtime
+    }
+
+    #[test]
+    fn a_record_of_the_zone_stays_as_it_is_written() {
+        let config = config::load(
+            &CONFIG.replace(
+                "      - out CNAME www.example.org.",
+                "      - out CNAME www.example.org.\n      - printer A 192.168.1.20\n      - printer TXT \"a note\"\n      - scanner TXT \"a note\"",
+            ),
+            &config::Sources::none(),
+        )
+        .unwrap();
+        let mut desired = Desired::default();
+        let names = desired.zones.entry("home".into()).or_default();
+        // As a template makes them, of hosts that say they are called so.
+        for spelled in ["printer", "scanner"] {
+            names
+                .entry(spelled.into())
+                .or_default()
+                .addresses
+                .insert("2001:db8::99".parse().unwrap());
+        }
+        let view = view_of(&config, "lan", &desired, &BTreeMap::new(), &|_| None);
+        let hosts: Vec<String> = view.zones[0]
+            .hosts
+            .keys()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(
+            hosts,
+            ["scanner.lan.example.com."],
+            "printer has an address of its own, which a host called printer doesn't change; scanner has a TXT record alone, beside its addresses"
+        );
     }
 
     fn told(reply: &[u8]) -> String {
