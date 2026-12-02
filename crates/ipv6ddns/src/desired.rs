@@ -42,10 +42,26 @@ pub struct Wanted {
 /// A name written in a task is always there, with no address when no host matches: so that one
 /// that had addresses and lost them is told from one that never had any. A name a template
 /// makes is there while a host has it.
+///
+/// A name written wins: any device can say it is called `nas`, so a template's name that a
+/// task of the zone writes as it is gets nothing from the template. It has its own tasks'
+/// addresses alone.
 pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
     let mut desired = Desired::default();
     for name in config.zones.keys().chain(config.local_zones.keys()) {
         desired.zones.insert(name.clone(), BTreeMap::new());
+    }
+    // The names written as they are, by zone, in lower case.
+    let mut written: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for task in config.tasks.values() {
+        for (zone, specs) in &task.names {
+            for spec in specs.iter().filter(|spec| !spec.is_template()) {
+                written
+                    .entry(zone.as_str())
+                    .or_default()
+                    .insert(spec.as_str().to_ascii_lowercase());
+            }
+        }
     }
     for (task_name, task) in &config.tasks {
         // The hosts the task takes addresses of, each with those addresses: by MAC's order.
@@ -59,11 +75,16 @@ pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
             let Some(names) = desired.zones.get_mut(zone) else {
                 continue;
             };
+            let written_here = written.get(zone.as_str());
             for spec in specs {
-                let mut give = |name: String, addresses: &BTreeSet<IpAddr>, written: bool| {
-                    let wanted = names.entry(name.to_ascii_lowercase()).or_default();
+                let mut give = |name: String, addresses: &BTreeSet<IpAddr>, is_written: bool| {
+                    let name = name.to_ascii_lowercase();
+                    if !is_written && written_here.is_some_and(|names| names.contains(&name)) {
+                        return;
+                    }
+                    let wanted = names.entry(name).or_default();
                     wanted.addresses.extend(addresses);
-                    wanted.written |= written;
+                    wanted.written |= is_written;
                     wanted.tasks.insert(task_name.clone());
                 };
                 if !spec.is_template() {
@@ -338,6 +359,28 @@ tasks:
                 "nas = ",
                 "printer (template) = fd00::1"
             ]
+        );
+    }
+
+    #[test]
+    fn a_host_that_calls_itself_a_name_written_gets_nothing_of_it() {
+        // A host the template task takes, which says it is nas: nas is written by two tasks.
+        let seen = [(0x55, "2001:db8::55"), (0x09, "fd00::9")];
+        let named = [(0x09, "nas"), (0x09, "NAS")];
+        let desired = desired(&config(), &hosts(&seen, &named), &Given::default());
+        assert_eq!(
+            of(&desired, "lan"),
+            [
+                "*.nas = 2001:db8::55",
+                "dev-001122334409 (template) = fd00::9",
+                "nas = 2001:db8::55",
+            ],
+            "the written name keeps its own tasks' addresses alone"
+        );
+        // The two tasks that write it, and not the template's.
+        assert_eq!(
+            desired.zones["lan"]["nas"].tasks.iter().collect::<Vec<_>>(),
+            ["also", "nas"]
         );
     }
 
