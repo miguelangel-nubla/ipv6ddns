@@ -68,7 +68,12 @@ fn line(text: &str) -> Option<Vec<String>> {
             .and_then(|rest| rest.strip_suffix('^'));
         let name = rule.unwrap_or(first);
         vec![name.strip_prefix("*.").unwrap_or(name)]
-    } else if first.parse::<std::net::IpAddr>().is_ok() {
+    } else if first
+        .split_once('%')
+        .map_or(first, |(address, _zone)| address)
+        .parse::<std::net::IpAddr>()
+        .is_ok()
+    {
         // A line of a hosts file: an address, and its names, one or more.
         rest
     } else {
@@ -230,6 +235,15 @@ mod tests {
             (list.unreadable, list.blocks("ok.example.com")),
             (1, false),
             "a name that is none makes its whole line unreadable"
+        );
+    }
+
+    #[test]
+    fn an_address_with_a_zone_is_a_line_of_a_hosts_file() {
+        assert_eq!(line("fe80::1%lo0 localhost"), Some(Vec::new()));
+        assert_eq!(
+            line("fe80::1%lo0 ads.example.com"),
+            Some(vec!["ads.example.com".to_owned()])
         );
     }
 }
