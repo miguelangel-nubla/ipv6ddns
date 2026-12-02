@@ -453,6 +453,8 @@ The certificate and its key go to the certificate's `certificate` and `key`, by 
 - **At the first start** there is no certificate yet. The resolver answers plain DNS at once, and refuses the encrypted connections for the minute or so it takes. The report says `home: for dns.lan.example.com; none yet: it is being got`.
 - **Renewal** comes once two thirds of the certificate's lifetime have passed, 30 days before the end of one of 90 days, without a restart.
 - **A failed attempt** is tried again an hour later. The report and the log say why, and the resolver keeps showing the certificate it has meanwhile.
+- **A name added to `names`** is asked for at the next start: a certificate that isn't for every name is got again then, and not at its renewal. One with a name more than `names` is kept until it's due.
+- **The challenges are removed** whatever ends an attempt: success, an error, even one after some of them were written, or a stop. Their names are kept in a file beside the certificate while they may be at the zone, so a start after ipv6ddns was killed in the middle removes them too.
 
 ### Setting up the clients
 

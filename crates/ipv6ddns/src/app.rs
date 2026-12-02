@@ -312,10 +312,22 @@ pub async fn run_with(
         let mut keys = Vec::new();
         for (key_name, key) in &settings.updates.keys {
             let mut grants = Vec::new();
+            let mut files = std::collections::BTreeSet::new();
             for permission in &key.permissions {
                 grants.push(match permission {
                     config::Permission::Challenges { zone, names } => {
+                        // challenges-<resolver>,<key>,<zone>.json, and a number after a
+                        // second permission of the zone.
+                        let mut file = format!("challenges-{name},{key_name},{zone}");
+                        if !files.insert(file.clone()) {
+                            file = format!("{file},{}", files.len());
+                            files.insert(file.clone());
+                        }
                         crate::updates::Grant::Challenges {
+                            written: crate::updates::Written::new(
+                                config.state_dir.join(format!("{file}.json")),
+                                crate::updates::EXPIRY,
+                            ),
                             zone: zone.clone(),
                             spelled: names.clone(),
                             provider: of_zone.get(zone).cloned().ok_or_else(|| {
@@ -343,10 +355,12 @@ pub async fn run_with(
                 });
             }
             let allow = key.allow.clone().map(Arc::new);
-            keys.push(
-                crate::updates::KeyAtWork::new(key_name, key.secret.clone(), allow, grants)
-                    .map_err(|error| format!("{}: {error}", at(key_name)))?,
-            );
+            let key = crate::updates::KeyAtWork::new(key_name, key.secret.clone(), allow, grants)
+                .map_err(|error| format!("{}: {error}", at(key_name)))?;
+            for expiry in key.expiries(&stop) {
+                tasks.spawn(expiry);
+            }
+            keys.push(key);
         }
         if let Some(runtime) = state.resolvers.get(name) {
             runtime.set_updates(crate::updates::Updates {
