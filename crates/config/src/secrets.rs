@@ -39,8 +39,8 @@ impl Sources {
     }
 }
 
-/// Puts the value of each reference in every text of the tree. A reference written with two
-/// dollar signs is left as it is, with one.
+/// Puts the value of each reference in every text of the tree. Before a brace, each pair of
+/// dollar signs is one, so a reference written with two is left as it is, with one.
 pub(crate) fn expand(
     value: &mut Value,
     path: &str,
@@ -79,14 +79,19 @@ fn expand_text(text: &str, sources: &Sources) -> Result<Option<String>, String> 
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(OPEN) {
-        if rest[..at].ends_with('$') {
-            // Escaped: the characters themselves.
-            out.push_str(&rest[..at - 1]);
-            out.push_str(OPEN);
-            rest = &rest[at + OPEN.len()..];
+        // The run of dollar signs before the brace: each pair is one, and an odd one left
+        // starts a reference.
+        let brace = at + 1;
+        let start = rest[..brace].trim_end_matches('$').len();
+        let run = brace - start;
+        out.push_str(&rest[..start]);
+        out.push_str(&"$".repeat(run / 2));
+        if run.is_multiple_of(2) {
+            // Escaped: the brace itself.
+            out.push('{');
+            rest = &rest[brace + 1..];
             continue;
         }
-        out.push_str(&rest[..at]);
         let close = rest[at..].find('}').ok_or_else(|| {
             format!("a {OPEN} has no }} after it: write {OPEN}NAME}} for a variable of the environment, {OPEN}file:PATH}} for a file's text, or ${OPEN} for the characters {OPEN} themselves")
         })?;
@@ -178,6 +183,26 @@ mod tests {
                 format!("s3cret: [x]{}", reference("x"))
             ])
         );
+        // Before a brace, each pair of dollar signs is one, and an odd one left starts a
+        // reference. Elsewhere a dollar sign is as written.
+        let (value, problems) = expanded(json!([
+            format!("$${token}"),
+            format!("$$${token}"),
+            format!("$$$${token}"),
+            "pa$$word",
+            "a$$$",
+        ]));
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(
+            value,
+            json!([
+                "$s3cret: [x]",
+                format!("${token}"),
+                "$$s3cret: [x]",
+                "pa$$word",
+                "a$$$"
+            ])
+        );
     }
 
     #[test]
@@ -189,6 +214,38 @@ mod tests {
         let _ = std::fs::remove_file(&file);
         assert!(problems.is_empty(), "{problems:?}");
         assert_eq!(value["token"], "from-a-file");
+    }
+
+    #[test]
+    fn a_file_at_an_absolute_path_is_read_there_and_references_are_many_in_a_text() {
+        let name = format!("ipv6ddns-secret-absolute-{}", std::process::id());
+        let file = std::env::temp_dir().join(&name);
+        std::fs::write(&file, "abs").unwrap();
+        let sources = Sources {
+            variable: Box::new(|name| (name == "A").then(|| "a".to_string())),
+            folder: PathBuf::from("/no/such/folder"),
+        };
+        let mut value = json!([
+            reference(&format!("file:{}", file.display())),
+            format!(
+                "{}-{}",
+                reference("A"),
+                reference(&format!("file:{}", file.display()))
+            ),
+            reference(""),
+        ]);
+        let mut problems = Vec::new();
+        expand(&mut value, "", &sources, &mut problems);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(value[0], "abs");
+        assert_eq!(value[1], "a-abs");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0]
+                .to_string()
+                .contains("is not the name of a variable"),
+            "{problems:?}"
+        );
     }
 
     #[test]
