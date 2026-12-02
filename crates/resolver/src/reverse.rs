@@ -176,4 +176,57 @@ mod tests {
             None
         );
     }
+    #[test]
+    fn a_name_that_is_not_the_whole_of_an_address_is_none() {
+        let v6 = name_of("2001:db8::1".parse().unwrap()).to_ascii();
+        let short = v6.split_once('.').unwrap().1.to_string();
+        for not in [
+            "in-addr.arpa.".to_string(),
+            "20.1.168.192.in-addr.example.".to_string(),
+            short,
+            format!("0.{v6}"),
+            format!("10.{}", v6.split_once('.').unwrap().1),
+            format!("g.{}", v6.split_once('.').unwrap().1),
+        ] {
+            assert_eq!(address_of(&name(&not)), None, "{not}");
+        }
+        assert_eq!(
+            address_of(&name(&v6.replace("b.d", "B.D"))),
+            "2001:db8::1".parse().ok()
+        );
+    }
+
+    #[test]
+    fn every_network_of_no_one_has_its_zone() {
+        let zone = |text: &str| private_zone_of(&name(text)).map(|zone| zone.to_ascii());
+        for (inside, of) in [
+            ("1.0.0.10.in-addr.arpa.", "10.in-addr.arpa."),
+            ("1.0.0.127.in-addr.arpa.", "127.in-addr.arpa."),
+            ("1.0.0.0.in-addr.arpa.", "0.in-addr.arpa."),
+            ("1.0.254.169.in-addr.arpa.", "254.169.in-addr.arpa."),
+            ("1.2.0.192.in-addr.arpa.", "2.0.192.in-addr.arpa."),
+            ("1.100.51.198.in-addr.arpa.", "100.51.198.in-addr.arpa."),
+            ("1.113.0.203.in-addr.arpa.", "113.0.203.in-addr.arpa."),
+            (
+                "255.255.255.255.in-addr.arpa.",
+                "255.255.255.255.in-addr.arpa.",
+            ),
+        ] {
+            assert_eq!(zone(inside).as_deref(), Some(of), "{inside}");
+        }
+        for (ip, of) in [
+            ("fe90::1", "9.e.f.ip6.arpa."),
+            ("fea0::1", "a.e.f.ip6.arpa."),
+            ("feb0::1", "b.e.f.ip6.arpa."),
+            ("2001:db8::1", "8.b.d.0.1.0.0.2.ip6.arpa."),
+        ] {
+            let reverse = name_of(ip.parse().unwrap()).to_ascii();
+            assert_eq!(zone(&reverse).as_deref(), Some(of), "{ip}");
+        }
+        let unspecified = name_of("::".parse().unwrap()).to_ascii();
+        assert_eq!(zone(&unspecified), Some(unspecified.clone()));
+        // The reverse of ::1 is its zone's apex.
+        let localhost = name_of("::1".parse().unwrap()).to_ascii();
+        assert_eq!(zone(&localhost), Some(localhost.clone()));
+    }
 }

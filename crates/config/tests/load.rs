@@ -1368,3 +1368,116 @@ fn solicitation_asks_for_the_stable_addresses_the_filters_name() {
         .is_empty()
     );
 }
+
+#[test]
+fn the_root_is_forwarded_by_no_one_and_a_block_answers_as_written() {
+    let text = r#"
+listeners:
+  lan:
+    listen: dns://192.168.1.2
+blocklists:
+  pro:
+    url: https://lists.example/pro.txt
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+    forward:
+      - domain: "."
+        upstream: 10.2.3.204
+    block:
+      lists:
+        - pro
+      answer: refused
+"#;
+    let problems = |text: &str| -> Vec<String> {
+        load(text, &sources())
+            .unwrap_err()
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    };
+    let refused = problems(text);
+    assert_eq!(
+        refused[0],
+        "resolvers.lan.block.answer: \"refused\" is none of: nxdomain, null"
+    );
+    let root = problems(&text.replace("      answer: refused\n", ""));
+    assert_eq!(root.len(), 1, "{root:#?}");
+    assert!(
+        root[0].starts_with("resolvers.lan.forward[0].domain: \".\" is not a domain"),
+        "{root:#?}"
+    );
+}
+
+#[test]
+fn a_cname_to_itself_or_across_zones_or_beside_data_is_wrong() {
+    let text = r#"
+listeners:
+  lan:
+    listen: dns://192.168.1.2
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+    records:
+      - x.example.com. CNAME a.one.arpa.
+zones:
+  one:
+    provider: resolver
+    zone: one.arpa
+    records:
+      - self CNAME SELF
+      - a CNAME b.two.arpa.
+  two:
+    provider: resolver
+    zone: two.arpa
+    records:
+      - b CNAME x.example.com.
+"#;
+    let problems: Vec<String> = load(text, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(problems.len(), 2, "{problems:#?}");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("self.one.arpa. -> self.one.arpa.")),
+        "{problems:#?}"
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("a.one.arpa. -> b.two.arpa.")),
+        "{problems:#?}"
+    );
+
+    let beside = r#"
+listeners:
+  lan:
+    listen: dns://192.168.1.2
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+    records:
+      - www.example.com. CNAME nas.example.com.
+      - www.example.com. A 192.0.2.1
+"#;
+    let problems: Vec<String> = load(beside, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.contains("has a CNAME and other records")),
+        "{problems:#?}"
+    );
+}
