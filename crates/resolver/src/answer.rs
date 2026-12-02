@@ -283,7 +283,7 @@ impl View {
     }
 
     /// What a name has here: none, of a name that is not the resolver's.
-    fn data_at(&self, asked: &Name, now: Instant) -> Option<Found<'_>> {
+    fn data_at(&self, asked: &Name, kind: RecordType, now: Instant) -> Option<Found<'_>> {
         let name = asked.to_lowercase();
         let renamed = |records: &[Record]| -> Vec<Record> {
             records
@@ -324,6 +324,16 @@ impl View {
                 ))
             })
             .collect();
+        // One TTL for a set, as RFC 2181 says: the soonest of its addresses, and of ANY, of
+        // all of them.
+        for family in [RecordType::A, RecordType::AAAA] {
+            let of = |record: &Record| kind == RecordType::ANY || record.record_type() == family;
+            if let Some(ttl) = records.iter().filter(|r| of(r)).map(|r| r.ttl).min() {
+                for record in records.iter_mut().filter(|r| of(r)) {
+                    record.ttl = ttl;
+                }
+            }
+        }
         records.extend(
             zone.records
                 .get(&at)
@@ -504,7 +514,7 @@ impl View {
         }
         let mut current = question.name().clone();
         loop {
-            let Some(found) = self.data_at(&current, now) else {
+            let Some(found) = self.data_at(&current, kind, now) else {
                 if reply.answers.is_empty()
                     && let Some(reversed) = self.reverse(query, &current, kind, now)
                 {
