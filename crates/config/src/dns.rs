@@ -1290,7 +1290,7 @@ pub(crate) fn permissions(
                                 for (j, name) in of.iter().enumerate() {
                                     match origin.as_ref().map(|origin| crate::names::in_zone(name, origin)) {
                                         Some(Err(message)) => problems.push(Problem::at(&format!("{at}.names[{j}]"), message)),
-                                        Some(Ok(full)) => names.push(format!("_acme-challenge.{full}")),
+                                        Some(Ok(full)) => names.push(format!("_acme-challenge.{}", full.as_str().trim_start_matches("*.").to_ascii_lowercase())),
                                         // A zone whose name its provider tells: checked when it does.
                                         None => names.push(format!("_acme-challenge.{name} of zones.{zone}")),
                                     }

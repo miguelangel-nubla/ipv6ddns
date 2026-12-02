@@ -6,20 +6,28 @@
 //!
 //! An update is of one permission, whole: the first of its key that holds all of it. What it
 //! changes is written before it is answered, and one that can't be written changes nothing.
+//!
+//! What a key's challenges wrote is kept in a file, and removed an hour after it last
+//! changed, when its client did not: a restart between, or not.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::IpAddr;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, PoisonError};
 // A count of 64 bits where the processor has none, as ARMv5.
 use portable_atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use hickory_proto::op::{Message, OpCode, ResponseCode};
+use hickory_proto::rr::rdata::TXT;
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 use providers::{Provider, Values};
 use resolver::update::{Key, Signed, Store, Update};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::{Mutex, Notify};
+use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use values::Fqdn;
 
@@ -30,6 +38,11 @@ use crate::dns::{Allow, allows};
 const DHCID: RecordType = RecordType::Unknown(49);
 /// How many updates of challenges a key may send in a minute.
 const A_MINUTE: usize = 60;
+/// How long a challenge stays after its name last changed, when its client doesn't remove
+/// it: an authority checks it within minutes.
+pub const EXPIRY: Duration = Duration::from_secs(3600);
+/// How long until a removal of one that failed is tried again.
+const RETRY: Duration = Duration::from_secs(60);
 
 /// What a key may change, and where it goes.
 pub enum Grant {
@@ -40,6 +53,8 @@ pub enum Grant {
         spelled: Vec<String>,
         provider: Arc<dyn Provider>,
         resolved: tokio::sync::OnceCell<(Name, Vec<Name>)>,
+        /// When each name it wrote last changed, kept in its file.
+        written: Arc<Written>,
     },
     Addresses {
         origin: Name,
@@ -65,6 +80,7 @@ impl Grant {
                 spelled,
                 provider,
                 resolved,
+                ..
             } => {
                 let found = resolved
                     .get_or_try_init(|| async {
@@ -75,11 +91,14 @@ impl Grant {
                         for name in spelled {
                             let full = config::names::in_zone(name, &origin)
                                 .map_err(|error| format!("zones.{zone}: {error}"))?;
-                            names.push(
-                                Name::from_ascii(format!("_acme-challenge.{}.", full.as_str()))
-                                    .map_err(|error| error.to_string())?
-                                    .to_lowercase(),
-                            );
+                            // A wildcard's challenge is that of the name it is under.
+                            let of = full.as_str().trim_start_matches("*.");
+                            let challenge = Name::from_ascii(format!("_acme-challenge.{of}."))
+                                .map_err(|error| error.to_string())?
+                                .to_lowercase();
+                            if !names.contains(&challenge) {
+                                names.push(challenge);
+                            }
                         }
                         Ok::<_, String>((config::dns::name_of(&origin).to_lowercase(), names))
                     })
@@ -112,13 +131,213 @@ impl Grant {
     }
 }
 
+/// What a permission of challenges wrote at its zone: when each name last changed, and the
+/// file that keeps it with the records, so that a restart still removes, at its time, what a
+/// client left.
+pub struct Written {
+    file: PathBuf,
+    expiry: Duration,
+    changed: std::sync::Mutex<BTreeMap<Name, u64>>,
+    /// Told at each change, for the next removal to be counted again.
+    wake: Notify,
+}
+
+/// The file of a permission of challenges.
+#[derive(Default, Serialize, Deserialize)]
+struct WrittenFile {
+    names: BTreeMap<String, WrittenName>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WrittenName {
+    values: Vec<String>,
+    /// The second, of the clock of the wall, it last changed.
+    changed: u64,
+}
+
+/// The values of TXT records.
+fn texts(records: &[Record]) -> BTreeSet<String> {
+    records
+        .iter()
+        .filter_map(|record| match &record.data {
+            RData::TXT(text) => Some(
+                text.txt_data
+                    .iter()
+                    .map(|part| String::from_utf8_lossy(part))
+                    .collect::<String>(),
+            ),
+            _ => None,
+        })
+        .collect()
+}
+
+impl Written {
+    /// Of that file, whose challenges are removed `expiry` after they last changed.
+    pub fn new(file: PathBuf, expiry: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            file,
+            expiry,
+            changed: std::sync::Mutex::default(),
+            wake: Notify::new(),
+        })
+    }
+
+    fn changed(&self) -> std::sync::MutexGuard<'_, BTreeMap<Name, u64>> {
+        self.changed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The records of its file: none, without one.
+    fn load(&self) -> Result<Store, String> {
+        let text = match std::fs::read_to_string(&self.file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Store::new());
+            }
+            Err(error) => {
+                return Err(format!("{} can't be read: {error}", self.file.display()));
+            }
+        };
+        let remove =
+            "Remove it, and the TXT records of _acme-challenge its client left at the zone";
+        let read: WrittenFile = serde_json::from_str(&text).map_err(|error| {
+            format!(
+                "{} is not the challenges as ipv6ddns writes them: {error}. {remove}",
+                self.file.display()
+            )
+        })?;
+        let mut store = Store::new();
+        let mut changed = self.changed();
+        for (name, kept) in read.names {
+            let owner = Name::from_ascii(&name)
+                .ok()
+                .map(|owner| owner.to_lowercase())
+                .filter(|owner| owner.to_ascii().starts_with("_acme-challenge."))
+                .ok_or_else(|| {
+                    format!(
+                        "{}: {name} is no challenge's name. {remove}",
+                        self.file.display()
+                    )
+                })?;
+            let records: Vec<Record> = kept
+                .values
+                .iter()
+                .filter_map(|value| TXT::try_new([value.as_bytes().to_vec()].into_iter()).ok())
+                .map(|text| Record::from_rdata(owner.clone(), 0, RData::TXT(text)))
+                .collect();
+            if !records.is_empty() {
+                store.insert(owner.clone(), records);
+                changed.insert(owner, kept.changed);
+            }
+        }
+        Ok(store)
+    }
+
+    /// Writes the records to the file, and tells of an error: what the zone has is the
+    /// update's, whatever the file.
+    fn save(&self, store: &Store) {
+        let changed = self.changed();
+        let names: BTreeMap<String, WrittenName> = store
+            .iter()
+            .filter(|(_, records)| !records.is_empty())
+            .map(|(name, records)| {
+                let kept = WrittenName {
+                    values: texts(records).into_iter().collect(),
+                    changed: changed.get(name).copied().unwrap_or_else(seconds_now),
+                };
+                (name.to_ascii(), kept)
+            })
+            .collect();
+        drop(changed);
+        let done = if names.is_empty() {
+            match std::fs::remove_file(&self.file) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            }
+        } else {
+            serde_json::to_string_pretty(&WrittenFile { names })
+                .map_err(std::io::Error::other)
+                .and_then(|text| crate::acme::write_whole(&self.file, &text))
+        };
+        if let Err(error) = done {
+            warn!(
+                "the challenges can't be kept in {}: {error}. After a restart, one a client leaves stays at the zone. Is state_dir a folder ipv6ddns can write?",
+                self.file.display()
+            );
+        }
+    }
+
+    /// When the first of its names is to be removed.
+    fn next(&self) -> Option<u64> {
+        let expiry = self.expiry.as_secs();
+        self.changed().values().map(|at| at + expiry).min()
+    }
+
+    /// Removes what clients left, `expiry` after it last changed, until `stop`. A removal that
+    /// fails is tried again a minute later: nothing else would remove it.
+    async fn expire(
+        self: Arc<Self>,
+        key: String,
+        provider: Arc<dyn Provider>,
+        store: Arc<Mutex<Store>>,
+        stop: CancellationToken,
+    ) {
+        loop {
+            let wait = self
+                .next()
+                .map(|at| Duration::from_secs(at.saturating_sub(seconds_now())));
+            tokio::select! {
+                () = stop.cancelled() => return,
+                () = self.wake.notified() => continue,
+                () = async {
+                    match wait {
+                        Some(wait) => tokio::time::sleep(wait).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
+            }
+            let mut store = store.lock().await;
+            let now = seconds_now();
+            let expiry = self.expiry.as_secs();
+            let due: Vec<Name> = self
+                .changed()
+                .iter()
+                .filter(|(_, at)| **at + expiry <= now)
+                .map(|(name, _)| name.clone())
+                .collect();
+            for name in due {
+                let full = fqdn(&name);
+                let result = match &full {
+                    Some(full) => provider
+                        .set(full, &Values::Text(BTreeSet::new()))
+                        .await
+                        .map_err(|error| error.to_string()),
+                    None => Ok(()),
+                };
+                match result {
+                    Ok(()) => {
+                        store.remove(&name);
+                        self.changed().remove(&name);
+                        info!(key = %key, "key {key}: the challenge of {name}, which its client left, is removed, an hour after it last changed");
+                    }
+                    Err(error) => {
+                        warn!(key = %key, "key {key}: the challenge of {name}, which its client left, could not be removed: {error}. It is tried again in a minute");
+                        self.changed()
+                            .insert(name, (now + RETRY.as_secs()).saturating_sub(expiry));
+                    }
+                }
+            }
+            self.save(&store);
+        }
+    }
+}
+
 pub struct KeyAtWork {
     pub name: String,
     key: Key,
     /// Where it may be used from: none, of one that is used from where the resolver answers.
     allow: Option<Allow>,
     /// Each permission, with the records the key changed by it.
-    grants: Vec<(Grant, tokio::sync::Mutex<Store>)>,
+    grants: Vec<(Grant, Arc<Mutex<Store>>)>,
     applied: AtomicU64,
     refused: AtomicU64,
     last: AtomicU64,
@@ -126,25 +345,53 @@ pub struct KeyAtWork {
 }
 
 impl KeyAtWork {
+    /// A key, with the challenges its permissions wrote before a restart.
     pub fn new(
         name: &str,
         secret: Vec<u8>,
         allow: Option<Allow>,
         grants: Vec<Grant>,
     ) -> Result<Self, String> {
+        let mut with_stores = Vec::new();
+        for grant in grants {
+            let store = match &grant {
+                Grant::Challenges { written, .. } => written.load()?,
+                _ => Store::new(),
+            };
+            with_stores.push((grant, Arc::new(Mutex::new(store))));
+        }
         Ok(Self {
             name: name.to_string(),
             key: Key::new(name, secret)?,
             allow,
-            grants: grants
-                .into_iter()
-                .map(|grant| (grant, tokio::sync::Mutex::default()))
-                .collect(),
+            grants: with_stores,
             applied: AtomicU64::new(0),
             refused: AtomicU64::new(0),
             last: AtomicU64::new(0),
             recent: std::sync::Mutex::default(),
         })
+    }
+
+    /// The tasks that remove the challenges its clients left, until `stop`: one of each
+    /// permission of challenges.
+    pub fn expiries(
+        &self,
+        stop: &CancellationToken,
+    ) -> Vec<impl Future<Output = ()> + Send + 'static> {
+        self.grants
+            .iter()
+            .filter_map(|(grant, store)| match grant {
+                Grant::Challenges {
+                    provider, written, ..
+                } => Some(Arc::clone(written).expire(
+                    self.name.clone(),
+                    Arc::clone(provider),
+                    Arc::clone(store),
+                    stop.clone(),
+                )),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -311,9 +558,23 @@ impl Updates {
         }
         let mut after = store.clone();
         let changed = read.apply(&mut after);
-        if let Err(error) = write(grant, &after, &changed, &read.zone).await {
+        if let Err(error) = write(grant, &store, &after, &changed, &read.zone).await {
             warn!(key = %key.name, %client, "key {}: an update could not be written, and changed nothing: {error}", key.name);
             return signed(&resolver::update::replied(message, ResponseCode::ServFail));
+        }
+        if let Grant::Challenges { written, .. } = grant {
+            let now = seconds_now();
+            let mut times = written.changed();
+            for name in &changed {
+                if after.contains_key(name) {
+                    times.insert(name.clone(), now);
+                } else {
+                    times.remove(name);
+                }
+            }
+            drop(times);
+            written.save(&after);
+            written.wake.notify_one();
         }
         *store = after;
         key.applied.fetch_add(1, Ordering::Relaxed);
@@ -408,9 +669,12 @@ impl Updates {
     }
 }
 
-/// Writes what an update changed where it belongs.
+/// Writes what an update changed where it belongs. Challenges of several names, of which one
+/// fails, put back those written before it, so that nothing is changed, as far as the
+/// provider lets.
 async fn write(
     grant: &Grant,
+    before: &Store,
     after: &Store,
     changed: &BTreeSet<Name>,
     zone: &Name,
@@ -428,25 +692,35 @@ async fn write(
     };
     match grant {
         Grant::Challenges { provider, .. } => {
+            let mut written: Vec<Fqdn> = Vec::new();
             for name in changed {
-                let texts: BTreeSet<String> = of(name)
-                    .iter()
-                    .filter_map(|record| match &record.data {
-                        RData::TXT(text) => Some(
-                            text.txt_data
-                                .iter()
-                                .map(|part| String::from_utf8_lossy(part))
-                                .collect::<String>(),
-                        ),
-                        _ => None,
-                    })
-                    .collect();
-                let full =
-                    fqdn(name).ok_or_else(|| format!("{name} is no name a provider takes"))?;
-                provider
-                    .set(&full, &Values::Text(texts))
-                    .await
-                    .map_err(|error| error.to_string())?;
+                let done = match fqdn(name) {
+                    Some(full) => {
+                        match provider.set(&full, &Values::Text(texts(&of(name)))).await {
+                            Ok(()) => Ok(full),
+                            Err(error) => Err(format!("the challenge of {full}: {error}")),
+                        }
+                    }
+                    None => Err(format!("{name} is no name a provider takes")),
+                };
+                match done {
+                    Ok(full) => written.push(full),
+                    Err(error) => {
+                        for full in written {
+                            let was = Name::from_ascii(full.with_dot())
+                                .ok()
+                                .and_then(|name| before.get(&name.to_lowercase()))
+                                .map(|records| texts(records))
+                                .unwrap_or_default();
+                            if let Err(error) = provider.set(&full, &Values::Text(was)).await {
+                                warn!(
+                                    "the challenge of {full} could not be put back as it was before an update that failed: {error}. Its client is told the update failed, and removes it, or sends it again"
+                                );
+                            }
+                        }
+                        return Err(error);
+                    }
+                }
             }
         }
         Grant::Addresses { name, push, .. } => {
@@ -482,25 +756,34 @@ async fn write(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
+pub(crate) mod testing {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::sync::Mutex;
 
-    use hickory_proto::op::{MessageType, Query};
-    use hickory_proto::rr::rdata::{A, AAAA, TXT};
-    use hickory_proto::rr::{DNSClass, TSigner};
-    use providers::Error;
-    use tokio::sync::{Notify, watch};
+    use providers::{Error, Provider, Values};
+    use values::Fqdn;
 
-    use super::*;
-
-    const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
-
-    /// A provider that keeps what it is told, and fails when told to.
+    /// A provider of the zone example.com that keeps the TXT records it is told, and fails
+    /// when told to: at every name, or at one.
     #[derive(Default)]
-    struct Kept {
-        texts: Mutex<BTreeMap<String, BTreeSet<String>>>,
-        fails: Mutex<bool>,
+    pub struct Kept {
+        pub texts: Mutex<BTreeMap<String, BTreeSet<String>>>,
+        pub fails: Mutex<bool>,
+        pub fails_at: Mutex<Option<String>>,
+    }
+
+    impl Kept {
+        /// The TXT records of a name.
+        pub fn of(&self, name: &str) -> Vec<String> {
+            self.texts
+                .lock()
+                .unwrap()
+                .get(name)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .collect()
+        }
     }
 
     #[async_trait::async_trait]
@@ -510,7 +793,8 @@ mod tests {
         }
 
         async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
-            if *self.fails.lock().unwrap() {
+            let at = self.fails_at.lock().unwrap().clone();
+            if *self.fails.lock().unwrap() || at.is_some_and(|at| at == name.to_string()) {
                 return Err(Error::new("the provider is down"));
             }
             if let Values::Text(texts) = values {
@@ -526,6 +810,19 @@ mod tests {
             true
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use hickory_proto::op::{MessageType, Query};
+    use hickory_proto::rr::rdata::{A, AAAA};
+    use hickory_proto::rr::{DNSClass, TSigner};
+    use tokio::sync::watch;
+
+    use super::testing::Kept;
+    use super::*;
+
+    const SECRET: &[u8] = b"0123456789abcdef0123456789abcdef";
 
     fn name(text: &str) -> Name {
         Name::from_ascii(text).unwrap()
@@ -603,12 +900,26 @@ mod tests {
         }
     }
 
-    fn challenges(provider: &Arc<Kept>) -> Updates {
+    /// The file of a test's challenges, in a folder of its own.
+    fn kept_in(of: &str) -> PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("ipv6ddns-challenges-{of}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        folder.join("challenges-home,nas,public.json")
+    }
+
+    fn challenges(provider: &Arc<Kept>, of: &str) -> Updates {
+        challenges_kept(provider, Written::new(kept_in(of), EXPIRY))
+    }
+
+    fn challenges_kept(provider: &Arc<Kept>, written: Arc<Written>) -> Updates {
         let grant = Grant::Challenges {
             zone: "public".into(),
             spelled: vec!["nas.lan".into(), "*.lan".into()],
             provider: Arc::clone(provider) as Arc<dyn Provider>,
             resolved: tokio::sync::OnceCell::new(),
+            written,
         };
         let allow: Allow = Arc::new(vec!["192.168.1.0/24".parse().unwrap()]);
         Updates {
@@ -620,7 +931,7 @@ mod tests {
     #[tokio::test]
     async fn a_challenge_is_written_at_the_provider_before_it_is_answered() {
         let provider = Arc::new(Kept::default());
-        let updates = challenges(&provider);
+        let updates = challenges(&provider, "written");
         let challenge = "_acme-challenge.nas.lan.example.com.";
         let lan = "192.168.1.9";
         let update = |changes: Vec<Record>| {
@@ -748,10 +1059,181 @@ mod tests {
         assert_eq!(updates.status()["nas"]["applied"], 3);
     }
 
+    fn update_of(changes: Vec<Record>) -> Vec<u8> {
+        signed(
+            OpCode::Update,
+            "example.com.",
+            RecordType::SOA,
+            changes,
+            "nas.",
+            SECRET,
+        )
+    }
+
+    #[tokio::test]
+    async fn challenges_of_two_names_of_which_one_fails_put_back_the_other() {
+        let provider = Arc::new(Kept::default());
+        let file = kept_in("rollback");
+        let updates = challenges_kept(&provider, Written::new(file.clone(), EXPIRY));
+        let (lan, nas) = (
+            "_acme-challenge.lan.example.com",
+            "_acme-challenge.nas.lan.example.com",
+        );
+        let lan_dot = format!("{lan}.");
+        let nas_dot = format!("{nas}.");
+        let both =
+            |value: &str| update_of(vec![add(&lan_dot, text(value)), add(&nas_dot, text(value))]);
+        assert_eq!(
+            send(&updates, &both("old"), "192.168.1.9", true).await,
+            "NoError signed []"
+        );
+
+        // The first is written, the second fails: the first is as it was.
+        *provider.fails_at.lock().unwrap() = Some(nas.to_string());
+        assert_eq!(
+            send(&updates, &both("new"), "192.168.1.9", true).await,
+            "ServFail signed []"
+        );
+        assert_eq!(provider.of(lan), ["old"]);
+        assert_eq!(provider.of(nas), ["old"]);
+        let kept = std::fs::read_to_string(&file).unwrap();
+        assert!(!kept.contains("new"), "{kept}");
+
+        // Of names that had none, it is none again.
+        *provider.fails_at.lock().unwrap() = None;
+        let removed = update_of(vec![
+            delete(&lan_dot, RecordType::TXT),
+            delete(&nas_dot, RecordType::TXT),
+        ]);
+        assert_eq!(
+            send(&updates, &removed, "192.168.1.9", true).await,
+            "NoError signed []"
+        );
+        assert!(!file.exists(), "the file of none is removed");
+        *provider.fails_at.lock().unwrap() = Some(nas.to_string());
+        assert_eq!(
+            send(&updates, &both("new"), "192.168.1.9", true).await,
+            "ServFail signed []"
+        );
+        assert!(provider.of(lan).is_empty());
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_challenge_its_client_left_is_removed_after_its_time_a_restart_between_or_not() {
+        let provider = Arc::new(Kept::default());
+        let file = kept_in("expiry");
+        let nas = "_acme-challenge.nas.lan.example.com";
+        let stop = CancellationToken::new();
+        let start = |expiry: Duration| {
+            let updates = challenges_kept(&provider, Written::new(file.clone(), expiry));
+            for task in updates.keys[0].expiries(&stop) {
+                tokio::spawn(task);
+            }
+            updates
+        };
+        let soon = |what: &'static str| {
+            let provider = Arc::clone(&provider);
+            async move {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    while !provider.of(nas).is_empty() {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("{what}: the challenge is still there"));
+            }
+        };
+
+        // Within the run: an update the client never takes back.
+        let updates = start(Duration::from_secs(1));
+        let left = update_of(vec![add(&format!("{nas}."), text("token"))]);
+        assert_eq!(
+            send(&updates, &left, "192.168.1.9", true).await,
+            "NoError signed []"
+        );
+        assert_eq!(provider.of(nas), ["token"]);
+        let kept = std::fs::read_to_string(&file).unwrap();
+        assert!(kept.contains("token"), "{kept}");
+        soon("within the run").await;
+        assert!(!file.exists(), "the file of none is removed");
+        let txt = signed(
+            OpCode::Query,
+            &format!("{nas}."),
+            RecordType::TXT,
+            vec![],
+            "nas.",
+            SECRET,
+        );
+        assert_eq!(
+            send(&updates, &txt, "192.168.1.9", true).await,
+            "NoError signed [SOA example.com.]",
+            "nor is it answered"
+        );
+
+        // Across a restart: what was written an hour ago and more, by a run before.
+        assert_eq!(
+            send(&updates, &left, "192.168.1.9", true).await,
+            "NoError signed []"
+        );
+        drop(updates);
+        let kept = std::fs::read_to_string(&file).unwrap();
+        let hours_ago = seconds_now() - 7200;
+        let changed = format!("\"changed\": {hours_ago}");
+        let kept = kept
+            .lines()
+            .map(|line| {
+                if line.trim_start().starts_with("\"changed\"") {
+                    changed.clone()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(&file, kept).unwrap();
+        let updates = challenges_kept(&provider, Written::new(file.clone(), EXPIRY));
+        assert_eq!(
+            send(&updates, &txt, "192.168.1.9", true).await,
+            format!("NoError signed [TXT {nas}.]"),
+            "what the run before wrote is the key's"
+        );
+        assert_eq!(provider.of(nas), ["token"]);
+        for task in updates.keys[0].expiries(&stop) {
+            tokio::spawn(task);
+        }
+        soon("after a restart").await;
+        assert!(!file.exists());
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[test]
+    fn a_file_of_challenges_that_is_not_one_stops_the_start() {
+        let file = kept_in("broken");
+        std::fs::write(
+            &file,
+            r#"{"names": {"www.example.com.": {"values": ["t"], "changed": 1}}}"#,
+        )
+        .unwrap();
+        let error = Written::new(file.clone(), EXPIRY).load().err().unwrap();
+        assert!(
+            error.contains("www.example.com. is no challenge's name. Remove it"),
+            "{error}"
+        );
+        std::fs::write(&file, "not json").unwrap();
+        let error = Written::new(file.clone(), EXPIRY).load().err().unwrap();
+        assert!(
+            error.contains("is not the challenges as ipv6ddns writes them"),
+            "{error}"
+        );
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
     #[tokio::test]
     async fn what_a_key_may_not_do_is_refused_and_changes_nothing() {
         let provider = Arc::new(Kept::default());
-        let updates = challenges(&provider);
+        let updates = challenges(&provider, "refused");
         let lan = "192.168.1.9";
         let update = |zone: &str, changes: Vec<Record>, secret: &[u8]| {
             signed(

@@ -78,8 +78,10 @@ ipv6ddns writes a few files of its own, and reads them back at start, so that a 
 | The certificates of [ACME](resolver.md#a-certificate-from-lets-encrypt), their keys, and the account's key beside them | `tls/<certificate>/`, or its `certificate` and `key` |
 | The [blocklists](resolver.md#blocking), and what their servers said of them | `blocklists/<name>.txt` and `blocklists/<name>.json` |
 | The key Home Assistant gave the [device](home-assistant-integration.md) | `homeassistant.state` |
+| The challenges of an ACME certificate, while they may be at the zone, so that the next start removes them | `<certificate>.challenges`, beside its `certificate`, as `tls/<certificate>/fullchain.pem.challenges` |
+| The challenges a key's [`challenges`](guides/certificates-for-other-machines.md) permission wrote, with when each last changed | `challenges-<resolver>,<key>,<zone>.json` |
 
-What a key of a resolver's [dynamic updates](resolver.md) changed is kept in memory alone: after a restart, its client sends it again.
+The names and addresses a key of a resolver's [dynamic updates](resolver.md) changed are kept in memory alone: after a restart, its client sends them again.
 
 The files are in the configuration's folder, unless `state_dir` gives another, relative to that folder or absolute. Give one when the configuration is read-only, as a mounted secret is:
 

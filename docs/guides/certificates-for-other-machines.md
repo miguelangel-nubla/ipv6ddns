@@ -135,7 +135,8 @@ The web report lists the key under the resolver, with the updates it applied and
 
 - **A key per machine.** One machine's key writes only its own names, so a machine taken over can't get certificates for others.
 - **60 updates a minute, of each key.** Each update is a write at the provider: a client that tries again and again is refused past them, and doesn't use up the provider's limits of the account. A certificate of 30 names, each added and removed, is within them.
-- **Its records are removed** when the client removes them, as clients do once Let's Encrypt has checked. A removal after a restart of ipv6ddns removes them too. One the client leaves stays at the provider: remove it there.
+- **Its records are removed** when the client removes them, as clients do once Let's Encrypt has checked. One the client leaves, as one stopped halfway does, is removed an hour after it last changed. What ipv6ddns wrote is kept in a file of its own, [`challenges-<resolver>,<key>,<zone>.json`](../configuration.md#state), so the hour, or the client's removal, still removes it after a restart.
+- **An update of several names that fails at one** puts back the others as they were, and the client is told it failed: nothing is left half written.
 - **ipv6ddns's own certificates** are its own: a name of `certificates` can't be a key's too.
 - **Several names, or zones.** A key can have several `challenges` permissions, each of its zone, for names of several zones.
 

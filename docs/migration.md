@@ -152,7 +152,7 @@ A web server's `allow` is its listener's `allow`.
 | a permission of `challenges`: `credential` | `zone` |
 | a blocklist's `interval` | `every` |
 
-What a key's dynamic updates change is kept in memory alone: after a restart, a DHCP server's names come back when it sends them again, and a challenge a client left behind stays at the provider until it is written over.
+The names and addresses a key's dynamic updates change are kept in memory alone: after a restart, a DHCP server's names come back when it sends them again. Its challenges are kept in a file, `challenges-<resolver>,<key>,<zone>.json`, of another shape than 0.31's, which isn't read: a challenge a client left behind under 0.31 stays at the provider until it is written over.
 
 ### Certificates
 
