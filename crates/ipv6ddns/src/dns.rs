@@ -173,6 +173,10 @@ impl Runtime {
         let _ = self.updates.set(updates);
     }
 
+    pub fn updates(&self) -> Option<&crate::updates::Updates> {
+        self.updates.get()
+    }
+
     /// The encrypted entries that are served from now on.
     pub fn set_encrypted(&self, entries: Vec<Encrypted>) {
         *self

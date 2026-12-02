@@ -904,13 +904,9 @@ listeners:
   lan:
     listen: dns://192.168.1.2
 blocklists:
-  hagezi/pro:
-    url: https://lists.example/pro.txt
   pro:
     url: ftp://lists.example/pro.txt
     every: 10m
-  Pro:
-    url: https://lists.example/pro.txt
   unused:
     url: https://lists.example/unused.txt
 resolvers:
@@ -942,10 +938,8 @@ resolvers:
         .map(ToString::to_string)
         .collect();
     let expected = [
-        "blocklists.hagezi/pro: the name of a blocklist is that of its file in state_dir: write it with letters, digits, - and _ alone, as hagezi_pro",
         "blocklists.pro.url: \"ftp://lists.example/pro.txt\" is not a URL of http:// or https://: write it as https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
         "blocklists.pro.every: less than an hour is more often than a list's server takes, and lists change daily: write an hour at the least, as every: 24h",
-        "blocklists.Pro: its name and that of pro differ by their case alone, and each is that of its file in state_dir, which would be one file where the system doesn't tell them apart: write another name for one of them",
         "resolvers.lan.forward[0].domain: \"dns://lan.example.com\" is not a domain: write the name alone, as lan.example.com or 3.2.10.in-addr.arpa, with no scheme, port, path or wildcard",
         "resolvers.lan.forward[1].upstream: it is missing: write one or more servers to ask about the names of lan.example.com, as - 10.2.3.204. Without them, leave the domain out: its names are asked of the resolver's upstream",
         "resolvers.lan.forward[2].domain: lan.example.com. is forwarded already, by resolvers.lan.forward[0]: write each domain once, with all of its servers in its upstream",

@@ -28,10 +28,10 @@ const OWN: &[&str] = &[
 ];
 
 /// Whether a text is a name as a list writes one: of letters, digits, hyphens and underscores,
-/// with a dot between its parts, and more than one part.
+/// with a dot between its parts, and no address. One part alone is a name, as `com`, which
+/// blocks every name below it: a list may mean it.
 fn is_name(text: &str) -> bool {
     text.len() <= 253
-        && text.contains('.')
         && text.split('.').all(|label| {
             !label.is_empty()
                 && label.len() <= 63
@@ -42,17 +42,12 @@ fn is_name(text: &str) -> bool {
         && text.parse::<std::net::Ipv4Addr>().is_err()
 }
 
-/// What a line of a list is.
-enum Line {
-    Name(String),
-    Skipped,
-    Unreadable,
-}
-
-fn line(text: &str) -> Line {
+/// The names of a line of a list: none, of a comment or a blank line. None at all, of a line
+/// that is unreadable.
+fn line(text: &str) -> Option<Vec<String>> {
     let text = text.trim();
     if text.is_empty() || text.starts_with(['#', '!', '[']) {
-        return Line::Skipped;
+        return Some(Vec::new());
     }
     // What follows a # after a space is a comment.
     let text = text
@@ -64,34 +59,34 @@ fn line(text: &str) -> Line {
         .unwrap_or(text)
         .trim();
     let mut fields = text.split_whitespace();
-    let (first, second, third) = (
-        fields.next().unwrap_or_default(),
-        fields.next(),
-        fields.next(),
-    );
-    let name = match (second, third) {
+    let first = fields.next().unwrap_or_default();
+    let rest: Vec<&str> = fields.collect();
+    let said: Vec<&str> = if rest.is_empty() {
         // A name alone, or a rule of a domain: ||ads.example.com^, or *.ads.example.com.
-        (None, _) => {
-            let rule = first
-                .strip_prefix("||")
-                .and_then(|rest| rest.strip_suffix('^'));
-            rule.unwrap_or(first)
-                .strip_prefix("*.")
-                .unwrap_or(rule.unwrap_or(first))
-        }
-        // A line of a hosts file: an address, and the name.
-        (Some(name), None) if first.parse::<std::net::IpAddr>().is_ok() => name,
-        _ => return Line::Unreadable,
-    };
-    let name = name.trim_end_matches('.').to_ascii_lowercase();
-    if OWN.contains(&name.as_str()) {
-        return Line::Skipped;
-    }
-    if is_name(&name) {
-        Line::Name(name)
+        let rule = first
+            .strip_prefix("||")
+            .and_then(|rest| rest.strip_suffix('^'));
+        let name = rule.unwrap_or(first);
+        vec![name.strip_prefix("*.").unwrap_or(name)]
+    } else if first.parse::<std::net::IpAddr>().is_ok() {
+        // A line of a hosts file: an address, and its names, one or more.
+        rest
     } else {
-        Line::Unreadable
+        return None;
+    };
+    let mut names = Vec::new();
+    for name in said {
+        let name = name.trim_end_matches('.').to_ascii_lowercase();
+        if OWN.contains(&name.as_str()) {
+            continue;
+        }
+        // One name that is none makes the whole line unreadable.
+        if !is_name(&name) {
+            return None;
+        }
+        names.push(name);
     }
+    Some(names)
 }
 
 impl Blocklist {
@@ -102,9 +97,8 @@ impl Blocklist {
         let mut unreadable = 0;
         for text in text.trim_start_matches('\u{feff}').lines() {
             match line(text) {
-                Line::Name(name) => names.push(name),
-                Line::Skipped => {}
-                Line::Unreadable => unreadable += 1,
+                Some(found) => names.extend(found),
+                None => unreadable += 1,
             }
         }
         names.sort_unstable();
@@ -184,13 +178,15 @@ mod tests {
         let list = Blocklist::parse(
             "\u{feff}# a comment\r\n! another\r\n[Adblock Plus 2.0]\r\n\r\nads.example.com\r\n0.0.0.0 Tracker.example.net # ads\n127.0.0.1 localhost\n::1 ip6-localhost\n||rule.example.org^\n*.wild.example.org\nads.example.com.\n||example.com/ads^\n||example.com^$third-party\nads.example.com#ads\nnot a name at all\n0.0.0.0\nsingle\n",
         );
-        assert_eq!(list.len(), 4, "each once");
-        assert_eq!(list.unreadable, 5);
+        assert_eq!(list.len(), 5, "each once");
+        assert_eq!(list.unreadable, 4);
         assert_eq!(
             list.bytes(),
-            "ads.example.comrule.example.orgtracker.example.netwild.example.org".len() + 16
+            "ads.example.comrule.example.orgsingletracker.example.netwild.example.org".len() + 20
         );
         for blocked in [
+            "single",
+            "x.single",
             "ads.example.com",
             "ADS.Example.Com.",
             "x.y.ads.example.com",
@@ -212,5 +208,28 @@ mod tests {
             assert!(!list.blocks(not), "{not}");
         }
         assert!(Blocklist::parse("<html><body>503</body></html>\n").is_empty());
+    }
+
+    #[test]
+    fn a_line_of_a_hosts_file_gives_every_name_it_has() {
+        let list = Blocklist::parse(
+            "0.0.0.0 a.example.com b.example.com\tc.example.com # ads\n127.0.0.1 localhost router lan\n0.0.0.0 ok.example.com not/a/name\n",
+        );
+        assert_eq!(list.len(), 5);
+        for blocked in [
+            "a.example.com",
+            "b.example.com",
+            "c.example.com",
+            "router",
+            "x.lan",
+        ] {
+            assert!(list.blocks(blocked), "{blocked}");
+        }
+        assert!(!list.blocks("localhost"));
+        assert_eq!(
+            (list.unreadable, list.blocks("ok.example.com")),
+            (1, false),
+            "a name that is none makes its whole line unreadable"
+        );
     }
 }

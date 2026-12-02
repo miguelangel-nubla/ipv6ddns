@@ -152,7 +152,9 @@ A web server's `allow` is its listener's `allow`.
 | a permission of `challenges`: `credential` | `zone` |
 | a blocklist's `interval` | `every` |
 
-The names and addresses a key's dynamic updates change are kept in memory alone: after a restart, a DHCP server's names come back when it sends them again. Its challenges are kept in a file, `challenges-<resolver>,<key>,<zone>.json`, of another shape than 0.31's, which isn't read: a challenge a client left behind under 0.31 stays at the provider until it is written over.
+A DHCP server's names are kept in `state_dir`, as before, in a file of another name and shape, `names-<key>,<zone>.json`: 0.31's isn't read, so after the upgrade they come back when the server sends them again. The addresses a key's dynamic updates change are kept in memory alone. Its challenges are kept in a file, `challenges-<resolver>,<key>,<zone>.json`, of another shape than 0.31's, which isn't read: a challenge a client left behind under 0.31 stays at the provider until it is written over.
+
+The copies of the blocklists are named after a hash of their `url` now: the first start after the upgrade downloads each list again, and removes the copies of before.
 
 ### Certificates
 

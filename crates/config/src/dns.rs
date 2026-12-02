@@ -815,20 +815,8 @@ pub(crate) fn blocklists(
         return lists;
     };
     for (name, value) in map {
+        // Any name: its copy in state_dir is named after its URL.
         let path = format!("blocklists.{name}");
-        // Its name is that of its copy in state_dir.
-        if name.is_empty()
-            || !name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            problems.push(Problem::at(&path, "the name of a blocklist is that of its file in state_dir: write it with letters, digits, - and _ alone, as hagezi_pro"));
-            continue;
-        }
-        if let Some(other) = lists.keys().find(|other| other.eq_ignore_ascii_case(&name)) {
-            problems.push(Problem::at(&path, format!("its name and that of {other} differ by their case alone, and each is that of its file in state_dir, which would be one file where the system doesn't tell them apart: write another name for one of them")));
-            continue;
-        }
         let Some(section) = typed::<BlocklistSection>(value, &path, problems) else {
             continue;
         };

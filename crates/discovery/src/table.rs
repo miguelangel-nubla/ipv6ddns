@@ -193,6 +193,7 @@ impl Table {
             Event::OwnGone { ip, on } => self.own_gone(ip, &on, &mut effects),
             Event::Hint(hint) => self.hint(hint, now, &mut effects),
             Event::Name(claim) => self.claim(claim, now, &mut effects),
+            Event::Unnamed { name, origin } => self.unname(&name, &origin, &mut effects),
         }
         if effects.changed {
             self.generation += 1;
@@ -719,6 +720,36 @@ impl Table {
                 self.claims.pop_front();
             }
             self.claims.push_back((now, claim));
+        }
+    }
+
+    /// Takes the name from every host that origin gave it to, and from its claims that wait.
+    fn unname(&mut self, name: &str, origin: &NameOrigin, effects: &mut Effects) {
+        let Some(name) = HostName::clean(name) else {
+            return;
+        };
+        self.claims.retain(|(_, claim)| {
+            claim.origin != *origin || HostName::clean(&claim.name).as_ref() != Some(&name)
+        });
+        for (mac, host) in &mut self.hosts {
+            let Some(state) = host.names.get_mut(&name) else {
+                continue;
+            };
+            let before = state.said.len();
+            state.said.retain(|said| said.origin != *origin);
+            if state.said.len() == before {
+                continue;
+            }
+            effects.changed = true;
+            host.view = None;
+            if state.said.is_empty() {
+                host.names.remove(&name);
+                effects.notices.push(Notice::NameWithdrawn {
+                    mac: *mac,
+                    name: name.clone(),
+                    origin: origin.clone(),
+                });
+            }
         }
     }
 
