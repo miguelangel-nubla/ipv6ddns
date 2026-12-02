@@ -597,6 +597,8 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use hickory_proto::rr::rdata::opt::EdnsOption;
+
     use crate::{Address, parse_records};
 
     fn name(text: &str) -> Name {
@@ -1115,6 +1117,25 @@ mod tests {
             "Blocked aa NXDomain [bad.lan.example.com. 60 CNAME blocked.example.org.] [SOA blocked.example.org.]"
         );
 
+        assert_eq!(
+            ask("xads.example.org.", RecordType::A),
+            "ask xads.example.org. A after []",
+            "a name that only ends in the same letters is not of the list"
+        );
+        let now = Instant::now();
+        let mut longer = view(now);
+        longer.block.as_mut().unwrap().ttl = 300;
+        let Step::Reply(reply) =
+            longer.answer(&query("ads.example.org.", RecordType::A), true, now)
+        else {
+            panic!()
+        };
+        let soa = &reply.message.authorities[0];
+        let RData::SOA(data) = &soa.data else {
+            panic!()
+        };
+        assert_eq!((soa.ttl, data.minimum), (300, 300), "the block's TTL");
+
         // 0.0.0.0 and ::, and no data of another type.
         let now = Instant::now();
         let mut null = view(now);
@@ -1132,5 +1153,63 @@ mod tests {
             ask("ads.example.org.", RecordType::MX),
             "Blocked NoError [] [SOA ads.example.org.]"
         );
+    }
+    #[test]
+    fn edns_goes_neither_way_but_the_resolvers_own_and_why_upstream_failed() {
+        let now = Instant::now();
+        let view = view(now);
+        let option = |code: u16, data: &[u8]| EdnsOption::Unknown(code, data.to_vec());
+        let mut asked = query("www.example.org.", RecordType::A);
+        let mut edns = Edns::new();
+        edns.set_max_payload(4096).set_dnssec_ok(true);
+        for (code, data) in [
+            (10, &[1u8; 8][..]),
+            (8, &[0, 1, 24, 0, 192, 0, 2][..]),
+            (3, &[][..]),
+        ] {
+            edns.options_mut().insert(option(code, data));
+        }
+        asked.set_edns(edns);
+        let Step::Ask(pending) = view.answer(&asked, true, now) else {
+            panic!()
+        };
+        let sent = pending.upstream();
+        let edns = sent.edns.as_ref().unwrap();
+        assert_eq!(
+            (edns.max_payload(), edns.flags().dnssec_ok),
+            (UDP_SIZE, true)
+        );
+        assert!(
+            edns.options().as_ref().is_empty(),
+            "no option of the client's"
+        );
+
+        let mut answered = Message::new(0, MessageType::Response, OpCode::Query);
+        answered.metadata.response_code = ResponseCode::ServFail;
+        let mut theirs = Edns::new();
+        for (code, data) in [(3, &b"ns1"[..]), (10, &[2u8; 24][..]), (12, &[0u8; 40][..])] {
+            theirs.options_mut().insert(option(code, data));
+        }
+        theirs.options_mut().insert(option(15, &[0, 22]));
+        answered.set_edns(theirs);
+        let reply = pending.complete(Some(&answered), false).message;
+        let edns = reply.edns.unwrap();
+        assert_eq!(edns.max_payload(), UDP_SIZE);
+        let codes: Vec<u16> = edns
+            .options()
+            .as_ref()
+            .iter()
+            .map(|(code, _)| u16::from(*code))
+            .collect();
+        assert_eq!(codes, [15], "the extended error alone");
+
+        let plain = query("www.example.org.", RecordType::A);
+        let Step::Ask(pending) = view.answer(&plain, true, now) else {
+            panic!()
+        };
+        assert!(pending.upstream().edns.is_none(), "no EDNS, none upstream");
+        let reply = pending.complete(Some(&answered), false).message;
+        assert_eq!(reply.metadata.response_code, ResponseCode::ServFail);
+        assert!(reply.edns.is_none());
     }
 }
