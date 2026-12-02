@@ -9,12 +9,14 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::OpenOptionsExt;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
 use tokio::task::AbortHandle;
+use tracing::warn;
 
 use crate::Mac;
 use crate::links::Link;
@@ -172,6 +174,9 @@ struct Device {
     /// How many bytes the kernel gives at once: a read must ask for as many.
     buffer: usize,
     reader: AbortHandle,
+    /// Whether its reader stopped on an error, as when its interface went away: it is then
+    /// attached again at the next follow, though the interface keeps its index and MAC.
+    dead: AtomicBool,
 }
 
 fn attach(name: &str, filter: &[Instruction]) -> io::Result<(AsyncFd<File>, usize)> {
@@ -296,10 +301,17 @@ impl PacketSocket {
         let Ok(mut devices) = self.devices.lock() else {
             return failed;
         };
+        // The interfaces whose reader died: the groups they took are taken again.
+        let mut revived = Vec::new();
         devices.retain(|index, device| {
-            let stays = links
-                .iter()
-                .any(|link| link.index == *index && link.mac == device.mac);
+            let dead = device.dead.load(Ordering::Relaxed);
+            let stays = !dead
+                && links
+                    .iter()
+                    .any(|link| link.index == *index && link.mac == device.mac);
+            if dead {
+                revived.push(device.name.clone());
+            }
             if !stays {
                 device.reader.abort();
             }
@@ -329,7 +341,14 @@ impl PacketSocket {
                             nix::unistd::read(file.as_fd(), &mut bytes).map_err(io::Error::from)
                         })
                         .await;
-                    let Ok(length) = read else { return };
+                    let length = match read {
+                        Ok(length) => length,
+                        Err(error) => {
+                            warn!(%error, interface = %device.name, "discovery: reading a packet filter device failed: it is attached again at the next look at the interfaces");
+                            device.dead.store(true, Ordering::Relaxed);
+                            return;
+                        }
+                    };
                     for frame in frames(&bytes[..length], index, mac) {
                         if heard.send(frame).await.is_err() {
                             return;
@@ -343,8 +362,16 @@ impl PacketSocket {
                 mac,
                 buffer,
                 reader: reader.abort_handle(),
+                dead: AtomicBool::new(false),
             });
             let _ = ready.send(Arc::clone(&device));
+            if revived.contains(&device.name)
+                && let Ok(groups) = self.groups.lock()
+            {
+                for (name, group) in groups.iter().filter(|(name, _)| *name == device.name) {
+                    let _ = multicast(SIOCADDMULTI, name, *group);
+                }
+            }
             devices.insert(link.index, device);
         }
         failed
