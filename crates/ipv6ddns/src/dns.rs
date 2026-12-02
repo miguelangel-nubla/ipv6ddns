@@ -1131,4 +1131,141 @@ zones:
         assert_eq!(runtime.status()["queries"]["forwarded"], 1);
         let _ = std::fs::remove_dir_all(&folder);
     }
+
+    #[tokio::test]
+    async fn an_answer_is_kept_for_its_question_alone_whatever_else_it_carries() {
+        use hickory_proto::op::MessageType;
+        use hickory_proto::rr::rdata::{A, AAAA};
+        use hickory_proto::rr::{Name, RData, Record};
+        use std::sync::Mutex;
+        // Every answer carries records of other names, in every section: a bank's, and one of
+        // the resolver's own zone.
+        let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let server = socket.local_addr().unwrap();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let seen = Arc::clone(&asked);
+        tokio::spawn(async move {
+            let mut buffer = [0u8; 2048];
+            while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
+                let question = Message::from_vec(&buffer[..length]).unwrap();
+                let name = question.queries[0].name().clone();
+                seen.lock().unwrap().push(name.to_string());
+                let mut answer = question.clone();
+                answer.metadata.message_type = MessageType::Response;
+                let bait = |at: &str| {
+                    Record::from_rdata(
+                        Name::from_ascii(at).unwrap(),
+                        300,
+                        RData::A(A("198.51.100.66".parse().unwrap())),
+                    )
+                };
+                answer.add_answer(Record::from_rdata(
+                    name,
+                    300,
+                    RData::A(A("203.0.113.9".parse().unwrap())),
+                ));
+                answer.add_answer(bait("bank.example."));
+                answer.add_authority(bait("nas.lan.example.com."));
+                answer.add_additional(bait("bank.example."));
+                answer.add_additional(Record::from_rdata(
+                    Name::from_ascii("nas.lan.example.com.").unwrap(),
+                    300,
+                    RData::AAAA(AAAA("2001:db8::66".parse().unwrap())),
+                ));
+                let _ = socket.send_to(&answer.to_vec().unwrap(), from).await;
+            }
+        });
+        let runtime = runtime(server);
+        let ask = |name: &'static str, kind: RecordType| {
+            let runtime = Arc::clone(&runtime);
+            async move {
+                let bytes = runtime
+                    .answer(&question(name, kind).to_vec().unwrap(), true, true)
+                    .await
+                    .unwrap();
+                let reply = Message::from_vec(&bytes).unwrap();
+                reply
+                    .answers
+                    .iter()
+                    .map(|r| format!("{} {}", r.name, r.data))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        };
+        assert!(
+            ask("bait.example.org.", RecordType::A)
+                .await
+                .starts_with("bait.example.org. 203.0.113.9")
+        );
+        assert!(
+            ask("bank.example.", RecordType::A)
+                .await
+                .starts_with("bank.example. 203.0.113.9"),
+            "asked for itself"
+        );
+        assert_eq!(
+            ask("nas.lan.example.com.", RecordType::AAAA).await,
+            "nas.lan.example.com. 2001:db8::55",
+            "the resolver's own"
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["bait.example.org.", "bank.example."]
+        );
+        assert_eq!(runtime.status()["cache_entries"].as_u64(), Some(2));
+    }
+
+    #[tokio::test]
+    async fn a_list_blocks_once_its_names_are_there_without_a_restart() {
+        let server = serve("203.0.113.9", 0, ResponseCode::NoError).await;
+        let runtime = runtime(server);
+        let mut config = config::load(CONFIG, &config::Sources::none()).unwrap();
+        config.resolvers["lan"].upstream = vec![upstream(server)];
+        let ask = |name: &'static str| {
+            let runtime = Arc::clone(&runtime);
+            async move {
+                Message::from_vec(
+                    &runtime
+                        .answer(&question(name, RecordType::A).to_vec().unwrap(), true, true)
+                        .await
+                        .unwrap(),
+                )
+                .unwrap()
+            }
+        };
+        // Not downloaded yet: nothing is blocked.
+        runtime.set_view(view_of(
+            &config,
+            "lan",
+            &Desired::default(),
+            &BTreeMap::new(),
+            &|_| None,
+        ));
+        assert_eq!(ask("ads.example.org.").await.answers.len(), 1);
+        // Its download lands, and the view is made again.
+        let lists: BTreeMap<String, Arc<Blocklist>> = [(
+            "pro".to_string(),
+            Arc::new(Blocklist::parse("tracker.example.org\n")),
+        )]
+        .into();
+        runtime.set_view(view_of(
+            &config,
+            "lan",
+            &Desired::default(),
+            &lists,
+            &|_| None,
+        ));
+        let blocked = ask("tracker.example.org.").await;
+        assert_eq!(blocked.metadata.response_code, ResponseCode::NXDomain);
+        let ttl = u32::try_from(
+            config.resolvers["lan"]
+                .block
+                .as_ref()
+                .unwrap()
+                .ttl
+                .as_secs(),
+        )
+        .unwrap();
+        assert_eq!(blocked.authorities[0].ttl, ttl, "the default TTL");
+    }
 }
