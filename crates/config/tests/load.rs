@@ -210,6 +210,46 @@ fn a_configuration_is_read_into_its_types() {
 fn a_secret_is_in_no_dump_of_the_configuration() {
     let dump = format!("{:?}", good());
     assert!(!dump.contains("t0ken") && !dump.contains("abc"), "{dump}");
+    // A key's TSIG secret and the key of Home Assistant's device, whose bytes are no text.
+    let text = r#"
+listeners:
+  home:
+    listen: dns://192.168.1.2
+  device:
+    listen: esphome://192.168.1.0/24
+resolvers:
+  home:
+    listeners:
+      - home
+    upstream: 1.1.1.1
+    updates:
+      keys:
+        nas:
+          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          permissions:
+            - names:
+                zone: lan.example.com
+homeassistant:
+  listeners:
+    - device
+  key: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+"#;
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert_eq!(
+        config.homeassistant.as_ref().unwrap().key,
+        Some([1; 32]),
+        "it is read"
+    );
+    let dump = format!("{config:?} {config:#?}");
+    for secret in [
+        format!("{:?}", b"0123456789abcdef0123456789abcdef".to_vec()),
+        format!("{:#?}", b"0123456789abcdef0123456789abcdef".to_vec()),
+        format!("{:?}", [1u8; 32]),
+        format!("{:#?}", [1u8; 32]),
+        "48, 49, 50".to_string(),
+    ] {
+        assert!(!dump.contains(&secret), "{dump}");
+    }
 }
 
 #[test]
