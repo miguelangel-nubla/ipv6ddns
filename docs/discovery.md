@@ -90,7 +90,7 @@ The network's public IPv4 has no MAC, so discovery can't find it. It comes from 
 
 ## Interfaces
 
-Local discovery runs on every interface that is up, isn't a loopback, and has a MAC. Two keys change that:
+Local discovery runs on every interface that is up, isn't a loopback, has a MAC, and isn't plainly a bridge or virtual cable of containers or virtual machines. Two keys change that:
 
 - `interfaces` limits discovery to the interfaces you name.
 - `exclude_interfaces` leaves some out.
@@ -108,14 +108,27 @@ Each entry is a name, or a pattern of names, as a shell has them:
 
 A pattern that can't be read, as `eth[0` with its `[` not closed, is an error at its key, which `--check` shows.
 
-On a machine that runs containers, leave their bridges out. Otherwise the containers count as hosts, and the probes go onto their networks:
+On a machine that runs containers or virtual machines, their bridges are left out by themselves: the containers would count as hosts, and the probes would go onto their networks, where nothing answers that is worth a name. These names are left out:
+
+| Patterns | Of |
+|---|---|
+| `docker*`, `br-` and twelve hex digits, as `br-3f2a1b4c5d6e` | Docker |
+| `veth*` | the cable of a container to its bridge |
+| `cni*`, `flannel*`, `cali*`, `cilium*`, `weave*`, `kube-*` | Kubernetes |
+| `podman*` | Podman |
+| `virbr*`, `vnet*` | libvirt |
+| `lxcbr*`, `lxdbr*`, `incusbr*` | LXC, LXD and Incus |
+| `hassio` | Home Assistant's Supervisor |
+| `vboxnet*`, `vmnet*` | VirtualBox and VMware |
+
+Other bridges, as OpenWrt's `br-lan`, a `br0` or macOS's `bridge0`, are often the LAN itself, and stay in. To run discovery on one of the interfaces above, name it in `interfaces`, by its name or a pattern that takes it, as `docker0` or `*`: with `interfaces`, only what it names is taken.
+
+Leave out others in the same way:
 
 ```yaml
 discovery:
   exclude_interfaces:
-    - docker*
-    - br-*
-    - veth*
+    - tap*
 ```
 
 Interfaces without a MAC are left out, along with their own addresses. PPP links, WireGuard and other tunnels are such interfaces. A host is identified by its MAC, and there isn't one there. To publish this machine's address on such an interface, use a [source](sources.md).
