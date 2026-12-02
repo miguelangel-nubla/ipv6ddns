@@ -358,7 +358,8 @@ web:
         lan.asks(&["nas.home.arpa", "AAAA", "+short"]),
         ["2001:db8:e2e::2", "2001:db8:e2e::3"]
     );
-    // A client of another network is refused: the socket answers its own network's.
+    // A client of another network is answered too: without an allow, every client that
+    // reaches the resolver is.
     ip(&[
         "addr",
         "add",
@@ -382,7 +383,7 @@ web:
         .output()
         .unwrap();
     let other = String::from_utf8_lossy(&other.stdout).into_owned();
-    assert!(other.contains("status: REFUSED"), "{other}");
+    assert!(other.contains("status: NOERROR"), "{other}");
 
     let status = get("127.0.0.1:18054", "/status.json").await;
     assert!(status.starts_with("HTTP/1.1 200"), "{status}");
