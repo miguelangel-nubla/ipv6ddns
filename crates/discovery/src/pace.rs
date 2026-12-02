@@ -20,15 +20,16 @@ pub const PACE: Duration = Duration::from_millis(10);
 /// are minutes apart, so one that waits that long is still in time.
 pub const WAITING: usize = 4096;
 
-/// Gives each request of the table to the protocol of its address's family, one each
-/// [`PACE`]. One past the [`WAITING`], or that a protocol has no room for, is dropped: an
-/// address not asked again expires on time.
+/// Gives each request of the table, and of the solicitation, to the protocol of its address's
+/// family, one each [`PACE`] of both together. One past the [`WAITING`], or that a protocol
+/// has no room for, is dropped: an address not asked again expires on time, and one solicited
+/// is asked again at the next minute.
 #[cfg_attr(
     not(any(target_os = "linux", target_vendor = "apple")),
     allow(dead_code, reason = "only these systems send what the table asks")
 )]
 pub(crate) async fn by_family(
-    mut requests: mpsc::Receiver<Request>,
+    (mut requests, mut solicited): (mpsc::Receiver<Request>, mpsc::Receiver<Request>),
     ndp: mpsc::Sender<Request>,
     arp: mpsc::Sender<Request>,
     stop: CancellationToken,
@@ -36,6 +37,8 @@ pub(crate) async fn by_family(
     let mut waiting: VecDeque<Request> = VecDeque::new();
     let mut pace = interval(PACE);
     pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // Whether the solicitation still sends: without it, only the table does.
+    let mut soliciting = true;
     loop {
         tokio::select! {
             () = stop.cancelled() => return,
@@ -43,6 +46,11 @@ pub(crate) async fn by_family(
                 Some(request) if waiting.len() < WAITING => waiting.push_back(request),
                 Some(_) => {}
                 None => return,
+            },
+            request = solicited.recv(), if soliciting => match request {
+                Some(request) if waiting.len() < WAITING => waiting.push_back(request),
+                Some(_) => {}
+                None => soliciting = false,
             },
             _ = pace.tick(), if !waiting.is_empty() => {
                 let Some(request) = waiting.pop_front() else { continue };
@@ -168,7 +176,12 @@ mod tests {
         let (ndp_tx, mut ndp) = mpsc::channel(256);
         let (arp_tx, mut arp) = mpsc::channel(256);
         let stop = CancellationToken::new();
-        let task = tokio::spawn(by_family(rx, ndp_tx, arp_tx, stop.clone()));
+        let task = tokio::spawn(by_family(
+            (rx, mpsc::channel(1).1),
+            ndp_tx,
+            arp_tx,
+            stop.clone(),
+        ));
         for last in 0..200u16 {
             let ip = if last % 2 == 0 {
                 format!("2001:db8::{last:x}")
@@ -197,6 +210,50 @@ mod tests {
         task.await.unwrap();
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn the_solicitations_share_the_pace_of_the_table() {
+        let (table_tx, table_rx) = mpsc::channel(256);
+        let (solicit_tx, solicit_rx) = mpsc::channel(256);
+        let (ndp_tx, mut ndp) = mpsc::channel(256);
+        let (arp_tx, _arp) = mpsc::channel(256);
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(by_family(
+            (table_rx, solicit_rx),
+            ndp_tx,
+            arp_tx,
+            stop.clone(),
+        ));
+        for n in 0..100u16 {
+            let request = Request::Resolve {
+                ip: format!("2001:db8::{n:x}").parse().unwrap(),
+                on: Interface::new("eth0"),
+            };
+            table_tx.send(request.clone()).await.unwrap();
+            solicit_tx.send(request).await.unwrap();
+        }
+        // The solicitation ending leaves the table's going.
+        drop(solicit_tx);
+        let began = Instant::now();
+        for _ in 0..200 {
+            ndp.recv().await.unwrap();
+        }
+        assert!(
+            began.elapsed() >= Duration::from_millis(1990),
+            "{:?}",
+            began.elapsed()
+        );
+        table_tx
+            .send(Request::Resolve {
+                ip: "2001:db8::ffff".parse().unwrap(),
+                on: Interface::new("eth0"),
+            })
+            .await
+            .unwrap();
+        assert!(ndp.recv().await.is_some());
+        stop.cancel();
+        task.await.unwrap();
+    }
+
     /// The worst a network of a thousand hosts makes the table ask: every address seen in the
     /// same instant, so that all their checks are due together, and none of them answering, so
     /// that each is checked as often as it can be before it expires.
@@ -212,7 +269,12 @@ mod tests {
         let (reports, hosts, requests, table) = crate::run::start(Config::default(), stop.clone());
         let (ndp_tx, mut ndp) = mpsc::channel(256);
         let (arp_tx, _arp) = mpsc::channel(256);
-        let pacer = tokio::spawn(by_family(requests, ndp_tx, arp_tx, stop.clone()));
+        let pacer = tokio::spawn(by_family(
+            (requests, mpsc::channel(1).1),
+            ndp_tx,
+            arp_tx,
+            stop.clone(),
+        ));
         let began = Instant::now();
         let origin = Origin::Protocol {
             protocol: Protocol::Ndp,

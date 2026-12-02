@@ -134,16 +134,18 @@ mod system {
         ));
         let (ndp_tx, ndp_requests) = mpsc::channel(REQUESTS);
         let (arp_tx, arp_requests) = mpsc::channel(REQUESTS);
+        // The solicitations wait their turn with the table's requests.
+        let (solicit_tx, solicited) = mpsc::channel(crate::pace::WAITING);
         if !settings.solicit.is_empty() {
             tasks.spawn(crate::solicit::running::run(
                 settings.solicit.clone(),
                 links_rx.clone(),
-                ndp_tx.clone(),
+                solicit_tx,
                 stop.clone(),
             ));
         }
         tasks.spawn(crate::pace::by_family(
-            requests,
+            (requests, solicited),
             ndp_tx,
             arp_tx,
             stop.clone(),
