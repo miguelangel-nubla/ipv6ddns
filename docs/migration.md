@@ -124,6 +124,8 @@ The protocols have no switches now: each runs where the system has it. So `disco
 
 A source's `interval` is `every`. A push source's `state_file` is gone: its addresses are kept in `push-<name>.json`, in `state_dir`.
 
+An `http`, `dns`, `command` or `homeassistant` source has no `lifetime` now, and one that has it is refused: remove it. Its addresses don't expire: a run that fails keeps them, however long, and shows its error in the report, and a run that works takes their place. A run that fails in part, as one `family` of two, changes the family it told and keeps the other: see [sources: runs](sources.md#runs). A push source's `lifetime` is as it was.
+
 ### The web server and the listeners
 
 There is one web server, `web`, and it serves on listeners, as the resolvers do. A listener's entry is a URL of its scheme: a port alone is written as `http://8053`, and a list is a list, not words with commas between them.

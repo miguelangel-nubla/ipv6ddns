@@ -229,7 +229,7 @@ zones:
     ttl: 5m
 ```
 
-The state is one or more addresses, separated by commas, semicolons or spaces. When the state changes, the source has the new addresses at once, in place of the old ones. An empty state means the source has no addresses, and the old ones go at once, as they do for a [command](sources.md#runs-and-lifetimes) that prints nothing.
+The state is one or more addresses, separated by commas, semicolons or spaces. When the state changes, the source has the new addresses at once, in place of the old ones. An empty state means the source has no addresses, and the old ones go at once, as they do for a [command](sources.md#runs) that prints nothing.
 
 Nothing else takes the addresses away. Home Assistant sends a state only when it changes, so one that stays the same for weeks is kept for weeks. The source has no `lifetime`.
 

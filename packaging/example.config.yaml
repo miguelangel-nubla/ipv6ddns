@@ -40,7 +40,6 @@ sources:
       - --ipv4
       - ifconfig.me
     every: 3m
-    lifetime: 10m
   # Addresses that don't change, or that discovery can't reach.
   fixed:
     type: static

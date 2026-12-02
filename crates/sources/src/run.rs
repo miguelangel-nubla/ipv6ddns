@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::sync::{Notify, watch};
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until};
+use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -15,7 +15,7 @@ use crate::{Kept, Source};
 /// How a source is doing, and what it gives now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
-    /// The addresses it gives now: what it last told, and has not expired.
+    /// The addresses it gives now: what it last told, of each family, kept while it fails.
     pub addresses: BTreeSet<IpAddr>,
     /// The IPv6 prefix of its router's LAN, of a push source whose router sends it.
     pub prefix: Option<values::Prefix>,
@@ -62,14 +62,14 @@ fn within(every: Duration) -> Duration {
 }
 
 /// Asks the source every `every`, and publishes what it gives, until `stop`. `changed` is
-/// told each time its addresses do, as when one expires.
+/// told each time its addresses do. What it told stays while it fails, however long: see
+/// [`Kept`].
 ///
 /// An error is logged when it starts, and when it is over: not each time while it lasts.
 pub async fn run(
     name: String,
     mut source: Box<dyn Source>,
     every: Duration,
-    lifetime: Duration,
     status: watch::Sender<Status>,
     changed: Arc<Notify>,
     stop: CancellationToken,
@@ -79,47 +79,35 @@ pub async fn run(
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failing: Option<String> = None;
     loop {
-        let expiry = kept.next_expiry(Instant::now());
-        let asks = tokio::select! {
+        tokio::select! {
             () = stop.cancelled() => return,
-            _ = ticks.tick() => true,
-            () = async { match expiry { Some(at) => sleep_until(at).await, None => std::future::pending().await } } => false,
+            _ = ticks.tick() => {}
+        }
+        let outcome = tokio::select! {
+            () = stop.cancelled() => return,
+            outcome = source.ask(within(every)) => outcome,
         };
+        let differs = kept.take(&outcome);
         let mut now = status.borrow().clone();
-        if asks {
-            let outcome = tokio::select! {
-                () = stop.cancelled() => return,
-                outcome = source.ask(within(every)) => outcome,
-            };
-            kept.take(&outcome, lifetime, Instant::now());
-            now.asked += 1;
-            match (&outcome.error, &failing) {
-                (Some(error), was) if was.as_ref() != Some(error) => {
-                    warn!(source = %name, "source {name}: {error}: what it told before stays for its lifetime, and it is asked again every {} seconds", every.as_secs());
-                }
-                (None, Some(_)) => info!(source = %name, "source {name}: it answers again"),
-                _ => {}
+        now.asked += 1;
+        match (&outcome.error, &failing) {
+            (Some(error), was) if was.as_ref() != Some(error) => {
+                warn!(source = %name, "source {name}: {error}: it keeps what it told before of what this run could not tell, and it is asked again every {} seconds", every.as_secs());
             }
-            now.failed += u64::from(outcome.error.is_some());
-            if outcome.error.is_none() {
-                now.last_success = Some(
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |since| since.as_secs()),
-                );
-            }
-            failing.clone_from(&outcome.error);
-            now.error = outcome.error;
+            (None, Some(_)) => info!(source = %name, "source {name}: it answers again"),
+            _ => {}
         }
-        let addresses = kept.addresses(Instant::now());
-        let differs = addresses != now.addresses;
-        if !asks && !differs {
-            continue;
+        now.failed += u64::from(outcome.error.is_some());
+        if outcome.error.is_none() {
+            now.last_success = Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs()),
+            );
         }
-        if !asks {
-            warn!(source = %name, "source {name}: an address it told expired, and it has not told it again");
-        }
-        now.addresses = addresses;
+        failing.clone_from(&outcome.error);
+        now.error = outcome.error;
+        now.addresses.clone_from(kept.addresses());
         status.send_replace(now);
         if differs {
             changed.notify_one();
@@ -145,13 +133,28 @@ mod tests {
         }
     }
 
+    fn told(list: &[&str], error: Option<&str>) -> Outcome {
+        Outcome {
+            addresses: list.iter().map(|ip| ip.parse().unwrap()).collect(),
+            error: error.map(str::to_string),
+        }
+    }
+
+    fn addresses(status: &watch::Receiver<Status>) -> Vec<String> {
+        status
+            .borrow()
+            .addresses
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn it_asks_at_once_and_again_and_what_it_told_expires() {
-        let told = |ip: &str| Outcome {
-            addresses: [ip.parse().unwrap()].into(),
-            error: None,
-        };
-        let source = Fake(VecDeque::from([told("203.0.113.5"), told("203.0.113.6")]));
+    async fn it_asks_at_once_and_again_and_keeps_what_it_told_while_it_fails() {
+        let source = Fake(VecDeque::from([
+            told(&["203.0.113.5"], None),
+            told(&["203.0.113.6"], None),
+        ]));
         let (tx, mut status) = watch::channel(Status::default());
         let (changed, stop) = (Arc::new(Notify::new()), CancellationToken::new());
         let every = Duration::from_secs(300);
@@ -159,19 +162,10 @@ mod tests {
             "wan".into(),
             Box::new(source),
             every,
-            every * 3,
             tx,
             Arc::clone(&changed),
             stop.clone(),
         ));
-        let addresses = |status: &watch::Receiver<Status>| -> Vec<String> {
-            status
-                .borrow()
-                .addresses
-                .iter()
-                .map(ToString::to_string)
-                .collect()
-        };
 
         status.changed().await.unwrap();
         assert_eq!(addresses(&status), ["203.0.113.5"]);
@@ -183,26 +177,59 @@ mod tests {
             "five minutes later, another"
         );
 
-        // It fails from now on: the address stays for its lifetime, and then goes.
-        status.changed().await.unwrap();
-        assert_eq!(addresses(&status), ["203.0.113.6"]);
-        assert_eq!(status.borrow().error.as_deref(), Some("no answer"));
-        let start = Instant::now();
+        // It fails from now on, for days: the address stays, and the error is said.
+        let start = tokio::time::Instant::now();
         status
-            .wait_for(|status| status.addresses.is_empty())
+            .wait_for(|status| status.failed >= 3 * 24 * 12)
             .await
             .unwrap();
-        assert_eq!(
-            start.elapsed(),
-            Duration::from_secs(600),
-            "a lifetime after it was last told"
-        );
-        assert_eq!(status.borrow().failed, 3);
+        assert!(start.elapsed() >= Duration::from_secs(3 * 24 * 3600 - 300));
+        assert_eq!(addresses(&status), ["203.0.113.6"]);
+        assert_eq!(status.borrow().error.as_deref(), Some("no answer"));
 
         stop.cancel();
         task.await.unwrap();
         assert_eq!(within(Duration::from_secs(300)), Duration::from_secs(60));
         assert_eq!(within(Duration::from_secs(10)), Duration::from_secs(9));
         assert_eq!(within(Duration::from_secs(1)), Duration::from_millis(500));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_run_that_fails_in_part_tells_the_part_it_could() {
+        let source = Fake(VecDeque::from([
+            told(&["203.0.113.5", "2001:db8::1"], None),
+            Outcome::failed("no answer"),
+            told(&["2001:db8::2"], Some("no service told the IPv4 address")),
+            told(&["203.0.113.6"], Some("no service told the IPv6 address")),
+            told(&["203.0.113.7"], None),
+        ]));
+        let (tx, mut status) = watch::channel(Status::default());
+        let (changed, stop) = (Arc::new(Notify::new()), CancellationToken::new());
+        let task = tokio::spawn(run(
+            "wan".into(),
+            Box::new(source),
+            Duration::from_secs(60),
+            tx,
+            changed,
+            stop.clone(),
+        ));
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            status.changed().await.unwrap();
+            seen.push(addresses(&status));
+        }
+        assert_eq!(
+            seen,
+            [
+                vec!["203.0.113.5", "2001:db8::1"],
+                vec!["203.0.113.5", "2001:db8::1"],
+                vec!["203.0.113.5", "2001:db8::2"],
+                vec!["203.0.113.6", "2001:db8::2"],
+                vec!["203.0.113.7"],
+            ]
+        );
+        assert_eq!(status.borrow().error, None);
+        stop.cancel();
+        task.await.unwrap();
     }
 }
