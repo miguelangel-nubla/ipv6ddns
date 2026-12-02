@@ -28,10 +28,10 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 /// What a command prints last when every part of it worked.
 const DONE: &str = "ipv6ddns-done";
 /// How long dnsmasq is given to serve what it was told.
-const SERVED: Duration = Duration::from_secs(10);
+const SERVED: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// How long it is asked without any server answering before the reload is taken as done:
 /// it restarts, or is not where it is asked.
-const NOBODY: Duration = Duration::from_secs(3);
+const NOBODY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
 
 /// OpenWrt, over SSH: the names are the `domain` sections of dnsmasq's configuration, which have no
 /// zone and no TTL. A static lease of the same name is a `host` section, and is never touched.
@@ -66,7 +66,14 @@ pub struct OpenWrt {
     unapplied: AtomicBool,
     /// Whether the log already told the fingerprint of a host that is not pinned.
     told: AtomicBool,
+    /// What a test's router prints for a command, in place of SSH.
+    #[cfg(test)]
+    fake: Option<FakeRun>,
 }
+
+/// What a test's router prints for a command.
+#[cfg(test)]
+type FakeRun = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
 
 /// A `domain` section of dnsmasq's configuration: a name and one address.
 #[derive(Debug, PartialEq, Eq)]
@@ -248,10 +255,16 @@ impl OpenWrt {
             zone: settings.zone,
             unapplied: AtomicBool::new(false),
             told: AtomicBool::new(false),
+            #[cfg(test)]
+            fake: None,
         })
     }
 
     async fn run(&self, command: &str) -> Result<String, Error> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return Ok(fake(command));
+        }
         let output = self.ssh.run(command).await.map_err(Error::new)?;
         if self.ssh.host_key.is_none() && !self.told.swap(true, Ordering::Relaxed) {
             warn!(
@@ -335,6 +348,8 @@ impl Provider for OpenWrt {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex as StdMutex};
+
     use super::*;
 
     const SHOWN: &str = "\
@@ -449,6 +464,228 @@ dhcp.cfg0df37d.ip='it's broken'
             looked_up(";; connection timed out; no servers could be reached\n"),
             (false, set(&[]))
         );
+        for unreached in [
+            "nslookup: write to '127.0.0.1': Connection refused\n",
+            "sh: nslookup: not found\n",
+        ] {
+            assert_eq!(looked_up(unreached), (false, set(&[])), "{unreached}");
+        }
+        let capitals = "Server:\t\t127.0.0.1\nAddress:\t127.0.0.1:53\n\nName:\tnas.lan\nAddress: 2001:DB8::1\n";
+        assert_eq!(looked_up(capitals), (true, set(&["2001:db8::1"])));
+    }
+
+    /// How the fake router's dnsmasq serves what it was told.
+    #[derive(Clone, Copy, Default, PartialEq)]
+    enum Dnsmasq {
+        /// At once after the reload.
+        #[default]
+        AtOnce,
+        /// After it is asked this many times since the reload.
+        After(u32),
+        /// Never: it serves what it had.
+        Never,
+        /// Nobody answers at 127.0.0.1.
+        Nobody,
+    }
+
+    /// One `domain` section: its id, name and address.
+    type Domain = (String, String, String);
+
+    /// A router with uci and dnsmasq, as the commands of the provider see them.
+    #[derive(Default)]
+    struct Router {
+        /// The sections as uci shows them, changes that wait included.
+        shown: Vec<Domain>,
+        /// The sections as committed.
+        committed: Vec<Domain>,
+        /// What dnsmasq serves of nas.lan.
+        served: Vec<String>,
+        dnsmasq: Dnsmasq,
+        /// Lookups since the last reload.
+        asked: u32,
+        /// How many commits to fail yet.
+        fail_commit: u32,
+        /// The commits and reloads that ran.
+        ran: Vec<String>,
+    }
+
+    impl Router {
+        fn show(&self) -> String {
+            self.shown
+                .iter()
+                .map(|(id, name, ip)| {
+                    format!("dhcp.{id}=domain\ndhcp.{id}.name='{name}'\ndhcp.{id}.ip='{ip}'\n")
+                })
+                .collect()
+        }
+
+        /// What the router prints for a command, whose parts run while each works.
+        fn run(&mut self, command: &str) -> String {
+            let mut output = String::new();
+            for part in command.split(" && ") {
+                let unquoted = |v: &str| v.trim_matches('\'').to_string();
+                if part == "uci -X show dhcp" {
+                    output += &self.show();
+                } else if part == "uci changes dhcp" {
+                    if self.shown != self.committed {
+                        output += "dhcp.waiting='1'\n";
+                    }
+                } else if let Some(id) = part.strip_prefix("uci delete dhcp.") {
+                    self.shown.retain(|s| s.0 != id);
+                } else if let Some(rest) = part.strip_prefix("uci set dhcp.") {
+                    let (key, value) = rest.split_once('=').unwrap();
+                    match key.split_once('.') {
+                        None => self.shown.push((key.into(), String::new(), String::new())),
+                        Some((id, option)) => {
+                            let section = self.shown.iter_mut().find(|s| s.0 == id).unwrap();
+                            match option {
+                                "name" => section.1 = unquoted(value),
+                                _ => section.2 = unquoted(value),
+                            }
+                        }
+                    }
+                } else if part == "uci commit dhcp" {
+                    self.ran.push("commit".into());
+                    if self.fail_commit > 0 {
+                        self.fail_commit -= 1;
+                        return output;
+                    }
+                    self.committed = self.shown.clone();
+                } else if part == "/etc/init.d/dnsmasq reload" {
+                    self.ran.push("reload".into());
+                    self.asked = 0;
+                } else if part.starts_with("echo ") {
+                    output += &format!("{DONE}\n");
+                } else if part.starts_with("nslookup 'nas.lan' 127.0.0.1") {
+                    self.asked += 1;
+                    let ready = match self.dnsmasq {
+                        Dnsmasq::AtOnce => true,
+                        Dnsmasq::After(times) => self.asked > times,
+                        Dnsmasq::Never => false,
+                        Dnsmasq::Nobody => {
+                            return "nslookup: write to '127.0.0.1': Connection refused\n".into();
+                        }
+                    };
+                    if ready {
+                        self.served = self
+                            .committed
+                            .iter()
+                            .filter(|s| s.1 == "nas.lan")
+                            .map(|s| s.2.clone())
+                            .collect();
+                    }
+                    output += "Server:\t\t127.0.0.1\nAddress:\t127.0.0.1:53\n\n";
+                    for ip in &self.served {
+                        output += &format!("Name:\tnas.lan\nAddress: {ip}\n");
+                    }
+                } else {
+                    panic!("no such command: {part}");
+                }
+            }
+            output
+        }
+    }
+
+    fn provider(router: &Arc<StdMutex<Router>>) -> OpenWrt {
+        let settings = serde_json::json!({"address": "192.168.1.1", "username": "root", "password": "x", "zone": "lan"});
+        let mut openwrt = OpenWrt::new(serde_json::from_value(settings).unwrap()).unwrap();
+        let router = Arc::clone(router);
+        openwrt.fake = Some(Arc::new(move |command: &str| {
+            router.lock().unwrap().run(command)
+        }));
+        openwrt
+    }
+
+    fn addresses(list: &[&str]) -> Values {
+        Values::Addresses(set(list))
+    }
+
+    /// The commits and reloads that ran since it was last asked.
+    fn ran(router: &Arc<StdMutex<Router>>) -> Vec<String> {
+        std::mem::take(&mut router.lock().unwrap().ran)
+    }
+
+    #[tokio::test]
+    async fn once_right_an_update_writes_nothing() {
+        let router = Arc::new(StdMutex::new(Router::default()));
+        let openwrt = provider(&router);
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        let wanted = addresses(&["2001:db8::1", "192.168.1.9"]);
+        openwrt.set(&name, &wanted).await.unwrap();
+        assert_eq!(ran(&router), ["commit", "reload"]);
+        assert_eq!(router.lock().unwrap().committed.len(), 2);
+        openwrt.set(&name, &wanted).await.unwrap();
+        assert!(ran(&router).is_empty(), "no commit and no reload");
+    }
+
+    #[tokio::test]
+    async fn what_was_not_committed_is_by_the_next_update() {
+        let router = Arc::new(StdMutex::new(Router {
+            fail_commit: 1,
+            ..Router::default()
+        }));
+        let openwrt = provider(&router);
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        let wanted = addresses(&["2001:db8::1"]);
+        let error = openwrt.set(&name, &wanted).await.unwrap_err().to_string();
+        assert!(error.contains("a command of uci failed"), "{error}");
+        // uci shows what waits as if it were committed: nothing to change, and it commits.
+        ran(&router);
+        openwrt.set(&name, &wanted).await.unwrap();
+        assert_eq!(ran(&router), ["commit", "reload"]);
+        assert_eq!(router.lock().unwrap().committed.len(), 1);
+
+        // Another process, which knows nothing of it, finds what waits all the same.
+        router.lock().unwrap().fail_commit = 1;
+        let other = addresses(&["2001:db8::2"]);
+        let error = openwrt.set(&name, &other).await.unwrap_err().to_string();
+        assert!(error.contains("a command of uci failed"), "{error}");
+        ran(&router);
+        provider(&router).set(&name, &other).await.unwrap();
+        assert_eq!(ran(&router), ["commit", "reload"]);
+        assert_eq!(router.lock().unwrap().committed[0].2, "2001:db8::2");
+    }
+
+    #[tokio::test]
+    async fn the_update_waits_until_dnsmasq_serves_it() {
+        let router = Arc::new(StdMutex::new(Router {
+            dnsmasq: Dnsmasq::After(3),
+            ..Router::default()
+        }));
+        let openwrt = provider(&router);
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        openwrt
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        assert_eq!(router.lock().unwrap().asked, 4);
+        // An address removed is waited for to go.
+        openwrt
+            .set(&name, &addresses(&["2001:db8::2"]))
+            .await
+            .unwrap();
+        assert_eq!(router.lock().unwrap().served, ["2001:db8::2"]);
+
+        // Never served: an error, and the next update reloads again.
+        router.lock().unwrap().dnsmasq = Dnsmasq::Never;
+        let wanted = addresses(&["2001:db8::3"]);
+        let error = openwrt.set(&name, &wanted).await.unwrap_err().to_string();
+        assert!(
+            error.starts_with("dnsmasq doesn't serve nas.lan"),
+            "{error}"
+        );
+        router.lock().unwrap().dnsmasq = Dnsmasq::AtOnce;
+        ran(&router);
+        openwrt.set(&name, &wanted).await.unwrap();
+        assert_eq!(ran(&router), ["commit", "reload"]);
+
+        // Nobody answers at 127.0.0.1: the reload is taken as done.
+        router.lock().unwrap().dnsmasq = Dnsmasq::Nobody;
+        openwrt
+            .set(&name, &addresses(&["2001:db8::4"]))
+            .await
+            .unwrap();
+        assert_eq!(router.lock().unwrap().committed[0].2, "2001:db8::4");
     }
 
     #[test]

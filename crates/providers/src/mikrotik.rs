@@ -277,15 +277,31 @@ mod tests {
 
     /// A router that takes the password, keeps the records, and answers as RouterOS does.
     async fn router(records: &Records) -> String {
+        router_counting(records, &Arc::default()).await
+    }
+
+    /// The router, counting in `writes` each command that adds, removes or sets a record.
+    async fn router_counting(records: &Records, writes: &Arc<Mutex<usize>>) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap().to_string();
         let records = Arc::clone(records);
+        let writes = Arc::clone(writes);
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let records = Arc::clone(&records);
+                let writes = Arc::clone(&writes);
                 tokio::spawn(async move {
                     while let Ok(words) = read_sentence(&mut stream).await {
+                        if [
+                            "/ip/dns/static/add",
+                            "/ip/dns/static/remove",
+                            "/ip/dns/static/set",
+                        ]
+                        .contains(&words[0].as_str())
+                        {
+                            *writes.lock().unwrap() += 1;
+                        }
                         let field = |key: &str| {
                             words
                                 .iter()
@@ -461,6 +477,28 @@ mod tests {
         );
         mikrotik.set(&name, &addresses(&[])).await.unwrap();
         assert_eq!(stored(&records).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn once_right_an_update_writes_nothing() {
+        let records: Records = Arc::default();
+        let writes = Arc::default();
+        let at = router_counting(&records, &writes).await;
+        let settings: Settings = serde_json::from_value(
+            json!({"address": at, "username": "api", "password": "secret", "zone": "lan", "ttl": "26h"}),
+        )
+        .unwrap();
+        let mikrotik = Mikrotik::new(settings).unwrap();
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        let wanted = addresses(&["2001:db8::1", "192.168.1.9"]);
+        mikrotik.set(&name, &wanted).await.unwrap();
+        // RouterOS prints the TTL it keeps with days.
+        for r in records.lock().unwrap().iter_mut() {
+            r.4 = "1d2h".into();
+        }
+        *writes.lock().unwrap() = 0;
+        mikrotik.set(&name, &wanted).await.unwrap();
+        assert_eq!(*writes.lock().unwrap(), 0);
     }
 
     #[tokio::test]

@@ -431,13 +431,25 @@ mod tests {
     /// none, and answers from what it took. An update of `ignored.example.com` it answers as
     /// taken, and takes nothing of.
     async fn primary(zone: &Zone, signer: Option<TSigner>) -> String {
+        primary_counting(zone, signer, &Arc::default()).await
+    }
+
+    /// The primary, counting in `updates` each update it is sent. An update of
+    /// `refused.example.com` it refuses, as its policy does.
+    async fn primary_counting(
+        zone: &Zone,
+        signer: Option<TSigner>,
+        updates: &Arc<Mutex<usize>>,
+    ) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap().to_string();
         let zone = Arc::clone(zone);
+        let updates = Arc::clone(updates);
         tokio::spawn(async move {
             loop {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let (zone, signer) = (Arc::clone(&zone), signer.clone());
+                let updates = Arc::clone(&updates);
                 tokio::spawn(async move {
                     let Ok(length) = stream.read_u16().await else {
                         return;
@@ -458,8 +470,15 @@ mod tests {
                             Some(signer) => signer.verify_message_byte(&bytes, None, true).is_ok(),
                             None => true,
                         };
+                        *updates.lock().unwrap() += 1;
                         if !allowed {
                             answer.metadata.response_code = ResponseCode::NotAuth;
+                        } else if asked
+                            .authorities
+                            .iter()
+                            .any(|record| record.name.to_ascii() == "refused.example.com.")
+                        {
+                            answer.metadata.response_code = ResponseCode::Refused;
                         } else if asked
                             .authorities
                             .iter()
@@ -614,6 +633,56 @@ mod tests {
         assert!(stored(&zone).is_empty());
     }
 
+    fn record(name: &str, data: RData) -> Record {
+        Record::from_rdata(Name::from_ascii(name).unwrap(), 300, data)
+    }
+
+    fn text(value: &str) -> RData {
+        RData::TXT(TXT::try_new([value.as_bytes().to_vec()].into_iter()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn once_right_an_update_sends_nothing_and_another_ttl_is_a_change() {
+        let zone: Zone = Arc::default();
+        {
+            let mut has = zone.lock().unwrap();
+            has.push(record("nas.example.com.", text("kept")));
+            has.push(record(
+                "other.example.com.",
+                RData::AAAA(AAAA("2001:db8::f".parse().unwrap())),
+            ));
+        }
+        let updates = Arc::default();
+        let server = primary_counting(&zone, None, &updates).await;
+        let dns = provider(&server, None);
+        let name: Fqdn = "nas.example.com".parse().unwrap();
+        let wanted = addresses(&["2001:db8::1"]);
+        dns.set(&name, &wanted).await.unwrap();
+        assert_eq!(*updates.lock().unwrap(), 1);
+        dns.set(&name, &wanted).await.unwrap();
+        assert_eq!(*updates.lock().unwrap(), 1, "once right, no update");
+
+        // Another TTL is a change.
+        let settings: Settings =
+            serde_json::from_value(json!({"server": server, "zone": "example.com", "ttl": "10m"}))
+                .unwrap();
+        Rfc2136::new(settings)
+            .unwrap()
+            .set(&name, &wanted)
+            .await
+            .unwrap();
+        assert_eq!(*updates.lock().unwrap(), 2);
+        assert_eq!(
+            stored(&zone),
+            [
+                "nas.example.com. AAAA 600 2001:db8::1",
+                "nas.example.com. TXT 300 kept",
+                "other.example.com. AAAA 300 2001:db8::f"
+            ],
+            "the name's text and another name's records are as they were"
+        );
+    }
+
     #[tokio::test]
     async fn an_update_the_server_answers_and_does_not_make_is_an_error() {
         let zone: Zone = Arc::default();
@@ -654,6 +723,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_addresses_of_a_wildcard_are_not_the_names_own() {
+        let zone: Zone = Arc::default();
+        {
+            let mut has = zone.lock().unwrap();
+            has.push(record(
+                "*.example.com.",
+                RData::A(A("192.0.2.9".parse().unwrap())),
+            ));
+            has.push(record(
+                "*.example.com.",
+                RData::AAAA(AAAA("2001:db8::9".parse().unwrap())),
+            ));
+        }
+        let updates = Arc::default();
+        let server = primary_counting(&zone, None, &updates).await;
+        let dns = provider(&server, None);
+        let name: Fqdn = "nas.example.com".parse().unwrap();
+        let wildcard = [
+            "*.example.com. A 300 192.0.2.9",
+            "*.example.com. AAAA 300 2001:db8::9",
+        ];
+        // The name has no addresses of its own: none is what it has, again and again.
+        dns.set(&name, &addresses(&[])).await.unwrap();
+        dns.set(&name, &addresses(&[])).await.unwrap();
+        assert_eq!(*updates.lock().unwrap(), 0);
+        assert_eq!(stored(&zone), wildcard);
+
+        dns.set(&name, &addresses(&["2001:db8::1"])).await.unwrap();
+        assert_eq!(
+            stored(&zone),
+            [
+                wildcard[0],
+                wildcard[1],
+                "nas.example.com. AAAA 300 2001:db8::1"
+            ]
+        );
+        dns.set(&name, &addresses(&[])).await.unwrap();
+        assert_eq!(stored(&zone), wildcard);
+    }
+
+    #[tokio::test]
+    async fn a_wildcard_itself_is_a_name_as_any() {
+        let zone: Zone = Arc::default();
+        let server = primary(&zone, None).await;
+        let dns = provider(&server, None);
+        let star: Fqdn = "*.example.com".parse().unwrap();
+        dns.set(&star, &addresses(&["2001:db8::1"])).await.unwrap();
+        assert_eq!(stored(&zone), ["*.example.com. AAAA 300 2001:db8::1"]);
+        dns.set(&star, &addresses(&[])).await.unwrap();
+        assert!(stored(&zone).is_empty());
+    }
+
+    #[tokio::test]
     async fn what_the_server_refuses_says_what_to_check() {
         let zone: Zone = Arc::default();
         let server = primary(&zone, Some(signer())).await;
@@ -675,6 +797,27 @@ mod tests {
         assert!(
             unsigned.contains("the server is not the zone's primary"),
             "{unsigned}"
+        );
+        // Refused by the server's policy: unsigned, of this address; signed, of the key.
+        let refused: Fqdn = "refused.example.com".parse().unwrap();
+        let unsigned = primary(&zone, None).await;
+        let error = provider(&unsigned, None)
+            .set(&refused, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "writing the records of refused.example.com: the server refuses the update: it takes none from this machine's address. Let it, or write tsig_key and tsig_secret"
+        );
+        let error = provider(&server, Some(("live-key", SECRET)))
+            .set(&refused, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "writing the records of refused.example.com: the server refuses the update: its policy doesn't let the key change this name"
         );
         let nobody = provider("127.0.0.1:1", None)
             .set(&name, &addresses(&[]))

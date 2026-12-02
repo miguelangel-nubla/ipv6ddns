@@ -228,7 +228,13 @@ mod tests {
     type Records = Arc<StdMutex<Vec<(String, bool, String, String, String, u64)>>>;
 
     fn serve(records: &Records) -> Fake {
+        serve_counting(records, &Arc::default())
+    }
+
+    /// The console, counting in `writes` each record it makes, changes or deletes.
+    fn serve_counting(records: &Records, writes: &Arc<StdMutex<usize>>) -> Fake {
         let records = Arc::clone(records);
+        let writes = Arc::clone(writes);
         Fake::start(move |request: Request| {
             if request.headers.get("x-api-key").map(String::as_str) != Some("console-key") {
                 return Reply::json(401, json!({"message": "Unauthorized"}));
@@ -240,6 +246,9 @@ mod tests {
                 return Reply::json(404, json!({"message": "Not Found"}));
             };
             let id = rest.trim_start_matches('/').to_string();
+            if request.method != "GET" {
+                *writes.lock().unwrap() += 1;
+            }
             let mut records = records.lock().unwrap();
             let body = request.json();
             let of = |body: &Value, id: String| {
@@ -322,17 +331,17 @@ mod tests {
             put("e", true, "nas.lan", "AAAA", "2001:db8::2", 300);
             put("f", true, "nas.lan", "AAAA", "2001:0db8::2", 300);
             put("g", true, "nas.lan", "AAAA", "2001:db8::9", 300);
+            // The name in other letters, written with its final dot, is the name.
+            put("h", true, "NAS.lan.", "AAAA", "2001:db8::1", 300);
+            // One turned off, of an address the name doesn't have.
+            put("i", false, "nas.lan", "AAAA", "2001:db8::6", 60);
         }
-        let fake = serve(&records);
+        let writes = Arc::default();
+        let fake = serve_counting(&records, &writes);
         let unifi = provider(&fake.url(), "console-key");
         let name: Fqdn = "nas.lan".parse().unwrap();
-        unifi
-            .set(
-                &name,
-                &addresses(&["2001:db8::1", "2001:db8::2", "2001:db8::5", "192.168.1.9"]),
-            )
-            .await
-            .unwrap();
+        let wanted = addresses(&["2001:db8::1", "2001:db8::2", "2001:db8::5", "192.168.1.9"]);
+        unifi.set(&name, &wanted).await.unwrap();
         assert_eq!(
             stored(&records),
             [
@@ -340,12 +349,27 @@ mod tests {
                 "nas.lan AAAA 2001:db8::1 300",
                 "nas.lan AAAA 2001:db8::2 300",
                 "nas.lan AAAA 2001:db8::5 300 off",
+                "nas.lan AAAA 2001:db8::6 60 off",
                 "nas.lan CNAME elsewhere.lan 300",
                 "other.lan AAAA 2001:db8::f 300"
             ]
         );
+
+        // Once right, the same addresses are no write.
+        *writes.lock().unwrap() = 0;
+        unifi.set(&name, &wanted).await.unwrap();
+        assert_eq!(*writes.lock().unwrap(), 0);
+
         unifi.set(&name, &addresses(&[])).await.unwrap();
-        assert_eq!(stored(&records).len(), 3);
+        assert_eq!(
+            stored(&records),
+            [
+                "nas.lan AAAA 2001:db8::5 300 off",
+                "nas.lan AAAA 2001:db8::6 60 off",
+                "nas.lan CNAME elsewhere.lan 300",
+                "other.lan AAAA 2001:db8::f 300"
+            ]
+        );
     }
 
     #[tokio::test]

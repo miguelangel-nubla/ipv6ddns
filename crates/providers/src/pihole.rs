@@ -231,6 +231,8 @@ mod tests {
     struct Server {
         hosts: Vec<String>,
         logins: u32,
+        /// The entries it was asked to add or delete.
+        writes: u32,
         /// The session it takes: another is refused.
         session: String,
     }
@@ -266,6 +268,9 @@ mod tests {
             };
             // The entry is written in the path, with its space as a path has one.
             let entry = rest.trim_start_matches('/').replace("%20", " ");
+            if ["PUT", "DELETE"].contains(&request.method.as_str()) {
+                server.writes += 1;
+            }
             match request.method.as_str() {
                 "GET" => Reply::json(200, json!({"config": {"dns": {"hosts": server.hosts}}})),
                 "PUT" => {
@@ -326,12 +331,15 @@ mod tests {
             ]
         );
 
-        // The session is kept, and asked again when Pi-hole forgot it.
+        // The session is kept, and asked again when Pi-hole forgot it. Once right, the same
+        // addresses are no write.
+        server.lock().unwrap().writes = 0;
         pihole
             .set(&name, &addresses(&["2001:db8::1", "192.168.1.9"]))
             .await
             .unwrap();
         assert_eq!(server.lock().unwrap().logins, 1);
+        assert_eq!(server.lock().unwrap().writes, 0);
         server.lock().unwrap().session = "another".into();
         pihole.set(&name, &addresses(&[])).await.unwrap();
         assert_eq!(server.lock().unwrap().logins, 2);
@@ -360,6 +368,17 @@ mod tests {
             elsewhere.contains("HTTP 401")
                 || elsewhere.contains("not an answer of the API of Pi-hole 6"),
             "{elsewhere}"
+        );
+        // A server without the API of Pi-hole 6, as an older Pi-hole, answers 404 to it.
+        let older = Fake::start(|_| Reply::text(404, "<html>404</html>"));
+        let error = provider(&older.url(), "secret")
+            .set(&name, &addresses(&[]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "reading the records of nas.lan: HTTP 404: not an answer of the API of Pi-hole 6: check the URL, and that it is not an older Pi-hole"
         );
     }
 }

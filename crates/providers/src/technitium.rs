@@ -443,6 +443,14 @@ mod tests {
                 disabled: true,
             },
         );
+        // A disabled one of an address the name no longer has.
+        server.lock().unwrap().records.insert(
+            ("nas.lan".into(), "2001:db8::3".into()),
+            Stored {
+                ttl: 300,
+                disabled: true,
+            },
+        );
         // Another name's, which is none of this update's.
         server.lock().unwrap().records.insert(
             ("other.lan".into(), "2001:db8::9".into()),
@@ -567,6 +575,17 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.starts_with("reading the records of nas.lan: HTTP 502 Bad Gateway: not an answer of Technitium's API"), "{error}");
+        // Refused without a message: what the API answered is said all the same.
+        let refused = Fake::start(|_| Reply::json(200, json!({"status": "error"})));
+        let error = provider(&refused, None)
+            .set(&name(), &addresses(&[]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.starts_with("reading the records of nas.lan: the server answered \"error\""),
+            "{error}"
+        );
         assert!(
             provider(&fake, None)
                 .set(&name(), &Values::Text(BTreeSet::new()))

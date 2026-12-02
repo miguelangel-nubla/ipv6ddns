@@ -373,4 +373,16 @@ mod tests {
             "{error}"
         );
     }
+
+    #[test]
+    fn a_ttl_under_gandis_least_is_refused_at_the_start() {
+        let settings: Settings =
+            serde_json::from_value(json!({"token": "pat", "zone": "example.com", "ttl": "1m"}))
+                .unwrap();
+        let error = Gandi::new(settings, Http::new().unwrap()).err().unwrap();
+        assert_eq!(
+            error,
+            "ttl: 60s is a TTL Gandi refuses: write five minutes at the least, as ttl: 5m"
+        );
+    }
 }

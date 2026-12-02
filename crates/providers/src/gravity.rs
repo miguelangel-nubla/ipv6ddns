@@ -229,7 +229,19 @@ mod tests {
     type Records = Arc<Mutex<Vec<(String, String, String, String, u64)>>>;
 
     fn serve(records: &Records, with_ttl: bool) -> Fake {
+        serve_with(records, with_ttl, false, &Arc::default())
+    }
+
+    /// The server, which lists the whole zone whatever the name asked when `whole_zone`, and
+    /// counts in `writes` each record it writes or deletes.
+    fn serve_with(
+        records: &Records,
+        with_ttl: bool,
+        whole_zone: bool,
+        writes: &Arc<Mutex<usize>>,
+    ) -> Fake {
         let records = Arc::clone(records);
+        let writes = Arc::clone(writes);
         Fake::start(move |request: Request| {
             if request.headers.get("authorization").map(String::as_str) != Some("Bearer token") {
                 return Reply::json(401, json!({"error": "unauthenticated"}));
@@ -242,12 +254,15 @@ mod tests {
             let get = |key: &str| request.query.get(key).cloned().unwrap_or_default();
             let host = get("hostname");
             let mut records = records.lock().unwrap();
+            if request.method != "GET" {
+                *writes.lock().unwrap() += 1;
+            }
             match request.method.as_str() {
                 "GET" => {
                     // By the name exactly as it is asked, as Gravity does.
                     let list: Vec<Value> = records
                         .iter()
-                        .filter(|r| r.0 == host)
+                        .filter(|r| whole_zone || r.0 == host)
                         .map(|r| {
                             let mut record =
                                 json!({"uid": r.1, "hostname": r.0, "type": r.2, "data": r.3});
@@ -332,20 +347,26 @@ mod tests {
             ));
             has.push((
                 "nas".into(),
+                "duplicate".into(),
+                "AAAA".into(),
+                "2001:0db8::1".into(),
+                300,
+            ));
+            has.push((
+                "nas".into(),
                 "gone".into(),
                 "AAAA".into(),
                 "2001:db8::9".into(),
                 300,
             ));
         }
-        let fake = serve(&records, true);
+        let writes = Arc::default();
+        let fake = serve_with(&records, true, false, &writes);
         let gravity = provider(&fake.url(), "token");
         // The name in other letters is the same name, kept in small ones.
         let name: Fqdn = "NAS.home.lan".parse().unwrap();
-        gravity
-            .set(&name, &addresses(&["2001:db8::1", "192.168.1.9"]))
-            .await
-            .unwrap();
+        let wanted = addresses(&["2001:db8::1", "192.168.1.9"]);
+        gravity.set(&name, &wanted).await.unwrap();
         assert_eq!(
             stored(&records),
             [
@@ -363,6 +384,11 @@ mod tests {
                 .any(|r| r.1 == "old" && r.4 == 300),
             "its TTL is put right with its own identifier"
         );
+
+        // Once right, the same addresses are no write.
+        *writes.lock().unwrap() = 0;
+        gravity.set(&name, &wanted).await.unwrap();
+        assert_eq!(*writes.lock().unwrap(), 0);
 
         // The zone itself, and none.
         let zone: Fqdn = "home.lan".parse().unwrap();
@@ -406,6 +432,50 @@ mod tests {
         assert_eq!(
             error,
             "reading the A records of nas.home.lan: HTTP 401: unauthenticated. The token is refused"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_records_of_other_names_are_not_the_names() {
+        // A Gravity that lists the whole zone, whatever the name asked.
+        let records: Records = Arc::default();
+        {
+            let mut has = records.lock().unwrap();
+            has.push((
+                "other".into(),
+                "o".into(),
+                "AAAA".into(),
+                "2001:db8::1".into(),
+                300,
+            ));
+            has.push((
+                "nas2".into(),
+                "n".into(),
+                "AAAA".into(),
+                "2001:db8::9".into(),
+                300,
+            ));
+        }
+        let writes = Arc::default();
+        let fake = serve_with(&records, true, true, &writes);
+        let gravity = provider(&fake.url(), "token");
+        let name: Fqdn = "nas.home.lan".parse().unwrap();
+        gravity
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            stored(&records),
+            [
+                "nas AAAA 2001:db8::1 300",
+                "nas2 AAAA 2001:db8::9 300",
+                "other AAAA 2001:db8::1 300"
+            ]
+        );
+        gravity.set(&name, &addresses(&[])).await.unwrap();
+        assert_eq!(
+            stored(&records),
+            ["nas2 AAAA 2001:db8::9 300", "other AAAA 2001:db8::1 300"]
         );
     }
 }

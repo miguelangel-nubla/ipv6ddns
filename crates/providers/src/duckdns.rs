@@ -257,6 +257,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_ipv4_address_alone_clears_the_ipv6_one_and_once_right_is_one_request() {
+        let server = Arc::new(Mutex::new(Server::default()));
+        let fake = serve(&server);
+        let duck = provider(&fake, TOKEN);
+        let name: Fqdn = "nas.duckdns.org".parse().unwrap();
+        duck.set(&name, &addresses(&["2001:db8::1", "203.0.113.5"]))
+            .await
+            .unwrap();
+        duck.set(&name, &addresses(&["203.0.113.5"])).await.unwrap();
+        {
+            let server = server.lock().unwrap();
+            assert_eq!(
+                (server.v4.as_str(), server.v6.as_str()),
+                ("203.0.113.5", "")
+            );
+        }
+        server.lock().unwrap().calls.clear();
+        duck.set(&name, &addresses(&["203.0.113.5"])).await.unwrap();
+        assert_eq!(
+            server.lock().unwrap().calls.len(),
+            1,
+            "once right, one request"
+        );
+        duck.set(&name, &addresses(&["2001:db8::2"])).await.unwrap();
+        // An empty address is the requester's to Duck DNS: none is sent.
+        for call in &server.lock().unwrap().calls {
+            assert!(
+                !call.split(' ').any(|part| part == "ip=" || part == "ipv6="),
+                "{call}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_challenge_is_answered_one_at_a_time_under_the_subdomain() {
         let server = Arc::new(Mutex::new(Server::default()));
         let fake = serve(&server);
@@ -308,6 +342,24 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .starts_with("nas.example.com is not a name of Duck DNS")
+        );
+
+        // Unreachable: the error has neither the token nor the URL, which has it.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = closed.local_addr().unwrap().to_string();
+        drop(closed);
+        let mut settings: Settings = serde_json::from_value(json!({"token": TOKEN})).unwrap();
+        settings.api = Some(format!("http://{at}"));
+        let error = DuckDns::new(settings, Http::new().unwrap())
+            .unwrap()
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("can't be reached"), "{error}");
+        assert!(
+            !error.contains(TOKEN) && !error.contains(&at) && !error.contains("token="),
+            "{error}"
         );
     }
 }

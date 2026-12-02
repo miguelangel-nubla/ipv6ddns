@@ -2690,6 +2690,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "quick-xml",
+ "rcgen",
  "reqwest",
  "routers",
  "rustls",
@@ -2698,6 +2699,7 @@ dependencies = [
  "serde_json",
  "sha1 0.10.7",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "values",
 ]
