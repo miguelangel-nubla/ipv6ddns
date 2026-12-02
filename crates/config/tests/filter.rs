@@ -273,6 +273,57 @@ fn an_address_is_told_by_how_it_was_seen() {
 }
 
 #[test]
+fn a_report_is_taken_by_its_plugin_s_name_or_by_its_type() {
+    let hour = std::time::Duration::from_secs(3600);
+    let mut table = Table::new(Config {
+        ipv6: Some(hour),
+        ipv4: None,
+        names: None,
+    });
+    let now = Instant::now();
+    for (ip, by) in [
+        ("2001:db8:1::a", Reporter::plugin("router", "mikrotik")),
+        ("2001:db8:1::b", Reporter::plugin("ap", "mikrotik")),
+        ("2001:db8:1::c", Reporter::plugin("firewall", "freebsd")),
+        ("2001:db8:1::d", Reporter::kernel()),
+    ] {
+        let origin = Origin::Reported {
+            by,
+            from: Listing::Neighbors,
+            on: None,
+        };
+        table.apply(
+            Event::Seen(Sighting::now(mac(NAS), ip.parse().unwrap(), origin)),
+            now,
+        );
+    }
+    let snapshot = table.snapshot();
+    let taken = |by: &str| {
+        let yaml = format!("address:\n  seen:\n    - reported:\n        by: {by}");
+        let filter: Filter = serde_json::from_value(config::yaml::tree(&yaml).unwrap()).unwrap();
+        let mut taken: Vec<String> = snapshot
+            .hosts
+            .values()
+            .flat_map(|host| {
+                host.addresses
+                    .values()
+                    .filter(|a| filter.matches(host, a))
+                    .map(|a| a.ip.to_string())
+            })
+            .collect();
+        taken.sort();
+        taken
+    };
+    // A name is that plugin alone; a type, every plugin of it.
+    assert_eq!(taken("router"), ["2001:db8:1::a"]);
+    assert_eq!(taken("mikrotik"), ["2001:db8:1::a", "2001:db8:1::b"]);
+    assert_eq!(taken("freebsd"), ["2001:db8:1::c"]);
+    assert_eq!(taken("kernel"), ["2001:db8:1::d"]);
+    assert_eq!(taken("[ap, firewall]"), ["2001:db8:1::b", "2001:db8:1::c"]);
+    assert_eq!(taken("unifi"), Vec::<String>::new());
+}
+
+#[test]
 fn a_filter_says_what_is_wrong_in_its_own_words() {
     let read = |yaml: &str| {
         serde_json::from_value::<Filter>(config::yaml::tree(yaml).unwrap())

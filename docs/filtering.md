@@ -127,7 +127,7 @@ There are two kinds of way.
 
 **A `reported` one** matches an address that something other than the host reported, from one of its tables:
 
-- `by`: who reported it, one or a list: a plugin, by name or by type, such as `mikrotik`, or `kernel` for this machine's own kernel. Leave it out for anyone.
+- `by`: who reported it, one or a list: a plugin, by name or by type, or `kernel` for this machine's own kernel. A name, such as `router`, is the plugin of that name under `plugins:` alone. A type, such as `mikrotik`, is every plugin of that type. Leave it out for anyone. A word that is none of these is refused.
 - `from`: the table it came from, one or a list: `neighbors`, a neighbor or ARP table, or `leases`, the DHCP leases. Leave it out for any table.
 
 A lease never finds an address on its own. A lease is attached to an address that something else found at the lease's MAC, for as long as the plugin reads the lease. The lease keeps the address no longer than whatever found it does. The reason is that a server keeps the lease of a host that left until the lease ends.
@@ -222,7 +222,7 @@ tasks:
         - printer
 ```
 
-It needs a [plugin](discovery.md#plugins) that reads the leases of the router that hands them out. A `mikrotik`, `linux` or `freebsd` plugin reads the leases each time it reads the router.
+It needs a [plugin](discovery.md#plugins) that reads the leases of the router that hands them out. Here `mikrotik` is every MikroTik plugin: for one of them alone, write its name under `plugins:`, such as `router`. A `mikrotik`, `linux` or `freebsd` plugin reads the leases each time it reads the router.
 
 ### Not what a server leased
 

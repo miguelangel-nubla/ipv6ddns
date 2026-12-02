@@ -419,7 +419,7 @@ A table an address was reported from, by a plugin's router or by this machine's 
 
 | Key | Takes | |
 |---|---|---|
-| `by` | one or a list of string | By one of these: a plugin's name, or `kernel`. |
+| `by` | one or a list of string | By one of these: a plugin's name, a type of plugin, as `mikrotik`, for every plugin of it, or `kernel`. |
 | `from` | one or a list of `neighbors`, `leases` | From one of these tables: `neighbors` or `leases`. |
 
 #### not_seen

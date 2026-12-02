@@ -11,6 +11,13 @@ discovery:
   interfaces:
     - eth0
   lifetime: 30m
+plugins:
+  router:
+    type: linux
+    address: 192.168.1.1
+    username: root
+    password: ${TECHNITIUM_TOKEN}
+    host_key: SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8
 zones:
   lan:
     provider: technitium
@@ -260,6 +267,15 @@ tasks:
           type: [public]
     name:
       d: [x]
+  five:
+    hosts:
+      - address:
+          seen:
+            - reported:
+                by: cisco
+    names:
+      d:
+        - five
 web:
   listeners:
     - nowhere
@@ -279,6 +295,7 @@ web:
         "tasks.two.hosts[0].mac: \"00:11:22:33:44\" is not a MAC address: write six pairs of hexadecimal digits, as 00:11:22:33:44:55, or a MAC and a mask, as 00:11:22:00:00:00/ff:ff:ff:00:00:00",
         "tasks.three.hosts[0].address.type[0]: \"public\" is no kind of address: write one of global, private, ula, cgnat, link_local, eui64, random, temporary, with a ! before it for all but that kind",
         "web.listeners[0]: there is no listener nowhere: there are no listeners: write one under listeners:",
+        "tasks.five.hosts[0].address.seen[0].reported.by: \"cisco\" is no plugin: write a type of plugin, one of linux, freebsd, mikrotik, unifi, for every plugin of it, or kernel for this machine's own",
         "discovery.lifetime: less than 30 seconds is too short a time to ask a host again in before it expires: write 30s at the least, as lifetime: 1h",
         "discovery.exclude_interfaces: eth0 is in interfaces too: write it in one of the two",
     ];
@@ -376,6 +393,82 @@ plugins:
             "plugins.c.password: it is missing, and so is identity_file: write one of the two, or both",
             "plugins.d.host_key: \"aa:bb\" is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:...",
             "plugins.e.port: there is no such key here: the keys are address, username, password, identity_file, host_key",
+        ]
+    );
+}
+
+#[test]
+fn a_filter_names_a_reporter_by_its_plugin_s_name_or_type() {
+    let text = r#"
+plugins:
+  router:
+    type: linux
+    address: 192.168.1.1
+    username: root
+    password: x
+  ap:
+    type: linux
+    address: 192.168.1.2
+    username: root
+    password: x
+  firewall:
+    type: freebsd
+    address: 192.168.1.3
+    username: root
+    password: x
+  broken:
+    type: linux
+zones:
+  lan:
+    provider: cloudflare
+    token: t
+    zone: example.com
+tasks:
+  nas:
+    hosts:
+      - address:
+          seen:
+            - reported:
+                by: router
+            - reported:
+                by: kernel
+            - reported:
+                by: freebsd
+      - address:
+          seen:
+            - reported:
+                by:
+                  - ap
+                  - linux
+                  - broken
+                  - unifi
+                  - nowhere
+          not_seen:
+            - reported:
+                by: switch
+                from: leases
+    names:
+      lan:
+        - nas
+"#;
+    let problems: Vec<String> = load(text, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    // A plugin's name, a type of plugin, configured or not, and kernel are each a reporter. The
+    // plugin whose settings are wrong is said once, at its own key.
+    let choices = "write a plugin's name, one of router, ap, firewall, broken; a type of plugin, one of linux, freebsd, mikrotik, unifi, for every plugin of it; or kernel for this machine's own";
+    assert_eq!(
+        problems,
+        [
+            "plugins.broken.address: it is missing".to_string(),
+            format!(
+                "tasks.nas.hosts[1].address.seen[0].reported.by[4]: \"nowhere\" is no plugin: {choices}"
+            ),
+            format!(
+                "tasks.nas.hosts[1].address.not_seen[0].reported.by: \"switch\" is no plugin: {choices}"
+            ),
         ]
     );
 }
