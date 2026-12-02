@@ -240,9 +240,22 @@ fn is_a_list(list: &Blocklist, before: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads a list away from the tasks that answer: None, if it panicked.
+/// One list is read at a time, of all of them, at the start and after a download: what reading
+/// takes for a while is taken once, not for every list at once.
+static PARSING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// Reads a list away from the tasks that answer, once no other is read: None, if it panicked.
 async fn parse_one<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    tokio::task::spawn_blocking(read).await.ok()
+    // The turn goes with the reading: a task stopped as it waits leaves no other reading
+    // beside it.
+    let turn = PARSING.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let read = read();
+        drop(turn);
+        read
+    })
+    .await
+    .ok()
 }
 
 /// Keeps a list: read from its copy, and downloaded when it is due, until `stop`.
@@ -835,6 +848,51 @@ mod tests {
             panic!("taken");
         };
         assert!(error.contains("64 MiB"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn one_list_is_read_at_a_time_even_when_the_task_that_asked_is_stopped() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        // The first reading waits until it is let go, and its task is stopped meanwhile.
+        let first = {
+            let now = Arc::clone(&now);
+            tokio::spawn(parse_one(move || {
+                now.fetch_add(1, Ordering::SeqCst);
+                let _ = wait.recv();
+                now.fetch_sub(1, Ordering::SeqCst);
+            }))
+        };
+        while now.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        first.abort();
+        let _ = first.await;
+        let others: Vec<_> = (0..4)
+            .map(|_| {
+                let (now, most) = (Arc::clone(&now), Arc::clone(&most));
+                tokio::spawn(parse_one(move || {
+                    let reading = now.fetch_add(1, Ordering::SeqCst) + 1;
+                    most.fetch_max(reading, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(10));
+                    now.fetch_sub(1, Ordering::SeqCst);
+                }))
+            })
+            .collect();
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(
+            most.load(Ordering::SeqCst),
+            0,
+            "none began beside the first"
+        );
+        go.send(()).unwrap();
+        for other in others {
+            assert_eq!(other.await.unwrap(), Some(()));
+        }
+        assert_eq!(most.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

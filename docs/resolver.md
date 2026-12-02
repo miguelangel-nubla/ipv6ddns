@@ -1026,7 +1026,7 @@ Any other line is unreadable, such as an adblock rule of a page, `||example.com/
 
 A file may be saved by Windows: its line ends, and a byte order mark at its start, are not part of the names.
 
-A list takes little memory: the length of its names, and 4 bytes more each, about 25 MiB for a million names. Each list is held once, however many resolvers use it.
+A list takes little memory: the length of its names, and 4 bytes more each, about 25 MiB for a million names. Each list is held once, however many resolvers use it. Reading one takes about twice that for a moment, and the lists are read one at a time, at the start and after each download, so only the longest one's reading counts.
 
 ### Downloads
 
