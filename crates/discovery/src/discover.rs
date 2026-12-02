@@ -87,16 +87,14 @@ impl Discovery {
 mod system {
     use std::io;
     use std::sync::Arc;
-    use std::time::Duration;
 
     use tokio::sync::{mpsc, watch};
     use tokio::task::JoinSet;
-    use tokio::time::sleep;
     use tokio_util::sync::CancellationToken;
-    use tracing::{info, warn};
+    use tracing::info;
 
     use super::Settings;
-    use crate::links::{Change, Link, Links, Selection};
+    use crate::links::{Link, Selection};
     use crate::model::Request;
     use crate::run::{Hosts, Reports};
     use crate::sys::{Icmp6Socket, watch_links};
@@ -304,47 +302,89 @@ mod system {
         usable: watch::Sender<Arc<Vec<Link>>>,
         stop: CancellationToken,
     ) {
-        let mut links = Links::new(selection);
-        loop {
-            let (changes_tx, mut changes) = mpsc::channel::<Change>(256);
-            let watcher = watch_links(changes_tx);
-            tokio::pin!(watcher);
-            let error = loop {
-                tokio::select! {
-                    () = stop.cancelled() => return,
-                    result = &mut watcher => break result.err(),
-                    Some(change) = changes.recv() => {
-                        for event in links.apply(change) {
-                            reports.tell(event).await;
-                        }
-                        let now = links.usable_links();
-                        usable.send_if_modified(|current| {
-                            let changed = **current != now;
-                            if changed {
-                                *current = Arc::new(now);
-                            }
-                            changed
-                        });
-                    }
-                }
-            };
-            // Asked again from nothing: what the kernel no longer has is gone, and what it has
-            // is told again.
-            for event in links.clear() {
-                reports.tell(event).await;
-            }
-            usable.send_replace(Arc::new(Vec::new()));
-            match error {
-                Some(error) => {
-                    warn!(%error, "discovery: the kernel's links can't be read: it is tried again in 5 seconds")
-                }
-                None => return,
-            }
+        super::follow(selection, reports, usable, stop, watch_links).await;
+    }
+}
+
+/// How long after the system's links could not be read they are read again, at first: twice as
+/// long after each failure in a row, up to [`READ_AGAIN_MOST`].
+#[cfg(any(target_os = "linux", target_vendor = "apple", test))]
+const READ_AGAIN: Duration = Duration::from_secs(5);
+#[cfg(any(target_os = "linux", target_vendor = "apple", test))]
+const READ_AGAIN_MOST: Duration = Duration::from_secs(300);
+/// How long a reading of the links lasts for its failure to be of a new run of them, read again
+/// soon.
+#[cfg(any(target_os = "linux", target_vendor = "apple", test))]
+const READ_LASTED: Duration = Duration::from_secs(60);
+
+/// Keeps the interfaces as `watch` tells them, tells the table what follows of each change, and
+/// publishes those the discovery runs on. When they can't be read, those it had stay, and are
+/// read again from nothing later, longer after each failure: once whole, only what differs is
+/// told and published, so the protocols don't ask the network again for nothing.
+#[cfg(any(target_os = "linux", target_vendor = "apple", test))]
+async fn follow<W, F>(
+    selection: Selection,
+    reports: Reports,
+    usable: tokio::sync::watch::Sender<std::sync::Arc<Vec<crate::links::Link>>>,
+    stop: CancellationToken,
+    mut watch: W,
+) where
+    W: FnMut(tokio::sync::mpsc::Sender<crate::links::Change>) -> F,
+    F: Future<Output = io::Result<()>>,
+{
+    use std::sync::Arc;
+
+    use crate::links::{Change, Links};
+
+    let mut links = Links::new(selection);
+    let mut wait = READ_AGAIN;
+    loop {
+        let (changes_tx, mut changes) = tokio::sync::mpsc::channel::<Change>(256);
+        let watcher = watch(changes_tx);
+        tokio::pin!(watcher);
+        let started = tokio::time::Instant::now();
+        // The links as they are told again from nothing, until they are whole.
+        let mut fresh = Some(links.empty());
+        let error = loop {
             tokio::select! {
                 () = stop.cancelled() => return,
-                () = sleep(Duration::from_secs(5)) => {}
+                result = &mut watcher => break result.err(),
+                Some(change) = changes.recv() => {
+                    let events = match (&mut fresh, change) {
+                        (Some(_), Change::Whole) => links.replace(fresh.take().unwrap_or_default()),
+                        (Some(fresh), change @ (Change::Link { .. } | Change::LinkGone { .. } | Change::Address { .. } | Change::AddressGone { .. })) => {
+                            fresh.apply(change);
+                            continue;
+                        }
+                        (_, change) => links.apply(change),
+                    };
+                    for event in events {
+                        reports.tell(event).await;
+                    }
+                    if fresh.is_some() {
+                        continue;
+                    }
+                    let now = links.usable_links();
+                    usable.send_if_modified(|current| {
+                        let changed = **current != now;
+                        if changed {
+                            *current = Arc::new(now);
+                        }
+                        changed
+                    });
+                }
             }
+        };
+        let Some(error) = error else { return };
+        if started.elapsed() >= READ_LASTED {
+            wait = READ_AGAIN;
         }
+        tracing::warn!(%error, "discovery: the kernel's links can't be read: those it had are kept, and they are read again in {} seconds", wait.as_secs());
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(wait) => {}
+        }
+        wait = (wait * 2).min(READ_AGAIN_MOST);
     }
 }
 
@@ -380,5 +420,189 @@ mod system {
             }
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    use tokio::sync::{mpsc, watch};
+    use tokio::time::{Instant, sleep};
+
+    use super::*;
+    use crate::Mac;
+    use crate::links::{Change, Link};
+    use crate::model::Event;
+    use crate::run::Reports;
+
+    /// What a reading of the links tells, and how long after it fails: never, without.
+    type Reading = (Vec<Change>, Option<Duration>);
+
+    fn eth(index: u32, ips: &[&str]) -> Vec<Change> {
+        let mut changes = vec![Change::Link {
+            index,
+            name: format!("eth{index}"),
+            mac: Some(Mac::new([2, 0, 0, 0, 0, index as u8])),
+            up: true,
+            loopback: false,
+        }];
+        changes.extend(ips.iter().map(|ip| Change::Address {
+            index,
+            ip: ip.parse().unwrap(),
+            prefix_len: 64,
+            tentative: false,
+            temporary: false,
+        }));
+        changes
+    }
+
+    fn whole(mut changes: Vec<Change>) -> Vec<Change> {
+        changes.push(Change::Whole);
+        changes
+    }
+
+    struct Following {
+        events: mpsc::Receiver<Event>,
+        usable: watch::Receiver<Arc<Vec<Link>>>,
+        started: Arc<Mutex<Vec<Instant>>>,
+        stop: CancellationToken,
+    }
+
+    /// Follows links read as `readings` tell, one after the other, and then never told.
+    fn following(readings: Vec<Reading>) -> Following {
+        let (reports, events) = Reports::channel(64);
+        let (usable_tx, usable) = watch::channel(Arc::new(Vec::new()));
+        let readings = Arc::new(Mutex::new(VecDeque::from(readings)));
+        let started = Arc::new(Mutex::new(Vec::new()));
+        let stop = CancellationToken::new();
+        let watch = {
+            let started = started.clone();
+            move |tell: mpsc::Sender<Change>| {
+                started.lock().unwrap().push(Instant::now());
+                let reading = readings.lock().unwrap().pop_front();
+                async move {
+                    let Some((changes, fails)) = reading else {
+                        return std::future::pending().await;
+                    };
+                    for change in changes {
+                        let _ = tell.send(change).await;
+                    }
+                    match fails {
+                        Some(after) => {
+                            sleep(after).await;
+                            Err(io::Error::other("read failed"))
+                        }
+                        None => std::future::pending().await,
+                    }
+                }
+            }
+        };
+        tokio::spawn(follow(
+            Selection::default(),
+            reports,
+            usable_tx,
+            stop.clone(),
+            watch,
+        ));
+        Following {
+            events,
+            usable,
+            started,
+            stop,
+        }
+    }
+
+    fn names(links: &[Link]) -> Vec<String> {
+        links.iter().map(|l| l.interface.to_string()).collect()
+    }
+
+    fn told(events: &mut mpsc::Receiver<Event>) -> Vec<String> {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .map(|event| match event {
+                Event::Own { ip, on, .. } => format!("own {ip} on {on}"),
+                Event::OwnGone { ip, on } => format!("gone {ip} on {on}"),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn links_that_cant_be_read_stay_as_they_were() {
+        let mut f = following(vec![
+            (
+                whole(eth(2, &["2001:db8::1"])),
+                Some(Duration::from_secs(1)),
+            ),
+            (whole(eth(2, &["2001:db8::1"])), None),
+        ]);
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(names(&f.usable.borrow_and_update()), ["eth2"]);
+        assert_eq!(told(&mut f.events), ["own 2001:db8::1 on eth2"]);
+
+        sleep(Duration::from_secs(10)).await;
+        assert_eq!(f.started.lock().unwrap().len(), 2, "read again");
+        assert!(
+            !f.usable.has_changed().unwrap(),
+            "the links were not published again, empty or not"
+        );
+        assert!(told(&mut f.events).is_empty(), "nothing gone, nothing new");
+        f.stop.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn links_read_again_change_what_changed_while_they_could_not_be_read() {
+        let mut two = eth(2, &["2001:db8::1"]);
+        two.extend(eth(3, &["2001:db8:3::1"]));
+        let mut f = following(vec![
+            (whole(two), Some(Duration::from_secs(1))),
+            (whole(eth(2, &["2001:db8::2"])), None),
+        ]);
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(names(&f.usable.borrow_and_update()), ["eth2", "eth3"]);
+        told(&mut f.events);
+
+        sleep(Duration::from_secs(10)).await;
+        assert_eq!(
+            told(&mut f.events),
+            [
+                "gone 2001:db8::1 on eth2",
+                "gone 2001:db8:3::1 on eth3",
+                "own 2001:db8::2 on eth2",
+            ]
+        );
+        let usable = f.usable.borrow_and_update();
+        assert_eq!(names(&usable), ["eth2"]);
+        assert_eq!(usable[0].addresses, [("2001:db8::2".parse().unwrap(), 64)]);
+        drop(usable);
+        f.stop.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn nothing_is_published_until_the_links_are_whole() {
+        let mut f = following(vec![(eth(2, &["2001:db8::1"]), None)]);
+        sleep(Duration::from_secs(10)).await;
+        assert!(!f.usable.has_changed().unwrap());
+        assert!(told(&mut f.events).is_empty());
+        f.stop.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn links_are_read_again_later_after_each_failure_in_a_row() {
+        let fails = |after| (Vec::new(), Some(Duration::from_secs(after)));
+        let mut readings: Vec<Reading> = (0..8).map(|_| fails(0)).collect();
+        // One that lasted is of a new run of failures: it is read again soon.
+        readings.push(fails(READ_LASTED.as_secs()));
+        readings.push(fails(0));
+        let f = following(readings);
+        sleep(Duration::from_secs(3000)).await;
+        let started = f.started.lock().unwrap().clone();
+        let waits: Vec<u64> = started
+            .windows(2)
+            .map(|w| (w[1] - w[0]).as_secs())
+            .collect();
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 60 + 5, 10]);
+        f.stop.cancel();
     }
 }
