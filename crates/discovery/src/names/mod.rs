@@ -13,13 +13,13 @@ pub mod upnp;
 pub(crate) mod worker;
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::time::Duration;
 
 use tokio::time::Instant;
 
 use crate::Mac;
-use crate::model::{Host, Interface, Protocol, Snapshot};
+use crate::model::{Host, Interface, NameOrigin, Protocol, Snapshot};
 
 /// The protocols a host is asked its name by, in the order they are tried. LLMNR is the last:
 /// every host of the link hears its question, and any of them can answer it.
@@ -31,8 +31,11 @@ const ORDER: [Protocol; 4] = [
 ];
 /// The time a protocol has to answer before the next is tried.
 const STEP: Duration = Duration::from_secs(2);
-/// How many questions are asked in a second, at most, of all hosts together.
+/// How many questions are asked in a second, at most, of all hosts together: the documents
+/// asked for again count among them.
 pub const EACH_SECOND: u32 = 10;
+/// How many documents that told a device's name are kept, to ask for again.
+const DOCUMENTS_MOST: usize = 1024;
 
 /// A question for the name of the host that has an address.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -53,41 +56,85 @@ struct Round {
     next: Instant,
 }
 
+/// A device's document that told its name, asked for again before that name expires: a device
+/// that answers a search once is not searched for its name again.
+#[derive(Debug)]
+struct Document {
+    fetch: upnp::Fetch,
+    /// When it may be asked for next.
+    next: Instant,
+}
+
 /// Which host is asked for its name, and when.
 ///
-/// A host is asked while it has no name that stays past the next time it would be asked: by
-/// each protocol in turn, until one tells, and again a `rediscover` later. This machine itself
-/// is never asked.
+/// A host is asked while it has no name that stays for a while yet: by each protocol in turn,
+/// until one tells, and again a `rediscover` later. A name stays while more than half its
+/// lifetime is left, or more than three `rediscover`s when that is shorter, and a host with a
+/// name is asked again at most a third of its lifetime later: so a host that keeps its name only
+/// by being asked is asked twice before it expires, and one answer lost doesn't lose it. This
+/// machine itself is never asked.
+///
+/// The document that told a device's name is asked for again so too.
 #[derive(Debug)]
 pub struct Plan {
     rediscover: Duration,
+    /// How long a name stays after it was last said.
+    lifetime: Duration,
     /// Whether there are DNS servers to ask.
     dns: bool,
     /// Whether IPv4 addresses are asked about.
     ipv4: bool,
     rounds: HashMap<Mac, Round>,
+    documents: HashMap<(Protocol, u32, Ipv6Addr), Document>,
     allowance: u32,
     refilled: Instant,
 }
 
 impl Plan {
-    pub fn new(rediscover: Duration, dns: bool, ipv4: bool, now: Instant) -> Self {
+    pub fn new(
+        rediscover: Duration,
+        lifetime: Duration,
+        dns: bool,
+        ipv4: bool,
+        now: Instant,
+    ) -> Self {
         Self {
             rediscover,
+            lifetime,
             dns,
             ipv4,
             rounds: HashMap::new(),
+            documents: HashMap::new(),
             allowance: EACH_SECOND,
             refilled: now,
         }
     }
 
-    /// The questions to ask now.
-    pub fn questions(&mut self, snapshot: &Snapshot, now: Instant) -> Vec<Question> {
+    fn refill(&mut self, now: Instant) {
         if now.saturating_duration_since(self.refilled) >= Duration::from_secs(1) {
             self.allowance = EACH_SECOND;
             self.refilled = now;
         }
+    }
+
+    /// Whether a name that expires then stays for a while yet, and is not asked for.
+    fn stays(&self, expires: Instant, now: Instant) -> bool {
+        expires.saturating_duration_since(now) > (self.rediscover * 3).min(self.lifetime / 2)
+    }
+
+    /// How long after it was asked a host is asked again: sooner, of one with a name about to
+    /// expire, so that it is asked twice before.
+    fn again(&self, named: bool) -> Duration {
+        if named {
+            self.rediscover.min(self.lifetime / 3)
+        } else {
+            self.rediscover
+        }
+    }
+
+    /// The questions to ask now.
+    pub fn questions(&mut self, snapshot: &Snapshot, now: Instant) -> Vec<Question> {
+        self.refill(now);
         self.rounds
             .retain(|mac, _| snapshot.hosts.contains_key(mac));
         let mut due = Vec::new();
@@ -95,7 +142,7 @@ impl Plan {
             let named = host
                 .names
                 .values()
-                .any(|name| name.expires > now + self.rediscover);
+                .any(|name| self.stays(name.expires, now));
             if named || host.addresses.values().any(|a| a.own) {
                 self.rounds.remove(mac);
                 continue;
@@ -111,6 +158,7 @@ impl Plan {
         }
         // Who waited the longest first: a host never asked is before one asked again.
         due.sort();
+        let (soon, later) = (self.again(true), self.again(false));
         let mut questions = Vec::new();
         for (_, mac) in due {
             if self.allowance == 0 {
@@ -129,7 +177,8 @@ impl Plan {
             if round.step >= ORDER.len() {
                 round.step = 0;
                 round.turn += 1;
-                round.next = now + self.rediscover;
+                let named = host.names.values().any(|name| name.expires > now);
+                round.next = now + if named { soon } else { later };
             } else {
                 round.next = now + STEP;
             }
@@ -149,6 +198,73 @@ impl Plan {
         } else {
             next
         })
+    }
+
+    /// Keeps the document that told its device's name, to ask for it again before the name
+    /// expires: not before a third of its lifetime, as it stays longer.
+    pub fn told(&mut self, fetch: upnp::Fetch, now: Instant) {
+        let key = (fetch.protocol, fetch.index, fetch.from);
+        if self.documents.len() >= DOCUMENTS_MOST && !self.documents.contains_key(&key) {
+            return;
+        }
+        let next = now + self.again(true);
+        self.documents.insert(key, Document { fetch, next });
+    }
+
+    /// The documents to ask for again now, `most` at most: each of a device whose name, as its
+    /// document told it, no longer stays. One whose name is gone, or whose device is, is
+    /// forgotten: a search finds it again.
+    pub fn documents(
+        &mut self,
+        snapshot: &Snapshot,
+        now: Instant,
+        most: usize,
+    ) -> Vec<upnp::Fetch> {
+        self.refill(now);
+        let ahead = (self.rediscover * 3).min(self.lifetime / 2);
+        let mut due = Vec::new();
+        self.documents.retain(|key, document| {
+            if document.next > now {
+                return true;
+            }
+            let fetch = &document.fetch;
+            let Some(host) = snapshot.host_of(IpAddr::V6(fetch.from)) else {
+                return false;
+            };
+            let origin = NameOrigin::Protocol {
+                protocol: fetch.protocol,
+                on: Some(fetch.on.clone()),
+            };
+            let Some(expires) = host
+                .names
+                .values()
+                .flat_map(|name| &name.said)
+                .filter(|said| said.origin == origin)
+                .map(|said| said.expires)
+                .max()
+            else {
+                return false;
+            };
+            if expires.saturating_duration_since(now) <= ahead {
+                due.push((document.next, *key));
+            }
+            true
+        });
+        due.sort();
+        let again = self.again(true);
+        let mut fetches = Vec::new();
+        for (_, key) in due {
+            if self.allowance == 0 || fetches.len() >= most {
+                break;
+            }
+            let Some(document) = self.documents.get_mut(&key) else {
+                continue;
+            };
+            self.allowance -= 1;
+            document.next = now + again;
+            fetches.push(document.fetch.clone());
+        }
+        fetches
     }
 }
 
@@ -278,6 +394,214 @@ mod tests {
     }
 
     const REDISCOVER: Duration = Duration::from_secs(1200);
+    const LIFETIME: Duration = Duration::from_secs(3600);
+
+    /// The host with a name that the origin said last at `said`, for the lifetime.
+    fn named_by(addresses: &[&str], origin: NameOrigin, said: Instant) -> Arc<Host> {
+        let mut one = Host::clone(&host(9, addresses, false, None));
+        let name = HostName::clean("nas").unwrap();
+        one.names.insert(
+            name.clone(),
+            Name {
+                name,
+                said: vec![crate::model::Said {
+                    origin,
+                    first_seen: said,
+                    last_seen: said,
+                    expires: said + LIFETIME,
+                }],
+                first_seen: said,
+                expires: said + LIFETIME,
+            },
+        );
+        Arc::new(one)
+    }
+
+    /// Lets the time pass a second at a time until `until`, and returns when each question was
+    /// asked, from `began`, and what `answer` said of it: the host is said again when it does.
+    async fn ask_until(
+        plan: &mut Plan,
+        hosts: &mut Snapshot,
+        began: Instant,
+        until: Duration,
+        answer: impl Fn(usize) -> bool,
+    ) -> Vec<(u64, String)> {
+        let mut asked = Vec::new();
+        while began.elapsed() < until {
+            for question in plan.questions(hosts, Instant::now()) {
+                asked.push((began.elapsed().as_secs(), question.protocol.to_string()));
+                if answer(asked.len()) {
+                    let origin = NameOrigin::Protocol {
+                        protocol: question.protocol,
+                        on: question.on,
+                    };
+                    *hosts = snapshot(vec![named_by(&["2001:db8::9"], origin, Instant::now())]);
+                }
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        asked
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_is_asked_twice_before_its_name_expires() {
+        let began = Instant::now();
+        let mdns = NameOrigin::Protocol {
+            protocol: Protocol::Mdns,
+            on: Some(Interface::new("eth0")),
+        };
+        let mut hosts = snapshot(vec![named_by(&["2001:db8::9"], mdns, began)]);
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
+        // It never answers: two rounds before the name expires, at a half and at five sixths of
+        // its lifetime.
+        let asked = ask_until(&mut plan, &mut hosts, began, LIFETIME, |_| false).await;
+        assert_eq!(
+            asked,
+            [
+                (1800, "mdns".into()),
+                (1802, "llmnr".into()),
+                (3002, "mdns".into()),
+                (3004, "llmnr".into())
+            ]
+        );
+        // The same with a rediscover as long as the lifetime: the second round comes a third of
+        // the lifetime after the first, still in time.
+        let began = Instant::now();
+        let mdns = NameOrigin::Protocol {
+            protocol: Protocol::Mdns,
+            on: Some(Interface::new("eth0")),
+        };
+        let mut hosts = snapshot(vec![named_by(&["2001:db8::9"], mdns, began)]);
+        let mut plan = Plan::new(LIFETIME, LIFETIME, false, true, began);
+        let asked = ask_until(&mut plan, &mut hosts, began, LIFETIME, |_| false).await;
+        let mdns_at: Vec<u64> = asked
+            .iter()
+            .filter(|(_, protocol)| protocol == "mdns")
+            .map(|(at, _)| *at)
+            .collect();
+        assert_eq!(mdns_at, [1800, 3002]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_answer_lost_does_not_expire_the_name() {
+        let began = Instant::now();
+        let mdns = NameOrigin::Protocol {
+            protocol: Protocol::Mdns,
+            on: Some(Interface::new("eth0")),
+        };
+        let mut hosts = snapshot(vec![named_by(&["2001:db8::9"], mdns, began)]);
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
+        // The first round goes unanswered, and the second's first question is answered.
+        let asked = ask_until(&mut plan, &mut hosts, began, LIFETIME * 2, |n| n == 3).await;
+        assert_eq!(asked[2], (3002, "mdns".into()));
+        let name = hosts.hosts[&mac(9)].names.values().next().unwrap();
+        assert!(
+            name.said[0].last_seen < began + LIFETIME,
+            "said again before it expired"
+        );
+        // Then the next rounds come a lifetime later, as the first did.
+        assert_eq!(asked[3].0, 3002 + 1800);
+    }
+
+    fn document(protocol: Protocol) -> upnp::Fetch {
+        upnp::Fetch {
+            protocol,
+            on: Interface::new("eth0"),
+            index: 2,
+            from: "2001:db8::9".parse().unwrap(),
+            target: upnp::Target {
+                port: 80,
+                path: "/desc.xml".into(),
+            },
+            post: None,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_document_is_asked_for_again_twice_before_its_name_expires() {
+        let began = Instant::now();
+        let ssdp = NameOrigin::Protocol {
+            protocol: Protocol::Ssdp,
+            on: Some(Interface::new("eth0")),
+        };
+        let mut hosts = snapshot(vec![named_by(&["2001:db8::9"], ssdp.clone(), began)]);
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
+        plan.told(document(Protocol::Ssdp), began);
+        let mut asked = Vec::new();
+        while began.elapsed() < LIFETIME {
+            for fetch in plan.documents(&hosts, Instant::now(), fetch::AT_ONCE) {
+                assert_eq!(fetch, document(Protocol::Ssdp));
+                asked.push(began.elapsed().as_secs());
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        // Never answered: at half its lifetime, and a third after.
+        assert_eq!(asked, [1800, 3000]);
+
+        // Answered: it is said again, and the document asked for again a half lifetime later.
+        hosts = snapshot(vec![named_by(&["2001:db8::9"], ssdp, Instant::now())]);
+        plan.told(document(Protocol::Ssdp), Instant::now());
+        let again = Instant::now();
+        let mut next = None;
+        while next.is_none() {
+            tokio::time::advance(Duration::from_secs(1)).await;
+            if !plan
+                .documents(&hosts, Instant::now(), fetch::AT_ONCE)
+                .is_empty()
+            {
+                next = Some(again.elapsed().as_secs());
+            }
+        }
+        assert_eq!(next, Some(1800));
+
+        // A name another protocol said keeps nothing of it: once its own is gone, it is
+        // forgotten.
+        let mdns = NameOrigin::Protocol {
+            protocol: Protocol::Mdns,
+            on: Some(Interface::new("eth0")),
+        };
+        hosts = snapshot(vec![named_by(&["2001:db8::9"], mdns, Instant::now())]);
+        tokio::time::advance(LIFETIME).await;
+        assert!(
+            plan.documents(&hosts, Instant::now(), fetch::AT_ONCE)
+                .is_empty()
+        );
+        assert!(plan.documents.is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_documents_asked_for_again_count_with_the_questions() {
+        let began = Instant::now();
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
+        let mut hosts = Vec::new();
+        for n in 1..=25u8 {
+            let address = format!("2001:db8::{n:x}");
+            let ssdp = NameOrigin::Protocol {
+                protocol: Protocol::Ssdp,
+                on: Some(Interface::new("eth0")),
+            };
+            let mut one = Host::clone(&named_by(&[&address], ssdp, began));
+            one.mac = mac(n);
+            hosts.push(Arc::new(one));
+            let mut fetch = document(Protocol::Ssdp);
+            fetch.from = address.parse().unwrap();
+            plan.told(fetch, began);
+        }
+        let hosts = snapshot(hosts);
+        tokio::time::advance(LIFETIME / 2).await;
+        assert_eq!(plan.documents(&hosts, Instant::now(), 100).len(), 10);
+        assert!(plan.documents(&hosts, Instant::now(), 100).is_empty());
+        assert!(
+            asked(&mut plan, &hosts).is_empty(),
+            "nothing is left this second"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(
+            plan.documents(&hosts, Instant::now(), 3).len(),
+            3,
+            "no more than may be asked at once"
+        );
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_host_is_asked_by_each_protocol_in_turn_and_again_later() {
@@ -287,7 +611,7 @@ mod tests {
             false,
             None,
         )]);
-        let mut plan = Plan::new(REDISCOVER, true, true, Instant::now());
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, true, true, Instant::now());
         let mut all = Vec::new();
         for _ in 0..4 {
             all.extend(asked(&mut plan, &hosts));
@@ -315,7 +639,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_protocol_without_an_address_to_ask_about_is_passed_over() {
         let hosts = snapshot(vec![host(9, &["fe80::9"], false, None)]);
-        let mut plan = Plan::new(REDISCOVER, true, true, Instant::now());
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, true, true, Instant::now());
         assert_eq!(asked(&mut plan, &hosts), ["mdns fe80::9"]);
         tokio::time::advance(STEP).await;
         assert_eq!(
@@ -326,14 +650,14 @@ mod tests {
 
         // IPv4 left out: its address is not asked about.
         let hosts = snapshot(vec![host(9, &["192.168.1.9"], false, None)]);
-        let mut plan = Plan::new(REDISCOVER, false, false, Instant::now());
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, false, Instant::now());
         assert!(asked(&mut plan, &hosts).is_empty());
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_host_with_a_name_that_stays_is_not_asked() {
         let now = Instant::now();
-        let mut plan = Plan::new(REDISCOVER, false, true, now);
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, now);
         let stays = snapshot(vec![host(
             9,
             &["2001:db8::9"],
@@ -361,7 +685,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn this_machine_is_not_asked() {
-        let mut plan = Plan::new(REDISCOVER, true, true, Instant::now());
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, true, true, Instant::now());
         let hosts = snapshot(vec![host(1, &["2001:db8::1"], true, None)]);
         assert!(asked(&mut plan, &hosts).is_empty());
     }
@@ -372,7 +696,7 @@ mod tests {
             .map(|n| host(n, &[&format!("2001:db8::{n:x}")], false, None))
             .collect();
         let hosts = snapshot(hosts);
-        let mut plan = Plan::new(REDISCOVER, false, true, Instant::now());
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, Instant::now());
         assert_eq!(asked(&mut plan, &hosts).len(), 10);
         assert!(asked(&mut plan, &hosts).is_empty());
         assert_eq!(plan.next(), Some(Instant::now() + Duration::from_secs(1)));
@@ -404,7 +728,7 @@ mod tests {
             .collect();
         let hosts = snapshot(hosts);
         let began = Instant::now();
-        let mut plan = Plan::new(REDISCOVER, true, true, began);
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, true, true, began);
         let mut each_second: HashMap<u64, usize> = HashMap::new();
         let mut each_host: HashMap<IpAddr, usize> = HashMap::new();
         let end = began + Duration::from_secs(2 * 3600);

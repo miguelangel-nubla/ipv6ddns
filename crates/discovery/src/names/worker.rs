@@ -26,6 +26,8 @@ use crate::traffic::Traffic;
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
     pub rediscover: Duration,
+    /// How long a name stays after it was last said.
+    pub lifetime: Duration,
     /// Whether IPv4 addresses are asked about, and asked over.
     pub ipv4: bool,
     /// The DNS servers asked for the name of an address.
@@ -205,8 +207,11 @@ pub(crate) async fn run(
     let fetching = Arc::new(Semaphore::new(fetch::AT_ONCE));
     // When each device was last asked for its document.
     let mut fetched: HashMap<(Protocol, u32, Ipv6Addr), Instant> = HashMap::new();
+    // The documents that told a name, to be asked for again.
+    let (told_tx, mut told) = mpsc::channel::<upnp::Fetch>(64);
     let mut plan = Plan::new(
         settings.rediscover,
+        settings.lifetime,
         !settings.servers.is_empty(),
         settings.ipv4,
         Instant::now(),
@@ -258,20 +263,9 @@ pub(crate) async fn run(
                 // With as many as may be asked at once, this one is not asked at all.
                 let Ok(permit) = Arc::clone(&fetching).try_acquire_owned() else { continue };
                 fetched.insert(key, now);
-                let reports = reports.clone();
-                // The request of the document over HTTP, of the protocol that told where it is.
-                traffic.sent(Some(&document.on), document.protocol);
-                tokio::spawn(async move {
-                    let _permit = permit;
-                    let Some(text) = fetch::document(&document).await else { return };
-                    let Some(name) = upnp::name(document.protocol, &text) else { return };
-                    reports.tell(Event::Name(Claim {
-                        name,
-                        origin: NameOrigin::Protocol { protocol: document.protocol, on: Some(document.on.clone()) },
-                        whose: Whose::Sender { on: document.on, from, about: from, via: None },
-                    })).await;
-                });
+                ask_document(document, permit, &reports, &traffic, &told_tx);
             }
+            Some(document) = told.recv() => plan.told(document, Instant::now()),
             changed = links.changed() => {
                 if changed.is_err() {
                     return;
@@ -335,7 +329,12 @@ pub(crate) async fn run(
             }
             () = sleep_until(look) => {
                 let now = Instant::now();
-                for question in plan.questions(&hosts.now(), now) {
+                let snapshot = hosts.now();
+                for document in plan.documents(&snapshot, now, fetching.available_permits()) {
+                    let Ok(permit) = Arc::clone(&fetching).try_acquire_owned() else { break };
+                    ask_document(document, permit, &reports, &traffic, &told_tx);
+                }
+                for question in plan.questions(&snapshot, now) {
                     for datagram in asked.ask(&question, &current, now) {
                         send(&sockets, &traffic, &current, Some(datagram)).await;
                     }
@@ -344,6 +343,47 @@ pub(crate) async fn run(
             }
         }
     }
+}
+
+/// Asks a device for its document over HTTP, apart, and tells the table the name it tells: and
+/// the worker, which asks for it again before that name expires.
+fn ask_document(
+    document: upnp::Fetch,
+    permit: tokio::sync::OwnedSemaphorePermit,
+    reports: &Reports,
+    traffic: &Traffic,
+    told: &mpsc::Sender<upnp::Fetch>,
+) {
+    let (reports, told) = (reports.clone(), told.clone());
+    // The request of the document, of the protocol that told where it is.
+    traffic.sent(Some(&document.on), document.protocol);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let Some(text) = fetch::document(&document).await else {
+            return;
+        };
+        let Some(name) = upnp::name(document.protocol, &text) else {
+            return;
+        };
+        let from = IpAddr::V6(document.from);
+        reports
+            .tell(Event::Name(Claim {
+                name,
+                origin: NameOrigin::Protocol {
+                    protocol: document.protocol,
+                    on: Some(document.on.clone()),
+                },
+                whose: Whose::Sender {
+                    on: document.on.clone(),
+                    from,
+                    about: from,
+                    via: None,
+                },
+            }))
+            .await;
+        // A worker with too many to take forgets it, and a search finds it again.
+        let _ = told.try_send(document);
+    });
 }
 
 /// Whether the link has an address of the family to ask from.

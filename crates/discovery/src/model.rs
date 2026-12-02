@@ -365,6 +365,24 @@ pub enum Whose {
     Address(IpAddr),
 }
 
+/// Whose names the table keeps: those of a MAC, or of an address, as a DNS server tells them.
+/// A name is kept by itself, for its lifetime, whether a host is there or not: a host has the
+/// names of its MAC, and of each address that it alone has, whenever it comes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum Holder {
+    Mac(Mac),
+    Address(IpAddr),
+}
+
+impl fmt::Display for Holder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mac(mac) => write!(f, "{mac}"),
+            Self::Address(ip) => write!(f, "{ip}"),
+        }
+    }
+}
+
 /// The lifetimes of what the table keeps. A family, or the names, without one is left out.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
@@ -530,23 +548,23 @@ pub enum Notice {
         back_and_forth: bool,
     },
     Named {
-        mac: Mac,
+        of: Holder,
         name: HostName,
         origin: NameOrigin,
     },
     NameExpired {
-        mac: Mac,
+        of: Holder,
         name: HostName,
     },
     /// What said the name no longer does, and nothing else does.
     NameWithdrawn {
-        mac: Mac,
+        of: Holder,
         name: HostName,
         origin: NameOrigin,
     },
-    /// The name went with its host.
-    NameRemoved {
-        mac: Mac,
+    /// The table had too many names: the one said longest ago went.
+    NameDropped {
+        of: Holder,
         name: HostName,
     },
 }

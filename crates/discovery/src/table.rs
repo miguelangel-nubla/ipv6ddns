@@ -1,10 +1,12 @@
-//! The table of hosts: what was seen, until when it stays, and whose each address is.
+//! The table of hosts: what was seen, until when it stays, and whose each address is. And the
+//! names said of the MACs and of the addresses, each kept for its own lifetime, whether a host
+//! is there or not.
 //!
 //! It is a state machine with no I/O and no clock of its own: every call is given the time. One
 //! task owns it, see [`crate::run`], and nothing else touches it.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,8 +14,8 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::model::{
-    Address, Claim, Config, Effects, Event, Hint, Host, Interface, Name, NameOrigin, Notice,
-    Origin, Protocol, Record, Request, Said, Scope, Sighting, Snapshot, Way, Whose,
+    Address, Claim, Config, Effects, Event, Hint, Holder, Host, Interface, Name, NameOrigin,
+    Notice, Origin, Protocol, Record, Request, Said, Scope, Sighting, Snapshot, Way, Whose,
 };
 use crate::{HostName, Mac};
 
@@ -25,9 +27,14 @@ const HINT_WAIT: Duration = Duration::from_secs(10);
 const HINTS_MOST: usize = 1024;
 const HINTS_EACH: usize = 32;
 
-/// How long a name waits for its host: the addresses may be on their way to the table.
+/// How long a name said from an address waits for the address's MAC: the address may be on its
+/// way to the table.
 const CLAIM_WAIT: Duration = Duration::from_secs(30);
 const CLAIMS_MOST: usize = 256;
+
+/// How many names the table keeps at most. Names said over the network can be made up by the
+/// thousand: past that, the one said longest ago goes.
+const NAMES_MOST: usize = 65_536;
 
 /// How soon after a move one back counts as the address going back and forth, and how often
 /// the log is told of it: once in that time, of each address.
@@ -46,7 +53,13 @@ pub struct Table {
     /// at again when it comes up, and tells its own time.
     deadlines: BinaryHeap<Reverse<(Instant, Deadline)>>,
     hints: HashMap<(Interface, IpAddr), Vec<Waiting>>,
+    /// The names said from an address whose MAC the table doesn't have yet.
     claims: VecDeque<(Instant, Claim)>,
+    /// The names, of each MAC and each address, whether a host has it or not.
+    names: HashMap<Holder, Names>,
+    /// Every name, by when it was last said: the first is the one to go when there are too
+    /// many.
+    said: BTreeSet<(Instant, Holder, HostName)>,
     moves: HashMap<(Scope, IpAddr), Move>,
     generation: u64,
 }
@@ -54,17 +67,21 @@ pub struct Table {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Deadline {
     Address(Mac, IpAddr),
-    Names(Mac),
+    Names(Holder),
 }
 
 #[derive(Default)]
 struct HostState {
     addresses: BTreeMap<IpAddr, AddressState>,
-    names: BTreeMap<HostName, NameState>,
-    /// The time of the entry of the queue that looks at the names next.
-    names_queued: Option<Instant>,
     /// The host as the last snapshot showed it, while nothing of it changed since.
     view: Option<Arc<Host>>,
+}
+
+#[derive(Default)]
+struct Names {
+    names: BTreeMap<HostName, NameState>,
+    /// The time of the entry of the queue that looks at the names next.
+    queued: Option<Instant>,
 }
 
 struct AddressState {
@@ -79,6 +96,8 @@ struct AddressState {
 struct NameState {
     said: Vec<Said>,
     first_seen: Instant,
+    /// When it was last said, by any: its place in [`Table::said`].
+    last: Instant,
 }
 
 struct Waiting {
@@ -174,6 +193,8 @@ impl Table {
             deadlines: BinaryHeap::new(),
             hints: HashMap::new(),
             claims: VecDeque::new(),
+            names: HashMap::new(),
+            said: BTreeSet::new(),
             moves: HashMap::new(),
             generation: 0,
         }
@@ -218,7 +239,7 @@ impl Table {
             };
             match deadline {
                 Deadline::Address(mac, ip) => self.address_due(mac, ip, at, now, &mut effects),
-                Deadline::Names(mac) => self.names_due(mac, at, now, &mut effects),
+                Deadline::Names(holder) => self.names_due(holder, at, now, &mut effects),
             }
         }
         if effects.changed {
@@ -229,18 +250,27 @@ impl Table {
 
     /// The hosts as they are now.
     pub fn snapshot(&mut self) -> Snapshot {
+        let mut made = Vec::new();
         let hosts = self
             .hosts
-            .iter_mut()
+            .iter()
             .map(|(mac, state)| {
                 let shown = match &state.view {
                     Some(shown) => Arc::clone(shown),
-                    None => Arc::new(view(*mac, state)),
+                    None => {
+                        let shown = Arc::new(self.view(*mac, state));
+                        made.push((*mac, Arc::clone(&shown)));
+                        shown
+                    }
                 };
-                state.view = Some(Arc::clone(&shown));
                 (*mac, shown)
             })
             .collect();
+        for (mac, shown) in made {
+            if let Some(state) = self.hosts.get_mut(&mac) {
+                state.view = Some(shown);
+            }
+        }
         Snapshot {
             generation: self.generation,
             hosts,
@@ -349,6 +379,10 @@ impl Table {
             self.by_ip.entry(ip).or_default().push(mac);
         }
         effects.changed |= record(address, origin, at, expires);
+        if new {
+            // The names of the address are its host's, or no longer of one that had it alone.
+            self.reshow(Holder::Address(ip));
+        }
         self.touched(mac, ip);
         new
     }
@@ -432,7 +466,8 @@ impl Table {
         effects.notices.push(Notice::Removed { mac, ip });
     }
 
-    /// Takes the address out of its host, and the host with its names once it has none.
+    /// Takes the address out of its host, and the host once it has none. Their names stay, for
+    /// the host that has them next.
     fn remove(&mut self, mac: Mac, ip: IpAddr, effects: &mut Effects) {
         let Some(host) = self.hosts.get_mut(&mac) else {
             return;
@@ -442,22 +477,18 @@ impl Table {
         }
         host.view = None;
         effects.changed = true;
+        if host.addresses.is_empty() {
+            // A host is its addresses: without any, it is gone.
+            self.hosts.remove(&mac);
+        }
         if let Some(macs) = self.by_ip.get_mut(&ip) {
             macs.retain(|m| *m != mac);
             if macs.is_empty() {
                 self.by_ip.remove(&ip);
             }
         }
-        if host.addresses.is_empty() {
-            // A host is its addresses: without any, it is gone, and its names with it.
-            if let Some(host) = self.hosts.remove(&mac) {
-                effects.notices.extend(
-                    host.names
-                        .into_keys()
-                        .map(|name| Notice::NameRemoved { mac, name }),
-                );
-            }
-        }
+        // A host left with the address alone has its names.
+        self.reshow(Holder::Address(ip));
     }
 
     fn address_due(
@@ -723,7 +754,8 @@ impl Table {
         }
     }
 
-    /// Takes the name from every host that origin gave it to, and from its claims that wait.
+    /// Takes the name from every MAC and address that origin gave it to, and from its claims
+    /// that wait. What else said it keeps it.
     fn unname(&mut self, name: &str, origin: &NameOrigin, effects: &mut Effects) {
         let Some(name) = HostName::clean(name) else {
             return;
@@ -731,25 +763,41 @@ impl Table {
         self.claims.retain(|(_, claim)| {
             claim.origin != *origin || HostName::clean(&claim.name).as_ref() != Some(&name)
         });
-        for (mac, host) in &mut self.hosts {
-            let Some(state) = host.names.get_mut(&name) else {
+        let holders: Vec<Holder> = self
+            .names
+            .iter()
+            .filter(|(_, names)| {
+                names
+                    .names
+                    .get(&name)
+                    .is_some_and(|state| state.said.iter().any(|said| said.origin == *origin))
+            })
+            .map(|(holder, _)| *holder)
+            .collect();
+        for holder in holders {
+            effects.changed |= self.shows(holder);
+            self.reshow(holder);
+            let Some(names) = self.names.get_mut(&holder) else {
                 continue;
             };
-            let before = state.said.len();
+            let Some(state) = names.names.get_mut(&name) else {
+                continue;
+            };
             state.said.retain(|said| said.origin != *origin);
-            if state.said.len() == before {
+            if !state.said.is_empty() {
                 continue;
             }
-            effects.changed = true;
-            host.view = None;
-            if state.said.is_empty() {
-                host.names.remove(&name);
-                effects.notices.push(Notice::NameWithdrawn {
-                    mac: *mac,
-                    name: name.clone(),
-                    origin: origin.clone(),
-                });
+            let last = state.last;
+            names.names.remove(&name);
+            if names.names.is_empty() {
+                self.names.remove(&holder);
             }
+            self.said.remove(&(last, holder, name.clone()));
+            effects.notices.push(Notice::NameWithdrawn {
+                of: holder,
+                name: name.clone(),
+                origin: origin.clone(),
+            });
         }
     }
 
@@ -766,15 +814,15 @@ impl Table {
         }
     }
 
-    /// Gives the name to the host the claim is of, if the table tells whose it is. It gives the
-    /// claim back when the table can't tell yet.
+    /// Keeps the name for the MAC or the address the claim is of. It gives the claim back when
+    /// the table can't tell yet whose it is: of a sender whose MAC it doesn't have.
     fn settle(&mut self, claim: Claim, now: Instant, effects: &mut Effects) -> Option<Claim> {
-        let mac = match &claim.whose {
+        let holder = match &claim.whose {
             Whose::Mac(mac) => {
-                if !self.hosts.contains_key(mac) {
-                    return Some(claim);
+                if mac.is_zero() || mac.is_multicast() {
+                    return None;
                 }
-                *mac
+                Holder::Mac(*mac)
             }
             Whose::Sender {
                 on,
@@ -799,52 +847,82 @@ impl Table {
                         return None;
                     }
                 }
-                sender
+                Holder::Mac(sender)
             }
             Whose::Address(ip) => {
-                let owners = self.by_ip.get(&canonical(*ip)).map(|macs| {
-                    macs.iter()
-                        .filter(|mac| self.hosts.contains_key(mac))
-                        .collect::<Vec<_>>()
-                });
-                match owners.as_deref() {
-                    Some([one]) => **one,
-                    _ => return Some(claim),
+                let ip = canonical(*ip);
+                if !host_address(ip) {
+                    return None;
                 }
+                Holder::Address(ip)
             }
         };
-        let (Some(name), Some(lifetime)) = (HostName::clean(&claim.name), self.config.names) else {
-            return None;
-        };
-        self.name(mac, name, claim.origin, now, now + lifetime, effects);
+        if let Some(name) = HostName::clean(&claim.name) {
+            self.name(holder, name, claim.origin, now, effects);
+        }
         None
+    }
+
+    /// Whether a host shows the names of the holder now.
+    fn shows(&self, holder: Holder) -> bool {
+        match holder {
+            Holder::Mac(mac) => self.hosts.contains_key(&mac),
+            Holder::Address(ip) => self.by_ip.get(&ip).is_some_and(|macs| macs.len() == 1),
+        }
+    }
+
+    /// After the names of the holder changed, or whether a host has them: the hosts that may
+    /// show them are shown again.
+    fn reshow(&mut self, holder: Holder) {
+        match holder {
+            Holder::Mac(mac) => {
+                if let Some(host) = self.hosts.get_mut(&mac) {
+                    host.view = None;
+                }
+            }
+            Holder::Address(ip) => {
+                if !self.names.contains_key(&holder) {
+                    return;
+                }
+                for mac in self.by_ip.get(&ip).into_iter().flatten() {
+                    if let Some(host) = self.hosts.get_mut(mac) {
+                        host.view = None;
+                    }
+                }
+            }
+        }
     }
 
     fn name(
         &mut self,
-        mac: Mac,
+        holder: Holder,
         name: HostName,
         origin: NameOrigin,
         now: Instant,
-        expires: Instant,
         effects: &mut Effects,
     ) {
-        let Some(host) = self.hosts.get_mut(&mac) else {
+        let Some(lifetime) = self.config.names else {
             return;
         };
-        host.view = None;
-        let new = !host.names.contains_key(&name);
-        let state = host.names.entry(name.clone()).or_insert_with(|| NameState {
-            said: Vec::new(),
-            first_seen: now,
-        });
+        let expires = now + lifetime;
+        let shown = self.shows(holder);
+        let names = self.names.entry(holder).or_default();
+        let new = !names.names.contains_key(&name);
         if new {
             effects.notices.push(Notice::Named {
-                mac,
-                name,
+                of: holder,
+                name: name.clone(),
                 origin: origin.clone(),
             });
         }
+        let state = names.names.entry(name.clone()).or_insert(NameState {
+            said: Vec::new(),
+            first_seen: now,
+            last: now,
+        });
+        self.said.remove(&(state.last, holder, name.clone()));
+        state.last = state.last.max(now);
+        self.said.insert((state.last, holder, name));
         match state.said.iter_mut().find(|s| s.origin == origin) {
             Some(said) => {
                 said.last_seen = now;
@@ -857,55 +935,150 @@ impl Table {
                     last_seen: now,
                     expires,
                 });
-                effects.changed = true;
+                effects.changed |= shown;
             }
         }
-        self.names_touched(mac);
+        self.reshow(holder);
+        self.names_touched(holder);
+        self.crowded(effects);
     }
 
-    fn names_touched(&mut self, mac: Mac) {
-        let Some(host) = self.hosts.get_mut(&mac) else {
+    /// Drops the names said longest ago while there are too many.
+    fn crowded(&mut self, effects: &mut Effects) {
+        while self.said.len() > NAMES_MOST {
+            let Some((_, holder, name)) = self.said.pop_first() else {
+                break;
+            };
+            effects.changed |= self.shows(holder);
+            self.reshow(holder);
+            if let Some(names) = self.names.get_mut(&holder) {
+                names.names.remove(&name);
+                if names.names.is_empty() {
+                    self.names.remove(&holder);
+                }
+            }
+            effects
+                .notices
+                .push(Notice::NameDropped { of: holder, name });
+        }
+    }
+
+    fn names_touched(&mut self, holder: Holder) {
+        let Some(names) = self.names.get_mut(&holder) else {
             return;
         };
-        let next = host
+        let next = names
             .names
             .values()
             .flat_map(|n| &n.said)
             .map(|s| s.expires)
             .min();
         if let Some(next) = next
-            && host.names_queued.is_none_or(|queued| next < queued)
+            && names.queued.is_none_or(|queued| next < queued)
         {
-            host.names_queued = Some(next);
-            self.deadlines.push(Reverse((next, Deadline::Names(mac))));
+            names.queued = Some(next);
+            self.deadlines
+                .push(Reverse((next, Deadline::Names(holder))));
         }
     }
 
-    fn names_due(&mut self, mac: Mac, at: Instant, now: Instant, effects: &mut Effects) {
-        let Some(host) = self.hosts.get_mut(&mac) else {
+    fn names_due(&mut self, holder: Holder, at: Instant, now: Instant, effects: &mut Effects) {
+        let shown = self.shows(holder);
+        let Some(names) = self.names.get_mut(&holder) else {
             return;
         };
-        if host.names_queued != Some(at) {
+        if names.queued != Some(at) {
             return;
         }
-        host.names_queued = None;
+        names.queued = None;
         let mut gone = Vec::new();
-        for (name, state) in &mut host.names {
+        let mut changed = false;
+        for (name, state) in &mut names.names {
             let before = state.said.len();
             state.said.retain(|s| s.expires > now);
-            if state.said.len() != before {
-                effects.changed = true;
-                host.view = None;
-            }
+            changed |= state.said.len() != before;
             if state.said.is_empty() {
-                gone.push(name.clone());
+                gone.push((state.last, name.clone()));
             }
         }
-        for name in gone {
-            host.names.remove(&name);
-            effects.notices.push(Notice::NameExpired { mac, name });
+        for (last, name) in gone {
+            names.names.remove(&name);
+            self.said.remove(&(last, holder, name.clone()));
+            effects
+                .notices
+                .push(Notice::NameExpired { of: holder, name });
         }
-        self.names_touched(mac);
+        if names.names.is_empty() {
+            // Nothing is left to look at: the entry goes, and its deadline with it.
+            effects.changed |= changed && shown;
+            self.reshow(holder);
+            self.names.remove(&holder);
+            return;
+        }
+        if changed {
+            effects.changed |= shown;
+            self.reshow(holder);
+        }
+        self.names_touched(holder);
+    }
+
+    /// The host as a snapshot shows it: its addresses, and the names of its MAC and of each
+    /// address it alone has.
+    fn view(&self, mac: Mac, state: &HostState) -> Host {
+        let mut names: BTreeMap<HostName, Name> = BTreeMap::new();
+        let holders = std::iter::once(Holder::Mac(mac)).chain(
+            state
+                .addresses
+                .keys()
+                .map(|ip| Holder::Address(*ip))
+                .filter(|holder| self.shows(*holder)),
+        );
+        for holder in holders {
+            let Some(held) = self.names.get(&holder) else {
+                continue;
+            };
+            for (name, state) in &held.names {
+                let Some(expires) = state.said.iter().map(|s| s.expires).max() else {
+                    continue;
+                };
+                let shown = names.entry(name.clone()).or_insert_with(|| Name {
+                    name: name.clone(),
+                    said: Vec::new(),
+                    first_seen: state.first_seen,
+                    expires,
+                });
+                shown.first_seen = shown.first_seen.min(state.first_seen);
+                shown.expires = shown.expires.max(expires);
+                for said in &state.said {
+                    match shown.said.iter_mut().find(|s| s.origin == said.origin) {
+                        // Said of the MAC and of an address both: the latest is shown.
+                        Some(other) if other.expires < said.expires => *other = said.clone(),
+                        Some(_) => {}
+                        None => shown.said.push(said.clone()),
+                    }
+                }
+            }
+        }
+        Host {
+            mac,
+            addresses: state
+                .addresses
+                .iter()
+                .map(|(ip, a)| {
+                    (
+                        *ip,
+                        Address {
+                            ip: *ip,
+                            records: a.records.clone(),
+                            expires: a.expires(),
+                            own: a.own(),
+                            temporary: a.temporary,
+                        },
+                    )
+                })
+                .collect(),
+            names,
+        }
     }
 }
 
@@ -935,44 +1108,6 @@ fn record(
             });
             true
         }
-    }
-}
-
-fn view(mac: Mac, state: &HostState) -> Host {
-    Host {
-        mac,
-        addresses: state
-            .addresses
-            .iter()
-            .map(|(ip, a)| {
-                (
-                    *ip,
-                    Address {
-                        ip: *ip,
-                        records: a.records.clone(),
-                        expires: a.expires(),
-                        own: a.own(),
-                        temporary: a.temporary,
-                    },
-                )
-            })
-            .collect(),
-        names: state
-            .names
-            .iter()
-            .filter_map(|(name, n)| {
-                let expires = n.said.iter().map(|s| s.expires).max()?;
-                Some((
-                    name.clone(),
-                    Name {
-                        name: name.clone(),
-                        said: n.said.clone(),
-                        first_seen: n.first_seen,
-                        expires,
-                    },
-                ))
-            })
-            .collect(),
     }
 }
 

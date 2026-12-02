@@ -934,6 +934,61 @@ async fn it_asks_a_upnp_device_for_its_name() {
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 
+/// Whether the device of the next test answered a search.
+static ANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tokio::test]
+async fn it_asks_a_upnp_device_for_its_document_again_before_its_name_expires() {
+    let lan = Lan::new();
+    // It answers the first search alone, and serves its document always.
+    let device = device(
+        &lan,
+        1900,
+        "<root><device><friendlyName>Kitchen TV</friendlyName></device></root>",
+        |search, url| {
+            let first = search.starts_with("M-SEARCH ") && !ANSWERED.swap(true, Ordering::Relaxed);
+            first.then(|| {
+                format!("HTTP/1.1 200 OK\r\nLOCATION: {url}\r\nST: upnp:rootdevice\r\n\r\n")
+            })
+        },
+    )
+    .await;
+    let stop = CancellationToken::new();
+    let lifetime = Duration::from_secs(6);
+    let settings = Settings {
+        table: Config {
+            names: Some(lifetime),
+            ..Config::default()
+        },
+        // No search again while the test runs.
+        rediscover: Duration::from_secs(3600),
+        ..lan.settings()
+    };
+    let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
+    let wanted = format!("kitchen-tv by ssdp on {}", lan.ours);
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the name of the device's description",
+        |s| names_of(s, lan.their_mac()).contains(&wanted),
+    )
+    .await;
+    assert!(ANSWERED.load(Ordering::Relaxed));
+    let first = Instant::now();
+    // Three lifetimes later it still has it, said again lately.
+    tokio::time::sleep(lifetime * 3).await;
+    let snapshot = discovery.hosts.now();
+    let name = snapshot.hosts[&lan.their_mac()]
+        .names
+        .values()
+        .find(|name| name.name.as_str() == "kitchen-tv")
+        .expect("the name stays");
+    assert!(name.said[0].last_seen > first + lifetime * 2, "{name:?}");
+    device.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
+
 #[tokio::test]
 async fn it_asks_a_ws_discovery_device_for_its_name() {
     let lan = Lan::new();

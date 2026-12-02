@@ -43,6 +43,8 @@ discovery:
 
 A name is whatever the device claims, cleaned into one DNS label. Nothing proves it, and two hosts can claim the same name.
 
+A name is kept by itself, for the MAC it is said of, or for the address, of reverse DNS and a DHCP server's dynamic DNS. It doesn't wait for a host: a router's lease that names a MAC nothing has found yet is kept, and the host has the name as soon as it is found, by the discovery or by a plugin's neighbors, even with no interface to run discovery on. A host has the names of its MAC, and those of each address it alone has. Up to 65536 names are kept: past that, the one said longest ago goes, so that names made up by the thousand can't fill the memory.
+
 A switch whose ports each have their own MAC sends LLDP from a port's MAC. Its name is then also given to the chassis MAC the frame tells, but only when that MAC has the same first three bytes, the maker's, as the port's. The chassis MAC is only the frame's claim, and this rule stops a host from naming any other host on the link with it.
 
 The web report and `--live` show a host's names under its MAC. Each name lists what said it. `/status.json` has them as the host's `names`, with what said each under `said_by`.
@@ -154,7 +156,8 @@ Discovery asks the network, so it sends. It keeps that small, and spread out, so
 | An ARP request for each address of a network | At the start, then every `rediscover` | 100 a second: a /24 in two and a half seconds |
 | A ping to all hosts | At the start, then every `rediscover` | One from each of this machine's IPv6 addresses |
 | A check of an address that nothing showed again | Three times, near the end of its lifetime | With the questions for an address heard without its MAC: 100 a second together |
-| A question for a host's name | While it has none, by each protocol in turn, then again every `rediscover` | 10 a second |
+| A question for a host's name | While it has none, by each protocol in turn, then again every `rediscover`; and twice before a name expires, unless it is said again | 10 a second, with the documents asked for again |
+| A request of a device's document, of SSDP and WS-Discovery | When it answers a search and has no name, and twice before the name it told expires | 4 at once |
 | A [solicitation](#solicitation) | Every minute, when on | One for each MAC in each network |
 
 The rest it only hears. On a network of 150 hosts, after the first few seconds, it sends two or three packets a second. When many checks fall due together, as when the hosts all came at the start, they wait their turn, up to 4096, and the rest are dropped: an address that is not checked expires at its time.
@@ -163,13 +166,15 @@ The report's `Traffic:` section shows what it sent and received, by interface an
 
 ## Lifetimes
 
-An address stays for its lifetime after it was last seen. Then it goes, and its records are updated without it. The lifetime is `discovery.lifetime`, one hour by default, and it is that of the names too:
+An address stays for its lifetime after it was last seen. Then it goes, and its records are updated without it. The lifetime is `discovery.lifetime`, one hour by default, and it is that of the names too: a name stays for its lifetime after it was last said, by whatever said it, whether its host is there or not.
 
 ```yaml
 discovery:
   lifetime: 1h
   rediscover: 20m       # every host asked for again: a third of the lifetime, without it
 ```
+
+A name that nothing says again is asked for before it expires: once half its lifetime is left, or three `rediscover`s when that is less, and again a third of its lifetime later at the latest. So one answer lost doesn't lose it. A name told by a device's document, of SSDP or WS-Discovery, is kept so too: the document is asked for again, of that device alone.
 
 An address that another device takes is the exception: on one link an address belongs to one MAC at a time, so when another device shows it, by answering for it, announcing it or using it, the device that had it loses it at once. Its names no longer give the address of the device that took it. A device made again with a new MAC, as a container, has its address and name at the new MAC within seconds. Two devices given the same address make it move back and forth, and the log warns of it.
 

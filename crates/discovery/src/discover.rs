@@ -150,10 +150,11 @@ mod system {
             settings.rediscover,
             stop.clone(),
         ));
-        if settings.table.names.is_some() {
+        if let Some(lifetime) = settings.table.names {
             tasks.spawn(crate::names::worker::run(
                 crate::names::worker::Settings {
                     rediscover: settings.rediscover,
+                    lifetime,
                     ipv4: settings.table.ipv4.is_some(),
                     servers: settings.name_servers.clone(),
                 },
