@@ -90,6 +90,11 @@ pub fn dhcp6(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
 
 /// What an LLDP frame tells: the name of the device at the frame's MAC, and the addresses it
 /// says it is managed at, each a hint for that MAC.
+///
+/// The name is also of the chassis's own MAC, when the frame tells one, as a switch whose ports
+/// each have theirs sends from a port's. That MAC is the frame's word alone, so it is named only
+/// when it is of the maker of the frame's, as a chassis's ports are: a host can't name any other
+/// of the link by writing its MAC there.
 pub fn lldp(frame: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
     let Some(neighbor) = lldp::parse(frame) else {
         return Vec::new();
@@ -113,14 +118,21 @@ pub fn lldp(frame: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
         })
         .collect();
     if let Some(name) = neighbor.name {
-        events.push(Event::Name(Claim {
-            name,
-            origin: NameOrigin::Protocol {
-                protocol: Protocol::Lldp,
-                on: Some(on),
-            },
-            whose: Whose::Mac(frame_from),
-        }));
+        let chassis = neighbor.chassis.filter(|chassis| {
+            *chassis != frame_from
+                && valid(*chassis, link)
+                && chassis.bytes()[..3] == frame_from.bytes()[..3]
+        });
+        for mac in std::iter::once(frame_from).chain(chassis) {
+            events.push(Event::Name(Claim {
+                name: name.clone(),
+                origin: NameOrigin::Protocol {
+                    protocol: Protocol::Lldp,
+                    on: Some(on.clone()),
+                },
+                whose: Whose::Mac(mac),
+            }));
+        }
     }
     events
 }
@@ -343,6 +355,32 @@ mod tests {
         assert!(
             lldp(&bytes, mac(1), &link()).is_empty(),
             "this machine's own"
+        );
+    }
+
+    #[test]
+    fn an_lldp_frame_from_a_port_names_its_chassis_too_of_the_same_maker() {
+        // The frame's chassis is 02:00:00:00:00:07; a port of it sends from another MAC.
+        let bytes = frame("switch-1", 120, &[]);
+        assert_eq!(
+            told(lldp(&bytes, mac(20), &link())),
+            [
+                "switch-1 is 02:00:00:00:00:14",
+                "switch-1 is 02:00:00:00:00:07"
+            ]
+        );
+        let other_maker = Mac::new([4, 0, 0, 0, 0, 20]);
+        assert_eq!(
+            told(lldp(&bytes, other_maker, &link())),
+            ["switch-1 is 04:00:00:00:00:14"],
+            "a MAC of another maker is the frame's word alone"
+        );
+        let mut this_machine = bytes.clone();
+        this_machine[8] = 1;
+        assert_eq!(
+            told(lldp(&this_machine, mac(20), &link())),
+            ["switch-1 is 02:00:00:00:00:14"],
+            "this machine's own MAC is never named"
         );
     }
 }

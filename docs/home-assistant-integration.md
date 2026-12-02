@@ -183,6 +183,8 @@ If two networks share one wire, such as two macvlan networks on one bridge, an a
 | Discovered hosts | How many hosts discovery knows |
 | Update now | A button that sends every name's addresses to its provider again, now, whether or not they changed. A name that has had no address since ipv6ddns started is left as it is |
 
+*name* last update, *name* update and Discovered hosts are in the Diagnostic category, so Home Assistant shows them apart from the addresses.
+
 A Home Assistant state holds 255 characters, about six full IPv6 addresses. When a name has more addresses than fit, the state has the first ones, and then a count of the rest, such as `+3 more`.
 
 *name* is the name's domain, such as `www.example.com`. Home Assistant builds an entity's id from the device's name and the entity's name: `sensor.ipv6ddns_www_example_com_addresses`, `binary_sensor.ipv6ddns_www_example_com_update`.
@@ -190,6 +192,8 @@ A Home Assistant state holds 255 characters, about six full IPv6 addresses. When
 So when a name's domain changes, because you changed its host name or its zone in the configuration, Home Assistant sees new entities. The old ones stay unavailable until you delete them.
 
 A zone whose provider tells its name, as Route 53 does, has its names' entities once ipv6ddns has asked it.
+
+Home Assistant reads the list of entities only when it connects, so the device ends the connection to give it a new one, and Home Assistant connects again at once. To keep that rare, while Home Assistant is connected the list grows at most once every 10 minutes: a name that appears in between, such as one a template or a DHCP server gives, gets its entities then. An entity is never taken away while ipv6ddns runs. When its name goes, its state is unknown until the name comes back.
 
 Inside, the device knows an entity by the zone, as the configuration calls it, and the name in full, such as `cloudflare_www_example_com_addresses`. Two names can give the same id, like `a-b.example.com` and `a.b.example.com` of one zone. Each then gets a hash added, such as `cloudflare_a_b_example_com_1f0c2a9e_addresses`. They stay two entities.
 

@@ -1642,6 +1642,14 @@
                     "type": "null"
                   }
                 ]
+              },
+              "region": {
+                "description": "The region of the account, as `cn-north-1`: needed only for China and GovCloud, which\nare apart from the rest of AWS. Route 53 is one service for every other region.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
               }
             },
             "additionalProperties": false,
@@ -1704,6 +1712,14 @@
                     "type": "null"
                   }
                 ]
+              },
+              "tls_fingerprint": {
+                "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": null
               }
             },
             "additionalProperties": false,
@@ -3196,6 +3212,14 @@
             }
           ],
           "description": "The TTL of the records: five minutes without it."
+        },
+        "region": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The region of the account, as `cn-north-1`: needed only for China and GovCloud, which\nare apart from the rest of AWS. Route 53 is one service for every other region.",
+          "default": null
         }
       },
       "required": [
@@ -3231,6 +3255,14 @@
             }
           ],
           "description": "The TTL of the records. Without it a new record has the server's default, and the TTL of\none that is there is left as it is."
+        },
+        "tls_fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the\ncertificate must be one the system trusts.",
+          "default": null
         }
       },
       "required": [
@@ -3993,7 +4025,7 @@
           "items": {
             "$ref": "#/$defs/MacType"
           },
-          "description": "The host's MAC is of every one of these kinds."
+          "description": "The host's MAC is of every one of these kinds, and of none of those written with a `!`\nbefore."
         },
         "self": {
           "type": [
@@ -4016,19 +4048,17 @@
       "pattern": "^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}(/[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5})?$"
     },
     "MacType": {
-      "oneOf": [
-        {
-          "type": "string",
-          "const": "global",
-          "description": "Given by the maker of the hardware."
-        },
-        {
-          "type": "string",
-          "const": "local",
-          "description": "Given by software: a random one, or a virtual machine's."
-        }
-      ],
-      "description": "A kind of MAC address."
+      "description": "A kind of MAC, or with `!` before it, a kind it is not.",
+      "enum": [
+        "global",
+        "!global",
+        "local",
+        "!local",
+        "unicast",
+        "!unicast",
+        "multicast",
+        "!multicast"
+      ]
     },
     "AddressFilter": {
       "type": "object",

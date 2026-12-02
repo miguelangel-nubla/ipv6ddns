@@ -25,6 +25,10 @@ pub struct Settings {
     /// one that is there is left as it is.
     #[serde(default)]
     pub ttl: Option<Span>,
+    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
+    /// certificate must be one the system trusts.
+    #[serde(default)]
+    pub tls_fingerprint: Option<String>,
 }
 
 pub struct Technitium {
@@ -80,6 +84,7 @@ impl Technitium {
         if !base.path().ends_with('/') {
             base.set_path(&format!("{}/", base.path()));
         }
+        let http = http.of_a_server(&settings.url, settings.tls_fingerprint.as_deref())?;
         Ok(Self {
             settings,
             base,
@@ -561,6 +566,22 @@ mod tests {
                 "{error}"
             );
         }
+        let pinned = |url: &str, fingerprint: &str| {
+            Technitium::new(
+                serde_json::from_value(
+                    json!({"url": url, "token": "t", "zone": "lan", "tls_fingerprint": fingerprint}),
+                )
+                .unwrap(),
+                http.clone(),
+            )
+            .map(|_| ())
+        };
+        let fingerprint = "AB:".repeat(31) + "AB";
+        assert!(pinned("https://192.168.1.2:53443", &fingerprint).is_ok());
+        let error = pinned("http://192.168.1.2:5380", &fingerprint).unwrap_err();
+        assert!(error.contains("the URL is not https"), "{error}");
+        let error = pinned("https://192.168.1.2:53443", "xx").unwrap_err();
+        assert!(error.starts_with("tls_fingerprint: "), "{error}");
         let unknown = serde_json::from_value::<Settings>(
             json!({"url": "http://a", "token": "t", "zone": "lan", "adress": "x"}),
         )

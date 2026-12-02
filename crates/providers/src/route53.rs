@@ -19,10 +19,7 @@ use crate::http::{Answer, Http, send};
 use crate::records::{canonical, kinds, quoted};
 use crate::{Error, Provider, Values};
 
-const API: &str = "https://route53.amazonaws.com";
 const VERSION: &str = "2013-04-01";
-/// Route 53 is one service for every region, signed for this one.
-const REGION: &str = "us-east-1";
 const DEFAULT_TTL: u64 = 300;
 /// The TTL of a challenge's TXT records, which are read once and removed.
 const TEXT_TTL: u64 = 60;
@@ -42,6 +39,10 @@ pub struct Settings {
     /// The TTL of the records: five minutes without it.
     #[serde(default)]
     pub ttl: Option<Span>,
+    /// The region of the account, as `cn-north-1`: needed only for China and GovCloud, which
+    /// are apart from the rest of AWS. Route 53 is one service for every other region.
+    #[serde(default)]
+    pub region: Option<String>,
     /// Where the API is: another than Route 53's only in the tests.
     #[serde(skip)]
     pub api: Option<String>,
@@ -49,6 +50,9 @@ pub struct Settings {
 
 pub struct Route53 {
     settings: Settings,
+    /// Where the API is, and the region its requests are signed for.
+    api: String,
+    signed_for: &'static str,
     ttl: u64,
     http: Http,
     /// The zone's name, once Route 53 told it.
@@ -172,6 +176,35 @@ fn change(action: &str, name: &str, kind: &str, ttl: u64, values: &[String]) -> 
     )
 }
 
+/// Where Route 53's API is for an account of `region`, and the region its requests are signed
+/// for: China and GovCloud have their own, and every other region has the global one.
+fn partition(region: Option<&str>) -> Result<(&'static str, &'static str), String> {
+    let Some(region) = region.map(str::trim) else {
+        return Ok(("https://route53.amazonaws.com", "us-east-1"));
+    };
+    let mut parts = region.split('-');
+    let well_made = parts.clone().count() >= 3
+        && parts.all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+        && region.ends_with(|c: char| c.is_ascii_digit());
+    if !well_made {
+        return Err(format!(
+            "region: {region:?} is not a region of AWS: write it as the console shows it, as cn-north-1 or us-gov-west-1, or leave it out"
+        ));
+    }
+    Ok(if region.starts_with("cn-") {
+        ("https://route53.amazonaws.com.cn", "cn-northwest-1")
+    } else if region.starts_with("us-gov-") {
+        ("https://route53.us-gov.amazonaws.com", "us-gov-west-1")
+    } else {
+        ("https://route53.amazonaws.com", "us-east-1")
+    })
+}
+
 impl Route53 {
     pub fn new(settings: Settings, http: Http) -> Result<Self, String> {
         let id = settings.hosted_zone_id.trim();
@@ -181,8 +214,11 @@ impl Route53 {
                 settings.hosted_zone_id
             ));
         }
+        let (api, signed_for) = partition(settings.region.as_deref())?;
         Ok(Self {
             ttl: settings.ttl.map_or(DEFAULT_TTL, |span| span.0.as_secs()),
+            api: settings.api.clone().unwrap_or_else(|| api.to_string()),
+            signed_for,
             settings,
             http,
             zone: Mutex::new(None),
@@ -197,7 +233,7 @@ impl Route53 {
         query: &[(&str, String)],
         body: Option<String>,
     ) -> Result<Answer, Error> {
-        let api = self.settings.api.as_deref().unwrap_or(API);
+        let api = &self.api;
         let base = format!(
             "{api}/{VERSION}/hostedzone/{}{path}",
             self.settings.hosted_zone_id.trim()
@@ -222,7 +258,7 @@ impl Route53 {
         .into();
         let params = v4::SigningParams::builder()
             .identity(&identity)
-            .region(REGION)
+            .region(self.signed_for)
             .name("route53")
             .time(SystemTime::now())
             .settings(SigningSettings::default())
@@ -460,6 +496,33 @@ mod tests {
                 _ => xml(404, "<ErrorResponse><Error><Code>NoSuchHostedZone</Code><Message>No hosted zone found with ID: Z999</Message></Error></ErrorResponse>".into()),
             }
         })
+    }
+
+    #[test]
+    fn china_and_govcloud_have_their_own_api() {
+        assert_eq!(
+            partition(None).unwrap(),
+            ("https://route53.amazonaws.com", "us-east-1")
+        );
+        assert_eq!(
+            partition(Some("eu-west-3")).unwrap(),
+            ("https://route53.amazonaws.com", "us-east-1")
+        );
+        assert_eq!(
+            partition(Some("cn-north-1")).unwrap(),
+            ("https://route53.amazonaws.com.cn", "cn-northwest-1")
+        );
+        assert_eq!(
+            partition(Some("us-gov-east-1")).unwrap(),
+            ("https://route53.us-gov.amazonaws.com", "us-gov-west-1")
+        );
+        for wrong in ["", "China", "cn-north", "us_east_1", "us--east-1"] {
+            let error = partition(Some(wrong)).unwrap_err();
+            assert!(
+                error.starts_with("region: ") && error.ends_with("or leave it out"),
+                "{error}"
+            );
+        }
     }
 
     fn provider(fake: &Fake, key: &str, zone: &str) -> Route53 {

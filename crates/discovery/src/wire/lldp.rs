@@ -28,6 +28,9 @@ const MOST_ADDRESSES: usize = 8;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Neighbor {
     pub name: Option<String>,
+    /// The chassis's MAC, when its ID is one, of a host: a switch whose ports each have their
+    /// own sends from a port's.
+    pub chassis: Option<Mac>,
     /// The addresses it says it is managed at: its word, which nothing proves.
     pub addresses: Vec<IpAddr>,
 }
@@ -48,7 +51,10 @@ pub fn parse(frame: &[u8]) -> Option<Neighbor> {
         let value = after.get(..length)?;
         rest = &after[length..];
         match kind {
-            CHASSIS_ID => chassis = true,
+            CHASSIS_ID => {
+                chassis = true;
+                neighbor.chassis = chassis_mac(value);
+            }
             TIME_TO_LIVE => {
                 let seconds = u16::from_be_bytes(<[u8; 2]>::try_from(value).ok()?);
                 if seconds == 0 {
@@ -70,6 +76,17 @@ pub fn parse(frame: &[u8]) -> Option<Neighbor> {
         }
     }
     (chassis && stays).then_some(neighbor)
+}
+
+/// The chassis ID's subtype that says it is a MAC.
+const CHASSIS_MAC: u8 = 4;
+
+/// The MAC of a chassis ID, when it is one of a host: not of a group, nor all zeros.
+fn chassis_mac(value: &[u8]) -> Option<Mac> {
+    let (&subtype, bytes) = value.split_first()?;
+    let bytes = <[u8; 6]>::try_from(bytes).ok()?;
+    let mac = Mac::new(bytes);
+    (subtype == CHASSIS_MAC && !mac.is_multicast() && bytes != [0; 6]).then_some(mac)
 }
 
 /// The address of a management address: its length, its family as IANA numbers it, and it.
@@ -128,6 +145,7 @@ mod tests {
             parse(&bytes),
             Some(Neighbor {
                 name: Some("switch-1".into()),
+                chassis: Some(Mac::new([2, 0, 0, 0, 0, 7])),
                 addresses: vec!["192.168.1.7".parse().unwrap(), IpAddr::V6(v6)],
             })
         );
