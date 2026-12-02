@@ -194,3 +194,45 @@ jobs:
       -
         name: cargo-deny
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+
+  # The packages, as the release makes them, installed in their systems: the service starts,
+  # discovers a host, and stops.
+  packages:
+    runs-on: ubuntu-latest
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      -
+        # The packages of 32-bit ARM are run on a processor as a Raspberry Pi Zero's.
+        name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      -
+        name: Test
+        run: tools/package-test.sh
+
+  # The flake: the package for Nix builds, with the hash of the crates it has, and the service
+  # of the NixOS module runs in a virtual machine, and discovers another.
+  nix:
+    runs-on: ubuntu-latest
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      -
+        # Behind Cargo.lock after a change of the crates. Until the cutover it is told, not
+        # written: the Go's job writes its own on dev.
+        name: The hash of the crates
+        run: |
+          tools/nix-test.sh --update
+          if ! git diff --quiet -- nix/package.nix; then
+            echo "::error::The hash of the crates in nix/package.nix is behind Cargo.lock: run tools/nix-test.sh --update, and commit it."
+            exit 1
+          fi
+      -
+        name: Test
+        run: tools/nix-test.sh

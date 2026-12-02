@@ -23,6 +23,12 @@ error_logger="logger -t ipv6ddns -p daemon.info"
 # The updates running get 30 seconds to end, and then the process ends by itself.
 retry="TERM/40/KILL/5"
 
+# The folder of what it keeps, as the documentation gives for state_dir: root's alone, as
+# systemd's StateDirectory makes it.
+start_pre() {
+	checkpath --directory --mode 0700 /var/lib/ipv6ddns
+}
+
 depend() {
 	need net
 	use dns logger
