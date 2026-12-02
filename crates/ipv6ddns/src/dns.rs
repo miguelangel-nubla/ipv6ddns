@@ -1272,4 +1272,273 @@ zones:
         .unwrap();
         assert_eq!(blocked.authorities[0].ttl, ttl, "the default TTL");
     }
+
+    /// Serves that runtime over UDP and TCP at one address of this machine, to those clients.
+    async fn served(
+        runtime: &Arc<Runtime>,
+        allow: &[&str],
+        stop: &CancellationToken,
+    ) -> std::net::SocketAddr {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let at = udp.local_addr().unwrap();
+        let tcp = TcpListener::bind(at).await.unwrap();
+        let allow: Allow = Arc::new(allow.iter().map(|net| net.parse().unwrap()).collect());
+        tokio::spawn(serve_udp(
+            udp,
+            Arc::clone(runtime),
+            Arc::clone(&allow),
+            stop.clone(),
+        ));
+        tokio::spawn(serve_tcp(tcp, Arc::clone(runtime), allow, stop.clone()));
+        at
+    }
+
+    /// One message over a new connection of TCP: the reply, or why there is none.
+    async fn over_tcp(at: std::net::SocketAddr, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
+        let mut stream = tokio::net::TcpStream::connect(at).await?;
+        let mut framed = (bytes.len() as u16).to_be_bytes().to_vec();
+        framed.extend_from_slice(bytes);
+        stream.write_all(&framed).await?;
+        let mut length = [0u8; 2];
+        stream.read_exact(&mut length).await?;
+        let mut reply = vec![0u8; usize::from(u16::from_be_bytes(length))];
+        stream.read_exact(&mut reply).await?;
+        Ok(reply)
+    }
+
+    /// One message over UDP: the reply.
+    async fn over_udp(at: std::net::SocketAddr, bytes: &[u8]) -> Vec<u8> {
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        socket.send_to(bytes, at).await.unwrap();
+        let mut reply = vec![0u8; 65535];
+        let (length, _) = timeout(Duration::from_secs(5), socket.recv_from(&mut reply))
+            .await
+            .expect("an answer over UDP")
+            .unwrap();
+        reply.truncate(length);
+        reply
+    }
+
+    #[tokio::test]
+    async fn a_client_outside_the_allow_is_refused_over_tcp_and_nothing_goes_upstream() {
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let runtime = runtime(silent.local_addr().unwrap());
+        let stop = CancellationToken::new();
+        let at = served(&runtime, &["10.0.0.0/8"], &stop).await;
+        for name in ["nas.lan.example.com.", "www.example.org."] {
+            let bytes = question(name, RecordType::AAAA).to_vec().unwrap();
+            assert_eq!(told(&over_tcp(at, &bytes).await.unwrap()), "Refused []");
+            assert_eq!(told(&over_udp(at, &bytes).await), "Refused []");
+        }
+        let mut buffer = [0u8; 512];
+        assert!(
+            timeout(Duration::from_millis(300), silent.recv_from(&mut buffer))
+                .await
+                .is_err(),
+            "nothing went upstream"
+        );
+        stop.cancel();
+    }
+
+    #[tokio::test]
+    async fn many_clients_at_once_each_get_the_answer_to_their_own_question() {
+        let server = serve("203.0.113.9", 0, ResponseCode::NoError).await;
+        let runtime = runtime(server);
+        let stop = CancellationToken::new();
+        let at = served(&runtime, &["127.0.0.0/8"], &stop).await;
+        let mut asked = tokio::task::JoinSet::new();
+        for i in 0..100u16 {
+            asked.spawn(async move {
+                let name = format!("pc{i}.example.org.");
+                let mut query = question(&name, RecordType::A);
+                query.metadata.id = 1000 + i;
+                let bytes = query.to_vec().unwrap();
+                let reply = if i % 2 == 0 {
+                    over_udp(at, &bytes).await
+                } else {
+                    over_tcp(at, &bytes).await.unwrap()
+                };
+                let reply = Message::from_vec(&reply).unwrap();
+                assert_eq!(reply.metadata.id, 1000 + i);
+                assert_eq!(reply.queries[0].name().to_string(), name);
+                assert_eq!(reply.answers[0].name.to_string(), name);
+            });
+        }
+        while let Some(done) = asked.join_next().await {
+            done.unwrap();
+        }
+        let queries = &runtime.status()["queries"];
+        assert_eq!(
+            (queries["forwarded"].as_u64(), queries["cached"].as_u64()),
+            (Some(100), Some(0)),
+            "{queries}"
+        );
+        stop.cancel();
+    }
+
+    #[tokio::test]
+    async fn clients_of_tcp_that_say_nothing_or_half_hold_up_no_one_and_are_let_go() {
+        let server = serve("203.0.113.9", 0, ResponseCode::NoError).await;
+        let runtime = runtime(server);
+        let stop = CancellationToken::new();
+        let at = served(&runtime, &["127.0.0.0/8"], &stop).await;
+        let bytes = question("nas.lan.example.com.", RecordType::AAAA)
+            .to_vec()
+            .unwrap();
+        let mut idle = Vec::new();
+        for i in 0..40 {
+            let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
+            if i % 2 == 1 {
+                // A length, and less than it says.
+                let mut half = 100u16.to_be_bytes().to_vec();
+                half.extend_from_slice(&bytes[..10]);
+                stream.write_all(&half).await.unwrap();
+            }
+            idle.push(stream);
+        }
+        let start = std::time::Instant::now();
+        assert_eq!(
+            told(&over_udp(at, &bytes).await),
+            "NoError [AAAA 2001:db8::55]"
+        );
+        assert_eq!(
+            told(&over_tcp(at, &bytes).await.unwrap()),
+            "NoError [AAAA 2001:db8::55]"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+        // After the idle time, each is let go.
+        for mut stream in idle {
+            let mut buffer = [0u8; 1];
+            let read = timeout(IDLE + Duration::from_secs(5), stream.read(&mut buffer))
+                .await
+                .expect("let go after the idle time");
+            assert_eq!(read.unwrap_or(0), 0);
+        }
+        assert!(start.elapsed() >= IDLE - Duration::from_secs(1));
+        stop.cancel();
+    }
+
+    #[tokio::test]
+    async fn an_answer_past_65535_bytes_is_sent_truncated_over_tcp() {
+        let text: String = (0..330)
+            .map(|i| {
+                format!(
+                    "      - 'huge.example.com. TXT \"{i:03} {}\"'\n",
+                    "x".repeat(200)
+                )
+            })
+            .collect();
+        let config = config::load(
+            &CONFIG.replace(
+                "      - www.example.com. CNAME nas.lan.example.com.\n",
+                &format!("      - www.example.com. CNAME nas.lan.example.com.\n{text}"),
+            ),
+            &config::Sources::none(),
+        )
+        .unwrap();
+        let runtime = Runtime::new("lan", &config.resolvers["lan"]);
+        let stop = CancellationToken::new();
+        let at = served(&runtime, &["127.0.0.0/8"], &stop).await;
+        let bytes = question("huge.example.com.", RecordType::TXT)
+            .to_vec()
+            .unwrap();
+        let reply = over_tcp(at, &bytes).await.expect("an answer over TCP");
+        assert!(Message::from_vec(&reply).unwrap().metadata.truncation);
+        stop.cancel();
+    }
+
+    #[tokio::test]
+    async fn the_entry_told_is_of_the_certificate_as_it_is_now_and_none_of_one_not_got_yet() {
+        use crate::certs::testing::{folder, write};
+        use resolver::ddr::Protocol;
+        let server = serve("203.0.113.9", 0, ResponseCode::NoError).await;
+        let runtime = runtime(server);
+        let folder = folder("ddr-renewal");
+        let files = write(&folder, "home", &["old.lan.example.com"]);
+        let renewed = crate::certs::Cert::new("home", &files).unwrap();
+        let pending = crate::certs::Cert::new(
+            "pending",
+            &config::Certificate {
+                certificate: folder.join("pending.pem"),
+                key: folder.join("pending.key"),
+                acme: Some(config::dns::Acme {
+                    names: vec!["pending.lan.example.com".into()],
+                    zone: "example.com".into(),
+                    email: None,
+                    directory: "https://acme.example/directory".into(),
+                    root: None,
+                }),
+            },
+        )
+        .unwrap();
+        let entry = |entry: &str,
+                     port: u16,
+                     certificate: &Arc<crate::certs::Cert>,
+                     server_name: Option<&str>| Encrypted {
+            entry: entry.to_string(),
+            protocol: Protocol::Tls,
+            at: std::net::SocketAddr::new("192.168.1.2".parse().unwrap(), port),
+            every: false,
+            allow: Arc::new(vec!["192.168.1.0/24".parse().unwrap()]),
+            certificate: Arc::clone(certificate),
+            server_name: server_name.map(str::to_string),
+        };
+        runtime.set_encrypted(vec![
+            // A name the certificate is not for: its first name is told instead.
+            entry("lan", 853, &renewed, Some("other.example.net")),
+            entry("later", 854, &pending, None),
+        ]);
+        let ask = || {
+            let runtime = Arc::clone(&runtime);
+            async move {
+                let query = question("_dns.resolver.arpa.", RecordType::SVCB)
+                    .to_vec()
+                    .unwrap();
+                let who = Asked {
+                    client: "192.168.1.50".parse().unwrap(),
+                    at: "192.168.1.2".parse().unwrap(),
+                    signable: true,
+                };
+                let reply = Message::from_vec(
+                    &runtime
+                        .answer_to(&query, true, true, Some(who))
+                        .await
+                        .unwrap(),
+                )
+                .unwrap();
+                reply
+                    .answers
+                    .iter()
+                    .map(|record| record.data.to_string())
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(
+            ask().await,
+            ["1 old.lan.example.com. alpn=dot, ipv4hint=192.168.1.2,"],
+            "none of the one not got yet"
+        );
+        let new = write(&folder.join("new"), "home", &["new.lan.example.com"]);
+        std::fs::copy(&new.key, &files.key).unwrap();
+        std::fs::copy(&new.certificate, &files.certificate).unwrap();
+        for file in [&files.key, &files.certificate] {
+            std::fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() + Duration::from_secs(5))
+                .unwrap();
+        }
+        renewed.renew();
+        assert_eq!(
+            ask().await,
+            ["1 new.lan.example.com. alpn=dot, ipv4hint=192.168.1.2,"],
+            "the renewal's name, at once"
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 }
