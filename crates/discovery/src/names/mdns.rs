@@ -47,9 +47,8 @@ pub fn browse(id: u16) -> Option<Vec<u8>> {
 ///   The table gives the name only when the sender has that address too: a record of another
 ///   host's, as a sleep proxy sends, names nobody.
 /// - **A pointer record of a reverse name** says the same the other way round.
-/// - **A record's lifetime** is how long the name is kept, of what is said to the group. An
-///   answer to a question of this discovery's comes to a port that is not mDNS's, and RFC 6762
-///   has its lifetime cut to ten seconds there: its name is kept for the discovery's lifetime.
+/// - **A name is kept for the discovery's lifetime**, not its record's: a host's name record
+///   lives two minutes, and keeping to it would ask every host again each minute.
 /// - **A record that says goodbye**, with a lifetime of zero, takes the name back from its
 ///   sender, when it is of the address it came from: a host that leaves says goodbye from its
 ///   own address. One of another address says that address left, and the sender keeps its
@@ -102,7 +101,7 @@ pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Even
             if about != from && link.on_link(about) && !pointer {
                 events.push(hint(about, Way::Announced));
             }
-            (!answers).then(|| Duration::from_secs(u64::from(ttl)))
+            None
         };
         events.push(Event::Name(Claim {
             name: name.clone(),
@@ -197,8 +196,8 @@ mod tests {
             [
                 "hint fe80::9 mdns:heard",
                 "hint 2001:db8:1::9 mdns:announced",
-                "nas.local is 2001:db8:1::9, says fe80::9, for 120s",
-                "nas.local is fe80::9, says fe80::9, for 120s",
+                "nas.local is 2001:db8:1::9, says fe80::9",
+                "nas.local is fe80::9, says fe80::9",
             ]
         );
     }
@@ -290,7 +289,7 @@ mod tests {
             [
                 "hint fe80::9 mdns:heard",
                 "hint 2001:db8:1::a mdns:announced",
-                "nas.local is 2001:db8:1::a, says fe80::9, for 120s"
+                "nas.local is 2001:db8:1::a, says fe80::9"
             ]
         );
     }
@@ -326,7 +325,7 @@ mod tests {
             told(&packet, "fe80::9", false),
             [
                 "hint fe80::9 mdns:heard",
-                "nas.local is 2606:4700::1111, says fe80::9, for 120s"
+                "nas.local is 2606:4700::1111, says fe80::9"
             ],
             "the name waits for a host with both addresses, which never comes"
         );

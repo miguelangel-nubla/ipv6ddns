@@ -763,7 +763,7 @@ async fn it_asks_by_llmnr_a_host_that_mdns_does_not_name_and_hears_what_it_says(
 }
 
 #[tokio::test]
-async fn a_name_said_over_mdns_lasts_as_its_record_says_and_goes_with_its_goodbye() {
+async fn a_name_said_over_mdns_lasts_the_discoverys_lifetime_and_goes_with_its_goodbye() {
     let lan = Lan::new();
     let IpAddr::V6(address) = lan.address(2) else {
         unreachable!()
@@ -812,7 +812,10 @@ async fn a_name_said_over_mdns_lasts_as_its_record_says_and_goes_with_its_goodby
         .next()
         .unwrap();
     let lasts = name.expires - name.said[0].last_seen;
-    assert_eq!(lasts, Duration::from_secs(120), "the record's own lifetime");
+    assert!(
+        lasts > Duration::from_secs(120),
+        "the discovery's lifetime, not the record's two minutes: {lasts:?}"
+    );
 
     let goodbyes = say(record(0));
     until(
