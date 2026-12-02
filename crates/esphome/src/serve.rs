@@ -197,6 +197,9 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 let Some(raw) = raw else { break };
                 heard = tokio::time::Instant::now();
                 let Ok((kind, data)) = frame::open(raw, &mut mode) else { break };
+                // A connection of a key that changed since is let go at the next tick: what it
+                // sends meanwhile is not taken.
+                let trusted = trusted && *server.key.read().unwrap_or_else(PoisonError::into_inner) == key;
                 match kind {
                     id::HELLO_REQUEST => {
                         greeted = true;
@@ -267,9 +270,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     // The key: given by whoever has it, or by anyone while there is none.
                     id::NOISE_ENCRYPTION_SET_KEY_REQUEST => {
                         let given = m::NoiseEncryptionSetKeyRequest::decode(data.as_slice()).ok().map(|request| request.key);
-                        let none_yet = server.key.read().unwrap_or_else(PoisonError::into_inner).is_none();
                         use base64::Engine;
+                        // Looked at and changed at once: of two clients that give it together,
+                        // one gives it, and the other gives it to a device that has one.
+                        let new = {
+                        let mut held = server.key.write().unwrap_or_else(PoisonError::into_inner);
+                        let (current, none_yet) = (*held == key, held.is_none());
                         let new = match given.as_deref() {
+                            _ if !current => None,
                             // No key takes the key away, which only who has it may: the
                             // device waits for one again.
                             Some([]) if server.provisioning && trusted => Some(None),
@@ -284,7 +292,11 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             _ => None,
                         };
                         if let Some(new) = new {
-                            *server.key.write().unwrap_or_else(PoisonError::into_inner) = new;
+                            *held = new;
+                        }
+                        new
+                        };
+                        if let Some(new) = new {
                             let _ = server.told.send(Told::Key(new)).await;
                         }
                         out.push(message(id::NOISE_ENCRYPTION_SET_KEY_RESPONSE, &m::NoiseEncryptionSetKeyResponse { success: new.is_some() }));
@@ -330,3 +342,4 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         let _ = server.told.send(Told::Connected(now)).await;
     }
 }
+
