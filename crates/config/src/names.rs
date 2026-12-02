@@ -73,8 +73,13 @@ impl NameSpec {
         }
         // What it makes is a name: tried with the longest a host's name and a number can be.
         let sample = spec.expand(Some("a"), 1, Mac::new([0; 6]));
-        check(&sample)
-            .map_err(|error| NameSpecError(format!("{text:?} is not a name: {error}")))?;
+        check(&sample).map_err(|error| {
+            if spec.parts.contains(&Part::Number) {
+                NameSpecError(format!("{text:?} is not a name for the first host of a name, which has no number: write {{n}} after the name, as {{hostname}}-{{n}}, which is printer and then printer-2"))
+            } else {
+                NameSpecError(format!("{text:?} is not a name: {error}"))
+            }
+        })?;
         Ok(spec)
     }
 
@@ -210,6 +215,10 @@ mod tests {
             ("{hostname", "without its }"),
             ("{host}", "write {hostname}, {mac} or {n}"),
             ("dev-{n}", "{n} without {hostname}"),
+            (
+                "{n}.{hostname}",
+                "write {n} after the name, as {hostname}-{n}",
+            ),
             ("a b", "is not a name"),
             ("", "is not a name"),
             ("nas..lan", "is not a name"),
