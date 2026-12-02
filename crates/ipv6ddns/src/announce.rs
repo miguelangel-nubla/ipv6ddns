@@ -219,7 +219,8 @@ impl Announced {
     }
 }
 
-/// The question of who is a device of the network.
+/// The question of who is a device of the network: asked where the announcement is made.
+#[cfg(any(target_os = "linux", target_vendor = "apple", test))]
 fn who() -> Message {
     let mut message = Message::new(0, MessageType::Query, OpCode::Query);
     message.add_query(Query::query(name(SERVICE), RecordType::PTR));
