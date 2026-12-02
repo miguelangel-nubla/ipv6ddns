@@ -101,6 +101,21 @@ pub fn interpret(
     }
 }
 
+/// The address a link's ping to all hosts is sent from, one a round: the first of a network
+/// wider than the link, as the hosts answer from their address of the network the ping came
+/// from, and those are the addresses published; or else its link-local one.
+pub fn ping_source(link: &Link) -> Option<Ipv6Addr> {
+    let own = || {
+        link.addresses.iter().filter_map(|(ip, _)| match ip {
+            IpAddr::V6(v6) if !v6.is_multicast() && !v6.is_loopback() => Some(*v6),
+            _ => None,
+        })
+    };
+    own()
+        .find(|ip| !ip.is_unicast_link_local())
+        .or_else(|| own().next())
+}
+
 /// The address of the link to ask about `target` from: one of the same network, so that the
 /// answer comes to it, or else the link's own link-local address, which every neighbor reaches.
 pub fn source_for(link: &Link, target: Ipv6Addr) -> Option<Ipv6Addr> {
@@ -317,15 +332,12 @@ mod worker {
         }
     }
 
-    /// Each address of each link that a ping is sent from: the hosts answer from their address
-    /// of the same network, so one from each finds their addresses of each.
+    /// Each link with the address its ping is sent from: one ping a link, whatever the number
+    /// of its addresses, as every host answers each.
     fn sources(links: &[Link]) -> impl Iterator<Item = (&Link, Ipv6Addr)> {
-        links.iter().flat_map(|link| {
-            link.addresses.iter().filter_map(move |(ip, _)| match ip {
-                IpAddr::V6(v6) => Some((link, *v6)),
-                IpAddr::V4(_) => None,
-            })
-        })
+        links
+            .iter()
+            .filter_map(|link| Some((link, super::ping_source(link)?)))
     }
 
     /// How many times a ping the system refused is tried again, a second apart: past the
@@ -537,6 +549,28 @@ mod tests {
             None,
             "from outside the link's networks"
         );
+    }
+
+    #[test]
+    fn a_link_is_pinged_once_whatever_its_addresses() {
+        let mut many = link();
+        for extra in ["2001:db8:1::abcd", "2001:db8:1::1234", "fd00::1"] {
+            many.addresses.push((extra.parse().unwrap(), 64));
+        }
+        assert_eq!(ping_source(&many), Some(v6("2001:db8:1::1")));
+        let alone = Link {
+            addresses: vec![
+                ("192.168.1.5".parse().unwrap(), 24),
+                ("fe80::1".parse().unwrap(), 64),
+            ],
+            ..link()
+        };
+        assert_eq!(ping_source(&alone), Some(v6("fe80::1")));
+        let none = Link {
+            addresses: vec![("192.168.1.5".parse().unwrap(), 24)],
+            ..link()
+        };
+        assert_eq!(ping_source(&none), None);
     }
 
     #[test]
