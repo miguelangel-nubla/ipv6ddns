@@ -72,7 +72,7 @@ They come from what discovery already hears: the services hosts announce unasked
 
 A service stays for its records' longest lifetime, at least 25 minutes, more than a round of the browse, which says it again. One told in an answer to discovery's own question, whose lifetimes mDNS cuts to ten seconds, stays for `discovery.lifetime`. A service that says goodbye, with a lifetime of zero, goes at once, and a host's services go with the host. A host keeps up to 64: past that, the one that ends first goes.
 
-The web report and `--live` show a host's services under its MAC, one a line. `/status.json` has them as the host's `services`, and a [filter](filtering.md#service) can take hosts by them.
+The web report and `--live` show a host's services under its MAC, one a line. `/status.json` has them as the host's `services`, each with its `type`, `instance`, `port`, `host`, `txt`, the interfaces it was heard `on`, and `expires_in_seconds`. A [filter](filtering.md#service) can take hosts by them.
 
 ### Services and names
 
