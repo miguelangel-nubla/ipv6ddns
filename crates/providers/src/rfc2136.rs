@@ -387,6 +387,33 @@ impl Provider for Rfc2136 {
     fn writes_text(&self) -> bool {
         true
     }
+
+    async fn texts(&self, name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
+        let reading = |e: Error| e.while_doing(format_args!("reading the TXT records of {name}"));
+        let owner = Name::from_ascii(name.with_dot()).map_err(|error| {
+            Error::new(format!("{name} can't be written as a DNS name: {error}"))
+        })?;
+        let records = self
+            .records(&owner, RecordType::TXT)
+            .await
+            .map_err(reading)?;
+        // Those of a wildcard above the name, which a name beside it is answered too, are not
+        // the name's own.
+        if !records.is_empty() && !owner.is_wildcard() && owner.num_labels() > 1 {
+            let beside = Name::from_ascii(format!("ipv6ddns-{:016x}", random()))
+                .and_then(|label| label.append_domain(&owner.base_name()))
+                .map_err(|error| Error::new(format!("no name beside {name}: {error}")))?;
+            if self
+                .records(&beside, RecordType::TXT)
+                .await
+                .map_err(reading)?
+                == records
+            {
+                return Ok(Some(BTreeSet::new()));
+            }
+        }
+        Ok(Some(records.into_iter().map(|(value, _)| value).collect()))
+    }
 }
 
 #[cfg(test)]
@@ -576,6 +603,10 @@ mod tests {
                 "nas.example.com. TXT 60 token"
             ]
         );
+        assert_eq!(
+            dns.texts(&name).await.unwrap(),
+            Some(["token".to_string()].into())
+        );
         dns.set(&name, &Values::Text(Default::default()))
             .await
             .unwrap();
@@ -619,6 +650,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(stored(&zone), ["*.example.com. TXT 300 wild"]);
+        assert_eq!(dns.texts(&name).await.unwrap(), Some(BTreeSet::new()));
     }
 
     #[tokio::test]

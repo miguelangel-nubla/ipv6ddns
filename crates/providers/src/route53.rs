@@ -15,7 +15,7 @@ use serde::Deserialize;
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, check, kinds, quoted};
+use crate::records::{canonical, check, kinds, quoted, unquoted};
 use crate::{Error, Provider, Values};
 
 const VERSION: &str = "2013-04-01";
@@ -443,6 +443,19 @@ impl Provider for Route53 {
     fn writes_text(&self) -> bool {
         true
     }
+
+    async fn texts(&self, name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
+        let sets = self
+            .sets(name, "TXT")
+            .await
+            .map_err(|e| e.while_doing(format_args!("reading the TXT records of {name}")))?;
+        Ok(Some(
+            sets.iter()
+                .flat_map(|set| &set.values)
+                .map(|value| unquoted(value))
+                .collect(),
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -609,6 +622,10 @@ mod tests {
         route53.set(&challenge, &text).await.unwrap();
         route53.set(&challenge, &text).await.unwrap();
         assert_eq!(*batches.lock().unwrap(), 4, "the text is found again");
+        assert_eq!(
+            route53.texts(&challenge).await.unwrap(),
+            Some(["token".to_string()].into())
+        );
         assert!(
             stored(&sets)
                 .contains(&r#"_acme-challenge.example.com. TXT 60 ["\"token\""]"#.to_string()),

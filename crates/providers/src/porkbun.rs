@@ -1,5 +1,7 @@
 //! Porkbun, by its API: version 3, with the two keys of an account in each request.
 
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -194,6 +196,11 @@ impl Provider for Porkbun {
     fn writes_text(&self) -> bool {
         true
     }
+
+    async fn texts(&self, name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
+        relative(name, &self.settings.zone, "")?;
+        crate::records::texts(self, name).await.map(Some)
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +361,10 @@ mod tests {
             .await
             .unwrap();
         assert!(stored(&server).contains(&"example.com TXT token 600".to_string()));
+        assert_eq!(
+            porkbun.texts(&zone).await.unwrap(),
+            Some(["token".to_string()].into())
+        );
         porkbun
             .set(&zone, &Values::Text(Default::default()))
             .await

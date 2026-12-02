@@ -285,6 +285,16 @@ pub(crate) async fn apply<P: PerRecord>(
     Ok(changed)
 }
 
+/// The values of the TXT records of the name, at such a provider, as
+/// [`crate::Provider::texts`] gives them.
+pub(crate) async fn texts<P: PerRecord>(api: &P, name: &Fqdn) -> Result<BTreeSet<String>, Error> {
+    let kept = api
+        .list(name, "TXT")
+        .await
+        .map_err(|e| e.while_doing(format_args!("reading the TXT records of {name}")))?;
+    Ok(kept.iter().map(|record| unquoted(&record.value)).collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

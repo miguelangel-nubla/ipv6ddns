@@ -7,7 +7,7 @@ ipv6ddns 0.32 is a rewrite, in Rust. It does what 0.31 does, and its configurati
 What else changes, once:
 
 - **Home Assistant sees a new device.** Add it, and remove the old one and its entities by hand. The entities are named after the zone and the name now, as `home_nas_addresses`.
-- **Every certificate of ACME is asked for again**, with a new account.
+- **Every certificate of ACME is asked for again**, at the first start: 0.32 keeps, beside each, the directory it was got from, and 0.31's has none. The account is the same, of the key 0.31 kept, `acme-account.key`.
 - **The rest fills again by itself**: a push source's addresses at the router's next update, the blocklists' copies, the names a DHCP server sent and the challenges.
 
 ## The configuration, part by part
@@ -157,7 +157,7 @@ A web server's `allow` is its listener's `allow`.
 | a permission of `challenges`: `credential` | `zone` |
 | a blocklist's `interval` | `every` |
 
-A DHCP server's names are kept in `state_dir`, as before, in a file of another name and shape, `names-<key>,<zone>.json`: 0.31's isn't read, so after the upgrade they come back when the server sends them again. The addresses a key's dynamic updates change are kept in memory alone. Its challenges are kept in a file, `challenges-<resolver>,<key>,<zone>.json`, of another shape than 0.31's, which isn't read: a challenge a client left behind under 0.31 stays at the provider until it is written over.
+A DHCP server's names are kept in `state_dir`, as before, in a file of another name and shape, `names-<key>,<zone>.json`: 0.31's isn't read, so after the upgrade they come back when the server sends them again. The addresses a key's dynamic updates change are kept in memory alone. The challenge values a key added are kept in a file, `challenges-<resolver>,<key>,<zone>,<hash>.json`, of another name and shape than 0.31's. 0.31's isn't read, and is removed at the first start: a challenge a client left behind under 0.31 stays at the provider until you remove it. A challenge is no longer written as the whole of the name's TXT records, as 0.31 did: each value is added to what the provider has, or removed from it, so the values of another writer of the name stay.
 
 The copies of the blocklists are named after a hash of their `url` now: the first start after the upgrade downloads each list again, and removes the copies of before.
 

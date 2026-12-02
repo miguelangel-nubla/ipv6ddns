@@ -3862,7 +3862,7 @@
         },
         "directory": {
           "type": "string",
-          "description": "The authority: Let's Encrypt, without it.",
+          "description": "The authority: Let's Encrypt, without it. A certificate got from another directory,\nas the staging one, is asked for again at the start.",
           "default": "https://acme-v02.api.letsencrypt.org/directory"
         },
         "root": {

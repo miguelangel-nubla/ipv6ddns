@@ -493,16 +493,18 @@ zones:
 - **`names`** are the names the certificate is for, relative to the zone of `zone`, as a task's names are. A wildcard, as `*.lan`, is one too.
 - **`zone`** is the zone of your public domain, one of `zones`, which writes the challenge's record. Its provider must be one that writes TXT records, as the [providers reference](reference/providers.md) marks them. A DuckDNS name has one TXT record, so its certificate can only be for that name.
 - **`email`** is an address Let's Encrypt may write to about the account. It no longer sends mail about certificates that end. Optional.
-- **`directory`** is the authority, Let's Encrypt by default. Its staging directory, `https://acme-staging-v02.api.letsencrypt.org/directory`, has no limits but signs certificates that no client trusts: use it to try the setup.
+- **`directory`** is the authority, Let's Encrypt by default. Its staging directory, `https://acme-staging-v02.api.letsencrypt.org/directory`, has no limits but signs certificates that no client trusts: use it to try the setup. Once it works, write the real one: at the next start, the staging certificate is replaced.
 - **`root`** is the certificate, in PEM, of an authority of your own that signs its directory's certificate. Without it, the directory's certificate is checked as the system trusts certificates.
 
-The certificate and its key go to the certificate's `certificate` and `key`, by default `tls/<name>/fullchain.pem` and `privkey.pem` in the [state folder](configuration.md#state), as `tls/home/`, with the account's key, `acme-account.key`, beside them. Keep that folder across restarts and updates: a certificate is got again only when it's due.
+The certificate and its key go to the certificate's `certificate` and `key`, by default `tls/<name>/fullchain.pem` and `privkey.pem` in the [state folder](configuration.md#state), as `tls/home/`, with the account's key, `acme-account.key`, beside them. The account is that key's at whichever `directory` is written, with the address of `email`, so changing either keeps the key. Keep that folder across restarts and updates: a certificate is got again only when it's due.
 
 - **At the first start** there is no certificate yet. The resolver answers plain DNS at once, and refuses the encrypted connections for the minute or so it takes. The report says `home: for dns.lan.example.com; none yet: it is being got`.
 - **Renewal** comes once two thirds of the certificate's lifetime have passed, 30 days before the end of one of 90 days, without a restart.
 - **A failed attempt** is tried again an hour later. The report and the log say why, and the resolver keeps showing the certificate it has meanwhile.
 - **A name added to `names`** is asked for at the next start: a certificate that isn't for every name is got again then, and not at its renewal. One with a name more than `names` is kept until it's due.
-- **The challenges are removed** whatever ends an attempt: success, an error, even one after some of them were written, or a stop. Their names are kept in a file beside the certificate while they may be at the zone, so a start after ipv6ddns was killed in the middle removes them too.
+- **Another `directory`** is asked at the next start too: the directory each certificate was got from is written beside it, `fullchain.pem.directory`, and one of another directory, or without that file, is got again.
+- **The challenges are removed** whatever ends an attempt: success, an error, even one after some of them were written, or a stop. They are kept in a file beside the certificate while they may be at the zone, so a start after ipv6ddns was killed in the middle removes them too.
+- **Each challenge value is added to the TXT records the name has**, and removed alone: what else writes the name at the provider keeps its values, and the certificate its own. Duck DNS can't read its records, so there the name gets the certificate's values alone.
 
 ### Setting up the clients
 

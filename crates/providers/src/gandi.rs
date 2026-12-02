@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, check, kinds, quoted, relative};
+use crate::records::{canonical, check, kinds, quoted, relative, unquoted};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://api.gandi.net/v5";
@@ -186,6 +186,21 @@ impl Provider for Gandi {
     fn writes_text(&self) -> bool {
         true
     }
+
+    async fn texts(&self, name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
+        let sub = relative(name, &self.settings.zone, "@")?;
+        let current = self
+            .rrset(&sub, "TXT")
+            .await
+            .map_err(|e| e.while_doing(format_args!("reading the TXT records of {name}")))?;
+        Ok(Some(
+            current
+                .iter()
+                .flat_map(|set| &set.rrset_values)
+                .map(|value| unquoted(value))
+                .collect(),
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -315,6 +330,10 @@ mod tests {
         assert_eq!(
             server.lock().unwrap().sets[&("@".into(), "TXT".into())],
             (300, vec!["\"token\"".to_string()])
+        );
+        assert_eq!(
+            gandi.texts(&zone).await.unwrap(),
+            Some(["token".to_string()].into())
         );
         gandi
             .set(&zone, &Values::Text(["token".to_string()].into()))

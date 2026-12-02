@@ -125,7 +125,8 @@ pub struct Acme {
     /// An address the authority may write to about the account.
     #[serde(default)]
     pub email: Option<String>,
-    /// The authority: Let's Encrypt, without it.
+    /// The authority: Let's Encrypt, without it. A certificate got from another directory,
+    /// as the staging one, is asked for again at the start.
     #[serde(default = "lets_encrypt")]
     pub directory: String,
     /// The certificate that signs the directory's own, of an authority of your own: as the

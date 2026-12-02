@@ -14,10 +14,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use hickory_proto::op::{Message, MessageType, OpCode, Query};
 use hickory_proto::rr::{Name, RData, RecordType};
 use instant_acme::{
-    Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, NewAccount,
-    NewOrder, OrderStatus, RetryPolicy,
+    Account, AccountCredentials, AuthorizationStatus, ChallengeType, Identifier, Key, NewOrder,
+    OrderStatus, RetryPolicy,
 };
-use providers::{Provider, Values};
+use providers::Provider;
+use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use values::Fqdn;
@@ -58,55 +60,113 @@ pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&beside, file)
 }
 
-/// The account at the authority: the one of the file beside the certificate, or a new one,
-/// whose key is kept there.
+/// A private key in PEM, as `openssl` writes one.
+fn pem(der: &[u8]) -> String {
+    use base64::Engine;
+    let text = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut pem = String::from("-----BEGIN PRIVATE KEY-----\n");
+    for line in text.as_bytes().chunks(64) {
+        pem.push_str(&String::from_utf8_lossy(line));
+        pem.push('\n');
+    }
+    pem.push_str("-----END PRIVATE KEY-----\n");
+    pem
+}
+
+/// The account's key, of its file: a key in PEM, or the account as ipv6ddns wrote it before,
+/// with its directory, whose key alone is taken. Whether it was of that older form is told too.
+fn read_key(text: &str) -> Result<(PrivatePkcs8KeyDer<'static>, bool), String> {
+    if text.trim_start().starts_with('{') {
+        let credentials: AccountCredentials =
+            serde_json::from_str(text).map_err(|error| error.to_string())?;
+        return Ok((credentials.private_key().clone_key(), true));
+    }
+    PrivatePkcs8KeyDer::from_pem_slice(text.as_bytes())
+        .map(|key| (key, false))
+        .map_err(|error| format!("no private key in PEM: {error}"))
+}
+
+/// The account's key, of the file beside the certificate: made the first time. The key alone
+/// is kept: the account is that of the key at the directory configured, whichever it is.
+fn account_key(folder: &Path) -> Result<PrivatePkcs8KeyDer<'static>, String> {
+    let file = folder.join(ACCOUNT);
+    let keep = |key: &PrivatePkcs8KeyDer<'_>| {
+        std::fs::create_dir_all(folder).and_then(|()| write_whole(&file, &pem(key.secret_pkcs8_der()))).map_err(|error| format!("the account's key can't be kept in {}: {error}. Is state_dir a folder ipv6ddns can write?", file.display()))
+    };
+    match std::fs::read_to_string(&file) {
+        Ok(text) => {
+            let (key, older) = read_key(&text).map_err(|error| format!("{} is not the account's key as ipv6ddns writes it: {error}. Remove it, and a new account is made", file.display()))?;
+            if older {
+                keep(&key)?;
+            }
+            Ok(key)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let (_, key) = Key::generate_pkcs8()
+                .map_err(|error| format!("no key could be made for the account: {error}"))?;
+            keep(&key)?;
+            Ok(key)
+        }
+        Err(error) => Err(format!("{} can't be read: {error}", file.display())),
+    }
+}
+
+/// The account of the key at `acme.directory`: found, or made there, and given the address of
+/// `acme.email`, or none.
 async fn account(settings: &config::Acme, folder: &Path) -> Result<Account, String> {
-    let builder = || match &settings.root {
+    let builder = match &settings.root {
         Some(root) => Account::builder_with_root(root).map_err(|error| {
             format!(
                 "root: {} is not read as a certificate in PEM: {error}",
                 root.display()
             )
-        }),
-        None => Account::builder()
-            .map_err(|error| format!("the certificates the system trusts can't be read: {error}")),
+        })?,
+        None => Account::builder().map_err(|error| {
+            format!("the certificates the system trusts can't be read: {error}")
+        })?,
     };
-    let file = folder.join(ACCOUNT);
-    if let Ok(text) = std::fs::read_to_string(&file) {
-        let credentials: AccountCredentials = serde_json::from_str(&text).map_err(|error| format!("{} is not the account's key as ipv6ddns writes it: {error}. Remove it, and a new account is made", file.display()))?;
-        return builder()?
-            .from_credentials(credentials)
-            .await
-            .map_err(|error| {
-                format!(
-                    "the account of {} is not taken by the authority: {error}",
-                    file.display()
-                )
-            });
-    }
+    let der = account_key(folder)?;
+    let key = Key::from_pkcs8_der(der.clone_key()).map_err(|error| {
+        format!(
+            "{} is no key of an account, of ECDSA P-256: {error}. Remove it, and a new account is made",
+            folder.join(ACCOUNT).display()
+        )
+    })?;
+    let (account, _) = builder
+        .create_from_key((key, PrivateKeyDer::Pkcs8(der)), settings.directory.clone())
+        .await
+        .map_err(|error| {
+            format!(
+                "the account could not be found or made at {}: {error}",
+                settings.directory
+            )
+        })?;
     let contact: Vec<String> = settings
         .email
         .iter()
         .map(|email| format!("mailto:{email}"))
         .collect();
     let contact: Vec<&str> = contact.iter().map(String::as_str).collect();
-    let new = NewAccount {
-        contact: &contact,
-        terms_of_service_agreed: true,
-        only_return_existing: false,
-    };
-    let (account, credentials) = builder()?
-        .create(&new, settings.directory.clone(), None)
-        .await
-        .map_err(|error| {
-            format!(
-                "no account could be made at {}: {error}",
-                settings.directory
-            )
-        })?;
-    let text = serde_json::to_string(&credentials).map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(folder).and_then(|()| write_whole(&file, &text)).map_err(|error| format!("the account's key can't be kept in {}: {error}. Is state_dir a folder ipv6ddns can write?", file.display()))?;
+    if let Err(error) = account.update_contacts(&contact).await {
+        warn!(
+            "the account at {}: its address could not be made that of acme.email: {error}. The certificate is asked for anyway",
+            settings.directory
+        );
+    }
     Ok(account)
+}
+
+/// The file beside the certificate that says the directory it was got from.
+fn directory_file(files: &config::Certificate) -> PathBuf {
+    let mut file = files.certificate.as_os_str().to_owned();
+    file.push(".directory");
+    PathBuf::from(file)
+}
+
+/// Whether the certificate there was got from that directory, as the file written beside it
+/// says. One without that file was got before it was written, from a directory not known.
+fn got_from(files: &config::Certificate, directory: &str) -> bool {
+    std::fs::read_to_string(directory_file(files)).is_ok_and(|text| text.trim() == directory)
 }
 
 /// The servers the system asks, of its own configuration.
@@ -259,12 +319,20 @@ fn challenges_file(files: &config::Certificate) -> PathBuf {
     PathBuf::from(file)
 }
 
-/// Removes the challenges of those names, and their file once all are: one that can't be
-/// removed is said, and stays in the file for the next attempt.
-async fn remove(name: &str, file: &Path, names: &[Fqdn], provider: &Arc<dyn Provider>) -> bool {
+/// Removes the challenges' values from their names, and their file once all are: others'
+/// values stay. One that can't be removed is said, and stays in the file for the next attempt.
+async fn remove(
+    name: &str,
+    file: &Path,
+    records: &BTreeMap<Fqdn, BTreeSet<String>>,
+    provider: &Arc<dyn Provider>,
+) -> bool {
     let mut removed = true;
-    for at in names {
-        if let Err(error) = provider.set(at, &Values::Text(BTreeSet::new())).await {
+    for (at, values) in records {
+        let none = BTreeSet::new();
+        if let Err(error) =
+            crate::updates::change_texts(provider.as_ref(), at, &none, &none, values).await
+        {
             warn!(certificate = %name, "certificate {name}: the challenge of {at} could not be removed: {error}. It is tried again at the next attempt, and at the next start");
             removed = false;
         }
@@ -289,17 +357,23 @@ async fn remove_left(
     let Ok(text) = std::fs::read_to_string(&file) else {
         return Ok(());
     };
-    let names: Vec<Fqdn> = serde_json::from_str::<Vec<String>>(&text)
-        .ok()
-        .and_then(|names| names.iter().map(|name| name.parse().ok()).collect())
-        .ok_or_else(|| {
-            format!(
-                "{} is not the challenges as ipv6ddns writes them: remove it, and the TXT records of _acme-challenge of acme.names at the zone",
-                file.display()
-            )
-        })?;
-    let told: Vec<String> = names.iter().map(ToString::to_string).collect();
-    if !remove(name, &file, &names, provider).await {
+    let records: BTreeMap<Fqdn, BTreeSet<String>> =
+        serde_json::from_str::<BTreeMap<String, BTreeSet<String>>>(&text)
+            .ok()
+            .and_then(|records| {
+                records
+                    .into_iter()
+                    .map(|(name, values)| Some((name.parse().ok()?, values)))
+                    .collect()
+            })
+            .ok_or_else(|| {
+                format!(
+                    "{} is not the challenges as ipv6ddns writes them: remove it, and the TXT records of _acme-challenge of acme.names at the zone",
+                    file.display()
+                )
+            })?;
+    let told: Vec<String> = records.keys().map(ToString::to_string).collect();
+    if !remove(name, &file, &records, provider).await {
         return Err(format!(
             "the challenges an attempt before left at the zone, of {}, could not be removed",
             told.join(", ")
@@ -365,19 +439,22 @@ async fn get(
         () = stop.cancelled() => return Err(stopped()),
         asked = asked => asked?,
     }
-    // Their names are kept before any is written, so that every end removes them: an error
-    // after some are written, a stop, or the end of the process, at its next start.
+    // They are kept before any is written, so that every end removes them: an error after
+    // some are written, a stop, or the end of the process, at its next start.
     let file = challenges_file(files);
-    let at: Vec<Fqdn> = records.keys().cloned().collect();
-    if !at.is_empty() {
-        let text = serde_json::to_string(&at.iter().map(ToString::to_string).collect::<Vec<_>>())
-            .map_err(|error| error.to_string())?;
+    if !records.is_empty() {
+        let kept: BTreeMap<String, &BTreeSet<String>> = records
+            .iter()
+            .map(|(at, values)| (at.to_string(), values))
+            .collect();
+        let text = serde_json::to_string(&kept).map_err(|error| error.to_string())?;
         std::fs::create_dir_all(folder).and_then(|()| write_whole(&file, &text)).map_err(|error| format!("the challenges can't be kept in {}: {error}. Is state_dir a folder ipv6ddns can write?", file.display()))?;
     }
     let written = async {
+        // Each value is added to what the name has: a key's client may write the same name.
+        let none = BTreeSet::new();
         for (at, values) in &records {
-            provider
-                .set(at, &Values::Text(values.clone()))
+            crate::updates::change_texts(provider.as_ref(), at, &none, values, &none)
                 .await
                 .map_err(|error| {
                     format!(
@@ -429,14 +506,16 @@ async fn get(
         written = written => written,
     };
     // The challenges are removed, whether or not they were found, or all written.
-    if !at.is_empty() {
-        remove(name, &file, &at, provider).await;
+    if !records.is_empty() {
+        remove(name, &file, &records, provider).await;
     }
     let (key, chain) = written?;
-    // The key first: a certificate without its key is shown to no one.
+    // The key first: a certificate without its key is shown to no one. The directory after
+    // it: a certificate without it is asked for again at the next start.
     std::fs::create_dir_all(folder)
         .and_then(|()| write_whole(&files.key, &key))
         .and_then(|()| write_whole(&files.certificate, &chain))
+        .and_then(|()| write_whole(&directory_file(files), &settings.directory))
         .map_err(|error| format!("the certificate can't be written to {}: {error}. Is state_dir a folder ipv6ddns can write?", files.certificate.display()))
 }
 
@@ -461,8 +540,8 @@ pub async fn run(
     if let Err(error) = remove_left(&name, &files, &provider).await {
         warn!(certificate = %name, "certificate {name}: {error}. It is tried again at the next attempt");
     }
-    // Whether the one there was compared with acme.names: once, as they change only with the
-    // configuration, which a restart reads.
+    // Whether the one there was compared with acme.names and acme.directory: once, as they
+    // change only with the configuration, which a restart reads.
     let mut compared = false;
     loop {
         let now = seconds_now();
@@ -474,6 +553,12 @@ pub async fn run(
         let at = match (certificate.shown(), next_attempt) {
             // An attempt that failed is made again when it said, whatever the certificate.
             (_, Some(next)) => next,
+            // One of another authority, as its staging directory, is not the one asked for.
+            (Some(_), None) if !compared && !got_from(&files, &settings.directory) => {
+                compared = true;
+                info!(certificate = %name, "certificate {name}: the one there was not got from {}, as acme.directory says, or from a directory not known: it is asked for again now", settings.directory);
+                now
+            }
             (Some(shown), None) if !compared => match names_of(&settings, &provider).await {
                 Ok((_, names)) => {
                     compared = true;
@@ -578,18 +663,83 @@ mod tests {
     }
 
     /// A certificate of those names, got by acme of others, from an authority that is not
-    /// there: an attempt fails at once.
+    /// there: an attempt fails at once. It was got from that directory, as written beside it.
     fn of_acme(of: &str, has: &[&str], names: &[&str]) -> (Arc<Cert>, config::Certificate) {
         let mut files = write(&folder(of), "fullchain", has);
+        let directory = "http://127.0.0.1:1/directory";
         files.acme = Some(
             serde_json::from_value(serde_json::json!({
                 "names": names,
                 "zone": "public",
-                "directory": "http://127.0.0.1:1/directory",
+                "directory": directory,
             }))
             .unwrap(),
         );
+        std::fs::write(directory_file(&files), directory).unwrap();
         (Cert::new(of, &files).unwrap(), files)
+    }
+
+    #[tokio::test]
+    async fn a_certificate_of_another_directory_is_asked_for_at_the_start() {
+        let provider: Arc<dyn Provider> = Arc::new(Kept::default());
+        let stop = CancellationToken::new();
+        let (staging, files) = of_acme("acme-staging", &["dns.example.com"], &["dns"]);
+        std::fs::write(
+            directory_file(&files),
+            "https://acme-staging-v02.api.letsencrypt.org/directory",
+        )
+        .unwrap();
+        tokio::spawn(run(
+            Arc::clone(&staging),
+            files,
+            Arc::clone(&provider),
+            stop.clone(),
+        ));
+        let (unknown, files) = of_acme("acme-unknown", &["dns.example.com"], &["dns"]);
+        std::fs::remove_file(directory_file(&files)).unwrap();
+        tokio::spawn(run(
+            Arc::clone(&unknown),
+            files,
+            Arc::clone(&provider),
+            stop.clone(),
+        ));
+        assert!(attempted(&staging).await, "one of another directory");
+        assert!(attempted(&unknown).await, "one of a directory not known");
+        stop.cancel();
+    }
+
+    #[test]
+    fn the_accounts_key_is_kept_alone_and_read_of_the_older_file_too() {
+        let folder = folder("acme-account");
+        let file = folder.join(ACCOUNT);
+        let _ = std::fs::remove_file(&file);
+        // Made the first time, in PEM, as Go's ipv6ddns wrote it.
+        let made = account_key(&folder).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.starts_with("-----BEGIN PRIVATE KEY-----\n"), "{text}");
+        assert_eq!(account_key(&folder).unwrap(), made, "and read again");
+
+        // The account as an older version kept it, with its directory: its key is taken, and
+        // kept alone.
+        use base64::Engine;
+        let der = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(made.secret_pkcs8_der());
+        let older = serde_json::json!({
+            "id": "https://staging.example/acct/1",
+            "key_pkcs8": der,
+            "directory": "https://staging.example/directory",
+        });
+        std::fs::write(&file, older.to_string()).unwrap();
+        assert_eq!(account_key(&folder).unwrap(), made);
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("staging"), "{text}");
+        assert!(text.starts_with("-----BEGIN PRIVATE KEY-----\n"), "{text}");
+
+        std::fs::write(&file, "not a key").unwrap();
+        let error = account_key(&folder).unwrap_err();
+        assert!(
+            error.contains("is not the account's key as ipv6ddns writes it"),
+            "{error}"
+        );
     }
 
     async fn attempted(certificate: &Cert) -> bool {
@@ -639,11 +789,11 @@ mod tests {
         let file = challenges_file(&files);
         let left = "_acme-challenge.dns.example.com";
         let write_left = || {
-            std::fs::write(&file, serde_json::json!([left]).to_string()).unwrap();
-            kept.texts
-                .lock()
-                .unwrap()
-                .insert(left.to_string(), BTreeSet::from(["token".to_string()]));
+            std::fs::write(&file, serde_json::json!({ left: ["token"] }).to_string()).unwrap();
+            kept.texts.lock().unwrap().insert(
+                left.to_string(),
+                BTreeSet::from(["token".to_string(), "a key's".to_string()]),
+            );
         };
 
         // A provider that fails keeps the file, for the next attempt.
@@ -661,7 +811,7 @@ mod tests {
         let stop = CancellationToken::new();
         let task = tokio::spawn(run(certificate, files, provider, stop.clone()));
         tokio::time::timeout(Duration::from_secs(5), async {
-            while !kept.of(left).is_empty() || file.exists() {
+            while kept.of(left) != ["a key's"] || file.exists() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })

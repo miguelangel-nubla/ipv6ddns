@@ -105,6 +105,13 @@ pub trait Provider: Send + Sync {
     fn writes_text(&self) -> bool {
         false
     }
+
+    /// The values of the TXT records `name` has now, as [`Values::Text`] has them: so that a
+    /// caller that adds or removes one value keeps the others. None, of a provider whose API
+    /// can't read them.
+    async fn texts(&self, _name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
+        Ok(None)
+    }
 }
 
 /// The settings of a zone, by its provider.
