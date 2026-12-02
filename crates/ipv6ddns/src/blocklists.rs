@@ -105,8 +105,12 @@ pub fn remove_unused(state_dir: &Path, urls: &[&str]) {
 fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut beside = file.as_os_str().to_owned();
     beside.push(".new");
-    std::fs::write(&beside, bytes)?;
-    std::fs::rename(&beside, file)
+    let result = std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, file));
+    // What failed leaves nothing beside.
+    if result.is_err() {
+        let _ = std::fs::remove_file(&beside);
+    }
+    result
 }
 
 /// What a download gave.
