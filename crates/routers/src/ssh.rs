@@ -257,3 +257,97 @@ impl Ssh {
         Ok(String::from_utf8_lossy(&output).into_owned())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ssh_server::{self, Answer, Seen};
+
+    fn echo() -> Answer {
+        Arc::new(|command: &str| Some(format!("ran {command}")))
+    }
+
+    fn client(address: &str, password: &str, host_key: Option<&str>) -> Ssh {
+        Ssh::new(
+            address.into(),
+            "root".into(),
+            Some(Secret::new(password)),
+            None,
+            host_key.map(str::to_string),
+        )
+    }
+
+    #[tokio::test]
+    async fn host_key_may_be_any_of_the_hosts_keys_and_another_gets_no_password() {
+        let server = ssh_server::start_with_keys("root", "secret", echo(), true).await;
+        let seen = |count: fn(&Seen) -> usize| count(&server.seen.lock().unwrap());
+        // How many connections each run took.
+        let mut connections = Vec::new();
+        for host_key in &server.host_keys {
+            let ssh = client(&server.address, "secret", Some(host_key));
+            // Twice: the second time the kind that showed it is asked for first.
+            for _ in 0..2 {
+                let before = seen(|s| s.connections);
+                let output = ssh.run("uptime").await.unwrap();
+                assert_eq!(output.text, "ran uptime");
+                assert_eq!(&output.fingerprint, host_key);
+                connections.push(seen(|s| s.connections) - before);
+            }
+        }
+        assert_eq!(seen(|s| s.logins), 4, "a password for each run, once");
+        // The key shown by default at once; the other after more connections the first
+        // time, and at once when the kind that showed it is remembered.
+        assert_eq!(connections[..2], [1, 1], "{connections:?}");
+        assert!(connections[2] > 1, "{connections:?}");
+        assert_eq!(connections[3], 1, "{connections:?}");
+
+        // The key of another host: the error names the keys shown, and no password is sent.
+        let other = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let commands = server.seen.lock().unwrap().commands.len();
+        let error = client(&server.address, "secret", Some(other))
+            .run("uptime")
+            .await
+            .unwrap_err();
+        assert!(error.contains("is not the host of host_key"), "{error}");
+        for host_key in &server.host_keys {
+            assert!(error.contains(host_key.as_str()), "{error}");
+        }
+        assert_eq!(seen(|s| s.logins), 4, "a password sent to another host");
+        assert_eq!(server.seen.lock().unwrap().commands.len(), commands);
+
+        // A wrong password is given once, not again with each kind of key.
+        let error = client(&server.address, "wrong", Some(&server.host_keys[0]))
+            .run("uptime")
+            .await
+            .unwrap_err();
+        assert!(error.contains("refused the password of root"), "{error}");
+        assert_eq!(seen(|s| s.logins), 5);
+
+        // Unpinned, the key it shows, to pin it with.
+        let output = client(&server.address, "secret", None)
+            .run("uptime")
+            .await
+            .unwrap();
+        assert!(server.host_keys.contains(&output.fingerprint));
+    }
+
+    #[tokio::test]
+    async fn a_host_that_stops_answering_fails_within_the_timeout() {
+        let silent = ssh_server::silent().await;
+        let mut ssh = client(&silent, "secret", None);
+        ssh.connect_timeout = Duration::from_millis(300);
+        let started = std::time::Instant::now();
+        let error = ssh.run("uptime").await.unwrap_err();
+        assert!(error.contains("did not answer within"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        let server = ssh_server::start("root", "secret", Arc::new(|_: &str| None)).await;
+        let mut ssh = client(&server.address, "secret", Some(&server.host_keys[0]));
+        ssh.run_timeout = Duration::from_millis(300);
+        let started = std::time::Instant::now();
+        let error = ssh.run("sleep forever").await.unwrap_err();
+        assert!(error.contains("the command did not end within"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(server.seen.lock().unwrap().commands, ["sleep forever"]);
+    }
+}

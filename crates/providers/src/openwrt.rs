@@ -718,4 +718,120 @@ dhcp.cfg0df37d.ip='it's broken'
             "192.168.1.1:22"
         );
     }
+
+    /// The log, while a future runs.
+    async fn logged<T>(run: impl std::future::Future<Output = T>) -> (T, String) {
+        #[derive(Clone, Default)]
+        struct Log(Arc<StdMutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let result = run.await;
+        let text = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+        (result, text)
+    }
+
+    fn over_ssh(address: &str, host_key: Option<&str>) -> OpenWrt {
+        let mut settings = serde_json::json!({"address": address, "username": "root", "password": "secret", "zone": "lan"});
+        if let Some(host_key) = host_key {
+            settings["host_key"] = host_key.into();
+        }
+        OpenWrt::new(serde_json::from_value(settings).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn over_ssh_unpinned_it_warns_once_and_pinned_to_another_key_runs_nothing() {
+        let router = Arc::new(StdMutex::new(Router::default()));
+        let shared = Arc::clone(&router);
+        let server = routers::ssh_server::start(
+            "root",
+            "secret",
+            Arc::new(move |command: &str| Some(shared.lock().unwrap().run(command))),
+        )
+        .await;
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        let wanted = addresses(&["2001:db8::1"]);
+
+        let openwrt = over_ssh(&server.address, None);
+        let (result, log) = logged(async {
+            openwrt.set(&name, &wanted).await?;
+            openwrt.set(&name, &wanted).await
+        })
+        .await;
+        result.unwrap();
+        assert_eq!(router.lock().unwrap().committed.len(), 1);
+        let fingerprint = &server.host_keys[0];
+        assert_eq!(log.matches("has no host_key").count(), 1, "{log}");
+        assert!(
+            log.contains(&format!("write host_key: {fingerprint}")),
+            "{log}"
+        );
+
+        // Pinned to the key of another host: no command reaches it.
+        let commands = server.seen.lock().unwrap().commands.len();
+        let logins = server.seen.lock().unwrap().logins;
+        let pinned = over_ssh(
+            &server.address,
+            Some("SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+        );
+        let error = pinned
+            .set(&name, &addresses(&["2001:db8::2"]))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(fingerprint.as_str()), "{error}");
+        assert_eq!(server.seen.lock().unwrap().commands.len(), commands);
+        assert_eq!(
+            server.seen.lock().unwrap().logins,
+            logins,
+            "a password sent"
+        );
+
+        // Pinned to its own key, as the warning said.
+        let pinned = over_ssh(&server.address, Some(fingerprint));
+        let (result, log) = logged(pinned.set(&name, &addresses(&["2001:db8::2"]))).await;
+        result.unwrap();
+        assert!(!log.contains("has no host_key"), "{log}");
+        assert_eq!(router.lock().unwrap().committed[0].2, "2001:db8::2");
+    }
+
+    #[tokio::test]
+    async fn an_update_over_ssh_that_hangs_fails_within_the_timeout() {
+        let silent = routers::ssh_server::silent().await;
+        let mut openwrt = over_ssh(&silent, None);
+        openwrt.ssh.connect_timeout = Duration::from_millis(300);
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        let error = openwrt
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("did not answer within"),
+            "{error}"
+        );
+
+        let server = routers::ssh_server::start("root", "secret", Arc::new(|_: &str| None)).await;
+        let mut openwrt = over_ssh(&server.address, Some(&server.host_keys[0]));
+        openwrt.ssh.run_timeout = Duration::from_millis(300);
+        let error = openwrt
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("the command did not end within"),
+            "{error}"
+        );
+    }
 }

@@ -61,6 +61,9 @@ pub struct Windows {
     /// What a test's server prints for a command, in place of SSH or of PowerShell here.
     #[cfg(test)]
     fake: Option<FakeRun>,
+    /// The PowerShell run here, and how long it may take: a test's own, that may hang.
+    #[cfg(test)]
+    local: (std::path::PathBuf, Duration),
 }
 
 /// What a test's server prints for a command.
@@ -223,6 +226,8 @@ impl Windows {
             ssh,
             #[cfg(test)]
             fake: None,
+            #[cfg(test)]
+            local: ("powershell".into(), TIMEOUT),
         })
     }
 
@@ -241,12 +246,16 @@ impl Windows {
                 .map(|output| output.text)
                 .map_err(Error::new);
         }
-        let ran = tokio::process::Command::new("powershell")
+        #[cfg(not(test))]
+        let (program, limit) = ("powershell", TIMEOUT);
+        #[cfg(test)]
+        let (program, limit) = (&self.local.0, self.local.1);
+        let ran = tokio::process::Command::new(program)
             .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &script])
             .stdin(Stdio::null())
             .kill_on_drop(true)
             .output();
-        match timeout(TIMEOUT, ran).await {
+        match timeout(limit, ran).await {
             Ok(Ok(output)) if output.status.success() => {
                 Ok(String::from_utf8_lossy(&output.stdout).into_owned())
             }
@@ -263,7 +272,7 @@ impl Windows {
             ))),
             Err(_) => Err(Error::new(format!(
                 "PowerShell did not end within {} seconds",
-                TIMEOUT.as_secs()
+                limit.as_secs()
             ))),
         }
     }
@@ -622,5 +631,101 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(server.lock().unwrap().changes, ["Add nas 2001:db8::2 3600"]);
+    }
+
+    fn over_ssh(address: &str, host_key: &str) -> Windows {
+        let settings = json!({"zone": "corp.example.com", "address": address, "username": "root", "password": "secret", "host_key": host_key});
+        Windows::new(serde_json::from_value(settings).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn over_ssh_the_script_is_sent_encoded_and_once_right_only_read() {
+        let fake = std::sync::Arc::new(std::sync::Mutex::new(Server::default()));
+        let shared = std::sync::Arc::clone(&fake);
+        let server = routers::ssh_server::start(
+            "root",
+            "secret",
+            std::sync::Arc::new(move |command: &str| Some(shared.lock().unwrap().run(command))),
+        )
+        .await;
+        let windows = over_ssh(&server.address, &server.host_keys[0]);
+        let name: Fqdn = "nas.corp.example.com".parse().unwrap();
+        let wanted = addresses(&["2001:db8::1"]);
+        windows.set(&name, &wanted).await.unwrap();
+        assert_eq!(fake.lock().unwrap().changes, ["Add nas 2001:db8::1 3600"]);
+        let commands = server.seen.lock().unwrap().commands.clone();
+        assert!(!commands.is_empty());
+        for command in &commands {
+            assert!(
+                command.starts_with("powershell -NoProfile -NonInteractive -EncodedCommand "),
+                "{command}"
+            );
+        }
+
+        let before = commands.len();
+        windows.set(&name, &wanted).await.unwrap();
+        assert_eq!(server.seen.lock().unwrap().commands.len(), before + 1);
+    }
+
+    #[tokio::test]
+    async fn an_update_over_ssh_that_hangs_fails_within_the_timeout() {
+        let name: Fqdn = "nas.corp.example.com".parse().unwrap();
+        let silent = routers::ssh_server::silent().await;
+        let mut windows = over_ssh(
+            &silent,
+            "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        );
+        windows.ssh.as_mut().unwrap().connect_timeout = Duration::from_millis(300);
+        let error = windows
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("did not answer within"),
+            "{error}"
+        );
+
+        let server =
+            routers::ssh_server::start("root", "secret", std::sync::Arc::new(|_: &str| None)).await;
+        let mut windows = over_ssh(&server.address, &server.host_keys[0]);
+        windows.ssh.as_mut().unwrap().run_timeout = Duration::from_millis(300);
+        let error = windows
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("the command did not end within"),
+            "{error}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_local_powershell_that_never_ends_is_stopped() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ipv6ddns-pwsh-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("powershell");
+        std::fs::write(&program, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut windows =
+            Windows::new(serde_json::from_value(json!({"zone": "corp.example.com"})).unwrap())
+                .unwrap();
+        windows.local = (program, Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        let error = windows
+            .set(
+                &"nas.corp.example.com".parse().unwrap(),
+                &addresses(&["2001:db8::1"]),
+            )
+            .await
+            .unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            error.to_string().contains("PowerShell did not end within"),
+            "{error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

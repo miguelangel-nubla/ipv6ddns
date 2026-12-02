@@ -2,6 +2,8 @@
 
 pub mod routeros;
 pub mod ssh;
+#[cfg(any(test, feature = "testing"))]
+pub mod ssh_server;
 pub mod tls;
 pub mod unifi;
 
