@@ -47,7 +47,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       -
         name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
   # What differs by system compiles for every target of the release, in each system's form: the
   # discovery, and the values. It links nothing, so it needs no linker of any. The crates above
   # them have ring, which needs a C compiler for each target: that is the release's to set up.
