@@ -746,6 +746,75 @@ tasks:
         assert_eq!(nas, ["2001:db8::55"]);
     }
 
+    #[test]
+    fn a_zone_is_answered_by_the_resolvers_it_lists_and_by_no_other() {
+        let config = config::load(
+            r#"
+listeners:
+  lan:
+    listen:
+      - dns://127.0.0.1:5300
+  guest:
+    listen:
+      - dns://127.0.0.1:5301
+  iot:
+    listen:
+      - dns://127.0.0.1:5302
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 127.0.0.1:1
+  guest:
+    listeners:
+      - guest
+    upstream: 127.0.0.1:1
+  iot:
+    listeners:
+      - iot
+    upstream: 127.0.0.1:1
+zones:
+  home:
+    provider: resolver
+    zone: lan.example.com
+    resolvers:
+      - lan
+      - guest
+"#,
+            &config::Sources::none(),
+        )
+        .unwrap();
+        let mut desired = Desired::default();
+        desired
+            .zones
+            .entry("home".into())
+            .or_default()
+            .entry("nas".into())
+            .or_default()
+            .addresses
+            .insert("2001:db8::55".parse().unwrap());
+        let hosts = |resolver: &str| -> Vec<String> {
+            view_of(&config, resolver, &desired, &BTreeMap::new(), &|_| None)
+                .zones
+                .iter()
+                .flat_map(|zone| {
+                    zone.hosts.iter().flat_map(|(name, addresses)| {
+                        addresses
+                            .iter()
+                            .map(move |address| format!("{name} {}", address.ip))
+                    })
+                })
+                .collect()
+        };
+        assert_eq!(hosts("lan"), ["nas.lan.example.com. 2001:db8::55"]);
+        assert_eq!(
+            hosts("guest"),
+            hosts("lan"),
+            "the same, from the same records"
+        );
+        assert!(hosts("iot").is_empty(), "not of the zone's resolvers");
+    }
+
     fn told(reply: &[u8]) -> String {
         let reply = Message::from_vec(reply).unwrap();
         let answers: Vec<String> = reply
@@ -885,6 +954,44 @@ tasks:
             .unwrap();
         assert_eq!(answer.metadata.response_code, ResponseCode::Refused);
         stop.cancel();
+    }
+
+    #[tokio::test]
+    async fn a_stop_while_upstream_never_answers_ends_the_server_and_the_query_is_answered() {
+        // An upstream server that takes the question and never answers.
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let runtime = runtime(silent.local_addr().unwrap());
+        let stop = CancellationToken::new();
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let at = udp.local_addr().unwrap();
+        let server = tokio::spawn(serve_udp(
+            udp,
+            runtime,
+            Arc::new(vec!["127.0.0.0/8".parse().unwrap()]),
+            stop.clone(),
+        ));
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        client
+            .send_to(
+                &question("pc.example.org.", RecordType::A).to_vec().unwrap(),
+                at,
+            )
+            .await
+            .unwrap();
+        let mut asked = [0u8; 512];
+        let (length, _) = silent.recv_from(&mut asked).await.unwrap();
+        assert!(length > 0, "the question went upstream");
+        stop.cancel();
+        timeout(Duration::from_secs(1), server)
+            .await
+            .expect("the server ends at the stop, the query still waiting")
+            .unwrap();
+        let mut reply = [0u8; 512];
+        let (length, _) = timeout(Duration::from_secs(10), client.recv_from(&mut reply))
+            .await
+            .expect("the query is answered")
+            .unwrap();
+        assert_eq!(told(&reply[..length]), "ServFail []");
     }
 
     #[tokio::test]

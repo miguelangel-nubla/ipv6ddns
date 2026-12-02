@@ -500,6 +500,60 @@ mod network {
                 .await;
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn socket(scheme: &'static str, at: SocketAddr) -> crate::app::Socket {
+            crate::app::Socket {
+                listener: "lan".into(),
+                resolver: None,
+                scheme,
+                at,
+            }
+        }
+
+        #[test]
+        fn the_port_and_the_interfaces_announced_are_those_the_device_listens_on() {
+            // An address of this machine that others can reach: none, and there is nothing to
+            // announce on.
+            let Some(local) = crate::listen::machine().into_iter().find(|local| {
+                !local.ip.is_loopback()
+                    && match local.ip {
+                        IpAddr::V4(v4) => !v4.is_link_local(),
+                        IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 != 0xfe80,
+                    }
+            }) else {
+                return;
+            };
+            let state = State::empty();
+            *state.sockets.write().unwrap() = vec![
+                socket("esphome", SocketAddr::new(local.ip, 7053)),
+                socket("esphome", SocketAddr::from(([127, 0, 0, 1], 7053))),
+                socket("dns", SocketAddr::new(local.ip, 53)),
+            ];
+            let (on, port) = interfaces(&state);
+            assert_eq!(port, Some(7053), "the port it listens on, not 6053");
+            assert_eq!(
+                on,
+                BTreeMap::from([(local.index, vec![local.ip])]),
+                "of its addresses alone, and not the loopback's"
+            );
+
+            // Of two ports, the first.
+            state
+                .sockets
+                .write()
+                .unwrap()
+                .push(socket("esphome", SocketAddr::new(local.ip, 7000)));
+            assert_eq!(interfaces(&state).1, Some(7000));
+
+            // None open: nothing to announce yet.
+            state.sockets.write().unwrap().clear();
+            assert_eq!(interfaces(&state), (BTreeMap::new(), None));
+        }
+    }
 }
 
 #[cfg(test)]

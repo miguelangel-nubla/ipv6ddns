@@ -540,4 +540,77 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn the_values_are_those_of_the_sources_the_names_and_the_certificates() {
+        use std::sync::Arc;
+        use tokio::sync::watch;
+        let mut state = State::empty();
+        let source = sources::Status {
+            addresses: [
+                "203.0.113.5".parse().unwrap(),
+                "2001:db8::5".parse().unwrap(),
+            ]
+            .into(),
+            ..sources::Status::default()
+        };
+        state
+            .sources
+            .insert("wan".into(), ("http", watch::channel(source).1));
+        let name = crate::reconcile::NameStatus {
+            name: "nas.lan.example.com".parse().unwrap(),
+            tasks: vec!["lan".into()],
+            wanted: vec![
+                "2001:db8::1".parse().unwrap(),
+                "192.168.1.9".parse().unwrap(),
+            ],
+            error: None,
+            updated: None,
+            updates: 3,
+            failures: 1,
+            due: None,
+            waits: None,
+            writing: false,
+        };
+        let zone = crate::zone::ZoneStatus {
+            zone: Some("lan.example.com".parse().unwrap()),
+            error: None,
+            names: vec![name],
+        };
+        state.zones.insert(
+            "lan".into(),
+            ("technitium", watch::channel(Arc::new(zone)).1),
+        );
+        let mut files = crate::certs::testing::write(
+            &crate::certs::testing::folder("metrics"),
+            "fullchain",
+            &["dns.example.com"],
+        );
+        files.acme = Some(
+            serde_json::from_value(serde_json::json!({
+                "names": ["dns"],
+                "zone": "public",
+            }))
+            .unwrap(),
+        );
+        let certificate = crate::certs::Cert::new("dns", &files).unwrap();
+        {
+            let mut getting = certificate.getting.lock().unwrap();
+            getting.error = Some("the authority answered 429".into());
+            getting.next_attempt = Some(1_800_000_000);
+        }
+        let not_after = certificate.shown().unwrap().not_after;
+        state.certificates = vec![certificate];
+
+        let text = metrics(&state);
+        for line in [
+            "ipv6ddns_source_addresses{source=\"wan\"} 2\n".to_string(),
+            "ipv6ddns_hostname_addresses{provider=\"technitium\",zone=\"lan\",hostname=\"nas.lan.example.com\"} 2\n".to_string(),
+            format!("ipv6ddns_certificate_expiry_timestamp_seconds{{certificate=\"dns\"}} {not_after}\n"),
+            "ipv6ddns_certificate_last_renewal_failed{certificate=\"dns\"} 1\n".to_string(),
+            "ipv6ddns_certificate_next_attempt_timestamp_seconds{certificate=\"dns\"} 1800000000\n".to_string(),
+        ] {
+            assert!(text.contains(&line), "{line}in\n{text}");
+        }
+    }
 }

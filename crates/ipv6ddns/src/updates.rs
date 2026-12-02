@@ -51,7 +51,7 @@ const A_MINUTE: usize = 60;
 /// it: an authority checks it within minutes.
 pub const EXPIRY: Duration = Duration::from_secs(3600);
 /// How long until a removal of one that failed is tried again.
-const RETRY: Duration = Duration::from_secs(60);
+const RETRY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 /// How many times its TTL a DHCP server's name lasts after the server last sent it: a lease,
 /// as Kea's TTL is a third of it, as RFC 4702 suggests.
 const TTLS_A_LEASE: u32 = 3;
@@ -1942,6 +1942,99 @@ mod tests {
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 
+    /// Waits until the provider has those values at the name, or panics after a while.
+    async fn comes_to(provider: &Kept, at: &str, values: &[&str], what: &str) {
+        let mut has = provider.of(at);
+        for _ in 0..200 {
+            if has == values {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            has = provider.of(at);
+        }
+        panic!("{what}: the provider has {has:?}, not {values:?}");
+    }
+
+    #[tokio::test]
+    async fn an_expiry_removes_the_values_that_are_due_and_leaves_the_later_ones() {
+        let at = "_acme-challenge.nas.example.com";
+        let owner = name(&format!("{at}."));
+        let provider = Arc::new(Kept::default());
+        provider.texts.lock().unwrap().insert(
+            at.to_string(),
+            ["old", "new"].map(String::from).into_iter().collect(),
+        );
+        let file = kept_in("due");
+        let written = Written::new(file.clone(), "public", Duration::from_secs(2));
+        let now = seconds_now();
+        let one = |value: &str| BTreeSet::from([value.to_string()]);
+        written.note(&owner, &BTreeSet::new(), &one("old"), false, now - 2);
+        written.note(
+            &owner,
+            &one("old"),
+            &["old", "new"].map(String::from).into(),
+            false,
+            now,
+        );
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(Arc::clone(&written).expire(
+            "nas".into(),
+            Arc::clone(&provider) as Arc<dyn Provider>,
+            stop.clone(),
+        ));
+        comes_to(&provider, at, &["new"], "the older value is due").await;
+        assert_eq!(written.values(&owner), one("new"));
+        comes_to(&provider, at, &[], "then the later one").await;
+        assert!(!file.exists(), "the file of none is removed");
+        stop.cancel();
+        task.await.unwrap();
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn an_expiry_that_fails_is_tried_again_until_it_is_done_and_not_after_the_stop() {
+        let at = "_acme-challenge.nas.example.com";
+        let owner = name(&format!("{at}."));
+        let provider = Arc::new(Kept::default());
+        let token = BTreeSet::from(["token".to_string()]);
+        provider
+            .texts
+            .lock()
+            .unwrap()
+            .insert(at.to_string(), token.clone());
+        *provider.fails.lock().unwrap() = true;
+        let file = kept_in("retried");
+        let written = Written::new(file.clone(), "public", Duration::from_secs(1));
+        written.note(&owner, &BTreeSet::new(), &token, false, seconds_now() - 1);
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(Arc::clone(&written).expire(
+            "nas".into(),
+            Arc::clone(&provider) as Arc<dyn Provider>,
+            stop.clone(),
+        ));
+        // Failing past a retry or two: still the key's, to be removed.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(provider.of(at), ["token"]);
+        assert_eq!(written.values(&owner), token);
+        *provider.fails.lock().unwrap() = false;
+        comes_to(&provider, at, &[], "once the provider is back").await;
+        assert!(written.values(&owner).is_empty());
+
+        // After the stop, nothing is removed.
+        stop.cancel();
+        task.await.unwrap();
+        written.note(&owner, &BTreeSet::new(), &token, false, seconds_now() - 1);
+        provider
+            .texts
+            .lock()
+            .unwrap()
+            .insert(at.to_string(), token.clone());
+        written.wake.notify_one();
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(provider.of(at), ["token"], "a removal after the stop");
+        let _ = std::fs::remove_dir_all(file.parent().unwrap());
+    }
+
     #[test]
     fn a_file_of_challenges_that_is_not_one_stops_the_start() {
         let file = kept_in("broken");
@@ -2842,6 +2935,32 @@ mod tests {
         };
         assert!(error.contains("a.b.lan.example.com."), "{error}");
         stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_names_file_of_a_record_of_another_name_stops_the_start() {
+        let folder = folder_of("names-other");
+        let origin = name("lan.example.com.");
+        let file = names_file(&folder, "kea", &origin);
+        let other = add(
+            "printer.lan.example.com.",
+            RData::AAAA(AAAA("fd00::9".parse().unwrap())),
+        );
+        let bytes = base64::engine::general_purpose::STANDARD.encode(other.to_bytes().unwrap());
+        let kept = json!({"names": {"laptop.lan.example.com.": {
+            "records": [bytes],
+            "sent": seconds_now(),
+            "ttl": 300,
+        }}});
+        std::fs::write(&file, kept.to_string()).unwrap();
+        let Err(error) = load_names(&file, &origin) else {
+            panic!("a record of printer was read as laptop's");
+        };
+        assert!(
+            error.contains("is not what ipv6ddns writes there. Remove the file"),
+            "{error}"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 
