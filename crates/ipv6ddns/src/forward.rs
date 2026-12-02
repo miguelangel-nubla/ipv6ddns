@@ -1314,7 +1314,7 @@ mod tests {
             .unwrap();
         assert_eq!(answer.answers[0].data.to_string(), "203.0.113.2");
         assert!(
-            start.elapsed() >= EACH && start.elapsed() < EACH + Duration::from_secs(1),
+            start.elapsed() >= EACH && start.elapsed() < EACH + EACH / 2,
             "{:?}",
             start.elapsed()
         );
@@ -1400,11 +1400,7 @@ mod tests {
                 .await
                 .is_none()
         );
-        assert!(
-            start.elapsed() < EACH + Duration::from_secs(1),
-            "{:?}",
-            start.elapsed()
-        );
+        assert!(start.elapsed() < EACH + EACH / 2, "{:?}", start.elapsed());
         assert_eq!(forwarder.status()[0].1, 1);
     }
 

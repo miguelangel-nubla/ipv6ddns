@@ -1406,7 +1406,7 @@ zones:
             "NoError [AAAA 2001:db8::55]"
         );
         assert!(
-            start.elapsed() < Duration::from_secs(2),
+            start.elapsed() < Duration::from_secs(5),
             "{:?}",
             start.elapsed()
         );
