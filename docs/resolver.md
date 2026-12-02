@@ -20,7 +20,7 @@ resolvers:
   lan:                                    # the resolver's name; you can have several
     listeners:
       - lan
-    allow:                                # the clients it answers; default: the networks it listens on
+    allow:                                # the clients it answers; default: every client that reaches it
       - 192.168.1.0/24
       - fd00::/64
     upstream:                             # the servers it asks for every other name, in order
@@ -62,7 +62,7 @@ The [listeners](#listeners) the resolver answers on, by name: their `dns://` ent
 
 The networks or addresses of the clients the resolver answers. Any other client gets `REFUSED`. It replaces the `allow` of its listeners.
 
-By default, `allow` is each listener's, on that listener's entries. Without one, it is the networks of the machine's addresses the resolver listens on. In the example above that is `192.168.1.0/24`, taken from the machine's interface. With a port alone, the default is every network of the machine.
+By default, `allow` is each listener's, on that listener's entries. Without one, the resolver answers every client that reaches it. Where it can be reached is what its listeners' `listen` says: `dns://192.168.1.0/24` is the machine's address in that network alone, and a port alone is every address of the machine, its public ones too.
 
 ### `upstream` (required)
 
@@ -157,7 +157,7 @@ On a router, a port alone includes the router's public address. Give the clients
 The listener's keys besides `listen`:
 
 - **`tls`** is the certificate of its encrypted entries, `tls://`, `quic://` and `https://`, whichever server answers them: the name of one of [`certificates`](#the-certificate-it-shows). It is required with an encrypted entry, and only then.
-- **`allow`** is the clients its servers answer there. A resolver's own `allow` replaces it, on all its listeners. Without either, a resolver answers the networks of the addresses it listens on, and the web server everyone. An `allow` given empty, as `allow: ${ALLOWED}` of a variable that is empty, is an error rather than that default. The web server's clients outside the listener's `allow` get `403`.
+- **`allow`** is the clients its servers answer there. A resolver's own `allow` replaces it, on all its listeners. Without either, the resolver and the web server answer everyone that reaches them. An `allow` given empty, as `allow: ${ALLOWED}` of a variable that is empty, is an error rather than that default. The web server's clients outside the listener's `allow` get `403`.
 
 The rules:
 
@@ -701,7 +701,7 @@ resolvers:
 
 The VPS sends its own addresses to the source `vps`, as in [a key's updates](sources.md#a-keys-updates), and gets its certificate too.
 
-The resolver's own `allow` still decides who it answers queries for, so its default, the LAN, keeps it from being an open resolver.
+The resolver's own `allow` still decides who it answers queries for. A resolver listening on the VPS's public address needs one, or it is an open resolver.
 
 ### How the clients find the zone
 
@@ -1122,7 +1122,7 @@ The instances can differ in two cases, and a client may ask either one meanwhile
 
 ## Security
 
-- **Allow:** a resolver only answers the clients in `allow`, which by default is the networks it listens on. A resolver that answers anyone, on an address the internet reaches, is an open resolver. It relays any query upstream. Its answers are also larger than the queries, so an attacker can fake a victim's address in the queries and aim the answers at the victim: an amplification attack. Don't widen `allow` to everyone, and don't listen on a public address. On a router, a port alone does listen on one.
+- **Listen and allow:** `listen` says where a resolver can be reached, and `allow` which of the clients that reach it it answers: without `allow`, every one. A resolver that answers anyone, on an address the internet reaches, is an open resolver. It relays any query upstream. Its answers are also larger than the queries, so an attacker can fake a victim's address in the queries and aim the answers at the victim: an amplification attack. So listen on the LAN's addresses alone, as `dns://192.168.1.0/24`, or write an `allow`. On a router, and on any machine with a global IPv6 address, a port alone does listen on a public address.
 - **DNSSEC:** local answers aren't signed. If you give a different answer here to a name in a publicly signed zone, such as `www.example.com` in a signed `example.com`, the name fails on a client that validates DNSSEC itself. That includes every name of a zone such as `lan.example.com`, when `example.com` is signed. Put such names in a zone that isn't signed, such as `home.arpa`, or in a domain of your own that you don't sign. Forwarded answers are relayed as they are. They include their signatures when the client's DO bit asks for them, and are cached separately from the answers asked without it.
 - **Upstream:** over plain DNS, the names asked and the answers cross the network unencrypted. Anyone on the path can read the questions and change the answers. An [encrypted upstream](#encrypted-upstream-servers) protects that path up to the server, which still sees every name. The clients' own queries to the resolver are plain DNS, on the LAN, unless they use the [encrypted transports](#encrypted-dns-for-the-clients).
 - **Updates:** a key's secret lets its holder change what its permissions say, and nothing else. Keep it in a file, as `${file:tsig_nas}`, give each machine a key of its own, and narrow its `allow` to where it is used. A key's permissions are checked for every record of an update, and an update refused changes nothing.

@@ -3455,7 +3455,7 @@
               "type": "null"
             }
           ],
-          "description": "The clients its servers answer, each a network, as `192.168.1.0/24`: a server's own\nreplaces it. Without either, the networks it listens on."
+          "description": "The clients its servers answer, each a network, as `192.168.1.0/24`: a server's own\nreplaces it. Without either, every client that reaches it: `listen` says where that is."
         },
         "tls": {
           "type": [
