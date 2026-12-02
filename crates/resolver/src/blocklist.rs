@@ -42,13 +42,27 @@ fn is_name(text: &str) -> bool {
         && text.parse::<std::net::Ipv4Addr>().is_err()
 }
 
-/// The names of a line of a list: none, of a comment or a blank line. None at all, of a line
-/// that is unreadable.
-fn line(text: &str) -> Option<Vec<String>> {
+/// The names a line of a list says, as it writes them, but for a dot at their end: none, of a
+/// comment or a blank line. None at all, of a line in a form no list of DNS has. Each is yet to
+/// be checked to be a name, and none is copied.
+fn said(text: &str) -> Option<impl Iterator<Item = &str> + Clone> {
     let text = text.trim();
-    if text.is_empty() || text.starts_with(['#', '!', '[']) {
-        return Some(Vec::new());
+    let mut first = None;
+    let mut rest = "".split_whitespace();
+    if !(text.is_empty() || text.starts_with(['#', '!', '['])) {
+        (first, rest) = fields(text)?;
     }
+    Some(
+        first
+            .into_iter()
+            .chain(rest)
+            .map(|name| name.trim_end_matches('.'))
+            .filter(|name| !OWN.iter().any(|own| own.eq_ignore_ascii_case(name))),
+    )
+}
+
+/// The fields of a line that is no comment: a name alone, or the names after an address.
+fn fields(text: &str) -> Option<(Option<&str>, std::str::SplitWhitespace<'_>)> {
     // What follows a # after a space is a comment.
     let text = text
         .split(" #")
@@ -60,14 +74,13 @@ fn line(text: &str) -> Option<Vec<String>> {
         .trim();
     let mut fields = text.split_whitespace();
     let first = fields.next().unwrap_or_default();
-    let rest: Vec<&str> = fields.collect();
-    let said: Vec<&str> = if rest.is_empty() {
+    if fields.clone().next().is_none() {
         // A name alone, or a rule of a domain: ||ads.example.com^, or *.ads.example.com.
         let rule = first
             .strip_prefix("||")
             .and_then(|rest| rest.strip_suffix('^'));
         let name = rule.unwrap_or(first);
-        vec![name.strip_prefix("*.").unwrap_or(name)]
+        Some((Some(name.strip_prefix("*.").unwrap_or(name)), fields))
     } else if first
         .split_once('%')
         .map_or(first, |(address, _zone)| address)
@@ -75,50 +88,90 @@ fn line(text: &str) -> Option<Vec<String>> {
         .is_ok()
     {
         // A line of a hosts file: an address, and its names, one or more.
-        rest
+        Some((None, fields))
     } else {
-        return None;
-    };
-    let mut names = Vec::new();
-    for name in said {
-        let name = name.trim_end_matches('.').to_ascii_lowercase();
-        if OWN.contains(&name.as_str()) {
-            continue;
-        }
-        // One name that is none makes the whole line unreadable.
-        if !is_name(&name) {
-            return None;
-        }
-        names.push(name);
+        None
     }
-    Some(names)
+}
+
+/// The names of a line of a list, in lower case: none, of a comment or a blank line. None at
+/// all, of a line that is unreadable, as one name that is none makes it.
+#[cfg(test)]
+fn line(text: &str) -> Option<Vec<String>> {
+    let names = said(text)?;
+    names
+        .clone()
+        .all(is_name)
+        .then(|| names.map(str::to_ascii_lowercase).collect())
+}
+
+/// The end of the name that starts at a place in a buffer of names each ended by a newline.
+fn end(buffer: &[u8], start: usize) -> usize {
+    buffer[start..]
+        .iter()
+        .position(|b| *b == b'\n')
+        .map_or(buffer.len(), |length| start + length)
 }
 
 impl Blocklist {
     /// Reads a list: a text file, each line by itself. A file saved by Windows has its line
     /// ends, and a mark at its start, which are no part of the names.
+    ///
+    /// The names are written in lower case into one buffer, each ended by a newline, with
+    /// where each starts beside, and only those places are sorted: a list takes about twice
+    /// the length of its names while it is read, and no allocation for each name.
     pub fn parse(text: &str) -> Self {
-        let mut names: Vec<String> = Vec::new();
+        let mut read: Vec<u8> = Vec::new();
+        let mut starts: Vec<u32> = Vec::new();
         let mut unreadable = 0;
         for text in text.trim_start_matches('\u{feff}').lines() {
-            match line(text) {
-                Some(found) => names.extend(found),
-                None => unreadable += 1,
+            let Some(names) = said(text).filter(|names| names.clone().all(is_name)) else {
+                unreadable += 1;
+                continue;
+            };
+            for name in names {
+                let Ok(start) = u32::try_from(read.len()) else {
+                    break;
+                };
+                starts.push(start);
+                read.extend(name.bytes().map(|b| b.to_ascii_lowercase()));
+                read.push(b'\n');
             }
         }
-        names.sort_unstable();
-        names.dedup();
-        let mut list = Self {
-            buffer: String::with_capacity(names.iter().map(String::len).sum()),
-            starts: Vec::with_capacity(names.len()),
-            unreadable,
+        let name = |start: &u32| {
+            let start = *start as usize;
+            &read[start..end(&read, start)]
         };
-        for name in names {
-            list.starts
-                .push(u32::try_from(list.buffer.len()).unwrap_or(u32::MAX));
-            list.buffer.push_str(&name);
+        // Two names compared to the newline of either: it is below every byte a name has, so
+        // a name sorts before those it starts, as it would alone.
+        let compare = |a: &u32, b: &u32| {
+            let (a, b) = (&read[*a as usize..], &read[*b as usize..]);
+            for (a, b) in a.iter().zip(b) {
+                if a != b || *a == b'\n' {
+                    return a.cmp(b);
+                }
+            }
+            std::cmp::Ordering::Equal
+        };
+        starts.sort_unstable_by(compare);
+        starts.dedup_by(|a, b| compare(a, b).is_eq());
+        // Every name once, without its newline, in the order of the places.
+        let length = starts.iter().map(|start| name(start).len()).sum();
+        let mut buffer = String::with_capacity(length);
+        for start in &mut starts {
+            // Each is of letters, digits, hyphens, underscores and dots alone, as is_name
+            // found.
+            let text = std::str::from_utf8(name(start)).unwrap_or_default();
+            *start = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+            buffer.push_str(text);
         }
-        list
+        drop(read);
+        starts.shrink_to_fit();
+        Self {
+            buffer,
+            starts,
+            unreadable,
+        }
     }
 
     /// How many names it has.
@@ -309,6 +362,84 @@ mod tests {
         let list = Blocklist::parse(&format!("{}\nads.example.com\n", "a".repeat(100_000)));
         assert_eq!(list.unreadable, 1);
         assert!(list.blocks("ads.example.com"));
+    }
+
+    /// Every name of a list, in the order it keeps them.
+    fn names(list: &Blocklist) -> Vec<&str> {
+        (0..list.len()).map(|index| list.at(index)).collect()
+    }
+
+    #[test]
+    fn a_name_said_again_in_other_letters_or_forms_is_kept_once() {
+        let list = Blocklist::parse(
+            "ads.example.com\nADS.example.COM\nads.example.com.\n0.0.0.0 Ads.Example.Com ads.example.com\n||ads.example.com^\n*.ads.example.com\n",
+        );
+        assert_eq!(names(&list), ["ads.example.com"]);
+        assert_eq!((list.unreadable, list.bytes()), (0, 15 + 4));
+    }
+
+    #[test]
+    fn the_names_are_kept_sorted_by_their_bytes_whatever_their_order_in_the_list() {
+        // A name that starts another sorts before it, and a hyphen and a digit before a dot
+        // and a letter, as they are bytes.
+        let text = "b.example\na\n0.0.0.0 a.b a-b\nab\na.b.c\n_x\nA0\nB.EXAMPLE\na\n";
+        let list = Blocklist::parse(text);
+        let mut expected: Vec<String> = text
+            .lines()
+            .flat_map(|line| line.split_whitespace().filter(|name| *name != "0.0.0.0"))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        expected.sort_unstable();
+        expected.dedup();
+        assert_eq!(names(&list), expected);
+        assert_eq!(
+            names(&list),
+            ["_x", "a", "a-b", "a.b", "a.b.c", "a0", "ab", "b.example"]
+        );
+        for name in expected {
+            assert!(list.blocks(&name), "{name}");
+        }
+        assert!(!list.blocks("b"));
+    }
+
+    #[test]
+    fn an_unreadable_line_leaves_nothing_of_its_names_and_comments_none_at_all() {
+        let list = Blocklist::parse(
+            "# first.example\n0.0.0.0 kept.example bad/name gone.example\n! second.example\nafter.example # third.example\n0.0.0.0 last.example\t# fourth.example\n[third]\n",
+        );
+        assert_eq!(names(&list), ["after.example", "last.example"]);
+        assert_eq!(list.unreadable, 1);
+        for not in [
+            "kept.example",
+            "gone.example",
+            "first.example",
+            "third.example",
+        ] {
+            assert!(!list.blocks(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn a_list_of_nothing_but_comments_and_its_own_names_is_empty() {
+        let list = Blocklist::parse("# a\n\n127.0.0.1 localhost LocalHost.\n::1 ip6-localhost\n");
+        assert_eq!(list, Blocklist::default());
+        assert_eq!(list.bytes(), 0);
+    }
+
+    #[test]
+    fn a_long_list_keeps_each_name_once_and_finds_every_one() {
+        let mut text = String::new();
+        for index in (0..5000).rev() {
+            text.push_str(&format!(
+                "0.0.0.0 n{index}.example N{}.Example\n",
+                index / 2
+            ));
+        }
+        let list = Blocklist::parse(&text);
+        assert_eq!(list.len(), 5000);
+        assert!(names(&list).windows(2).all(|pair| pair[0] < pair[1]));
+        assert!((0..5000).all(|index| list.blocks(&format!("x.n{index}.example"))));
+        assert!(!list.blocks("n5000.example"));
     }
 
     #[test]
