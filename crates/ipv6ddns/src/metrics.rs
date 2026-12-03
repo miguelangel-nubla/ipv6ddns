@@ -423,16 +423,14 @@ pub fn metrics(state: &State) -> String {
     // The program itself, where the system tells: both should stay level over days.
     #[cfg(target_os = "linux")]
     {
-        let memory = std::fs::read_to_string("/proc/self/statm")
-            .ok()
-            .and_then(|text| text.split_whitespace().nth(1)?.parse::<u64>().ok());
+        let memory = resident();
         metric(
             &mut out,
             "process_resident_memory_bytes",
             "gauge",
             "The memory the program has in use.",
             memory
-                .map(|pages| (String::new(), (pages * 4096).to_string()))
+                .map(|bytes| (String::new(), bytes.to_string()))
                 .into_iter()
                 .collect(),
         );
@@ -649,5 +647,31 @@ mod tests {
         ] {
             assert!(text.contains(&line), "{line}in\n{text}");
         }
+    }
+}
+
+/// The memory the program has resident, in bytes: `VmRSS` of /proc/self/status, in kB
+/// whatever the kernel's page size (16 KiB on a Raspberry Pi 5, 64 KiB on some ppc64le).
+#[cfg(target_os = "linux")]
+pub fn resident() -> Option<u64> {
+    vm_rss(&std::fs::read_to_string("/proc/self/status").ok()?)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn vm_rss(status: &str) -> Option<u64> {
+    let line = status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmRSS:"))?;
+    let kb = line.split_whitespace().next()?.parse::<u64>().ok()?;
+    Some(kb * 1024)
+}
+
+#[cfg(test)]
+mod resident_tests {
+    #[test]
+    fn the_resident_memory_is_read_in_kb_whatever_the_page_size() {
+        let status = "Name:\tipv6ddns\nVmHWM:\t   9000 kB\nVmRSS:\t   4096 kB\nThreads:\t3\n";
+        assert_eq!(super::vm_rss(status), Some(4096 * 1024));
+        assert_eq!(super::vm_rss("Name:\tx\n"), None);
     }
 }

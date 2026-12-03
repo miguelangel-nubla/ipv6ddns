@@ -15,7 +15,7 @@ ipv6ddns discovers the hosts of the network, with their addresses and names, and
 .PP
 It runs until it is stopped. On SIGINT or SIGTERM the updates in progress get up to 30 seconds to finish, and a second signal stops it at once.
 .PP
-The discovery asks the hosts themselves with raw sockets: as root, or with the CAP_NET_RAW capability. Without them it asks the kernel's tables, and finds less.
+The discovery asks the hosts themselves with raw sockets. On Linux it needs them, and doesn't start without: run it as root, or with the CAP_NET_RAW capability. On macOS, without root, it asks the system's tables, and finds less.
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH OPTIONS

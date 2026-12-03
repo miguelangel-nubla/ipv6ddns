@@ -71,7 +71,8 @@ impl NameSpec {
                 "{text:?} has {{n}} without {{hostname}}: {{n}} tells apart the hosts of one name, as {{n}}.{{hostname}}"
             )));
         }
-        // What it makes is a name: tried with the longest a host's name and a number can be.
+        // What it makes is a name: tried with the shortest host name and number. A real host's
+        // name that makes it too long is left out when the names are made, and said then.
         let sample = spec.expand(Some("a"), 1, Mac::new([0; 6]));
         check(&sample)
             .map_err(|error| NameSpecError(format!("{text:?} is not a name: {error}")))?;

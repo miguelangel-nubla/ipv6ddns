@@ -27,7 +27,7 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
         return Err(format!("the time is empty: {WRITE}"));
     }
     if let Ok(seconds) = text.parse::<u64>() {
-        return Ok(Duration::from_secs(seconds));
+        return of_seconds(seconds).ok_or_else(|| format!("{text:?} is too long a time: {WRITE}"));
     }
     let mut total = Duration::ZERO;
     let mut rest = text;
@@ -68,7 +68,18 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
             .ok_or_else(|| format!("{text:?} is too long a time: {WRITE}"))?;
         rest = &rest[letters..];
     }
+    if total > LONGEST {
+        return Err(format!("{text:?} is too long a time: {WRITE}"));
+    }
     Ok(total)
+}
+
+/// The longest time taken, ten years: more than any setting needs, and far from what a clock
+/// adds without overflow.
+const LONGEST: Duration = Duration::from_secs(10 * 365 * 86400);
+
+fn of_seconds(seconds: u64) -> Option<Duration> {
+    Some(Duration::from_secs(seconds)).filter(|time| *time <= LONGEST)
 }
 
 impl<'de> Deserialize<'de> for Span {
@@ -87,19 +98,21 @@ impl<'de> Deserialize<'de> for Span {
             }
 
             fn visit_u64<E: de::Error>(self, seconds: u64) -> Result<Span, E> {
-                Ok(Span(Duration::from_secs(seconds)))
+                of_seconds(seconds)
+                    .map(Span)
+                    .ok_or_else(|| E::custom(format!("{seconds} is too long a time: {WRITE}")))
             }
 
             fn visit_i64<E: de::Error>(self, seconds: i64) -> Result<Span, E> {
-                u64::try_from(seconds)
-                    .map(|s| Span(Duration::from_secs(s)))
-                    .map_err(|_| E::custom(format!("{seconds} is less than no time: {WRITE}")))
+                let seconds = u64::try_from(seconds)
+                    .map_err(|_| E::custom(format!("{seconds} is less than no time: {WRITE}")))?;
+                self.visit_u64(seconds)
             }
 
             fn visit_f64<E: de::Error>(self, seconds: f64) -> Result<Span, E> {
                 if seconds.is_finite() && seconds >= 0.0 && seconds.fract() == 0.0 && seconds < 1e15
                 {
-                    Ok(Span(Duration::from_secs(seconds as u64)))
+                    self.visit_u64(seconds as u64)
                 } else {
                     Err(E::custom(format!(
                         "{seconds} is not a whole number of seconds: {WRITE}"
@@ -149,11 +162,18 @@ mod tests {
             "5m3",
             "99999999999999999999s",
             "18446744073709551615d",
+            "18446744073709551615s",
+            "9300000000000000000",
+            "3651d",
         ] {
             let error = parse_duration(text).unwrap_err();
             assert!(error.contains("90s, 5m, 1h30m or 2d"), "{text:?}: {error}");
         }
         assert!(parse_duration("5min").unwrap_err().contains("\"min\""));
+        // Ten years at the most: a clock can't have a time of 2^63 seconds added to it.
+        assert_eq!(parse_duration("3650d").unwrap(), LONGEST);
+        assert!(serde_json::from_str::<Span>("18446744073709551615").is_err());
+        assert!(serde_json::from_str::<Span>("1e14").is_err());
     }
 
     #[test]

@@ -294,6 +294,9 @@ pub(crate) async fn run(
                     return;
                 }
                 let current = Arc::clone(&links.borrow_and_update());
+                // A reader stopped at a change before has ended by now: the set lets it go only
+                // when it is taken out.
+                while readers.try_join_next().is_some() {}
                 groups_v6.retain(|index, reader| {
                     let stays = current.iter().any(|link| link.index == *index && has(link, true));
                     if !stays {

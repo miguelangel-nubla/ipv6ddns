@@ -53,7 +53,7 @@ The keys are in the [configuration reference](reference/configuration.md#type-fr
 What it reads:
 
 - **The neighbor tables**: `ndp -an` for IPv6 and `arp -an` for IPv4. They have the hosts of every network pfSense routes, its VLANs included.
-- **The DHCP leases**, of whichever server runs: Kea, `/var/lib/kea/dhcp4.leases` and `dhcp6.leases`; ISC dhcpd, `/var/dhcpd/var/db/dhcpd.leases`; or dnsmasq. Their names become the hosts' [names](discovery.md#names). A file that isn't there is no error.
+- **The DHCP leases**, of whichever server runs: Kea, `/var/lib/kea/dhcp4.leases` and `dhcp6.leases`, with the older files its hourly lease file cleanup leaves beside them; ISC dhcpd, `/var/dhcpd/var/db/dhcpd.leases`; or dnsmasq. Their names become the hosts' [names](discovery.md#names). A file that isn't there is no error.
 
 ## Its updates
 

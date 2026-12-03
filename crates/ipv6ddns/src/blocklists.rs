@@ -101,11 +101,18 @@ pub fn remove_unused(state_dir: &Path, urls: &[&str]) {
     }
 }
 
-/// Writes a file whole, or not at all: beside it first, and then in its place.
+/// Writes a file whole, or not at all: beside it first, on the disk, and then in its place, so
+/// that a power cut can't leave a copy cut short beside an ETag that says it is whole.
 fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let mut beside = file.as_os_str().to_owned();
     beside.push(".new");
-    let result = std::fs::write(&beside, bytes).and_then(|()| std::fs::rename(&beside, file));
+    let result = std::fs::File::create(&beside)
+        .and_then(|mut written| {
+            written.write_all(bytes)?;
+            written.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&beside, file));
     // What failed leaves nothing beside.
     if result.is_err() {
         let _ = std::fs::remove_file(&beside);
@@ -353,7 +360,9 @@ pub async fn run(
                     None => Err("it could not be read".to_string()),
                     Some(Err(error)) => Err(error),
                     Some(Ok((list, kept))) => {
-                        told = Some(of_it);
+                        // What the server said is of the copy: with none written, an older
+                        // copy must not be told it is the new one, so the list is asked whole.
+                        told = kept.is_ok().then_some(of_it);
                         Ok(Some((list, kept)))
                     }
                 }

@@ -146,6 +146,15 @@ impl Push {
                     file.display()
                 ));
             }
+            // 0.31 wrote a file of this name with the addresses as a list: what it has is
+            // passed over, as the migration page says, and the router's next update writes
+            // over it. A file of another shape is still refused, as no one knows what it lost.
+            Ok(text)
+                if serde_json::from_str::<serde_json::Value>(&text)
+                    .is_ok_and(|kept| kept["addresses"].is_array()) =>
+            {
+                warn!(source = %name, "source {name}: the file of what its router sent, {}, is of ipv6ddns 0.31, and is passed over: the router's next update fills it again", file.display());
+            }
             Ok(text) => {
                 let kept: Kept = serde_json::from_str(&text)
                     .map_err(|error| format!("the file of what its router sent, {}, is not as ipv6ddns writes it: {error}. Remove it, and the router's next update fills it again", file.display()))?;
@@ -564,6 +573,29 @@ mod tests {
             "{error}"
         );
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn a_file_of_0_31_is_passed_over() {
+        let folder = folder("of-0-31");
+        std::fs::write(
+            folder.join("push-wan.json"),
+            r#"{"addresses":["203.0.113.5"],"at":"2026-11-01T10:00:00Z","addresses_at":{"203.0.113.5":"2026-11-01T10:00:00Z"},"prefix_at":"2026-11-01T10:00:00Z"}"#,
+        )
+        .unwrap();
+        let (push, _, _) = source(None, &folder);
+        assert!(push.addresses().is_empty());
+        push.update(&ips(&["203.0.113.6"]), None);
+        let (push, _, _) = source(None, &folder);
+        assert_eq!(
+            push.addresses(),
+            ips(&["203.0.113.6"]).into_iter().collect()
+        );
+
+        std::fs::write(folder.join("push-wan.json"), r#"{"addresses":7}"#).unwrap();
+        let settings = serde_json::from_value(serde_json::json!({"password": "s3cret"})).unwrap();
+        let (tx, _) = watch::channel(Status::default());
+        assert!(Push::new("wan", &settings, &folder, tx, Arc::default()).is_err());
     }
 
     #[tokio::test]

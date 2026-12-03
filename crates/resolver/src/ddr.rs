@@ -7,7 +7,7 @@ use std::net::IpAddr;
 use hickory_proto::op::{Message, ResponseCode};
 use hickory_proto::rr::rdata::svcb::{Alpn, IpHint, SvcParamKey, SvcParamValue, Unknown};
 use hickory_proto::rr::rdata::{A, AAAA, SVCB};
-use hickory_proto::rr::{Name, RData, Record, RecordType};
+use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 
 use crate::answer::{Kind, Reply, base, soa};
 
@@ -44,8 +44,18 @@ fn arpa() -> Name {
 ///
 /// - `_dns.resolver.arpa` has an SVCB record of each entry, and no data of another type.
 /// - No other name there exists.
+///
+/// A query of more than one question, of a class other than IN or of an EDNS version other
+/// than 0 is left to `View::answer`, which tells what is wrong with it as of any name.
 pub fn answer(query: &Message, entries: &[Designated]) -> Option<Reply> {
-    let question = query.queries.first()?;
+    let [question] = query.queries.as_slice() else {
+        return None;
+    };
+    if question.query_class() != DNSClass::IN
+        || query.edns.as_ref().is_some_and(|edns| edns.version() != 0)
+    {
+        return None;
+    }
     let asked = question.name().to_lowercase();
     let zone = arpa();
     if !zone.zone_of(&asked) {
@@ -199,6 +209,33 @@ mod tests {
                 "_DNS.resolver.arpa. 3 dns.lan.example.com. alpn=doq, ipv4hint=192.168.1.2, ipv6hint=fd00::2,",
             ]
         );
+    }
+
+    #[test]
+    fn a_query_the_resolver_would_not_answer_as_it_is_is_left_to_it() {
+        let asked = query("_dns.resolver.arpa.", RecordType::SVCB);
+        let mut versioned = asked.clone();
+        let mut edns = hickory_proto::op::Edns::new();
+        edns.set_version(1);
+        versioned.edns = Some(edns);
+        assert!(
+            answer(&versioned, &entries()).is_none(),
+            "BADVERS is the view's"
+        );
+        let mut two = asked.clone();
+        two.add_query(Query::query(
+            Name::from_ascii("example.com.").unwrap(),
+            RecordType::A,
+        ));
+        assert!(answer(&two, &entries()).is_none(), "FORMERR is the view's");
+        let mut chaos = Query::query(
+            Name::from_ascii("_dns.resolver.arpa.").unwrap(),
+            RecordType::SVCB,
+        );
+        chaos.set_query_class(hickory_proto::rr::DNSClass::CH);
+        let mut other = Message::new(7, MessageType::Query, OpCode::Query);
+        other.add_query(chaos);
+        assert!(answer(&other, &entries()).is_none(), "of a class not IN");
     }
 
     #[test]

@@ -43,6 +43,17 @@ fn number(bytes: &[u8]) -> usize {
     bytes.iter().fold(0, |n, &b| n << 8 | usize::from(b))
 }
 
+/// The number of up to eight bytes, in 64 bits whatever the width of `usize`: a MAC and a
+/// block of 36 bits don't fit in the 32 bits of some targets.
+fn wide(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0, |n, &b| n << 8 | u64::from(b))
+}
+
+/// The block of `bits` that a MAC is in.
+fn prefix(mac: Mac, bits: u32) -> u64 {
+    wide(&mac.bytes()) >> (48 - bits)
+}
+
 /// The `at`th of the u24 ends of a list, as the range of its item.
 fn range(ends: &[u8], at: usize) -> Option<std::ops::Range<usize>> {
     let end = number(ends.get(at * 3..at * 3 + 3)?);
@@ -77,20 +88,19 @@ pub fn lookup(registry: &[u8], mac: Mac) -> Option<String> {
     let tokens = part(count(4) * 2)?;
     let word_ends = part(count(5) * 3)?;
     let text = registry.get(at..)?;
-    let whole = number(&mac.bytes()) as u64;
     let name = TABLES
         .iter()
         .zip(tables)
         .rev()
         .find_map(|((width, bits), rows)| {
             let row = width + 2;
-            let prefix = (whole >> (48 - bits)) as usize;
+            let prefix = prefix(mac, *bits);
             // A binary search over the rows where they lie, with no list of them made.
             let (mut low, mut high) = (0, rows.len() / row);
             while low < high {
                 let middle = (low + high) / 2;
                 let r = &rows[middle * row..][..row];
-                match number(&r[..*width]).cmp(&prefix) {
+                match wide(&r[..*width]).cmp(&prefix) {
                     std::cmp::Ordering::Less => low = middle + 1,
                     std::cmp::Ordering::Greater => high = middle,
                     std::cmp::Ordering::Equal => return Some(number(&r[*width..])),
@@ -115,6 +125,13 @@ mod tests {
 
     fn mac(text: &str) -> Mac {
         text.parse().unwrap()
+    }
+
+    #[test]
+    fn the_block_of_a_mac_is_counted_in_64_bits() {
+        assert_eq!(prefix(mac("b8:27:eb:12:34:56"), 24), 0xb8_27eb);
+        assert_eq!(prefix(mac("8c:1f:64:af:a1:23"), 36), 0x8_c1f6_4afa);
+        assert_eq!(wide(&[0x8c, 0x1f, 0x64, 0xaf, 0xa1]), 0x8c_1f64_afa1);
     }
 
     #[test]

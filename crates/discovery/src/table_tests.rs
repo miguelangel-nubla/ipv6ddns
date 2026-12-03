@@ -670,6 +670,37 @@ fn a_hint_of_a_known_address_is_a_record_at_once() {
 }
 
 #[test]
+fn hints_that_keep_coming_ask_for_the_mac_again_once_in_a_while() {
+    let (mut t, now) = table();
+    let asked: Vec<u64> = (0..=6)
+        .map(|i| i * 5)
+        .filter(|&at| {
+            let hint = hint(0, "2001:db8::1", Protocol::Mdns, Way::Announced, None);
+            !t.apply(hint, now + secs(at)).requests.is_empty()
+        })
+        .collect();
+    assert_eq!(asked, [0, 15, 30]);
+}
+
+#[test]
+fn a_lifetime_meant_as_never_is_kept_for_long_without_overflow() {
+    let forever = Some(Duration::MAX);
+    let mut t = Table::new(Config {
+        ipv6: forever,
+        ipv4: forever,
+        names: forever,
+    });
+    let now = Instant::now();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    t.apply(
+        hint(0, "2001:db8::2", Protocol::Mdns, Way::Announced, None),
+        now,
+    );
+    run(&mut t, now + HOUR * 24 * 365);
+    assert_eq!(t.snapshot().address_count(), 1);
+}
+
+#[test]
 fn a_hint_waits_for_the_mac_and_asks_for_it_once() {
     let (mut t, now) = table();
     let effects = t.apply(

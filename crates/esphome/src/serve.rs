@@ -17,6 +17,13 @@ use crate::{Entities, Entity, Kind, Server, State, Told};
 /// device is there.
 const SILENT: Duration = Duration::from_secs(180);
 
+/// How long a client may take to begin: before it has, nothing else ends its connection.
+const BEGINNING: Duration = Duration::from_secs(10);
+
+/// How long the answers to one message may take to be written: a client that stops reading
+/// would hold the connection, which looks at its silence and its key only between writes.
+const WRITING: Duration = Duration::from_secs(30);
+
 /// A message, encoded, with its type.
 fn message<M: Message>(kind: u32, message: &M) -> (u32, Vec<u8>) {
     (kind, message.encode_to_vec())
@@ -134,6 +141,11 @@ fn stated(entity: &Entity, state: &State) -> Option<(u32, Vec<u8>)> {
     })
 }
 
+/// The ids of the entities, in their order.
+fn ids(all: &Entities) -> Vec<String> {
+    all.iter().map(|(entity, _)| entity.id.clone()).collect()
+}
+
 /// Serves a connection until it ends.
 ///
 /// A client that has the device's key is trusted: its button presses and the states it sends
@@ -144,15 +156,21 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     server: Arc<Server>,
 ) {
     let key = *server.key.read().unwrap_or_else(PoisonError::into_inner);
-    let (mut mode, trusted) = match frame::accept(
-        &mut stream,
-        &server.device.name,
-        &server.device.mac,
-        key.as_ref(),
-        server.provisioning,
+    let accepted = tokio::time::timeout(
+        BEGINNING,
+        frame::accept(
+            &mut stream,
+            &server.device.name,
+            &server.device.mac,
+            key.as_ref(),
+            server.provisioning,
+        ),
     )
-    .await
-    {
+    .await;
+    let Ok(accepted) = accepted else {
+        return debug!("a connection to the device did not begin in time");
+    };
+    let (mut mode, trusted) = match accepted {
         Ok(taken) => taken,
         Err(Refused::Broken(error)) => {
             return debug!(%error, "a connection to the device ended before it began");
@@ -175,6 +193,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     });
     let mut entities = server.entities.clone();
     let mut sent: Option<Entities> = None;
+    // The ids the client was listed last: it is let go if it subscribes to others.
+    let mut listed_ids: Option<Vec<String>> = None;
     let mut greeted = false;
     let mut counted = false;
     let mut heard = tokio::time::Instant::now();
@@ -238,11 +258,18 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         api_encryption_provisionable: server.provisioning && server.key.read().unwrap_or_else(PoisonError::into_inner).is_none(),
                     })),
                     id::LIST_ENTITIES_REQUEST => {
-                        out.extend(entities.borrow().iter().map(|(entity, _)| listed(entity)));
+                        let now = Arc::clone(&entities.borrow());
+                        out.extend(now.iter().map(|(entity, _)| listed(entity)));
+                        listed_ids = Some(ids(&now));
                         out.push(message(id::LIST_ENTITIES_DONE, &m::Empty {}));
                     }
                     id::SUBSCRIBE_STATES_REQUEST => {
                         let now = Arc::clone(&entities.borrow_and_update());
+                        // An entity came or went since the client listed them: it lists
+                        // them again when it connects again.
+                        if listed_ids.as_ref().is_some_and(|listed| *listed != ids(&now)) {
+                            break;
+                        }
                         out.extend(now.iter().filter_map(|(entity, state)| stated(entity, state)));
                         sent = Some(now);
                     }
@@ -313,7 +340,6 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 let before = sent.take().unwrap_or_default();
                 // An entity came or went: the client is let go, and lists them again when it
                 // connects again, as it does at once.
-                let ids = |all: &Entities| all.iter().map(|(entity, _)| entity.id.clone()).collect::<Vec<_>>();
                 if ids(&now) != ids(&before) {
                     break;
                 }
@@ -326,16 +352,27 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             }
         }
         let mut failed = false;
-        for (kind, data) in out {
-            match frame::seal(kind, &data, &mut mode) {
-                Ok(frame) if writer.write_all(&frame).await.is_ok() => {}
-                _ => failed = true,
+        let writing = async {
+            for (kind, data) in out {
+                match frame::seal(kind, &data, &mut mode) {
+                    Ok(frame) if writer.write_all(&frame).await.is_ok() => {}
+                    _ => return false,
+                }
             }
+            true
+        };
+        if !tokio::time::timeout(WRITING, writing)
+            .await
+            .unwrap_or(false)
+        {
+            failed = true;
         }
         if failed || ends {
             break;
         }
     }
+    // Dropped before here, the future leaves the reading task behind: only when the program
+    // stops, which ends it too.
     reading.abort();
     if counted {
         let now = server.trusted.fetch_sub(1, Ordering::SeqCst) - 1;
@@ -732,5 +769,57 @@ mod tests {
         );
         assert!(frame::read(&mut client.stream, plain, false).await.is_err());
         assert!(start.elapsed() >= SILENT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_does_not_finish_its_handshake_is_let_go() {
+        let (server, _told, _changes) = device(Some(KEY), true);
+        for said in [&[][..], &[0x01, 0xff, 0xff][..]] {
+            let (mut client, at_device) = tokio::io::duplex(1 << 16);
+            let serving = tokio::spawn(serve(at_device, Arc::clone(&server)));
+            client.write_all(said).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(30), serving)
+                .await
+                .expect("still held")
+                .unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_does_not_read_is_let_go() {
+        let (server, _told, _changes) = device(None, true);
+        let (stream, at_device) = tokio::io::duplex(64);
+        let serving = tokio::spawn(serve(at_device, Arc::clone(&server)));
+        let mut client = Client {
+            stream,
+            mode: Mode::Plain,
+        };
+        client.hello().await;
+        for _ in 0..8 {
+            client.send(id::LIST_ENTITIES_REQUEST, &m::Empty {}).await;
+        }
+        tokio::time::timeout(Duration::from_secs(60), serving)
+            .await
+            .expect("still held")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_entity_that_comes_between_the_list_and_the_subscription_lets_the_client_go() {
+        let (server, _told, changes) = device(Some(KEY), true);
+        let mut client = Client::noise(&server, &KEY).await;
+        client.hello().await;
+        client.send(id::LIST_ENTITIES_REQUEST, &m::Empty {}).await;
+        while client.next().await.unwrap().0 != id::LIST_ENTITIES_DONE {}
+        changes.send_replace(Arc::new(vec![
+            (text(), State::Text("a".into())),
+            (count(), State::Number(1.0)),
+            (button(), State::None),
+            (entity("new", Kind::Problem), State::On(true)),
+        ]));
+        client
+            .send(id::SUBSCRIBE_STATES_REQUEST, &m::Empty {})
+            .await;
+        assert!(client.let_go().await);
     }
 }

@@ -24,8 +24,27 @@ const V6: &[&str] = &[
 const LONGEST: usize = 256;
 
 pub struct Http {
-    /// Each family asked about, with the client that speaks over it alone and the URLs asked.
-    families: Vec<(u8, Client, Vec<String>)>,
+    /// Each family asked about, with the client that speaks over it alone and the URLs asked,
+    /// each beside the form an error shows of it.
+    families: Vec<(u8, Client, Vec<Url>)>,
+}
+
+/// A URL asked, and the form an error shows of it.
+type Url = (String, String);
+
+/// A URL as an error names it: its scheme, host and port alone, as a user, a password, a path
+/// or a query may hold a token, and an error is shown on the report to whoever reads it.
+fn shown(url: &str) -> String {
+    match reqwest::Url::parse(url) {
+        Ok(parsed) => {
+            let host = parsed.host_str().unwrap_or_default();
+            match parsed.port() {
+                Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+                None => format!("{}://{host}", parsed.scheme()),
+            }
+        }
+        Err(_) => "a URL that is none".to_string(),
+    }
 }
 
 impl Http {
@@ -54,6 +73,13 @@ impl Http {
             } else {
                 settings.urls.clone()
             };
+            let urls = urls
+                .into_iter()
+                .map(|url| {
+                    let named = shown(&url);
+                    (url, named)
+                })
+                .collect();
             families.push((*family, client, urls));
         }
         Ok(Self { families })
@@ -114,7 +140,7 @@ impl Source for Http {
                 Instant::now() + share(end.saturating_duration_since(Instant::now()), count - i);
             let mut failed = Vec::new();
             let mut found = None;
-            for (j, url) in urls.iter().enumerate() {
+            for (j, (url, named)) in urls.iter().enumerate() {
                 let part = share(
                     family_end.saturating_duration_since(Instant::now()),
                     urls.len() - j,
@@ -124,9 +150,9 @@ impl Source for Http {
                         found = Some(ip);
                         break;
                     }
-                    Ok(Err(error)) => failed.push(format!("{url}: {error}")),
+                    Ok(Err(error)) => failed.push(format!("{named}: {error}")),
                     Err(_) => failed.push(format!(
-                        "{url}: no answer within {} seconds",
+                        "{named}: no answer within {} seconds",
                         part.as_secs().max(1)
                     )),
                 }
@@ -210,6 +236,23 @@ mod tests {
             )),
             "{error}"
         );
+    }
+
+    #[tokio::test]
+    async fn an_error_names_a_url_by_its_scheme_host_and_port_alone() {
+        let outcome = source(vec![
+            "http://us3r:p4ssword@127.0.0.1:1/ip/t0kenpath?token=urlt0ken".into(),
+        ])
+        .ask(Duration::from_secs(5))
+        .await;
+        let error = outcome.error.unwrap();
+        assert!(
+            error.starts_with("no service told the IPv4 address: http://127.0.0.1:1: "),
+            "{error}"
+        );
+        for secret in ["us3r", "p4ssword", "t0kenpath", "urlt0ken"] {
+            assert!(!error.contains(secret), "{error}");
+        }
     }
 
     #[tokio::test]

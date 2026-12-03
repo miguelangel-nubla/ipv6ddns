@@ -36,7 +36,7 @@ const UNSEEN: Duration = Duration::from_secs(5);
 /// compared again.
 const AGAIN_NAMES: Duration = Duration::from_secs(60);
 /// The file of the account's key, beside the certificate.
-const ACCOUNT: &str = "acme-account.key";
+const ACCOUNT: &str = config::ACME_ACCOUNT_KEY;
 
 fn seconds_now() -> u64 {
     SystemTime::now()

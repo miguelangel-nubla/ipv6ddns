@@ -212,7 +212,7 @@ Where the resolvers, the web server and Home Assistant's device listen: each a l
 
 | Key | Takes | |
 |---|---|---|
-| `listen` | one or a list | **Required.** The addresses, each a URL of its scheme: `dns://`, `tls://`, `https://` and `quic://` for a resolver, `http://` and `https://` for the web server, `esphome://` for Home Assistant's device. Each at an address, a network, as `dns://192.168.1.0/24` for the machine's address in it, a host name, or none, as `dns://:53` for every address; with the scheme's port without one: 53, 853, 443, 8053 and 6053. |
+| `listen` | one or a list | **Required.** The addresses, each a URL of its scheme: `dns://`, `tls://`, `https://` and `quic://` for a resolver, `http://` and `https://` for the web server, `esphome://` for Home Assistant's device. Each at an address, a network, as `dns://192.168.1.0/24` for the machine's address in it, a host name, or a port alone, as `dns://53` for every address; with the scheme's port without one: 53, 853, 443, 8053 and 6053. |
 | `allow` | one or a list | The clients its servers answer, each a network, as `192.168.1.0/24`: the web server's, Home Assistant's device's and the resolver's. A resolver's own `allow` replaces it for DNS. Without any, every client that reaches it: `listen` says where that is. |
 | `tls` | string | The certificate its encrypted addresses show, one of `certificates`. |
 | `server_name` | DNS name | The name its clients ask for in the TLS handshake, which tells it from the other listeners on the same address and port. |

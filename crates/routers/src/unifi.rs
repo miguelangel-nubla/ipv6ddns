@@ -55,6 +55,9 @@ impl Access {
         }
         if let Some(fingerprint) = &self.tls_fingerprint {
             tls::fingerprint(fingerprint).map_err(|error| format!("tls_fingerprint: {error}"))?;
+            if !self.url.trim().to_ascii_lowercase().starts_with("https:") {
+                return Err("tls_fingerprint: it is of a certificate, and the URL is not https: write the URL with https, or the key or the password is sent as it is".into());
+            }
         }
         Ok(())
     }
@@ -106,10 +109,15 @@ impl Client {
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")));
-        if let Some(fingerprint) = &access.tls_fingerprint {
-            let config = tls::client(Some(tls::fingerprint(fingerprint)?))?;
-            builder = builder.tls_backend_preconfigured((*config).clone());
-        }
+        // Without a fingerprint, the certificates the system trusts, read as every client of
+        // HTTP reads them: a system that has none is said in the log, and only the requests fail.
+        builder = match &access.tls_fingerprint {
+            Some(fingerprint) => {
+                let config = tls::client(Some(tls::fingerprint(fingerprint)?))?;
+                builder.tls_backend_preconfigured((*config).clone())
+            }
+            None => builder.tls_backend_preconfigured(tls::for_http()),
+        };
         let http = builder
             .build()
             .map_err(|error| format!("the HTTP client can't be made: {error}"))?;
@@ -355,6 +363,14 @@ mod tests {
                     ..access()
                 },
                 "tls_fingerprint: ",
+            ),
+            (
+                Access {
+                    url: "http://192.168.1.1".into(),
+                    tls_fingerprint: Some("ab".repeat(32)),
+                    ..access()
+                },
+                "tls_fingerprint: it is of a certificate, and the URL is not https",
             ),
         ] {
             let error = wrong.check().unwrap_err();

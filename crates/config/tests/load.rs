@@ -451,6 +451,21 @@ plugins:
     username: root
     password: x
     port: 22
+  kernel:
+    type: linux
+    address: 192.168.1.1
+    username: root
+    password: x
+  mikrotik:
+    type: linux
+    address: 192.168.1.1
+    username: root
+    password: x
+  linux:
+    type: linux
+    address: 192.168.1.1
+    username: root
+    password: x
 "#;
     let problems: Vec<String> = load(text, &sources())
         .unwrap_err()
@@ -465,6 +480,8 @@ plugins:
             "plugins.c.password: it is missing, and so is identity_file: write one of the two, or both",
             "plugins.d.host_key: \"aa:bb\" is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:...",
             "plugins.e.port: there is no such key here: the keys are address, username, password, identity_file, host_key",
+            "plugins.kernel: kernel is the name, in reported.by, of this machine's own neighbors: name the plugin otherwise, as router",
+            "plugins.mikrotik: mikrotik is the name, in reported.by, of every plugin of type mikrotik: name the plugin otherwise, as router",
         ]
     );
 }
@@ -684,7 +701,7 @@ tasks:
         [
             "sources.a.type: it is missing: write the source's type, one of static, http, dns, command, push, homeassistant",
             "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, command, push, homeassistant",
-            "sources.g,h: the name of a push source is the hostname its router sends: it has no comma, no slash and no space around it",
+            "sources.g,h: the name of a push source is the hostname its router sends: it has no comma, no slash, no backslash and no space around it",
             "sources.c.addresses: there is no such key here: the keys are family, urls, every",
             "sources.d.family: 5 is no family of addresses: write 4 or 6",
             "sources.e.addresses: \"home\" is not an address: write it as 203.0.113.5 or 2001:db8::1",
@@ -1693,6 +1710,11 @@ fn an_entry_of_home_assistant_is_in_a_listener_of_the_device_alone() {
         "listeners:\n  web:\n    listen:\n      - http://8053\n      - esphome://192.168.1.0/24\nweb:\n  listeners:\n    - web\n",
         "listeners.web.listen[1]",
     );
+    // An entry of HTTPS in a listener of the device alone, which nobody serves.
+    said_at(
+        "certificates:\n  c:\n    certificate: c.pem\n    key: c.key\nlisteners:\n  device:\n    listen:\n      - esphome://127.0.0.1\n      - https://127.0.0.1:8443\n    tls: c\nhomeassistant:\n  listeners:\n    - device\n  key_provisioning: true\n",
+        "listeners.device.listen[1]",
+    );
 }
 
 #[test]
@@ -1702,8 +1724,17 @@ fn an_empty_allow_is_refused_wherever_it_is_written() {
         folder: std::env::temp_dir(),
     };
     let key = "    updates:\n      keys:\n        nas:\n          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\n          permissions:\n            - names:\n                zone: lan.example.com\n";
-    for value in ["[]", "\"\"", "\"  \"", "${EMPTY}"] {
+    // Nothing after the colon, `~` and `null` are YAML's null: a list whose every entry is
+    // commented out is given and empty, not left out.
+    for value in ["[]", "\"\"", "\"  \"", "${EMPTY}", "", "~", "null"] {
         for (text, at) in [
+            (
+                resolver("").replace(
+                    "    listen: dns://192.168.1.2\n",
+                    &format!("    listen: dns://192.168.1.2\n    allow: {value}\n"),
+                ),
+                "listeners.lan.allow",
+            ),
             (
                 resolver(&format!("    allow: {value}\n")),
                 "resolvers.lan.allow",
@@ -1844,6 +1875,11 @@ fn a_zone_of_resolvers_is_answered_by_those_it_names() {
         .any(|p| p.starts_with("zones.home.resolvers")),
     );
     said_at(&format!("{two}    resolvers: []\n"), "zones.home.resolvers");
+    // Every resolver named commented out is none, not all of them.
+    said_at(
+        &format!("{two}    resolvers:\n    #  - a\n"),
+        "zones.home.resolvers",
+    );
 }
 
 #[test]
@@ -1945,6 +1981,12 @@ fn a_blocked_answer_is_nxdomain_for_a_minute_without_more() {
             "resolvers.lan.block.ttl",
         );
     }
+    // `null` unquoted is YAML's null, and the answer the pages write that way.
+    for null in ["null", "\"null\"", "~"] {
+        let config = loads(&block(&format!("      answer: {null}\n")));
+        let blocked = config.resolvers["lan"].block.as_ref().unwrap();
+        assert_eq!(blocked.answer, resolver::BlockedAnswer::Null, "{null}");
+    }
     said_at(
         &block("      allow:\n        - bücher.example\n"),
         "resolvers.lan.block.allow[0]",
@@ -2021,6 +2063,18 @@ zones:
     said_at(
         &text.replace("      zone: public\n", "      zone: near\n"),
         "certificates.home.acme.zone",
+    );
+    // The account's key is kept beside the certificate, in a file of its own.
+    said_at(
+        &text.replace("    key: home.key\n", "    key: acme-account.key\n"),
+        "certificates.home",
+    );
+    said_at(
+        &text.replace(
+            "    certificate: home.pem\n",
+            "    certificate: acme-account.key\n",
+        ),
+        "certificates.home",
     );
 }
 
@@ -2141,14 +2195,37 @@ fn a_section_or_an_entry_that_is_no_mapping_is_said_at_its_key() {
             "{said:#?}"
         );
     }
+    // A section, or an entry of one, with nothing under it yet is told in the words of the file.
+    for text in [
+        "listeners:\n  lan:\n",
+        "tasks:\n  t:\n",
+        "resolvers:\n  r:\n",
+        "log: 3\n",
+    ] {
+        let said = problems(text);
+        assert!(
+            said.iter()
+                .any(|p| p.contains("where its keys are expected"))
+                && said
+                    .iter()
+                    .all(|p| !p.contains("struct ") && !p.contains("Section")),
+            "{text}: {said:#?}"
+        );
+    }
 }
 
 #[test]
 fn a_push_source_is_named_as_its_router_sends_it() {
     let push = |name: &str| format!("sources:\n  \"{name}\":\n    type: push\n    password: x\n");
-    for name in ["a/b", " wan", "wan "] {
-        said_at(&push(name), &format!("sources.{name}"));
+    for name in ["a/b", " wan", "wan ", "a\\\\b", "..", "."] {
+        let key = name.replace("\\\\", "\\");
+        said_at(&push(name), &format!("sources.{key}"));
     }
+    // Their files, push-<name>.json, would be one where case is not told apart.
+    said_at(
+        "sources:\n  Wan:\n    type: push\n    password: x\n  wan:\n    type: push\n    password: x\n",
+        "sources.wan",
+    );
     for name in ["home router", "wan.example.com", "casa-ñ"] {
         assert!(loads(&push(name)).sources.contains_key(name), "{name}");
     }

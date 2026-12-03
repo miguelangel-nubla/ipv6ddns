@@ -32,7 +32,12 @@ pub fn interpret(
             target_mac,
             solicited,
         } => {
-            if hop_limit != NEIGHBOR_HOP_LIMIT || target.is_unspecified() || target.is_loopback() {
+            // An IPv4 address written as IPv6 would be kept as IPv4, past ARP's checks.
+            if hop_limit != NEIGHBOR_HOP_LIMIT
+                || target.is_unspecified()
+                || target.is_loopback()
+                || target.to_ipv4_mapped().is_some()
+            {
                 return None;
             }
             let way = if solicited {
@@ -64,6 +69,7 @@ pub fn interpret(
                 || from.is_unspecified()
                 || from.is_multicast()
                 || from.is_loopback()
+                || from.to_ipv4_mapped().is_some()
             {
                 return None;
             }
@@ -251,6 +257,11 @@ mod worker {
                                 debug!(%error, on = %link.interface, %target, "discovery: the ping was not sent");
                             }
                             if resolve && wanted.len() < 1024 {
+                                // A second from the first that waits: a tick missed while
+                                // nothing waited would be due at once.
+                                if wanted.is_empty() {
+                                    look.reset();
+                                }
                                 wanted.push((target, link.interface.clone()));
                             }
                         }
@@ -503,6 +514,16 @@ mod tests {
             .as_deref(),
             Some("hint 2001:db8:1::9 ndp:answered on eth0")
         );
+    }
+
+    #[test]
+    fn an_ipv4_address_written_as_ipv6_is_nobodys() {
+        for mac in [Some(peer()), None] {
+            let packet = advertisement("::ffff:192.168.1.50", 0x20, mac);
+            assert_eq!(told(&packet, "fe80::9", 255), None);
+        }
+        let packet = solicitation(v6("2001:db8:1::1"), peer());
+        assert_eq!(told(&packet, "::ffff:192.168.1.50", 255), None);
     }
 
     #[test]

@@ -146,6 +146,9 @@ async fn ask(resolver: &Resolver, server: SocketAddr) -> Result<IpAddr, String> 
         .send(&bytes)
         .await
         .map_err(|error| error.to_string())?;
+    // One buffer, read into again and again: what comes takes no more memory, and the wait,
+    // whatever comes, ends with the caller's timeout of the try. An answer longer than the
+    // buffer is cut, and does not read as one.
     let mut buffer = [0u8; 1500];
     loop {
         let length = socket

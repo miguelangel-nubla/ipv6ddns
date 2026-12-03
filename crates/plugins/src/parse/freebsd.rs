@@ -12,8 +12,11 @@ const KEA: &str = "--- ipv6ddns kea ---";
 const DNSMASQ: &str = "--- ipv6ddns dnsmasq ---";
 
 /// What is run on the router. A file that is not there is no error: the last command ends
-/// well whatever the others did.
-pub const COMMAND: &str = "ndp -an; echo '--- ipv6ddns arp ---'; arp -an; echo '--- ipv6ddns isc ---'; cat /var/dhcpd/var/db/dhcpd.leases 2>/dev/null; echo '--- ipv6ddns kea ---'; cat /var/lib/kea/dhcp4.leases /var/lib/kea/dhcp6.leases /var/db/kea/kea-leases4.csv /var/db/kea/kea-leases6.csv 2>/dev/null; echo '--- ipv6ddns dnsmasq ---'; cat /var/db/dnsmasq.leases 2>/dev/null; true";
+/// well whatever the others did. Kea's lease file cleanup moves its file to `.1` every hour and
+/// merges what was before into `.completed` and then `.2`, so its file of now has only the
+/// leases given or renewed since: its files are read as Kea itself loads them, the oldest
+/// first, and the last row of an address holds.
+pub const COMMAND: &str = "ndp -an; echo '--- ipv6ddns arp ---'; arp -an; echo '--- ipv6ddns isc ---'; cat /var/dhcpd/var/db/dhcpd.leases 2>/dev/null; echo '--- ipv6ddns kea ---'; cat /var/lib/kea/dhcp4.leases.2 /var/lib/kea/dhcp4.leases.completed /var/lib/kea/dhcp4.leases.1 /var/lib/kea/dhcp4.leases /var/lib/kea/dhcp6.leases.2 /var/lib/kea/dhcp6.leases.completed /var/lib/kea/dhcp6.leases.1 /var/lib/kea/dhcp6.leases /var/db/kea/kea-leases4.csv.2 /var/db/kea/kea-leases4.csv.completed /var/db/kea/kea-leases4.csv.1 /var/db/kea/kea-leases4.csv /var/db/kea/kea-leases6.csv.2 /var/db/kea/kea-leases6.csv.completed /var/db/kea/kea-leases6.csv.1 /var/db/kea/kea-leases6.csv 2>/dev/null; echo '--- ipv6ddns dnsmasq ---'; cat /var/db/dnsmasq.leases 2>/dev/null; true";
 
 /// Reads what [`COMMAND`] printed.
 pub fn read(output: &str) -> Report {
@@ -129,5 +132,57 @@ address,hwaddr,hostname,state
         for mark in [ARP, ISC, KEA, DNSMASQ] {
             assert!(COMMAND.contains(mark));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn keas_files_are_read_oldest_first_as_kea_loads_them() {
+        let folder = std::env::temp_dir().join(format!("ipv6ddns-kea-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let header = "address,hwaddr,client_id,valid_lifetime,expire,subnet_id,fqdn_fwd,fqdn_rev,hostname,state\n";
+        let row = |ip: &str, name: &str, state: u8| {
+            format!("{ip},00:11:22:33:44:55,,86400,1800000000,1,0,0,{name},{state}\n")
+        };
+        // Before the last cleanup: the tv's lease, and the old one of the phone's address.
+        std::fs::write(
+            folder.join("kea-leases4.csv.2"),
+            format!(
+                "{header}{}{}",
+                row("192.168.1.20", "tv", 0),
+                row("192.168.1.30", "old", 0)
+            ),
+        )
+        .unwrap();
+        // Since: the phone renewed, and the printer's lease went.
+        std::fs::write(
+            folder.join("kea-leases4.csv.1"),
+            format!("{header}{}", row("192.168.1.40", "printer", 0)),
+        )
+        .unwrap();
+        std::fs::write(
+            folder.join("kea-leases4.csv"),
+            format!(
+                "{header}{}{}",
+                row("192.168.1.30", "phone", 0),
+                row("192.168.1.40", "printer", 2)
+            ),
+        )
+        .unwrap();
+        let command = COMMAND.replace("/var/db/kea", &folder.display().to_string());
+        let output = std::process::Command::new("sh")
+            .args(["-c", &command])
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&folder);
+        let output = String::from_utf8_lossy(&output.stdout);
+        let (_, kea) = output.split_once(KEA).unwrap();
+        let (kea, _) = kea.split_once(DNSMASQ).unwrap();
+        let mut names: Vec<_> = leases::kea(kea)
+            .into_iter()
+            .filter_map(|l| l.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["phone", "tv"]);
     }
 }

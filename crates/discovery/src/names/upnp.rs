@@ -60,30 +60,60 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// The text of each element of a document, with the names of the elements it is in, each
-/// without its prefix: none of a document that is not XML.
+/// The elements whose text is read: what names a device, or ties an answer to its search.
+const WANTED: [&str; 5] = ["friendlyName", "Computer", "RelatesTo", "Address", "XAddrs"];
+
+/// The longest name of an element, the longest text and the most texts kept of a document:
+/// a document can be made up to fill the memory with copies of what nobody reads.
+const LONGEST_NAME: usize = 128;
+const LONGEST_TEXT: usize = 1024;
+const TEXTS_MOST: usize = 64;
+
+/// The text of each wanted element of a document, with the names of the elements it is in,
+/// each without its prefix: none of a document that is not XML. The text of an element is
+/// gathered across its pieces, with its entities and character references read and its
+/// CDATA as it is.
 fn texts(document: &str) -> Option<Vec<(Vec<String>, String)>> {
     let mut reader = Reader::from_str(document);
     let mut path: Vec<String> = Vec::new();
     let mut found = Vec::new();
+    let mut text = String::new();
+    let add = |text: &mut String, piece: &str| {
+        if text.len() + piece.len() <= LONGEST_TEXT {
+            text.push_str(piece);
+        }
+    };
     loop {
         match reader.read_event().ok()? {
             Xml::Start(element) => {
-                if path.len() >= DEEPEST {
-                    return None;
-                }
                 let local = element.local_name();
                 let name: &str = local.as_ref();
+                if path.len() >= DEEPEST || name.len() > LONGEST_NAME {
+                    return None;
+                }
                 path.push(name.to_string());
+                text.clear();
             }
             Xml::End(_) => {
+                let wanted = path
+                    .last()
+                    .is_some_and(|name| WANTED.contains(&name.as_str()));
+                let trimmed = text.trim();
+                if wanted && !trimmed.is_empty() && found.len() < TEXTS_MOST {
+                    found.push((path.clone(), trimmed.to_string()));
+                }
+                text.clear();
                 path.pop()?;
             }
-            Xml::Text(text) => {
-                let text: &str = &text;
-                let text = text.trim().to_string();
-                if !text.is_empty() {
-                    found.push((path.clone(), text));
+            Xml::Text(piece) => add(&mut text, &piece),
+            Xml::CData(piece) => add(&mut text, &piece),
+            Xml::GeneralRef(reference) => {
+                if let Some(c) = reference.resolve_char_ref().ok()? {
+                    add(&mut text, c.encode_utf8(&mut [0; 4]));
+                } else {
+                    let name: &str = &reference;
+                    let resolved = quick_xml::escape::resolve_predefined_entity(name);
+                    add(&mut text, resolved.unwrap_or("?"));
                 }
             }
             Xml::Eof => return Some(found),
@@ -379,6 +409,33 @@ mod tests {
             })
         );
         assert_eq!(target("http://[2001:db8:1::8]:5357/abc", from, true), None);
+    }
+
+    #[test]
+    fn a_name_is_read_whole_with_its_entities_and_cdata() {
+        let named = |inner: &str| {
+            let document =
+                format!("<root><device><friendlyName>{inner}</friendlyName></device></root>");
+            name(Protocol::Ssdp, &document)
+        };
+        assert_eq!(
+            named("Bob&apos;s &amp; Ann&#39;s TV").as_deref(),
+            Some("Bob's & Ann's TV")
+        );
+        assert_eq!(named("<![CDATA[Den TV]]>").as_deref(), Some("Den TV"));
+        assert_eq!(named("&quot;Den&quot; TV").as_deref(), Some("\"Den\" TV"));
+    }
+
+    #[test]
+    fn a_document_made_up_to_fill_the_memory_keeps_little() {
+        let open: String = (0..32)
+            .map(|i| format!("<{}{i}>", "e".repeat(4000)))
+            .collect();
+        let document = format!("{open}{}", "x<b/>".repeat(20_000));
+        assert_eq!(texts(&document), None);
+        let open: String = (0..31).map(|i| format!("<e{i}>")).collect();
+        let document = format!("{open}{}", "<Address>x</Address>".repeat(20_000));
+        assert_eq!(texts(&document).unwrap().len(), TEXTS_MOST);
     }
 
     #[test]

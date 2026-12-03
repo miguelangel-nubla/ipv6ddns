@@ -86,7 +86,9 @@ fn private_zones() -> Vec<String> {
     zones
 }
 
-/// The private network's reverse zone that a name is of: none, of any other name.
+/// The private network's reverse zone that a name is of: none, of any other name. The text is
+/// compared, so a label with an escaped dot before a zone is taken as of it, and answered
+/// NXDOMAIN, as upstream would.
 pub fn private_zone_of(name: &Name) -> Option<Name> {
     let text = name.to_ascii().to_ascii_lowercase();
     private_zones()

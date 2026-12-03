@@ -8,7 +8,8 @@ use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
 use hickory_proto::rr::rdata::tsig::{TSIG, TsigAlgorithm, TsigError, make_tsig_record};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType, TSigResponseContext, TSigner};
 
-/// How far the clocks of a client and of the resolver may be apart: five minutes.
+/// How far the clocks of a client and of the resolver may be apart at the most, five minutes,
+/// and the fudge of the resolver's own signatures.
 const FUDGE: u16 = 300;
 
 /// A key that signs updates.
@@ -56,8 +57,11 @@ fn reply_to(message: &Message, code: ResponseCode) -> Message {
 ///
 /// - A key that is not known, or of another algorithm, is `BADKEY`.
 /// - A signature that is wrong is `BADSIG`.
-/// - Clocks more than five minutes apart are `BADTIME`.
+/// - Clocks further apart than the fudge the client signed with, or than five minutes, are
+///   `BADTIME`.
 pub fn signed(bytes: &[u8], message: &Message, keys: &[Key], now: u64) -> Signed {
+    // A TSIG that is not the last record, or out of the additional section, fails to read:
+    // such a message never gets here, and is dropped.
     let Some(signature) = &message.signature else {
         return Signed::No;
     };
@@ -84,7 +88,10 @@ pub fn signed(bytes: &[u8], message: &Message, keys: &[Key], now: u64) -> Signed
     let signer = keys[at].signer.clone();
     match signer.verify_message_byte(bytes, None, true) {
         Err(_) => refused(TSigResponseContext::bad_signature(id, now, signer)),
-        Ok((_, _, valid)) if !valid.contains(&now) => {
+        // Within the fudge the client signed with, both ends in, and never past the
+        // resolver's own: a replay is believed for that long at the most, as no replay is
+        // kept.
+        Ok(_) if signature.data.time.abs_diff(now) > u64::from(signature.data.fudge.min(FUDGE)) => {
             // As RFC 8945, 5.2.3, has it: signed with the client's own time and fudge, which
             // the client takes by its clock, and the resolver's time as the other data.
             let mut reply = reply_to(message, ResponseCode::NotAuth);
@@ -587,6 +594,30 @@ mod tests {
         let name = super::testing::name(name);
         let signer = TSigner::new(secret.to_vec(), algorithm, name.clone(), fudge).unwrap();
         Key { name, signer }
+    }
+
+    #[test]
+    fn a_signature_is_believed_within_the_clients_fudge_and_five_minutes_at_most() {
+        let secret = b"0123456789abcdef0123456789abcdef";
+        let keys = [Key::new("nas", secret.to_vec()).unwrap()];
+        let now: u64 = 1_800_000_000;
+        let believed = |fudge: u16, at: u64| {
+            let sender = client("nas.", secret, TsigAlgorithm::HmacSha256, fudge);
+            let message = update("home.arpa.", &[], &["in x.home.arpa. TXT a"]);
+            let bytes = signed_by(&message, &sender, at);
+            let request = Message::from_vec(&bytes).unwrap();
+            matches!(signed(&bytes, &request, &keys, now), Signed::By(..))
+        };
+        assert!(believed(60, now - 60), "the edge is in");
+        assert!(believed(60, now + 60));
+        assert!(!believed(60, now - 61));
+        assert!(!believed(60, now + 61));
+        assert!(
+            believed(65535, now - 300),
+            "five minutes, whatever the fudge"
+        );
+        assert!(!believed(65535, now - 301));
+        assert!(!believed(65535, now - 3600));
     }
 
     #[test]

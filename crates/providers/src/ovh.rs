@@ -48,7 +48,8 @@ pub struct Ovh {
     api: String,
     ttl: u64,
     http: Http,
-    /// How far OVH's clock is from this machine's, in seconds: asked once.
+    /// How far OVH's clock is from this machine's, in seconds: asked once, and again after a
+    /// request is refused, as this machine's clock may have been set right since.
     clock: Mutex<Option<i64>>,
     /// Whether the zone has changes that OVH was not told to publish yet. It stays so past an
     /// update that fails, so that the next one publishes what that one changed.
@@ -166,6 +167,9 @@ impl Ovh {
         if answer.status.is_success() {
             return Ok(answer);
         }
+        if matches!(answer.status.as_u16(), 400 | 401 | 403) {
+            *self.clock.lock().await = None;
+        }
         let said = answer.field(&["message"]);
         let hint = match answer.status.as_u16() {
             401 | 403 => format!(
@@ -178,13 +182,16 @@ impl Ovh {
     }
 
     /// Tells OVH to publish the zone's changes.
+    /// The flag is taken before the refresh is asked: a change that another update makes
+    /// while it is asked sets it again, and that update publishes its change itself.
     async fn publish(&self) -> Result<(), Error> {
+        self.unpublished.store(false, Ordering::SeqCst);
         self.call(Method::POST, "/refresh", &[], None)
             .await
             .map_err(|e| {
+                self.unpublished.store(true, Ordering::SeqCst);
                 e.while_doing(format_args!("publishing the zone {}", self.settings.zone))
             })?;
-        self.unpublished.store(false, Ordering::Relaxed);
         Ok(())
     }
 }
@@ -192,12 +199,21 @@ impl Ovh {
 #[derive(Deserialize)]
 struct Record {
     id: u64,
-    #[serde(default, rename = "subDomain")]
+    #[serde(default, rename = "subDomain", deserialize_with = "or_default")]
     sub_domain: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     target: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     ttl: u64,
+}
+
+/// A field that is null, as OVH's API may send one, read as one that is not there.
+fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
 }
 
 #[async_trait]
@@ -236,14 +252,14 @@ impl PerRecord for Ovh {
             "target": value,
             "ttl": ttl,
         });
-        self.unpublished.store(true, Ordering::Relaxed);
+        self.unpublished.store(true, Ordering::SeqCst);
         self.call(Method::POST, "/record", &[], Some(record))
             .await?;
         Ok(())
     }
 
     async fn delete(&self, id: &u64) -> Result<(), Error> {
-        self.unpublished.store(true, Ordering::Relaxed);
+        self.unpublished.store(true, Ordering::SeqCst);
         self.call(Method::DELETE, &format!("/record/{id}"), &[], None)
             .await?;
         Ok(())
@@ -261,7 +277,7 @@ impl PerRecord for Ovh {
             "target": record.value,
             "ttl": ttl,
         });
-        self.unpublished.store(true, Ordering::Relaxed);
+        self.unpublished.store(true, Ordering::SeqCst);
         self.call(
             Method::PUT,
             &format!("/record/{}", record.id),
@@ -287,7 +303,7 @@ impl Provider for Ovh {
         };
         let applied = apply(self, name, values, ttl).await;
         // What changed is published also when the update failed after it.
-        if self.unpublished.load(Ordering::Relaxed) {
+        if self.unpublished.load(Ordering::SeqCst) {
             let published = self.publish().await;
             applied?;
             return published;
@@ -318,6 +334,7 @@ mod tests {
         records: Vec<(u64, String, String, String, u64)>,
         calls: Vec<String>,
         refuse_refresh: bool,
+        null_ttls: bool,
     }
 
     const TIME: i64 = 1_700_000_000;
@@ -378,9 +395,14 @@ mod tests {
                 }
                 ("GET", _, Some(id)) => {
                     let record = server.records.iter().find(|r| r.0 == id).unwrap();
+                    let ttl = if server.null_ttls {
+                        Value::Null
+                    } else {
+                        json!(record.4)
+                    };
                     Reply::json(
                         200,
-                        json!({"id": record.0, "fieldType": record.1, "subDomain": record.2, "target": record.3, "ttl": record.4}),
+                        json!({"id": record.0, "fieldType": record.1, "subDomain": record.2, "target": record.3, "ttl": ttl}),
                     )
                 }
                 ("POST", "/record", _) => {
@@ -453,6 +475,50 @@ mod tests {
             .collect();
         all.sort();
         all
+    }
+
+    #[tokio::test]
+    async fn a_ttl_that_is_null_is_read_as_none() {
+        let server = Arc::new(StdMutex::new(Server {
+            next: 1,
+            records: vec![(1, "AAAA".into(), "nas".into(), "2001:db8::1".into(), 0)],
+            null_ttls: true,
+            ..Server::default()
+        }));
+        let (ovh, _fake) = provider(&server);
+        ovh.set(&name(), &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        assert!(
+            server
+                .lock()
+                .unwrap()
+                .calls
+                .contains(&"PUT 1 300".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clock_set_right_since_is_asked_again_after_a_refusal() {
+        let server = Arc::new(StdMutex::new(Server::default()));
+        let (ovh, _fake) = provider(&server);
+        // As if this machine's clock had been stepped after OVH's time was asked.
+        *ovh.clock.lock().await = Some(
+            TIME - 86_400
+                - SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs() as i64,
+        );
+        assert!(
+            ovh.set(&name(), &addresses(&["2001:db8::1"]))
+                .await
+                .is_err()
+        );
+        ovh.set(&name(), &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        assert_eq!(stored(&server), [r#""nas" AAAA 2001:db8::1 300"#]);
     }
 
     #[test]

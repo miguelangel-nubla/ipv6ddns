@@ -3378,7 +3378,7 @@
       "properties": {
         "listen": {
           "$ref": "#/$defs/OneOrMany",
-          "description": "The addresses, each a URL of its scheme: `dns://`, `tls://`, `https://` and `quic://` for\na resolver, `http://` and `https://` for the web server, `esphome://` for Home\nAssistant's device. Each at an address, a network, as `dns://192.168.1.0/24` for the\nmachine's address in it, a host name, or none, as `dns://:53` for every address; with\nthe scheme's port without one: 53, 853, 443, 8053 and 6053."
+          "description": "The addresses, each a URL of its scheme: `dns://`, `tls://`, `https://` and `quic://` for\na resolver, `http://` and `https://` for the web server, `esphome://` for Home\nAssistant's device. Each at an address, a network, as `dns://192.168.1.0/24` for the\nmachine's address in it, a host name, or a port alone, as `dns://53` for every address; with\nthe scheme's port without one: 53, 853, 443, 8053 and 6053."
         },
         "allow": {
           "anyOf": [

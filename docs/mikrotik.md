@@ -44,7 +44,7 @@ openssl s_client -connect 192.168.88.1:8729 </dev/null 2>/dev/null | openssl x50
 
 ### Requirements
 
-- **An API user.** The plugin only reads the neighbor tables: `/ipv6/neighbor/print`, and `/ip/arp/print` for IPv4. Give it a dedicated read-only user, and optionally limit that user to the address ipv6ddns connects from:
+- **An API user.** The plugin only reads the neighbor tables, `/ipv6/neighbor/print`, and `/ip/arp/print` for IPv4, and the DHCP server's leases, `/ip/dhcp-server/lease/print`. A table the router refuses, as the IPv6 neighbors where the `ipv6` package is off, is read as empty, with a warning once. Give it a dedicated read-only user, and optionally limit that user to the address ipv6ddns connects from:
   ```
   /user group add name=ipv6ddns-discovery policy=read,api
   /user add name=ipv6ddns-discovery group=ipv6ddns-discovery address=192.168.88.10/32 password=...
@@ -118,5 +118,5 @@ Create a container with this image, and mount the configuration file at `/config
 
 ### Notes
 
-- **Writes to disk:** ipv6ddns keeps its state in memory, and writes to `state_dir` only what a part of the configuration asks to keep: the addresses of a `push` source, the copies of `blocklists`, the certificates of `acme`, and with `homeassistant.key_provisioning`, the key Home Assistant gives, in `homeassistant.state`, with a lock file beside it. Each is written when it changes. A configuration without those writes nothing, and causes no wear on internal flash. For Home Assistant, give the device a `key` that you set by hand instead: see [the Home Assistant integration](home-assistant-integration.md#the-key).
+- **Writes to disk:** ipv6ddns keeps its state in memory, and writes to `state_dir` only what a part of the configuration asks to keep: the addresses of a `push` source, the copies of `blocklists`, the certificates of `acme`, the names and challenges a resolver's dynamic updates keep (see [the state files](configuration.md#state)), and with `homeassistant.key_provisioning`, the key Home Assistant gives, in `homeassistant.state`, with a lock file beside it. Each is written when it changes. A configuration without those writes nothing, and causes no wear on internal flash. For Home Assistant, give the device a `key` that you set by hand instead: see [the Home Assistant integration](home-assistant-integration.md#the-key).
 - **Where to store the image:** external storage (USB or SD) is still recommended, because the container image may be larger than the free internal flash of many devices.

@@ -87,7 +87,7 @@ The resolver listens on port 53 at two addresses:
 - Home Assistant's address on the LAN, for the devices.
 - `172.30.32.1` on Home Assistant's internal network, for Home Assistant and the apps.
 
-The Supervisor's own DNS is at `172.30.32.3`, so the two don't get in each other's way. The configuration leaves `allow` out, because its default is the networks of both addresses.
+The Supervisor's own DNS is at `172.30.32.3`, so the two don't get in each other's way. The configuration leaves `allow` out, so every client that reaches the two addresses is answered, as from a VPN or another network routed to the LAN; `allow` narrows it.
 
 Restart the app. Its *Log* says `the resolver lan listens` for each of the two addresses, `192.168.1.2:53` and `172.30.32.1:53`.
 

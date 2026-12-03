@@ -207,6 +207,8 @@ pub async fn show(state: State, stop: CancellationToken) -> Result<(), String> {
         while !reading.is_cancelled() {
             if crossterm::event::poll(Duration::from_millis(200)).unwrap_or(false)
                 && let Ok(Event::Key(key)) = crossterm::event::read()
+                // Windows tells a key's release too: a key is taken once, when pressed.
+                && key.kind != crossterm::event::KeyEventKind::Release
                 && keys_tx.blocking_send(key).is_err()
             {
                 return;

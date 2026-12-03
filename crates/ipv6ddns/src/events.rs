@@ -68,6 +68,11 @@ impl Events {
             if kept.warnings.iter().any(|warning| warning.text == text) {
                 return;
             }
+            // Some warnings carry a host's name, which the network makes up at will: past
+            // WARNINGS_MOST, the oldest goes.
+            if kept.warnings.len() >= WARNINGS_MOST {
+                kept.warnings.remove(0);
+            }
             kept.warnings.push(Warning {
                 at: seconds_now(),
                 text: text.clone(),
@@ -97,7 +102,7 @@ fn seconds_now() -> i64 {
 
 /// An error in one line, cut where it is long.
 pub fn short(error: &str) -> String {
-    let line = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = one_line(error);
     match line.char_indices().nth(SHORT) {
         Some((at, _)) => format!("{}...", &line[..at]),
         None => line,
@@ -336,9 +341,43 @@ pub async fn follow(state: State, stop: CancellationToken) {
     }
 }
 
+/// The most warnings kept.
+const WARNINGS_MOST: usize = 256;
+
+/// A text of a server or a program in one line, with a control that is not a space shown as
+/// `?`: an escape of a terminal must not reach `--live` or `/status.txt`.
+pub fn one_line(text: &str) -> String {
+    let clean: String = text
+        .chars()
+        .map(|c| {
+            if c.is_control() && !c.is_whitespace() {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect();
+    clean.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_warnings_kept_are_bounded() {
+        let events = Events::default();
+        for i in 0..10_000 {
+            events.warn(format!("warning {i}"));
+        }
+        assert_eq!(events.warnings().len(), WARNINGS_MOST);
+    }
+
+    #[test]
+    fn a_control_of_an_error_is_shown_as_a_question_mark() {
+        assert_eq!(one_line("a\x1b[2Jb\u{7}c\n  d"), "a?[2Jb?c d");
+        assert_eq!(short("a\x1b[31mred"), "a?[31mred");
+    }
 
     #[test]
     fn the_last_events_are_kept_the_newest_first() {

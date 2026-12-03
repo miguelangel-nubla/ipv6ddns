@@ -160,7 +160,7 @@ impl Line {
 /// Why something failed, on a line of its own under it: in one line, as long as it is, which
 /// `--live` wraps at the screen's width.
 fn why(error: &str) -> Line {
-    let mut line = Line::quiet(error.split_whitespace().collect::<Vec<_>>().join(" "));
+    let mut line = Line::quiet(crate::events::one_line(error));
     line.wraps = true;
     line
 }
@@ -1328,11 +1328,8 @@ fn process(state: &State) -> Line {
 #[cfg(target_os = "linux")]
 fn system() -> Vec<String> {
     let mut told = Vec::new();
-    if let Some(pages) = std::fs::read_to_string("/proc/self/statm")
-        .ok()
-        .and_then(|text| text.split_whitespace().nth(1)?.parse::<u64>().ok())
-    {
-        told.push(format!("{} MiB of memory", pages * 4096 / 1024 / 1024));
+    if let Some(bytes) = crate::metrics::resident() {
+        told.push(format!("{} MiB of memory", bytes / 1024 / 1024));
     }
     if let Ok(files) = std::fs::read_dir("/proc/self/fd") {
         told.push(format!("{} files open", files.count()));

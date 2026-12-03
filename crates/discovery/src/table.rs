@@ -128,6 +128,9 @@ struct Waiting {
     way: Way,
     mac: Option<Mac>,
     at: Instant,
+    /// When its MAC was last asked for: a question or its answer can be lost, and hints that
+    /// keep coming keep the list from ever being new again.
+    asked: Instant,
 }
 
 struct Move {
@@ -215,8 +218,18 @@ impl AddressState {
     }
 }
 
+/// The longest a lifetime is taken as: one meant as "never" is added to the clock, and one
+/// long enough would overflow it.
+const LONGEST_LIFETIME: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
+
 impl Table {
     pub fn new(config: Config) -> Self {
+        let bounded = |lifetime: Option<Duration>| lifetime.map(|l| l.min(LONGEST_LIFETIME));
+        let config = Config {
+            ipv6: bounded(config.ipv6),
+            ipv4: bounded(config.ipv4),
+            names: bounded(config.names),
+        };
         Self {
             config,
             hosts: BTreeMap::new(),
@@ -736,11 +749,20 @@ impl Table {
         // else takes them out.
         list.retain(fresh);
         let first = list.is_empty();
+        let ask_again = list
+            .iter()
+            .map(|w| w.asked)
+            .max()
+            .is_some_and(|asked| now.saturating_duration_since(asked) > HINT_WAIT);
         if let Some(waiting) = list
             .iter_mut()
             .find(|w| w.protocol == hint.protocol && w.way == hint.way && w.mac == hint.mac)
         {
             waiting.at = now;
+            if ask_again {
+                waiting.asked = now;
+                effects.requests.push(Request::Resolve { ip, on: hint.on });
+            }
         } else if list.len() < HINTS_EACH {
             if first && self.hints.len() >= HINTS_MOST {
                 self.hints.retain(|_, list| {
@@ -756,8 +778,9 @@ impl Table {
                 way: hint.way,
                 mac: hint.mac,
                 at: now,
+                asked: now,
             });
-            if first {
+            if first || ask_again {
                 effects.requests.push(Request::Resolve { ip, on: hint.on });
             }
         }
