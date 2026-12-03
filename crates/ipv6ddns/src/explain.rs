@@ -202,6 +202,7 @@ pub fn read(status: &Value, config: &Config) -> Result<(Snapshot, Given), String
                     expires: Some(later),
                     own: address["own"].as_bool().unwrap_or(false),
                     temporary: address["temporary"].as_bool().unwrap_or(false),
+                    probes: 0,
                 },
             );
         }
