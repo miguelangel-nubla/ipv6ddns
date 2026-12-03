@@ -862,9 +862,9 @@ fn host_report(
     host_line(host).with(lines)
 }
 
-/// A host's services, by instance. An instance with one service is one line: its name, the
-/// service's type, where it is and its times. One with several is a line of its name, with a
-/// line under it of each service, the types in a column. Where it is is `:port` when the
+/// A host's services, by instance: a line of the instance's name, with a line under it of each
+/// of its services, the types and places in columns across all the host's instances, so the
+/// times line up whatever the instances' names. Where it is is `:port` when the
 /// target is one of the host's own names, else `target:port`. The first service under an
 /// instance always shows its times; each after it, only where they differ from the first's.
 fn services(
@@ -893,24 +893,16 @@ fn services(
             false => format!("{}:{}", said.target, said.port),
         }
     };
+    let kind = host
+        .services
+        .iter()
+        .map(|s| s.service.kind.len())
+        .max()
+        .unwrap_or(0);
+    let place = host.services.iter().map(|s| at(s).len()).max().unwrap_or(0);
     instances
         .into_iter()
         .map(|(instance, of)| {
-            if let [service] = of[..] {
-                let rest = format!("  {} {}", service.service.kind, at(service));
-                let pad = 48usize.saturating_sub(instance.chars().count() + rest.chars().count());
-                return Line::named(
-                    instance,
-                    format!(
-                        "{rest}{:<pad$} {}",
-                        "",
-                        seen(service.first_seen, Some(service.expires))
-                    ),
-                )
-                .quiet_from(instance.len());
-            }
-            let kind = of.iter().map(|s| s.service.kind.len()).max().unwrap_or(0);
-            let place = of.iter().map(|s| at(s).len()).max().unwrap_or(0);
             let first = seen(of[0].first_seen, Some(of[0].expires));
             let under = of
                 .iter()
@@ -983,25 +975,13 @@ fn host_order(a: &discovery::Host, b: &discovery::Host) -> std::cmp::Ordering {
     order.then_with(|| a.mac.cmp(&b.mac))
 }
 
-/// A host's line: its first name, when it has one, then its MAC, and after it, as a detail,
-/// who made its card.
+/// A host's line: its MAC, and after it, as a detail, who made its card. Its names are
+/// under it, not here.
 fn host_line(host: &discovery::Host) -> Line {
     let at = host.mac.to_string();
-    let line = match maker(host.mac) {
+    match maker(host.mac) {
         Some(maker) => Line::address(&at, format!(" {maker}")).quiet_from(at.len()),
         None => Line::address(&at, ""),
-    };
-    match host.names.keys().next() {
-        None => line,
-        Some(name) => {
-            let name = name.as_str();
-            let shift = name.len() + 3;
-            let mut named = Line::named(name, format!("   {}", line.text));
-            for (part, role) in line.marks {
-                named = named.mark(part.start + shift..part.end + shift, role);
-            }
-            named
-        }
     }
 }
 
@@ -2117,13 +2097,13 @@ blocklists:
     }
 
     #[test]
-    fn a_host_says_its_name_then_its_mac_then_who_made_its_card() {
+    fn a_host_says_its_mac_then_who_made_its_card_and_not_its_name() {
         let now = Instant::now();
         for (mac, names, drawn) in [
             (
                 [0x00, 0x03, 0x93, 1, 2, 3],
                 &["mac-mini"][..],
-                "mac-mini   00:03:93:01:02:03 Apple, Inc.",
+                "00:03:93:01:02:03 Apple, Inc.",
             ),
             (
                 [0x00, 0x03, 0x93, 1, 2, 3],
@@ -2133,7 +2113,7 @@ blocklists:
             (
                 [0x02, 0x03, 0x93, 1, 2, 3],
                 &["phone"][..],
-                "phone   02:03:93:01:02:03 locally administered",
+                "02:03:93:01:02:03 locally administered",
             ),
             (
                 [0xda, 0xa1, 0x19, 1, 2, 3],
@@ -2151,9 +2131,7 @@ blocklists:
                 paints.contains(&(Paint::Role(Role::Address), mac.as_str())),
                 "{paints:?}"
             );
-            if let Some(name) = names.first() {
-                assert_eq!(paints[0], (Paint::Role(Role::Name), *name));
-            }
+            assert!(names.iter().all(|name| !line.text.contains(name)));
         }
     }
 
@@ -2193,8 +2171,7 @@ blocklists:
         let lines: Vec<&str> = drawn.lines().map(str::trim_end).collect();
         let words = |at: usize| lines[at].split_whitespace().collect::<Vec<_>>();
         assert_eq!(
-            lines[0],
-            "i91bf20210111aawrf38379209   2c:a5:9c:3b:48:3a Hangzhou Hikvision Digital Technology Co.,Ltd.",
+            lines[0], "2c:a5:9c:3b:48:3a Hangzhou Hikvision Digital Technology Co.,Ltd.",
             "{drawn}"
         );
         assert_eq!(lines[1], "    names:");
@@ -2212,16 +2189,17 @@ blocklists:
         assert_eq!(words(7), ["_cgi._tcp", ":80", "1m0s", "1h0m"]);
         assert_eq!(lines[8], "            _http._tcp :80", "{drawn}");
         assert_eq!(words(9), ["_psia._tcp", "other.local:8080", "1m0s", "0s"]);
-        assert_eq!(words(10), ["Printer", "_ipp._tcp", ":631", "1m0s", "1h0m"]);
-        // Every time ends in the same column.
-        for at in [7, 9, 10] {
+        assert_eq!(words(10), ["Printer"]);
+        assert_eq!(words(11), ["_ipp._tcp", ":631", "1m0s", "1h0m"]);
+        // Every time ends in the same column, whatever the instance.
+        for at in [7, 9, 11] {
             assert_eq!(lines[at].len(), lines[2].len(), "{drawn}");
         }
-        assert_eq!(lines[11], "    addresses:");
-        assert_eq!(words(12)[..3], ["192.168.1.64", "1m0s", "1h0m"]);
-        assert_eq!(words(13), ["ndp:answered", "on", "eth0"], "{drawn}");
+        assert_eq!(lines[12], "    addresses:");
+        assert_eq!(words(13)[..3], ["192.168.1.64", "1m0s", "1h0m"]);
+        assert_eq!(words(14), ["ndp:answered", "on", "eth0"], "{drawn}");
         assert_eq!(
-            words(14)[..4],
+            words(15)[..4],
             ["fe80::2ea5:9cff:fe3b:483a", "1m0s", "1h0m", "link_local"]
         );
         // The page puts the link-local address, with what is under it, in what its toggle
@@ -2326,7 +2304,7 @@ blocklists:
             lines[..3],
             [
                 "Discovery: 1 hosts, 1 named, 2 addresses",
-                "    laptop   00:11:22:33:44:55 CIMSYS Inc",
+                "    00:11:22:33:44:55 CIMSYS Inc",
                 "        names:",
             ],
             "{drawn}"
@@ -2334,8 +2312,9 @@ blocklists:
         assert_eq!(words(3), ["laptop", "0s", "1m59s"]);
         assert_eq!(words(4), ["mdns", "on", "eth0"]);
         assert_eq!(lines[5], "        services:", "{drawn}");
-        assert_eq!(words(6), ["Laptop", "_ssh._tcp", ":22", "0s", "59m59s"]);
-        assert_eq!(lines[7], "        addresses:");
+        assert_eq!(words(6), ["Laptop"]);
+        assert_eq!(words(7), ["_ssh._tcp", ":22", "0s", "59m59s"]);
+        assert_eq!(lines[8], "        addresses:");
         let json = crate::web::status(&state);
         assert_eq!(json["hosts"][0]["maker"], "CIMSYS Inc");
         assert_eq!(json["hosts"][0]["locally_administered"], false);
@@ -2354,8 +2333,8 @@ blocklists:
         );
         // Each address with its kinds after its times, as a filter's `type` names them.
         for (at, ip, kinds) in [
-            (8, "192.168.1.55", &["private"][..]),
-            (10, "fd00::55", &["ula", "random"][..]),
+            (9, "192.168.1.55", &["private"][..]),
+            (11, "fd00::55", &["ula", "random"][..]),
         ] {
             assert_eq!(words(at)[..3], [ip, "0s", "59m59s"]);
             let n = words(at).len();
@@ -2365,8 +2344,8 @@ blocklists:
             assert_eq!(words(at + 1), ["ndp:answered", "on", "eth0"]);
         }
         // In columns: each time ends where the one above it does.
-        assert_eq!(lines[6].len(), lines[3].len(), "{drawn}");
-        for at in [8, 10] {
+        assert_eq!(lines[7].len(), lines[3].len(), "{drawn}");
+        for at in [9, 11] {
             assert_eq!(
                 lines[at].find("59m59s"),
                 lines[3].find("1m59s").map(|end| end - 1),
