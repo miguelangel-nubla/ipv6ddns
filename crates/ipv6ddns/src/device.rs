@@ -469,7 +469,10 @@ pub async fn run(
                         source.tell(&value);
                     }
                 }
-                Some(Told::Connected(count)) => {
+                // The count is read now: of two connections that came and went together, the
+                // number told last need not be the last.
+                Some(Told::Connected(_)) => {
+                    let count = server.trusted.load(std::sync::atomic::Ordering::SeqCst);
                     connected.send_if_modified(|was| {
                         let now = count > 0;
                         let differs = *was != now;

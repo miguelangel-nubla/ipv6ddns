@@ -222,9 +222,9 @@ After its scheme, an `http://` entry is one of these:
 | `192.0.2.1:8053`, `[2001:db8::1]:8053` | that address and port |
 | `192.0.2.1`, `2001:db8::1`, `[2001:db8::1]` | that address, port 8053 |
 | `10.2.3.0/24`, `10.2.3.0/24:8080` | each address the machine has in that network, port 8053, or the one given |
-| `myhost:8053`, `myhost` | every address the name resolves to, at start |
+| `myhost:8053`, `myhost` | every address the name resolves to, looked up again every 10 seconds |
 
-A port alone, and a network, follow the machine's addresses: an address the machine gets later, as from DHCP or a new prefix, is listened on within seconds, each address with a socket of its own, so that an answer leaves from the address it was asked at. A host name is resolved once, at start.
+A port alone, and a network, follow the machine's addresses: an address the machine gets later, as from DHCP or a new prefix, is listened on within seconds, each address with a socket of its own, so that an answer leaves from the address it was asked at. A host name is looked up again every 10 seconds, and one that isn't found keeps the addresses it had.
 
 [Home Assistant's device](home-assistant-integration.md#where-it-listens) listens on entries of the scheme `esphome://`, with its own default port, 6053.
 
@@ -335,4 +335,4 @@ Nothing merges the two sets of addresses. The records are whatever was written l
 
 ## Stopping
 
-On SIGINT or SIGTERM, ipv6ddns stops discovering and stops scheduling updates. It gives the updates in progress up to 30 seconds to end. A second signal during that wait stops it at once. With `--live`, a key that quits the view stops it the same way.
+On SIGINT or SIGTERM, ipv6ddns stops discovering and stops scheduling updates. It gives an update in progress up to 10 seconds to end, and the whole stop up to 30. A second signal during that wait stops it at once. With `--live`, a key that quits the view stops it the same way.

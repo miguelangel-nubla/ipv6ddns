@@ -338,7 +338,12 @@ impl Asked {
         let Some(waiting) = self.waited(Socket::Dns, id, now) else {
             return Vec::new();
         };
-        let (Some(asked), true) = (waiting.ip, waiting.server == Some(unmapped(from))) else {
+        let (Some(asked), true) = (
+            waiting.ip,
+            waiting
+                .server
+                .is_some_and(|server| same_server(server, from)),
+        ) else {
             return Vec::new();
         };
         match pointer::read(data, asked) {
@@ -365,9 +370,17 @@ impl Asked {
     }
 }
 
-/// The address without the scope a socket adds to it.
-fn unmapped(address: SocketAddr) -> SocketAddr {
-    SocketAddr::new(address.ip().to_canonical(), address.port())
+/// Whether an answer from `from` is of the server configured as `server`: its address and
+/// port, an IPv4 one mapped or not, and the scope of a server configured with one. A socket
+/// adds a scope that the configuration may leave out.
+fn same_server(server: SocketAddr, from: SocketAddr) -> bool {
+    let scoped = |address: SocketAddr| match address {
+        SocketAddr::V6(v6) => v6.scope_id(),
+        SocketAddr::V4(_) => 0,
+    };
+    server.ip().to_canonical() == from.ip().to_canonical()
+        && server.port() == from.port()
+        && (scoped(server) == 0 || scoped(server) == scoped(from))
 }
 
 #[cfg(test)]
@@ -628,6 +641,25 @@ mod tests {
             told(asked.heard(Socket::Dns, &packet, servers[0], None, &links(), now)),
             ["nas.lan is 2001:db8:1::9 by dns"],
             "no goodbye: the name is kept as any other"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_server_at_a_link_local_address_is_believed_on_its_interface() {
+        let server: SocketAddr = "[fe80::1%2]:53".parse().unwrap();
+        let mut asked = Asked::new(vec![server]);
+        let now = Instant::now();
+        let sends = asked.ask(&question(Protocol::Dns, "2001:db8:1::9"), &links(), now);
+        let packet = pointer_answer(&sends[0], "2001:db8:1::9", "nas.lan");
+        let elsewhere: SocketAddr = "[fe80::1%3]:53".parse().unwrap();
+        assert!(
+            asked
+                .heard(Socket::Dns, &packet, elsewhere, None, &links(), now)
+                .is_empty()
+        );
+        assert_eq!(
+            told(asked.heard(Socket::Dns, &packet, server, None, &links(), now)),
+            ["nas.lan is 2001:db8:1::9 by dns"]
         );
     }
 

@@ -207,7 +207,7 @@ mod worker {
     use crate::Mac;
     use crate::links::{Link, Swept};
     use crate::model::{Event, Protocol, Request};
-    use crate::pace::Budget;
+    use crate::pace::{Budget, WAITING};
     use crate::run::Reports;
     use crate::sys::PacketSocket;
     use crate::traffic::Traffic;
@@ -221,11 +221,11 @@ mod worker {
     const MINUTE: Duration = Duration::from_secs(60);
 
     /// A question to send.
-    struct Question {
+    pub(super) struct Question {
         index: u32,
         from_mac: Mac,
         from: Ipv4Addr,
-        target: Ipv4Addr,
+        pub(super) target: Ipv4Addr,
         to: Mac,
     }
 
@@ -362,7 +362,10 @@ mod worker {
 
     /// Asks what the table wants to know, before the questions of a sweep: whether a host
     /// still has an address, of the host alone, or which MAC has an address, of every host.
-    fn ask(questions: &mut VecDeque<Question>, links: &[Link], request: Request) {
+    ///
+    /// No more than [`WAITING`] wait: past them the oldest are dropped, as the pacer drops what
+    /// it has no room for. An address not asked again expires on time.
+    pub(super) fn ask(questions: &mut VecDeque<Question>, links: &[Link], request: Request) {
         let (target, to, on) = match request {
             Request::Probe {
                 mac,
@@ -386,6 +389,7 @@ mod worker {
                 });
             }
         }
+        questions.truncate(WAITING);
     }
 }
 
@@ -455,6 +459,7 @@ pub(crate) mod by_kernel {
                 request = requests.recv() => match request {
                     Some(Request::Probe { ip: IpAddr::V4(ip), .. } | Request::Resolve { ip: IpAddr::V4(ip), .. }) => {
                         targets.push_front(ip);
+                        targets.truncate(crate::pace::WAITING);
                     }
                     Some(_) => {}
                     None => return,
@@ -770,6 +775,23 @@ mod tests {
         assert!(sweeping.pop().is_none(), "not before its time");
         sweeping.due().await;
         assert_eq!(sweeping.pop(), Some(v4("192.168.1.9")));
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
+    fn the_questions_that_wait_are_bounded_and_the_newest_go_first() {
+        let mut questions = std::collections::VecDeque::new();
+        for i in 0..10_000u32 {
+            let ip = Ipv4Addr::from(u32::from(v4("192.168.1.0")) + 1 + i % 250);
+            let on = Interface::new("eth0");
+            worker::ask(
+                &mut questions,
+                &[link()],
+                crate::model::Request::Resolve { ip: ip.into(), on },
+            );
+        }
+        assert_eq!(questions.len(), crate::pace::WAITING);
+        assert_eq!(questions[0].target, v4("192.168.1.250"));
     }
 
     #[test]

@@ -191,9 +191,16 @@ impl Cert {
     /// that is shown, and the log says why, once.
     pub fn renew(&self) {
         let now = stamps(&self.files);
+        // While its files don't read they are read at every look: a change of their owner or
+        // mode, which leaves the times as they were, is seen too.
+        let failing = self
+            .error
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some();
         {
             let mut before = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
-            if *before == now {
+            if *before == now && !failing {
                 return;
             }
             *before = now;

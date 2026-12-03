@@ -295,6 +295,8 @@ impl View {
                 })
                 .collect()
         };
+        // The resolver's own records are of no zone: each answers its own name alone, and a
+        // wildcard among them is for no name below it.
         if let Some(records) = self.own.get(&name) {
             return Some(Found {
                 records: renamed(records),
@@ -309,7 +311,19 @@ impl View {
         let at = if all.contains_key(&name) {
             name
         } else {
-            wildcard(&all, &name, &zone.origin)?
+            let star = wildcard(&all, &name, &zone.origin)?;
+            // A name with names below it is there, with nothing of its own: no wildcard is
+            // for it (RFC 4592 2.2.3).
+            if all
+                .keys()
+                .any(|other| *other != name && name.zone_of(other))
+            {
+                return Some(Found {
+                    records: Vec::new(),
+                    zone: Some(zone),
+                });
+            }
+            star
         };
         let mut records: Vec<Record> = zone
             .hosts
@@ -347,13 +361,16 @@ impl View {
     }
 
     /// Every address that has a name here, with the name and its TTL: a wildcard is no host.
+    /// It walks every name of the view, which costs no more than a network's names.
     fn named(&self, now: Instant) -> Vec<(IpAddr, Name, u32)> {
         let mut named = Vec::new();
         let of_records = |records: &BTreeMap<Name, Vec<Record>>,
+                          keep: &dyn Fn(&Name) -> bool,
                           named: &mut Vec<(IpAddr, Name, u32)>| {
             for record in records
-                .values()
-                .flatten()
+                .iter()
+                .filter(|(name, _)| keep(name))
+                .flat_map(|(_, records)| records)
                 .filter(|record| !record.name.is_wildcard())
             {
                 match &record.data {
@@ -380,9 +397,10 @@ impl View {
                     }
                 }
             }
-            of_records(&zone.records, &mut named);
+            of_records(&zone.records, &ours, &mut named);
         }
-        of_records(&self.own, &mut named);
+        // The resolver's own records are of no zone.
+        of_records(&self.own, &|_| true, &mut named);
         named
     }
 
@@ -460,6 +478,7 @@ impl View {
                         .answers
                         .push(Record::from_rdata(zone.clone(), ttl, RData::NS(NS(zone))))
                 }
+                // ANY too is no data: RFC 8482 lets a server answer it with less.
                 _ => reply.authorities.push(apex),
             }
             let kind = if reply.answers.is_empty() {
@@ -497,6 +516,9 @@ impl View {
 
     /// Answers a query, as far as the resolver can by itself. `allowed` is whether the client
     /// is one the resolver answers.
+    ///
+    /// A message that is itself a response is FORMERR here, but the caller drops it before:
+    /// answering one could start a loop between two servers.
     pub fn answer(&self, query: &Message, allowed: bool, now: Instant) -> Step {
         if query.metadata.message_type != MessageType::Query || query.queries.len() != 1 {
             return done(base(query, ResponseCode::FormErr), Kind::Refused);
@@ -529,6 +551,8 @@ impl View {
         let mut current = question.name().clone();
         loop {
             let Some(found) = self.data_at(&current, kind, now) else {
+                // Only the name asked is a reverse name answered here: a CNAME to one that is
+                // not written is asked upstream, and a target there can be written as a PTR.
                 if reply.answers.is_empty()
                     && let Some(reversed) = self.reverse(query, &current, kind, now)
                 {
@@ -1255,6 +1279,7 @@ mod tests {
                     "*.wild A 192.168.1.40",
                     "deep.ent.wild TXT deep",
                     "alias A 192.168.1.5",
+                    "pc2.lab A 192.168.1.70",
                 ]),
                 Some(&origin),
                 60,
@@ -1386,6 +1411,11 @@ mod tests {
             "ent.wild is, for deep.ent.wild below it"
         );
         assert_eq!(
+            ask_fuller("ent.wild.lan.example.com.", RecordType::A),
+            "NoData aa NoError [] [SOA lan.example.com.]",
+            "nor is the wildcard for ent.wild itself"
+        );
+        assert_eq!(
             ask_fuller("given.wild.lan.example.com.", RecordType::A),
             "Local aa NoError [given.wild.lan.example.com. 60 A 192.168.1.62] []"
         );
@@ -1415,6 +1445,15 @@ mod tests {
         );
         assert_eq!(
             ask_fuller(&rev("192.168.1.64"), RecordType::PTR),
+            "NoData aa NXDomain [] [SOA 168.192.in-addr.arpa.]"
+        );
+        // The same of a record written in a zone, of a deeper one.
+        assert_eq!(
+            ask_fuller("pc2.lab.lan.example.com.", RecordType::A),
+            "ask pc2.lab.lan.example.com. A after []"
+        );
+        assert_eq!(
+            ask_fuller(&rev("192.168.1.70"), RecordType::PTR),
             "NoData aa NXDomain [] [SOA 168.192.in-addr.arpa.]"
         );
     }

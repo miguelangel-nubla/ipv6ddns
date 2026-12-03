@@ -109,6 +109,10 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
     // Whether anything can still ask for an update.
     let mut asks = true;
     loop {
+        // After a stop, no update begins: the select below may find a name due as well.
+        if stop.is_cancelled() {
+            return;
+        }
         let next = reconciler.next();
         tokio::select! {
             () = stop.cancelled() => return,

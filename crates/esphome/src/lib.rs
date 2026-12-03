@@ -90,7 +90,8 @@ pub enum Told {
         attribute: String,
         state: String,
     },
-    /// A client that has the key came, or went: how many there are now.
+    /// A client that has the key came, or went: how many there were then. Of two that came
+    /// and went together, the number told last need not be the last: `Server::trusted` is.
     Connected(usize),
     /// The key to keep from now on: none, to be without one again.
     Key(Option<[u8; 32]>),

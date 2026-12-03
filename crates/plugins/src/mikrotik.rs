@@ -4,6 +4,7 @@
 use routers::routeros::{RouterOs, Row};
 use routers::tls;
 use serde::Deserialize;
+use tracing::warn;
 use values::Secret;
 
 use crate::{Error, Lease, Neighbor, Report, Source, address, host_and_port, mac};
@@ -97,15 +98,25 @@ pub fn leases(rows: &[Row]) -> Vec<Lease> {
         .collect()
 }
 
+/// What is read of a router: its neighbors of each family, and the leases of its DHCP server.
+const TABLES: [&str; 3] = [
+    "/ipv6/neighbor/print",
+    "/ip/arp/print",
+    "/ip/dhcp-server/lease/print",
+];
+
 /// A MikroTik router, read by its API.
 pub struct Mikrotik {
     client: RouterOs,
+    /// The tables the router refused at the last reading, said already.
+    refused: std::collections::BTreeSet<&'static str>,
 }
 
 impl Mikrotik {
     pub fn new(settings: &Settings) -> Self {
         Self {
             client: settings.client(),
+            refused: std::collections::BTreeSet::new(),
         }
     }
 }
@@ -114,18 +125,38 @@ impl Mikrotik {
 impl Source for Mikrotik {
     async fn read(&mut self) -> Result<Report, Error> {
         let mut connection = self.client.connect().await.map_err(Error)?;
-        let mut neighbors = Vec::new();
-        for command in ["/ipv6/neighbor/print", "/ip/arp/print"] {
-            let rows = connection.ask(&[command]).await.map_err(Error)?;
-            neighbors.extend(self::neighbors(&rows));
+        // A table the router refuses, as the neighbors of IPv6 where its package is off, is
+        // none, and the others are read still: the reading fails when all three fail, as a
+        // connection that broke fails each. Each is said once while it lasts.
+        let mut asked = Vec::new();
+        for command in TABLES {
+            asked.push((command, connection.ask(&[command]).await));
         }
-        let rows = connection
-            .ask(&["/ip/dhcp-server/lease/print"])
-            .await
-            .map_err(Error)?;
+        if asked.iter().all(|(_, rows)| rows.is_err()) {
+            self.refused.clear();
+            let (_, error) = asked.swap_remove(0);
+            return Err(Error(error.err().unwrap_or_default()));
+        }
+        let tables: Vec<Vec<Row>> = asked
+            .into_iter()
+            .map(|(command, rows)| match rows {
+                Ok(rows) => {
+                    self.refused.remove(command);
+                    rows
+                }
+                Err(error) => {
+                    if self.refused.insert(command) {
+                        warn!("{error}: it is read as empty");
+                    }
+                    Vec::new()
+                }
+            })
+            .collect();
+        let mut neighbors = self::neighbors(&tables[0]);
+        neighbors.extend(self::neighbors(&tables[1]));
         Ok(Report {
             neighbors,
-            leases: leases(&rows),
+            leases: leases(&tables[2]),
         })
     }
 }
@@ -247,50 +278,66 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_router_is_read_whole() {
-        use routers::routeros::{read_sentence, sentence};
-        use tokio::io::AsyncWriteExt;
+    async fn a_router_is_read_whole_and_a_table_it_refuses_is_none() {
+        for refused in ["", "/ipv6/neighbor/print", "all"] {
+            use routers::routeros::{read_sentence, sentence};
+            use tokio::io::AsyncWriteExt;
 
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = listener.local_addr().unwrap().to_string();
-        tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            while let Ok(words) = read_sentence(&mut stream).await {
-                let rows: &[&[&str]] = match words[0].as_str() {
-                    "/ipv6/neighbor/print" => &[&[
-                        "!re",
-                        "=address=2001:db8::9",
-                        "=mac-address=00:11:22:33:44:09",
-                        "=status=reachable",
-                    ]],
-                    "/ip/arp/print" => &[&[
-                        "!re",
-                        "=address=192.168.88.9",
-                        "=mac-address=00:11:22:33:44:09",
-                    ]],
-                    "/ip/dhcp-server/lease/print" => &[&[
-                        "!re",
-                        "=status=bound",
-                        "=address=192.168.88.9",
-                        "=mac-address=00:11:22:33:44:09",
-                        "=host-name=laptop",
-                    ]],
-                    _ => &[],
-                };
-                let mut answer: Vec<u8> = rows.iter().flat_map(|row| sentence(row)).collect();
-                answer.extend(sentence(&["!done"]));
-                stream.write_all(&answer).await.unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let at = listener.local_addr().unwrap().to_string();
+            tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                while let Ok(words) = read_sentence(&mut stream).await {
+                    let mut answer: Vec<u8> = Vec::new();
+                    if refused == "all" && words[0] != "/login" || refused == words[0] {
+                        answer.extend(sentence(&["!trap", "=message=no such command prefix"]));
+                        answer.extend(sentence(&["!done"]));
+                        stream.write_all(&answer).await.unwrap();
+                        continue;
+                    }
+                    let rows: &[&[&str]] = match words[0].as_str() {
+                        "/ipv6/neighbor/print" => &[&[
+                            "!re",
+                            "=address=2001:db8::9",
+                            "=mac-address=00:11:22:33:44:09",
+                            "=status=reachable",
+                        ]],
+                        "/ip/arp/print" => &[&[
+                            "!re",
+                            "=address=192.168.88.9",
+                            "=mac-address=00:11:22:33:44:09",
+                        ]],
+                        "/ip/dhcp-server/lease/print" => &[&[
+                            "!re",
+                            "=status=bound",
+                            "=address=192.168.88.9",
+                            "=mac-address=00:11:22:33:44:09",
+                            "=host-name=laptop",
+                        ]],
+                        _ => &[],
+                    };
+                    answer.extend(rows.iter().flat_map(|row| sentence(row)));
+                    answer.extend(sentence(&["!done"]));
+                    stream.write_all(&answer).await.unwrap();
+                }
+            });
+            let settings = Settings {
+                address: at,
+                username: "api".into(),
+                password: Secret::new("x"),
+                tls: false,
+                tls_fingerprint: None,
+            };
+            let read = Mikrotik::new(&settings).read().await;
+            match refused {
+                "all" => assert!(read.unwrap_err().0.contains("no such command prefix"),),
+                _ => {
+                    let report = read.unwrap();
+                    let told = if refused.is_empty() { 2 } else { 1 };
+                    assert_eq!(report.neighbors.len(), told);
+                    assert_eq!(report.leases[0].name.as_deref(), Some("laptop"));
+                }
             }
-        });
-        let settings = Settings {
-            address: at,
-            username: "api".into(),
-            password: Secret::new("x"),
-            tls: false,
-            tls_fingerprint: None,
-        };
-        let report = Mikrotik::new(&settings).read().await.unwrap();
-        assert_eq!(report.neighbors.len(), 2);
-        assert_eq!(report.leases[0].name.as_deref(), Some("laptop"));
+        }
     }
 }
