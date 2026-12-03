@@ -134,6 +134,16 @@ pub fn for_http() -> ClientConfig {
     config
 }
 
+/// How a client checks the server it speaks with, for a connection made again and again: by the
+/// pinned fingerprint, or else as the system trusts certificates, with the config made once and
+/// shared, as reading the system's certificates for each connection churns the heap.
+pub fn verifying(pinned: Option<Fingerprint>) -> Result<Arc<ClientConfig>, String> {
+    match pinned {
+        Some(_) => client(pinned),
+        None => Ok(trusted()),
+    }
+}
+
 /// How a client checks the server it speaks with: by the pinned fingerprint, or else as the
 /// system trusts certificates.
 pub fn client(pinned: Option<Fingerprint>) -> Result<Arc<ClientConfig>, String> {
@@ -162,6 +172,14 @@ pub fn client(pinned: Option<Fingerprint>) -> Result<Arc<ClientConfig>, String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_trust_is_made_once_across_connections() {
+        let first = verifying(None).unwrap();
+        for _ in 0..5 {
+            assert!(Arc::ptr_eq(&first, &verifying(None).unwrap()));
+        }
+    }
 
     #[test]
     fn a_fingerprint_is_read_with_colons_or_without() {

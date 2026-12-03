@@ -136,7 +136,7 @@ impl RouterOs {
                 Some(pinned) => {
                     let name = ServerName::try_from(self.host.clone())
                         .map_err(|_| format!("{} is not the name of a host", self.host))?;
-                    let connector = TlsConnector::from(tls::client(pinned)?);
+                    let connector = TlsConnector::from(tls::verifying(pinned)?);
                     let stream = connector.connect(name, tcp).await.map_err(|error| {
                         format!("{address} can't be spoken with over TLS: {error}")
                     })?;
