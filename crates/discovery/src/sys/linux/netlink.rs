@@ -7,12 +7,12 @@ use std::time::Duration;
 
 use futures::{StreamExt, TryStreamExt};
 use netlink_packet_core::NetlinkPayload;
-use netlink_packet_route::RouteNetlinkMessage;
 use netlink_packet_route::address::{AddressAttribute, AddressFlags, AddressMessage};
 use netlink_packet_route::link::{LinkAttribute, LinkFlags, LinkLayerType, LinkMessage};
 use netlink_packet_route::neighbour::{
     NeighbourAddress, NeighbourAttribute, NeighbourMessage, NeighbourState,
 };
+use netlink_packet_route::{AddressFamily, RouteNetlinkMessage};
 use rtnetlink::{MulticastGroup, new_multicast_connection};
 use tokio::sync::mpsc;
 
@@ -66,31 +66,49 @@ pub async fn watch_links(changes: mpsc::Sender<Change>) -> io::Result<()> {
     }
 
     while let Some((message, _)) = messages.next().await {
-        let NetlinkPayload::InnerMessage(message) = message.payload else {
-            continue;
-        };
-        let change = match message {
-            RouteNetlinkMessage::NewLink(link) => Some(link_change(&link)),
-            RouteNetlinkMessage::DelLink(link) => Some(Change::LinkGone {
-                index: link.header.index,
-            }),
-            RouteNetlinkMessage::NewAddress(address) => address_change(&address),
-            RouteNetlinkMessage::DelAddress(address) => {
-                address_ip(&address).map(|ip| Change::AddressGone {
-                    index: address.header.index,
-                    ip,
-                })
-            }
-            RouteNetlinkMessage::NewNeighbour(neighbor) => neighbor_change(&neighbor),
-            _ => None,
-        };
-        if !tell(change).await {
+        if !tell(told(message.payload)?).await {
             return Ok(());
         }
     }
     Err(io::Error::other(
         "the kernel stopped telling its links, addresses and neighbors",
     ))
+}
+
+/// The change a message of the subscription tells. An error when the kernel dropped some for
+/// want of room, so that everything is read again from nothing: what was dropped is not told
+/// again.
+fn told(payload: NetlinkPayload<RouteNetlinkMessage>) -> io::Result<Option<Change>> {
+    let message = match payload {
+        NetlinkPayload::InnerMessage(message) => message,
+        NetlinkPayload::Overrun(_) => {
+            return Err(io::Error::other(
+                "the kernel dropped changes of its links: they are read again",
+            ));
+        }
+        _ => return Ok(None),
+    };
+    Ok(match message {
+        // A bridge tells its ports' coming and going in its own family: the device stays.
+        RouteNetlinkMessage::NewLink(link) | RouteNetlinkMessage::DelLink(link)
+            if link.header.interface_family != AddressFamily::Unspec =>
+        {
+            None
+        }
+        RouteNetlinkMessage::NewLink(link) => Some(link_change(&link)),
+        RouteNetlinkMessage::DelLink(link) => Some(Change::LinkGone {
+            index: link.header.index,
+        }),
+        RouteNetlinkMessage::NewAddress(address) => address_change(&address),
+        RouteNetlinkMessage::DelAddress(address) => {
+            address_ip(&address).map(|ip| Change::AddressGone {
+                index: address.header.index,
+                ip,
+            })
+        }
+        RouteNetlinkMessage::NewNeighbour(neighbor) => neighbor_change(&neighbor),
+        _ => None,
+    })
 }
 
 struct AbortOnDrop(tokio::task::JoinHandle<()>);
@@ -205,4 +223,44 @@ fn neighbor_change(neighbor: &NeighbourMessage) -> Option<Change> {
         mac: mac?,
         age,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(family: AddressFamily) -> LinkMessage {
+        let mut link = LinkMessage::default();
+        link.header.interface_family = family;
+        link.header.index = 3;
+        link
+    }
+
+    #[test]
+    fn changes_the_kernel_dropped_make_everything_read_again() {
+        assert!(told(NetlinkPayload::Overrun(Vec::new())).is_err());
+        assert!(matches!(told(NetlinkPayload::Noop), Ok(None)));
+        assert!(matches!(
+            told(NetlinkPayload::Done(Default::default())),
+            Ok(None)
+        ));
+    }
+
+    #[test]
+    fn a_port_that_leaves_a_bridge_is_no_interface_gone() {
+        let gone = |family| {
+            told(NetlinkPayload::InnerMessage(RouteNetlinkMessage::DelLink(
+                link(family),
+            )))
+        };
+        assert!(matches!(gone(AddressFamily::Bridge), Ok(None)));
+        assert!(matches!(
+            gone(AddressFamily::Unspec),
+            Ok(Some(Change::LinkGone { index: 3 }))
+        ));
+        let back = told(NetlinkPayload::InnerMessage(RouteNetlinkMessage::NewLink(
+            link(AddressFamily::Bridge),
+        )));
+        assert!(matches!(back, Ok(None)));
+    }
 }

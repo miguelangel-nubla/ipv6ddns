@@ -28,8 +28,8 @@
       # services.ipv6ddns, for NixOS.
       nixosModules.default = import ./nix/module.nix self;
 
-      # nix flake check: the package builds, which tells a hash of the modules that is behind
-      # go.sum, and on Linux the service of the module runs in a machine of NixOS, and discovers
+      # nix flake check: the package builds, which tells a hash of the crates that is behind
+      # Cargo.lock, and on Linux the service of the module runs in a machine of NixOS, and discovers
       # another on its network.
       checks = forEachSystem (
         pkgs:

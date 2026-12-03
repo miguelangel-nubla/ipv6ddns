@@ -250,12 +250,15 @@ impl Forwarder {
         if let Some((mut stream, _)) = kept
             && let Ok(Ok(whole)) = timeout(EACH, exchange(&mut stream, &bytes)).await
         {
+            // Kept again only when what it read was this question's answer: one out of step
+            // would give every next question the answer of the one before.
+            let answer = read(whole)?;
             server
                 .idle
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((stream, Instant::now()));
-            return read(whole);
+            return Ok(answer);
         }
         let mut config = (**self
             .tls
@@ -282,12 +285,13 @@ impl Forwarder {
         let (stream, whole) = timeout(EACH, new)
             .await
             .map_err(|_| format!("no answer within {} seconds", EACH.as_secs()))??;
+        let answer = read(whole)?;
         server
             .idle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push((stream, Instant::now()));
-        read(whole)
+        Ok(answer)
     }
 
     /// Asks a server over HTTPS, of RFC 8484: a POST of the message, to the addresses found
@@ -484,13 +488,15 @@ impl Forwarder {
         for server in &self.servers {
             // One whose addresses were never found is passed over, as one that is down.
             let all = self.addresses(server).await;
+            // A failure is of a question no address of the server answered, not of each address.
+            let mut tried = false;
             for address in &all {
+                tried = true;
                 let address = *address;
                 question.metadata.id = new_id();
                 match self.ask_server(server, address, &all, &question).await {
                     Ok(answer) => return Some(answer),
                     Err(error) => {
-                        server.failures.fetch_add(1, Ordering::Relaxed);
                         debug!(upstream = %server.upstream.written, %address, "an upstream server did not answer: {error}");
                     }
                 }
@@ -498,6 +504,9 @@ impl Forwarder {
                 if matches!(server.upstream.transport, Transport::Https(_)) {
                     break;
                 }
+            }
+            if tried {
+                server.failures.fetch_add(1, Ordering::Relaxed);
             }
         }
         None

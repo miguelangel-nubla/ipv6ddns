@@ -1,6 +1,6 @@
 # Reviews
 
-What a review of the whole project looked at, in November 2026: what it found fine, what it left open, and what it fixed. It is here so that the next review does not look into the same things again. It reviewed 0.31, the Go, before the rewrite in Rust: the files and tests it names are of that code, and are gone. What it says of how ipv6ddns behaves is what the rewrite kept, and is still worth searching.
+What the reviews of the whole project looked at: what they found fine, what they left open, and what they fixed. It is here so that the next review does not look into the same things again. The first part is the review of the Rust code, in December 2026: the files and tests it names are in this tree. The second is the review of 0.31, the Go, in November 2026, before the rewrite: the files and tests it names are gone, but what it says of how ipv6ddns behaves is what the rewrite kept, and it is kept for its lessons.
 
 - **Before looking into something that seems wrong**, search this page for it. What is under *Checked and fine* was looked into and is right as it is, and each entry names the test or the comment that says so in the code.
 - **Under *Open questions*** is what was left as it is, on purpose, with what would settle it. These are the places to start from.
@@ -8,16 +8,292 @@ What a review of the whole project looked at, in November 2026: what it found fi
 - **When you look into something and find it fine**, add it to *Checked and fine* of its part, and record why at the code: a test where one is cheap, a comment otherwise. When you fix something, its test goes with the fix, and a line goes here.
 
 The parts:
-- [The resolver: `pkg/resolver`](#the-resolver-pkgresolver)
-- [The worker: the root package](#the-worker-the-root-package)
-- [The DNS providers: `ddns`](#the-dns-providers-ddns)
-- [The configuration, the command and the sources: `config`, `cmd/ipv6ddns`, `source`](#the-configuration-the-command-and-the-sources-config-cmdipv6ddns-source)
-- [The other packages: `pkg/esphome`, `acme`, `blocklist`, `listen`, `filter`, `certfile`, `duration`](#the-other-packages-pkgesphome-acme-blocklist-listen-filter-certfile-duration)
-- [The packages, the release, CI and the tools](#the-packages-the-release-ci-and-the-tools)
+- [The review of the rewrite in Rust (December 2026)](#the-review-of-the-rewrite-in-rust-december-2026)
+  - [The resolver: `crates/resolver`](#the-resolver-cratesresolver)
+  - [The DNS server, the listeners and the certificates: `dns`, `forward`, `listen`, `encrypted`, `web`, `acme`, `certs`, `blocklists`](#the-dns-server-the-listeners-and-the-certificates-dns-forward-listen-encrypted-web-acme-certs-blocklists)
+  - [The records, the updates and the report: the rest of `crates/ipv6ddns`](#the-records-the-updates-and-the-report-the-rest-of-cratesipv6ddns)
+  - [The discovery: `crates/discovery`](#the-discovery-cratesdiscovery)
+  - [The providers and the routers: `crates/providers`, `crates/routers`](#the-providers-and-the-routers-cratesproviders-cratesrouters)
+  - [The configuration: `crates/config`, `crates/values`](#the-configuration-cratesconfig-cratesvalues)
+  - [The sources and the plugins: `crates/sources`, `crates/plugins`](#the-sources-and-the-plugins-cratessources-cratesplugins)
+  - [ESPHome: `crates/esphome`](#esphome-cratesesphome)
+  - [The packages, the release, CI, the tools and the pages](#the-packages-the-release-ci-the-tools-and-the-pages)
+- [The review of 0.31, the Go (November 2026)](#the-review-of-031-the-go-november-2026)
+  - [The resolver: `pkg/resolver`](#the-resolver-pkgresolver)
+  - [The worker: the root package](#the-worker-the-root-package)
+  - [The DNS providers: `ddns`](#the-dns-providers-ddns)
+  - [The configuration, the command and the sources: `config`, `cmd/ipv6ddns`, `source`](#the-configuration-the-command-and-the-sources-config-cmdipv6ddns-source)
+  - [The other packages: `pkg/esphome`, `acme`, `blocklist`, `listen`, `filter`, `certfile`, `duration`](#the-other-packages-pkgesphome-acme-blocklist-listen-filter-certfile-duration)
+  - [The packages, the release, CI and the tools](#the-packages-the-release-ci-and-the-tools)
 
-## The resolver: `pkg/resolver`
+## The review of the rewrite in Rust (December 2026)
 
-### Checked and fine
+### The resolver: `crates/resolver`
+
+#### Checked and fine
+
+- **A query with QR set answered FORMERR could loop.** The caller drops responses before `View::answer`. Doc comment of `View::answer` (`answer.rs`); comment in `crates/ipv6ddns/src/dns.rs`.
+- **CNAME loops or long chains.** Refused at load; more than 8 CNAMEs end in SERVFAIL. `a_cname_is_followed_among_the_local_names_and_asked_upstream_past_them`.
+- **Expired addresses and TTLs.** `left()` drops an address at or past its expiry and caps the TTL. `a_tasks_name_has_its_addresses_for_as_long_as_they_last`.
+- **A name given addresses stops the wildcard above it.** `an_empty_name_between_or_a_name_given_stops_the_wildcard_above`.
+- **The blocklist can't hide local or reverse names.** `blocked()` is asked only after local data and reverse names give nothing. `the_resolvers_own_names_and_reverse_names_are_never_blocked`.
+- **The reverse of a local CNAME's target.** Only the asked name is answered as a reverse name; a target can be written as a PTR. Comment in the loop of `View::answer` (`answer.rs`).
+- **Odd labels in reverse names.** An escaped dot is taken as of the zone and answered NXDOMAIN, as upstream would. Doc comment of `private_zone_of` (`reverse.rs`).
+- **EDNS and the AD bit.** The reply's OPT is the resolver's own, only the EDE carried over; AD is cleared when the reply starts with a local CNAME. `edns_goes_neither_way_but_the_resolvers_own_and_why_upstream_failed`; comment in `Pending::complete`.
+- **ANY at the apex of a private reverse zone gives no data.** RFC 8482 allows less. Comment at the apex in `View::reverse` (`answer.rs`).
+- **A wildcard among the resolver's own records.** They are looked up by exact name alone. Comment in `data_at` (`answer.rs`).
+- **The cost of `named()` and `data_at()`.** Linear in the view's names, no state kept. Doc comment of `View::named`.
+- **`refreshing` can't stick, and the cache's three indexes stay in step.** Every path ends in `put` or `let_go`, and every removal goes through `remove()`. `an_answer_is_prefetched_in_its_last_tenth_once_until_put_or_let_go`, `a_full_cache_drops_a_stale_answer_before_any_other`.
+- **OPT and TSIG counted in the lowest TTL; a TTL with the high bit set.** hickory reads them apart; a huge TTL is capped at a day, and upstream's answers are not checked, by decision. Comments in `lifetime()` (`cache.rs`).
+- **The TSIG MAC is checked before the time; truncated MACs; another algorithm.** `badkey_and_badsig_carry_no_mac_and_the_signature_is_checked_before_the_time`.
+- **A TSIG that is not last, or two of them.** The message doesn't parse and is dropped. Comment at the top of `signed()` (`update.rs`).
+- **No replay cache.** By choice; the window is now five minutes at the most. Comment at the time check in `signed()`; `a_signature_is_believed_within_the_clients_fudge_and_five_minutes_at_most`.
+- **A signed UDP reply stays within its limit.** For key names of a usual length. `a_signed_answer_with_a_long_key_name_stays_within_the_limit`.
+- **The blocklist's u32 offsets, and an escaped dot in it.** The second buffer is no longer than the first; an escaped dot can only over-block a name no host has. Comment at the offset and doc comment of `Blocklist::blocks` (`blocklist.rs`).
+
+#### Open questions
+
+- **The cache is bounded by count, not bytes.** Up to 10000 entries of up to 64 KiB. Settled by choosing a byte limit (and whether it is a key), then a running total kept in `remove()`.
+- **Warnings of unsigned or refused updates are not limited.** `crates/ipv6ddns/src/updates.rs` logs each; the Go said it once per client. A bounded map of clients and kinds would settle it.
+- **The loop check's copy of the wildcard walk.** `cname_of` in `crates/config/src/dns.rs` doesn't stop at a name with names below it, so it may report a loop the resolver wouldn't follow. Rare.
+- **An empty non-terminal with no wildcard above is asked upstream.** As `docs/resolver.md` says; whether a zone's empty non-terminals should get no data is the owner's call.
+- **A zone's record under a deeper zone is silently dead.** It could be refused at load, with a message saying to write it in the deeper zone.
+- **UDP answers are capped at 1232 bytes.** The Go entry "UDP answers sent up to the client's EDNS size" no longer holds. `a_reply_too_long_for_udp_says_so_and_edns_is_the_resolvers_own`; `docs/resolver.md` now says so.
+
+#### Fixed
+
+- **An answer upstream gave but that can't be kept left a stale one.** NXDOMAIN or no data without an SOA, or TTL 0, let the ended entry be told for the whole of `stale.keep`. Now a whole NoError or NXDomain answer removes it; a failure or a truncated answer still keeps it. `an_answer_upstream_gave_but_that_cant_be_kept_ends_a_stale_one_and_a_failure_doesnt` (`cache.rs`).
+- **A CNAME that leads to no such name or to no data was kept stale.** A lone CNAME counted as an answer with records. Now an answer is positive only with a record of the asked type, so it gets the negative lifetime and is never kept stale. `a_cname_to_no_such_name_or_to_no_data_is_never_kept_stale` (`cache.rs`).
+- **A wildcard answered an empty non-terminal.** Now a name with names below it gets no data with the SOA (RFC 4592). `an_empty_name_between_or_a_name_given_stops_the_wildcard_above` (`answer.rs`).
+- **A parent zone's record under a deeper zone had a reverse.** Its PTR named a name never answered. Records now go through the same filter as hosts in `named()`. `an_empty_name_between_or_a_name_given_stops_the_wildcard_above` (the `pc2.lab` lines).
+- **DDR answered queries with a bad EDNS version, several questions or another class.** Now these go on to `View::answer`. `a_query_the_resolver_would_not_answer_as_it_is_is_left_to_it` (`ddr.rs`).
+- **A TSIG signature was believed within the client's whole fudge.** A fudge of 65535 meant 18 hours. Now the smaller of the fudge and five minutes, both ends included. `a_signature_is_believed_within_the_clients_fudge_and_five_minutes_at_most` (`update.rs`).
+
+#### What a user can notice
+
+- With `stale.answer: at_once`, a name upstream now says is gone, or has TTL 0, stops getting its old records at the next refresh.
+- When upstream fails, a dangling CNAME gets SERVFAIL, not a stale negative answer.
+- A middle name such as `iot.<zone>` under a wildcard gets no data instead of the wildcard's records.
+- `dig +edns=1 +noednsneg _dns.resolver.arpa SVCB` gets BADVERS.
+- A client signing with a fudge over 300 is held to five minutes.
+
+### The DNS server, the listeners and the certificates: `dns`, `forward`, `listen`, `encrypted`, `web`, `acme`, `certs`, `blocklists`
+
+#### Open questions
+
+- **HTTPS connections have no idle or read limit** (`encrypted.rs`). Settled by a header timeout, an idle limit on the stream and a timeout on the POST body, with a test.
+- **The open-files limit is never raised.** The Go raised the soft limit itself; `main.rs` should raise it to the hard one.
+- **The refresh of a server's addresses stalls its clients, and DoH tries one address per family** (`forward.rs`).
+- **`listen.rs`:** a false "no such address" at bind, a failed `getifaddrs` closing every socket, a collision freezing every listener, a served socket keeping its old members, the first listener's `allow` alone answering a shared socket, and a stop that doesn't wait for queries in flight. Making the pass in `Bound::run` testable comes first.
+- **Others:** accept errors retried at once, no QUIC connection limit or id check, the plain web server's missing connection limit and write timeout, three in `acme` (the renewal wait, a limit on each attempt, a longer retry), the key folder made only at the end, per-client TCP places, and a Host check against DNS rebinding (the last two are the owner's call).
+
+#### Fixed
+
+- **A zone began the next name's update after the stop.** Now `run` returns at the top of its loop once stopped. No test; `zone.rs: run`.
+- **`cache_prefetches` counted answers not asked again.** Now only those really asked again. `a_burst_of_answers_to_ask_again_asks_upstream_so_many_at_once_at_the_most` (`dns.rs`).
+- **An upstream by name counted a failure for each address that failed.** Now one per question, when none of its addresses answered. No test; `forward.rs`.
+- **A DoT connection that read a wrong answer was kept.** Now it is put back only after the answer is taken. No test; `forward.rs: over_tls`.
+- **Certificate files that failed to read were read again only when their time changed.** Now they are read at every look while the error stands, so a `chown` or `chmod` is seen within seconds. No test; `certs.rs: renew`.
+- **A blocklist copy that failed to write still saved the new ETag.** Now the `.json` is written empty, so the whole list is asked again. No test; `blocklists.rs`.
+- **Blocklist copies were written without a sync.** Now synced before the rename. `blocklists.rs: write_whole`.
+
+#### What a user can notice
+
+- The report's "prefetched" and `ipv6ddns_resolver_cache_prefetches_total` count only names asked again.
+- On an IPv6-only machine an upstream by name is no longer shown in amber while it answers.
+
+### The records, the updates and the report: the rest of `crates/ipv6ddns`
+
+#### Open questions
+
+- **Left for a later look:** an http source's URL in the web page, the names file written whole and 0600, cross-zone unnamed hosts, limiting the refusals' log, the DoH path shown, the zone's biased select, a source held at the start, expiry told under a lock, the read limit of signed TXT, `docs/resolver.md`'s Shared line, `--explain`'s networks message, repeated announce warnings and answers, the device's count of connections, duplicate upstream series, folder sync, and the device's growing entities.
+
+#### Fixed
+
+- **A Retry-After or debounce past what an Instant holds panicked the zone's task.** Now both go through `later()`, a century at the most. `a_wait_past_what_an_instant_holds_is_a_century` (`reconcile.rs`).
+- **A change during an update asked for after a failure waited for the old retry.** Now, once the update worked, it waits the debounce alone. `a_change_during_an_update_asked_for_after_a_failure_waits_no_retry_once_it_worked` (`reconcile.rs`).
+- **The warnings of names left out grew without bound.** Now 4096 texts said, and 256 warnings kept. `what_is_said_of_names_left_out_is_bounded` (`reconcile.rs`), `the_warnings_kept_are_bounded` (`events.rs`).
+- **Control characters of an error reached `--live` and `/status.txt`.** Now shown as `?`. `a_control_of_an_error_is_shown_as_a_question_mark` (`events.rs`).
+- **Resident memory assumed 4096-byte pages.** Now read as VmRSS in kB. `the_resident_memory_is_read_in_kb_whatever_the_page_size` (`metrics.rs`).
+- **On Windows, `--live` took each key twice.** Key releases are now dropped. No test; `live.rs`.
+
+#### What a user can notice
+
+- The Warnings section holds 256 entries at the most.
+- Memory figures are right on kernels with 16K or 64K pages.
+
+### The discovery: `crates/discovery`
+
+#### Checked and fine
+
+- **Stale entries of the deadline queue.** Each is checked against its queued time. Comments at `Table::deadlines` and `address_due`; `many_sightings_leave_one_entry_in_the_queue`.
+- **The cached view of a host going stale.** Every change of a host clears or shows its view again. `a_snapshot_tells_what_changed_by_its_number`.
+- **When the generation grows.** At every change of a host, address, name or service; times alone don't. Doc comment of `Snapshot::generation` (`model.rs`).
+- **The table hanging on a request.** `by_family` always drains the channel. Comment at `REQUESTS` (`run.rs`).
+
+#### Open questions
+
+- **Hosts and addresses in the table have no bound.** Made-up NAs or ARP messages make them for `discovery.lifetime`. Whether to refuse or evict, and the numbers, are the owner's call.
+- **The deadline queue grows with flapping addresses and names.** One stale entry per packet; rebuilding it when much larger than the table would settle it.
+- **On a link of /128 addresses alone (DHCPv6), global ping replies are passed over.** It needs another source of on-link prefixes, and a live test.
+- **Groups joined again after an interface flaps.** EADDRINUSE retried for ever, and on macOS each join adds to the kernel's. Needs `tools/live-test.sh` first.
+- **An mDNS message with an empty TXT record is dropped whole.** hickory refuses an RDLENGTH of 0; it needs a reader record by record.
+
+#### Fixed
+
+- **A made-up device document could make the names worker take gigabytes.** Now only the texts read are kept, 64 at most of 1024 bytes each, and a long element name ends the read. `a_document_made_up_to_fill_the_memory_keeps_little` (`names/upnp.rs`).
+- **A device name with `&amp;`, `&apos;` or CDATA was cut.** Now read whole. `a_name_is_read_whole_with_its_entities_and_cdata` (`names/upnp.rs`).
+- **The maker of a MAC was looked up in usize.** Wrong on 32-bit targets; now u64. `the_block_of_a_mac_is_counted_in_64_bits` (`vendor.rs`).
+- **Linux: a netlink overrun was passed over.** Now the links are read again from nothing, after a warning. `changes_the_kernel_dropped_make_everything_read_again` (`sys/linux/netlink.rs`).
+- **Linux: a port leaving a bridge was taken for an interface gone.** Link messages of another family are now passed over. `a_port_that_leaves_a_bridge_is_no_interface_gone` (`sys/linux/netlink.rs`).
+- **IPv4-mapped NDP targets and sources were taken.** Now refused. `an_ipv4_address_written_as_ipv6_is_nobodys` (`ndp.rs`).
+- **A link-local name server's answers were never believed.** The scope is now compared only when the server has one. `a_server_at_a_link_local_address_is_believed_on_its_interface` (`names/ask.rs`).
+- **Hints that keep coming never asked for the MAC again.** Now again after `HINT_WAIT`. `hints_that_keep_coming_ask_for_the_mac_again_once_in_a_while` (`table_tests.rs`).
+- **A very long discovery lifetime panicked the table.** Now capped at 100 years. `a_lifetime_meant_as_never_is_kept_for_long_without_overflow` (`table_tests.rs`).
+- **The ARP worker's queues of questions had no bound.** Now 4096, the newest first. `the_questions_that_wait_are_bounded_and_the_newest_go_first` (`arp.rs`).
+- **Stopped mDNS readers stayed in the worker's set.** Now drained at each change of the links. No test; `names/worker.rs`.
+- **macOS without root: the kernel's table was read at once after the ping.** Now a second after. No test; `ndp.rs`.
+
+#### What a user can notice
+
+- Names like "AT&T Router" or "Bob's TV" are shown whole.
+- The maker shown is right on i686 and ARMv5/6/7.
+- Taking an interface out of a bridge no longer makes it lose its addresses.
+- `discovery.name_servers` with a scoped link-local address gives names.
+
+### The providers and the routers: `crates/providers`, `crates/routers`
+
+#### Open questions
+
+- **SSH: a command cut short or failed is taken as done** (`routers/ssh.rs: run_on`). Its exit status is not read.
+- **Windows: a failed read is taken as no records.** `-ErrorAction SilentlyContinue` prints `[]`; needs a real Windows DNS server to check.
+- **AdGuard Home, Pi-hole, UniFi and Windows remove before they add.**
+- **The 1 MiB answer limit cuts whole-server listings.** A second limit for listings would settle it.
+- **Route 53: an alias set makes a malformed DELETE.**
+- **RFC 2136: BADTIME is told as a key problem.**
+- **Windows over SSH without `host_key` gives no warning.**
+- **OpenWrt: a removed address that a lease still serves fails the update.**
+
+#### Fixed
+
+- **RFC 2136: the zone's own name couldn't lose a type's records at a primary that answers its zones alone.** The wildcard check asked a name outside the zone and got REFUSED. Now it asks only under the zone. `the_zone_itself_loses_its_records_at_a_primary_that_answers_its_zone_alone` (`rfc2136.rs`).
+- **RFC 2136: a wildcard's records were known only in one order.** Now compared sorted. `a_wildcard_of_several_records_is_known_in_any_order` (`rfc2136.rs`).
+- **UniFi took `tls_fingerprint` beside an http:// URL.** Now refused at load. `a_key_or_a_user_and_never_both` (`routers/src/unifi.rs`).
+- **UniFi without a fingerprint stopped the start on a machine without CA certificates.** Now it uses the shared trust roots. No test; comment at `Client::new` (`unifi.rs`).
+- **OVH kept the clocks' difference for ever.** Now asked again after a refusal. `a_clock_set_right_since_is_asked_again_after_a_refusal` (`ovh.rs`).
+- **OVH: a change made during another update's refresh was not published.** The flag is now cleared before the request. No test of its own; `what_was_not_published_is_by_the_next_update` still holds the failure case.
+- **OVH failed on a null `ttl`, `subDomain` or `target`.** Now read as missing. `a_ttl_that_is_null_is_read_as_none` (`ovh.rs`).
+
+#### What a user can notice
+
+- A zone's own name at an authoritative-only BIND, Knot, NSD or PowerDNS can be updated.
+- A UniFi zone or plugin with an http:// URL and a `tls_fingerprint` is refused at load.
+- After NTP steps the clock, OVH recovers at the next retry.
+
+### The configuration: `crates/config`, `crates/values`
+
+#### Checked and fine
+
+- **A name template is checked with the shortest sample.** A name that comes out too long is left out and said. Comment at `NameSpec`'s parse (`names.rs`).
+- **Secrets are put in once, and never printed.** `a_variable_is_put_in_as_text_whatever_it_has`, `it_does_not_print`, `a_secret_is_in_no_dump_of_the_configuration`.
+
+#### Open questions
+
+- **The schema and the loader disagree on times in quotes ("300") and families as text.** Which side wins is the owner's call.
+- **A key written as `8` and as `"8"` merge silently.** Needs its own visitor that keeps merge keys.
+- **`0.0.0.0` and `[::]` in `listen` load but bind nothing.** Read them as every address, or refuse them with a hint.
+
+#### Fixed
+
+- **A null `allow` meant the wider default.** Now refused with "it is empty". `an_empty_allow_is_refused_wherever_it_is_written` (`tests/load.rs`).
+- **`block.answer: null` unquoted meant nxdomain.** Now null. `a_blocked_answer_is_nxdomain_for_a_minute_without_more`.
+- **A zone's `resolvers:` with nothing after it meant every resolver.** Now refused. `a_zone_of_resolvers_is_answered_by_those_it_names`.
+- **The docs gave `dns://:53` and `tls://:853`, which the parser refuses.** They now say `dns://53` and `tls://853`. The made-files check.
+- **Push source names with a backslash, `.`, `..`, or differing by case alone.** Now refused. `a_push_source_is_named_as_its_router_sends_it`.
+- **Under ACME, a certificate or key could be the account key's file.** Now refused. `a_certificate_of_acme_with_its_files_and_one_without`.
+- **A time had no upper bound.** Now ten years at the most. `it_says_what_to_write_instead` (`values/src/duration.rs`).
+- **An https:// entry in a listener of the device alone loaded.** Now refused. `an_entry_of_home_assistant_is_in_a_listener_of_the_device_alone`.
+- **A plugin named `kernel` or after another type made `reported.by` ambiguous.** Now refused. `what_is_wrong_in_a_plugin_is_said_at_its_key`.
+- **An empty section was told with a Rust type's name.** Now said in words. `a_section_or_an_entry_that_is_no_mapping_is_said_at_its_key`.
+
+#### What a user can notice
+
+- An `allow:` or `resolvers:` with nothing after it is an error, where it used to open to everyone.
+- `answer: null` answers 0.0.0.0 and ::.
+- New load errors: push names, ACME files, times over ten years, https:// in a device listener, plugin names.
+
+### The sources and the plugins: `crates/sources`, `crates/plugins`
+
+#### Checked and fine
+
+- **Garbage on the dns source's socket.** One buffer is reused, within the try's timeout. Comment above the buffer in `sources/src/dns.rs: ask`.
+
+#### Open questions
+
+- **A homeassistant source can say "sent no state" of a state it took.** A race with the device task; it needs a `connected()` called from `device.rs`.
+- **The UniFi plugin's `ipv6_address` was never checked against a real console.**
+- **Kea rows are taken without their expire time.** Needs a live run against Kea.
+
+#### Fixed
+
+- **An http source's error showed its URL whole, with any password.** Now scheme, host and port. `an_error_names_a_url_by_its_scheme_host_and_port_alone` (`sources/src/http.rs`).
+- **A push file left by 0.31 stopped the start.** Now passed over with a warning. `a_file_of_0_31_is_passed_over` (`push.rs`).
+- **Of Kea, only the current lease file was read.** Now the older files first. `keas_files_are_read_oldest_first_as_kea_loads_them` (`plugins/src/parse/freebsd.rs`).
+- **The MikroTik plugin failed whole when one table trapped.** Now that table is empty, with a warning. `a_router_is_read_whole_and_a_table_it_refuses_is_none` (`mikrotik.rs`).
+- **What a command prints was read without bound.** Now 64 KiB, then it is ended. `a_program_is_run_and_one_that_fails_or_hangs_is_an_error` (`command.rs`).
+
+#### What a user can notice
+
+- On pfSense and OPNsense with Kea, hosts no longer drop out after the hourly cleanup.
+- RouterOS 6 without the ipv6 package reports its ARP neighbors and leases.
+
+### ESPHome: `crates/esphome`
+
+#### Checked and fine
+
+- **A frame's length, varints and a Noise message's inner length.** Checked before use; no panic. `a_plain_frame_that_is_broken_is_an_error`, `a_noise_frame_that_is_broken_is_an_error`.
+- **A plain connection or the key of zeros when the device has a key.** Refused. `a_client_without_the_key_can_give_it_and_do_nothing_else`.
+- **A connection of the old key after a change.** Trust is checked at every message. `a_key_that_changes_lets_go_every_connection_of_the_one_before`.
+- **Two keys given at once.** One write lock. `of_two_keys_given_at_once_one_is_taken`.
+- **The reading task left when `serve` is dropped.** Comment at `reading.abort()` (`serve.rs`).
+
+#### Open questions
+
+- **No limit on connections per listener, and accept errors retried at once** (`crates/ipv6ddns/src/device.rs: serve`). The number of places (the Go had 32) is the owner's call.
+
+#### Fixed
+
+- **A client that didn't finish its handshake was held for ever.** Now 10 s. `a_client_that_does_not_finish_its_handshake_is_let_go` (`serve.rs`).
+- **A client that stopped reading blocked its connection.** Now a write has 30 s. `a_client_that_does_not_read_is_let_go` (`serve.rs`).
+- **Entities that came between a client's list and its subscription were never listed.** Now the client is let go to list again. `an_entity_that_comes_between_the_list_and_the_subscription_lets_the_client_go` (`serve.rs`).
+- **The count of trusted clients could arrive out of order.** Now read from the counter itself. No test; `crates/ipv6ddns/src/device.rs: run`.
+
+#### What a user can notice
+
+- A frozen Home Assistant host no longer shows as connected for ever.
+- A name that appears while Home Assistant reconnects shows up there.
+
+### The packages, the release, CI, the tools and the pages
+
+#### Open questions
+
+- **CI runs no ACME or ESPHome live test,** though CONTRIBUTING.md says it does.
+- **`dist-rust/` binaries are tracked in git.** 373 MB.
+- **The release check takes any one green CI run of the commit.**
+- **`release.sh`'s tar pipes hide failures and need GNU tar.**
+- **Unpinned test images and `aioesphomeapi`, an unused UniFi API key, and `report-pictures.sh` writing empty reports.**
+
+#### Fixed
+
+- **Ten pages contradicted the code** (`resolver.md`, `installation.md`, `configuration.md`, `mikrotik.md`, five guides). They now say what it does. `cargo test -p xtask` (links and examples).
+- **The manual page said Linux runs without raw sockets.** It doesn't start without them. The xtask test of the made manual page.
+- **`filtering.md` gave `http://0.0.0.0:8080` for every address.** Now `http://8080`.
+
+## The review of 0.31, the Go (November 2026)
+
+### The resolver: `pkg/resolver`
+
+#### Checked and fine
 
 - **No failover on SERVFAIL/REFUSED from the first upstream.** By design, documented ("The first answer, whatever its code, is relayed"). `TestUpstreamFailover`.
 - **UDP answers sent up to the client's EDNS size.** Documented. `TestTruncation`.
@@ -52,7 +328,7 @@ The parts:
 - **DDR and `resolver.arpa`.** `TestDDR`, `TestDDRWithoutEncrypted`.
 - **Deadlocks.** `Status` holds the mutex throughout and nothing it calls takes it again; comment at `server.go:Status`. The new `ddrEntries` accessor is not called from it.
 
-### Open questions
+#### Open questions
 
 - **HTTP/2 connection coalescing across listeners on a shared `https://` socket.** Unchanged. A request is routed by the handshake's server name whatever its Host, so a browser that reuses one connection for two listeners' names of one certificate has the second's queries answered by the first's resolver. What would settle it: a test with an HTTP/2 client that coalesces (one `http2.Transport` connection, two authorities) against two listeners of one certificate, and the owner's decision whether to answer `421 Misdirected Request` when the Host names another route. The 421 costs clients that send a Host other than the server name on purpose.
 - **Routine DHCP conflict checks are logged as warnings** (`update.go:update`, a prerequisite that doesn't hold). Unchanged. What would settle it: a count from `TestLiveUpdatesKea`, or a real Kea, of how many YXDOMAIN/NXRRSET a normal renewal makes, and whether the owner wants them at info, or counted apart from `refused`.
@@ -61,7 +337,7 @@ The parts:
 - **Live tests.** `pkg/resolver` has no `TestLive`. The default allow of a port alone is held on a real link by the case "ports alone, without allow" of `TestLiveResolverDDR` in `cmd/ipv6ddns/live_resolver_ddr_test.go`: the case before it sets `allow` to everyone, which is why it never saw the bug. Seen failing against the old families, of the bound address, in a copy of the sources: "ports alone, without allow" and "ports alone" fail, an IPv4 client getting no `ipv4hint`, and refused without `allow`; and before them `TestPortAloneDefaultAllow` and `TestDDREntriesOfSockets`, which `tools/live-test.sh` runs first. Still missing there: a case with `[::]` entries, asked over IPv6, which must have no `ipv4hint`. The closed QUIC sockets have no live home: the process exits at shutdown in every live test, which closes the socket anyway.
 - **The AD bit is not in the cache key.** An answer fetched for a query with AD set can be served, with its AD bit, to one without. As before this work; harmless to a client that ignores AD, and not a finding of the review.
 
-### Fixed
+#### Fixed
 
 - **A port-alone listener refused every IPv4 client by default.** The default allow re-derived the family from the bound address, and a port alone is bound to `[::]` as `[::]` is. Each listened address now carries the families it is listened over (`listenedAddr`, `listenedAt`), from the entry's own address. The mirror image in DDR is fixed with it: an explicit `[::]` entry is IPv6 alone, and no longer hinted to IPv4 clients; a port alone is both. Files: `server.go` (`listenedAddr`, `listenedAt`, `listenedNetworks`, `Start`), `ddr.go` (`ddrEntries`), `serve_encrypted.go` (`encryptedListeners.open`), `shared.go` (`sharedAddr` comment). Tests: `TestPortAloneDefaultAllow` in `resolver_test.go`; `TestDDREntriesOfSockets` in `ddr_test.go` (cases "a port alone", "[::]: all of IPv6 alone", "0.0.0.0 and [::], apart").
 - **A resolver was served through a shared socket before its own Start, and after a failed one: a data race on `s.ddr`, and a nil dereference with an encrypted upstream.** A `started` state, set under the mutex once Start has all it answers with, is checked where `stopping` was (`answering()` replaces `isStopping()`: DoT shared socket, DoH, the QUIC connection). The upstream clients (`dot`, `doh`) are made in `New` (`openUpstreams`). `s.ddr` is read under the mutex (`Server.ddrEntries`). Files: `server.go`, `shared.go`, `serve_encrypted.go`, `ddr.go`, `upstream.go`. Tests: `TestServeSharedBeforeStart` in `shared_test.go` (not answered before the start, nor after a start that failed, answered after; asked all the while it starts, under `-race`); `TestEncryptedUpstreamBeforeStart` in `encrypted_test.go`. `TestServeSharedSigned` now starts its servers, since one not started is handed no client.
@@ -78,7 +354,7 @@ The parts:
 - **The Grant comment said every method is called one at a time.** It now says what the code does: `Records` and `Apply` are serialised (under `updateMutex`); `Kind`, `Scope` and `Types` are called at any time, concurrently. Checked in `updates.go` (read only): `namesGrant` and `addressesGrant` return constants from them, `challengeGrant.Scope` takes its own mutex, so all three are safe. Files: `update.go` (comment only).
 - **The page and the comments said what the code did not.** `Shutdown`'s comment names the QUIC sockets. "Private networks" says a name above a named address gets "no data". "The cache" names RD beside DO and CD, and says the cached answer has the resolver's EDNS. "Forwarded queries" says EDNS is the resolver's own on each side, what goes upstream, what comes back, and what an extended code does. "Answers too big for UDP" has BADVERS.
 
-### What a user can notice
+#### What a user can notice
 
 - A resolver listening on a port alone (`dns://53`, `tls://853`) answers the machine's IPv4 networks by default, as the documentation said; before, only the IPv6 ones.
 - DDR: an entry on `[::]` no longer gives IPv4 hints; a port alone gives both, as before.
@@ -95,9 +371,9 @@ The parts:
 - Shutdown frees the UDP port of DNS over QUIC.
 - A DoQ answer past 65535 bytes is truncated (`TC`); a DoH upstream answer past it is a failure of that server.
 
-## The worker: the root package
+### The worker: the root package
 
-### Checked and fine
+#### Checked and fine
 
 - **A start with nothing discovered deletes records?** No: an empty set equal to the first is no change. Recorded by `TestHostnameUpdatesOnlyOnceItHadAddresses`, and now for the button too by `TestHostnameScheduleUpdateOnlyOnceItHadAddresses`.
 - **An update running twice at once, or two names of an endpoint at once?** No: one mutex a name, one an endpoint. `TestEndpointUpdatesOneAtATime`, `TestShutdownWaitsForTheUpdateRunning`.
@@ -119,7 +395,7 @@ The parts:
 - **`follow` builds the whole status every 5 s.** Cost only. Comment at `homeassistant.go: follow`.
 - **A /64 that goes and comes back is not asked again?** It is. `TestEUI64SolicitorAsksOnNewPrefixes`.
 
-### Open questions
+#### Open questions
 
 - **At the worker's level.** The review's worker-level test (`TemplateNameForgottenBeforeItsRemoval`) depends on which waiter gets the endpoint's mutex, and skips otherwise; it was not added. The `Hostname`-level test is exact, and `expandTemplates` only asks `idle()`.
 - **An update asked for with a delay during a failing one becomes a retry.** Not changed: only `ScheduleUpdate(0)` is called today, and that one runs (an asked update goes past both the "already sent" and the retry checks). If a delayed one is ever used, the failure branch of `Hostname.update` should leave a scheduled asked update alone.
@@ -130,7 +406,7 @@ The parts:
 - **The warning of an expiry that failed changed its end** (`: it is tried again in 1m0s`). No page or test outside the root package quoted the old text.
 - **No live test was needed:** nothing here changes what a socket does. `GOOS=linux go vet` passes with the `integration` and `live` tags; the live tests were run later, with `tools/live-test.sh`, and pass. `TestLive…` tests that read `challenges-…json` by name: none do.
 
-### Fixed
+#### Fixed
 
 - **`writeJSON`'s fixed `.tmp` name, and no fsync.** It was left by choice, as an empty file after a power cut is an error at the start; but the start then stops, and a router has power cuts. Fixed with the push file's: see the configuration's area.
 - **A template's name forgotten with its removal still waiting.** `Hostname.idle()` told "nothing left to do" by the times, which also held while the removal had fired and waited for the endpoint, so the name was stopped and its records stayed at the provider for good. Now it goes by a change counter: `updatedChanges`, the count of the addresses' changes the last successful update sent, must equal `addrsChanges`. Files: `hostname.go`. Test: `TestHostnameNotIdleWithARemovalWaiting` in `worker_test.go`.
@@ -149,9 +425,9 @@ Every test above was seen failing against the old `hostname.go`, `worker.go`, `u
 
 - **Rewrite: a permission of challenges took its own file for what the zone has.** Its prerequisites were checked against the file, and each update wrote the name's whole TXT set from it, so another writer's values went, a lost file made a client's deletion of one value empty the name, and the hour's expiry emptied it too. The file was named by the permission's place, so another order of the permissions read another's, and a removed key's file stayed. Now each update reads the name's values at the provider (`Provider::texts`, by each provider's own read, none of Duck DNS, where the key's own values are taken as all), checks the prerequisites against them, and adds or removes the client's values. A deletion of the whole set removes the values the key added. The file lists those values alone, each with when, for the hour's removal of them alone; it is `challenges-<resolver>,<key>,<zone>,<hash of the names>.json`, and a file no permission uses is removed at the start, with its values at its zone. Files: `crates/ipv6ddns/src/updates.rs`, `app.rs`, `crates/providers/src/*.rs`, the guide and `docs/configuration.md`. Tests in `updates.rs`: `two_writers_of_one_name_keep_each_others_values`, `a_provider_that_cant_read_has_what_the_key_wrote`, `a_permissions_file_is_of_its_names_and_not_of_its_place`, `the_files_no_permission_uses_are_removed_with_their_values`; and `texts` of each provider in its own test.
 
-## The DNS providers: `ddns`
+### The DNS providers: `ddns`
 
-### Checked and fine
+#### Checked and fine
 
 - **`FQDN("lan", "lan")` is the zone itself, not `lan.lan`.** By design: a name that is the zone, or ends with it, is one written in full, as `FQDN("example.com", "example.com")`. What keeps a `{hostname}` template of a device called `lan` from writing the zone's records is the worker, not `FQDN`, which can't tell the two apart. Recorded by the case "hostname that is a zone of one label" of `TestFQDN` in `ddns/utils_test.go`, and the comment at `ddns/utils.go:FQDN`.
 - **Route 53's `Update` returns while the change is PENDING.** Left so: a change Route 53 took is one it serves, within a minute or so, and the wait would hold the updates of the credential's other names, which run one at a time. `SetTXT` waits, as the ACME authority asks for the record as soon as it returns. Recorded by the comment at `ddns/route53.go:Update`, above `ChangeResourceRecordSets`. See also the open questions.
@@ -180,7 +456,7 @@ Every test above was seen failing against the old `hostname.go`, `worker.go`, `u
 - **CONTRIBUTING's "returns nil only once the change is applied and served", against Route 53.** See *Route 53's `Update` returns while the change is PENDING*, above.
 - **The rewrite reads back what a provider wrote, at once, also of Route 53.** `ListResourceRecordSets` lists a change as soon as `ChangeResourceRecordSets` took it: PENDING is of the name servers, not of the API. So the read right after the write needs no wait, at any provider whose API reads. Recorded by the comment at the read back in `crates/providers/src/route53.rs`, and by `what_is_written_is_read_back` in `records.rs`.
 
-### Open questions
+#### Open questions
 
 - **Route 53 `Update` and the contract's letter.** The comment at the site gives the reasons to leave it, which the code supports (one update of a credential at a time; `SetTXT`'s "within a minute or so"), but no earlier comment, test or page says it was chosen. If the contract is to hold to the letter, `Update` waits for INSYNC as `SetTXT` does, and the other names of the credential wait up to a minute behind each change.
 - **MikroTik: a dynamic entry of `/ip/dns/static`** with the name's exact spelling and another address would be taken as the name's and removed, which RouterOS refuses, at every update. Not changed: it needs a router with such entries to see what the API gives (`dynamic=true`?) and whether the remove fails.
@@ -188,7 +464,7 @@ Every test above was seen failing against the old `hostname.go`, `worker.go`, `u
 - **Whether OPNsense's `searchHostOverride` without `rowCount`, and the pfSense REST API's plural GET without `limit`, give every override.** Understood so, not checked on a firewall with many. A page alone would make a duplicate of each override past it. The comments at both `getOverrides` say it is unchecked. A live test with a few hundred overrides would settle it.
 - **Four fixes are held by fakes only.** BIND's case for a key's name, OVH's and Porkbun's answer to an empty name, the firewalls' case for a stored host, and PowerShell's typographic quotes were not seen on the real thing. Each fix is harmless if the real one never does it.
 
-### Fixed
+#### Fixed
 
 - **Cloudflare with `ttl: 0s`** was taken, and sent as 0 with every record, which Cloudflare's API refuses: every update failed. `NewCloudflare` refuses it now: `invalid settings: ttl: 0s is a TTL Cloudflare refuses: write 1s for its automatic one, or 60s at the least, 30s of an Enterprise zone`. The schema's description says so. Between 2s and 59s still goes to Cloudflare, which refuses it below its least, the zone's plan deciding. Test: `TestCloudflareZeroTTL` in `ddns/ddns_test.go`.
 - **What goes through `HTTPS_PROXY` was not said.** No provider uses it: `newHTTPClient` has no `Proxy`, and cloudflare-go's and the AWS SDK's clients are replaced by it. The `http` sources (`source/http.go`, `ProxyFromEnvironment`), the blocklists' downloads and ACME (both `http.DefaultTransport`) do; the resolver's upstream servers don't. Decided: the providers stay direct, as a proxy between ipv6ddns and a router on the LAN is as likely unwanted, and the docs say it: the section Proxies of `docs/configuration.md`, which the providers' reference links. Giving the providers the proxy would be `Proxy: http.ProxyFromEnvironment` in `newHTTPClient`, and that table changed.
@@ -205,9 +481,9 @@ Every test above was seen failing against the old `hostname.go`, `worker.go`, `u
 - **A `tls_fingerprint` pinned nothing in the HTTP providers.** AdGuard Home, OPNsense, pfSense, Pi-hole, Technitium and UniFi accepted the certificate with that fingerprint, and also any the system verifies, whatever its fingerprint; MikroTik's provider and the discovery plugins pinned alone, so one console was checked two ways. Decided: a fingerprint pins alone everywhere. `serverTLSConfig` in `ddns/transport.go` is `pinnedTLSConfig` with one, `verifiedTLSConfig` without. A certificate that changes, as at a renewal, needs its new fingerprint: the schemas, `docs/opnsense.md`, `docs/pfsense.md` and `docs/unifi.md` say so. Test: `TestTLSConfigs` in `ddns/ddns_test.go`, "trusted, another fingerprint" refused and "pinned, for another name" accepted.
 - **OVH's comment on `Update`** said it refreshes "even of an update that failed halfway", which held within one call only. It now says what the code does.
 
-## The configuration, the command and the sources: `config`, `cmd/ipv6ddns`, `source`
+### The configuration, the command and the sources: `config`, `cmd/ipv6ddns`, `source`
 
-### Checked and fine
+#### Checked and fine
 
 - **The push token is compared in constant time, and an empty password matches none.** Already recorded: `TestPushWithoutPassword`, and the comment at `source/push.go:Accepts`.
 - **An unbounded POST body.** Now bounded at 64 KiB before any password. Recorded: `TestPushBodyIsBounded` in `cmd/ipv6ddns/push_test.go`.
@@ -245,7 +521,7 @@ Every test above was seen failing against the old `hostname.go`, `worker.go`, `u
 - **The web server on a resolver's HTTPS entry has no timeouts** It has: that socket is the resolver's server, with 10s to read and to write and 2m idle, in `pkg/resolver/serve_encrypted.go`. Nothing to record on this side.
 - **A number of seconds in quotes.** Refused for its missing unit, as the schema now says. Recorded: `TestDurationNumberOfSeconds` in `config/config_test.go`.
 
-### Open questions
+#### Open questions
 
 - **ACME names are not checked.** `"bad name!"` or `*.*.x` under `acme.names` still load, and fail at the order. Their check belongs with the ACME code in the root package and `pkg/acme`, which knows what an authority takes.
 - **A resolver credential's `zone` and `ttl`.** `zone: "bad zone!/"` and `ttl: 0` pass the reading. Not looked into: whether the resolver provider's schema refuses them at `NewWorker` is the provider's area.
@@ -255,7 +531,7 @@ Every test above was seen failing against the old `hostname.go`, `worker.go`, `u
 - **Other pages.** `docs/home-assistant-integration.md` (Several devices) and `docs/installation.md` (the table of what each instance needs) now say the state file is beside the configuration or in its `state_dir`. `docs/resolver.md`'s table of blocklist errors has the row for two names that differ by case. The command reference text in `docs/sources.md`, "runs in the configuration's directory", is right.
 - **TSIG keys that differ by case** could be refused at the reading rather than at the worker's making, with a message that names both. It works as it is.
 
-### Fixed
+#### Fixed
 
 - **The files ipv6ddns keeps were not synced.** A power cut, which a router has more than most, could leave the push file, the challenges' and names' files, the Home Assistant device's key, or ACME's certificates and keys empty or half written: the start then stopped, or the device was unknown to Home Assistant. `internal/atomicfile`'s `Write` writes beside the file, syncs it, renames it over the file and syncs the folder; the push source, `writeJSON` in `updates.go`, `deviceState.save` in `homeassistant.go` and `writeAtomic` in `pkg/acme` use it. The blocklists synced already. Its temporary file is hidden and of its own name, so no glob of the folder takes one a cut left. Where a folder can't be synced, as on Windows, the rename is the system's to keep. Test: `TestWrite` in `internal/atomicfile`; a power cut itself isn't tested.
 - **The start didn't unwind when a web server couldn't listen.** The web servers listened after `worker.Start`, so a port another program holds ended the process with the resolvers listening and the Home Assistant device announced, and no `worker.Shutdown`. `main` now opens the web servers' sockets first (`listenWeb` in `cmd/ipv6ddns/ipv6ddns.go`), then starts the worker, then serves; a web server that fails while serving stops everything as a signal does, and the process ends with 1 after the shutdown. Test: `TestWebPortTakenStartsNothing` in `cmd/ipv6ddns/start_e2e_test.go`, seen failing against the old order: the resolver was listening.
@@ -277,7 +553,7 @@ Every test above was seen failing against the old `hostname.go`, `worker.go`, `u
 - **Texts said "the configuration's folder" where the code uses the state folder.** Fixed in the schema (`sources.<name>.state_file`, `homeassistant.key_provisioning_state_file`, `certificates.<name>.certificate` and `key`), the struct comments (`config/source.go`, `config/certificate.go`, `config/homeassistant.go`), the test comment in `source/push_test.go`, and the pages: `docs/sources.md`, `docs/home-assistant-integration.md` (the state file's sentence), `docs/resolver.md` (the certificate's passage), `docs/installation.md` (the `acme` line), `docs/configuration.md` (State now names `key_provisioning_state_file` too). `docs/reference/configuration.md` is regenerated.
 - **"or a number of seconds" was not exact.** Checked: `"300"` in quotes, or `${VAR}` holding 300, is text, and is refused for its missing unit. The code stays, and the schema's `duration` now says so. Files: `config/schema.json`, the reference. Test: `TestDurationNumberOfSeconds` in `config/config_test.go`.
 
-### What a user can notice
+#### What a user can notice
 
 Each of these refuses, or answers differently, something that loaded or worked before.
 
@@ -297,9 +573,9 @@ Each of these refuses, or answers differently, something that loaded or worked b
 - **A web request** is ended when its headers and body take more than 30s to come, when its answer takes more than a minute, and a connection with no request is closed after 2 minutes. When stopping, requests still in progress after 5s are cut off; they had up to 30s.
 - **The report's hidden view** shows an ACME directory, and a credential's `endpoint`, as scheme and host alone. Anything that read the path from `/status.txt` or the page no longer finds it.
 
-## The other packages: `pkg/esphome`, `acme`, `blocklist`, `listen`, `filter`, `certfile`, `duration`
+### The other packages: `pkg/esphome`, `acme`, `blocklist`, `listen`, `filter`, `certfile`, `duration`
 
-### Checked and fine
+#### Checked and fine
 
 - **The key paragraph of docs/home-assistant-integration.md**: "from then on only accepts connections that use it. Only a client that has the key can change it" is accurate now that a key's change closes every other connection. Not edited.
 - **Esphome, Home Assistant's library tolerates the giver being closed after its answer**: `TestHomeAssistantConnects` and `TestHomeAssistantGivesTheKey` pass against aioesphomeapi 46.31.0 run here once from a throwaway environment (CI pins 46.30.1; `TestHomeAssistantDiscovers` skipped, no interfaces).
@@ -334,7 +610,7 @@ Each of these refuses, or answers differently, something that loaded or worked b
 - **Duration, overflow, `null`**: `TestUnmarshalJSON`, `FuzzUnmarshalJSON`.
 - **Duration, negative durations are accepted**: each key checks its range. Comment at `pkg/duration/duration.go`:`Duration`.
 
-### Open questions
+#### Open questions
 
 - **After a forget.** A connection of the old key, in the instant before it is closed, is as any client of a device without a key: over Noise, it may give one. That is no more than anyone can do by connecting with the zero key then, so it is left. `key_provisioning` without a key is open by design.
 - **How the others are told.** ESPHome sends a `DisconnectRequest` to each client before it drops it; here the connections are closed. Home Assistant reconnects either way; a live run with a real Home Assistant (the HAOS VM) changing a key would show its log is clean.
@@ -353,7 +629,7 @@ Each of these refuses, or answers differently, something that loaded or worked b
 - **Docs/reference/configuration.md line 5** said "A duration is `90s`, `1m30s`, `1h`, or a number of seconds", beside "Every string takes `${NAME}`", though a number of seconds in quotes or from `${INTERVAL}` is refused, "missing unit in duration". Fixed: the sentence, in `internal/docgen/docgen.go`, says it is a number written as one, as the schema's `duration` does. The `discoveryDuration` keeps ipv6disc's text, which `TestSchemaHasTheDiscoveryOfIPv6disc` holds.
 - **`internal/docgen` `TestPagesUpToDate`** failed while the schema was being changed, as the reference was behind `config/schema.json`. It was regenerated with `go test ./internal/docgen -update` and passes.
 
-### Fixed
+#### Fixed
 
 - **Esphome (security): a connection that proved the old key stayed trusted after the key changed or was forgotten**, so it could press buttons, give states and change the key again. Now `setKey` ends the trust of every connection with the change itself (under the device's mutex, `connection.trusted` is an `atomic.Bool`), `closeOthers` (was `closeUntrusted`) closes every other connection, trusted or not, and the giver ends after its answer in every case, as ESPHome's devices do. Files: `pkg/esphome/device.go`. Tests in `pkg/esphome/device_test.go`: `TestOldKeyConnectionAfterKeyChange` (changed and forgotten), `TestOldKeyConnectionBeforeItIsClosed` (a message read between the change and the close is not taken), `TestKeyGiverNotClosedWithTheOthers` (renamed from `TestKeyGiverNotClosedWithTheUntrusted`; it now wants the connection of the old key closed), and `TestTrust`, which now wants the changer closed and reconnects with the new key to forget it.
 - **The handshake window: a handshake begun under one key and finished after it changed or was forgotten was registered as trusted.** `accept` now returns the key the client proved, and `serveConn` compares it with the device's key under the mutex before the connection is registered. Files: `pkg/esphome/transport.go`, `pkg/esphome/device.go`. Test: `TestKeyChangedDuringHandshake` in `pkg/esphome/device_test.go` (`TestKeyGivenDuringHandshake` still covers no key to a key).
@@ -371,9 +647,9 @@ Each of these refuses, or answers differently, something that loaded or worked b
 - **Rewrite, acme: its challenges were the whole of the name's TXT records**, and removed as none, so another writer's values went. Each value is added to what the provider has, and removed alone, by `updates::change_texts`, one change of TXT records at a time in the process. `live_acme.rs` writes another value first, and wants it there after, and failed so against the code before.
 - **Docs: the comments a list may have.** `docs/resolver.md` (The lists) now says what the parser does: a line that starts with `#` or `!`, what follows a `#` after a name and a space, a line that starts with `[`, a blank line; that `ads.example.com#ads` and `ads.example.com ! ads` are unreadable; and that Windows' line ends and byte order mark are no part of the names. Recorded by the new cases of `TestParseLine` in `pkg/blocklist/set_test.go`. The package comment of `pkg/blocklist/set.go` says the same.
 
-## The packages, the release, CI and the tools
+### The packages, the release, CI and the tools
 
-### Checked and fine
+#### Checked and fine
 
 **systemd unit (`packaging/ipv6ddns.service`)**
 - **No `ExecReload`.** The program handles only SIGINT/SIGTERM (`cmd/ipv6ddns/ipv6ddns.go:153`); the docs and the comment in `packaging/config.yaml:4` say "restart". Adding `ExecReload=kill -HUP` would kill it.
@@ -439,14 +715,14 @@ Each of these refuses, or answers differently, something that loaded or worked b
 - Unit name, paths, install and start commands, Docker platforms and tags all match the files.
 - `packaging/config.yaml` loads and serves on 127.0.0.1:8053 (run with the built binary).
 
-### Open questions
+#### Open questions
 
 - **Root without `CAP_DAC_OVERRIDE`.** Under the unit, root has two capabilities, so a `${file:...}` secret or a certificate's key that is another user's, with mode 0600, is "permission denied" though the service runs as root. Not checked under the unit. A sentence in `docs/installation.md` would settle it; `CAP_DAC_READ_SEARCH` should not be added for it.
 - **DNS over QUIC under the unit.** quic-go tries `SO_RCVBUFFORCE`, which needs `CAP_NET_ADMIN`, and falls back. If the line it logs says "not permitted", `tools/package-test.sh`'s check of the log would fail once it tests a `quic://` listener. To settle it: add one to the package test's configuration.
 - **A purge leaves the state.** `apt purge` removes the configuration file alone: `tls/` (the ACME account's key and the certificates'), `homeassistant.state`, `push-*.json` and `blocklists/` stay in `/etc/ipv6ddns`. Debian's convention is a `postrm purge` that removes them; `packaging/postremove.sh` has none. Left, since it deletes keys: the owner's call.
 - **The release's systems.** `js/wasm` was built and can't run: it is no longer. Solaris and Windows stay, as ipv6disc's discovery page says what works there, and CI lints both; `README.md` names them now. MIPS and ARM are built for routers without a floating point unit now: see Fixed.
 
-### Fixed
+#### Fixed
 
 - **A configuration with an error restarted every 5 seconds, for ever.** Every failure ended with 1, and `RestartSec=5s` never reaches systemd's start limit. A configuration that can't be used, or none found, ends with 78 now, EX_CONFIG (`exitConfig`, through zap's fatal hook), and the unit has `RestartPreventExitStatus=78`, which the NixOS module's unit takes too; any other failure, as a port another program holds, is still 1, and tried again. OpenRC's `supervise-daemon` has no such setting, and restarts it either way. `docs/installation.md` and the manual page's EXIT STATUS say so. Test: `TestConfigErrorExitCode` in `cmd/ipv6ddns/start_e2e_test.go`, seen failing against the old code: exit 1.
 - **Test inputs that were not pinned.** `tools/live-providers.sh` downloaded RouterOS with nothing checked, and seven images were pinned by tag alone. Each has its digest now, of the tag's index, OpenWrt's of each target; the zip of RouterOS must be of the SHA-256 written there, the one MikroTik publishes at `chr-<version>.img.zip.sha256`, and another `ROUTEROS_VERSION` needs its `ROUTEROS_SHA256`. Checked: each reference resolves, and the check passes the zip and refuses another hash. The `latest` and `stable` tags are of `tools/package-test.sh` and `tools/nix-test.sh`, and stay: a package is installed on what is released, and the flake pins nixpkgs itself. Their comments say so.

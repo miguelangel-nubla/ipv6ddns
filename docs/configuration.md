@@ -83,7 +83,7 @@ ipv6ddns writes a few files of its own, and reads them back at start, so that a 
 | The challenges of an ACME certificate, while they may be at the zone, so that the next start removes them | `<certificate>.challenges`, beside its `certificate`, as `tls/<certificate>/fullchain.pem.challenges` |
 | The values a key's [`challenges`](guides/certificates-for-other-machines.md) permission added, with when each was added, for the hour after which one its client left is removed. The hash is of the permission's `names`, and a file no permission uses is removed at the start | `challenges-<resolver>,<key>,<zone>,<hash>.json` |
 
-The addresses a key of a resolver's [dynamic updates](resolver.md) changed are kept in memory alone: after a restart, its client sends them again.
+The addresses a key of a resolver's [dynamic updates](resolver.md) changed are kept in the push source's file, `push-<source>.json`, as a router's.
 
 The files are in the configuration's folder, unless `state_dir` gives another, relative to that folder or absolute. Give one when the configuration is read-only, as a mounted secret is:
 

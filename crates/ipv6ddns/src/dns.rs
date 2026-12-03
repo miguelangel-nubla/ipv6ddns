@@ -395,8 +395,8 @@ impl Runtime {
     }
 
     /// Asks upstream again about an answer kept, behind its client: of so many at once, not
-    /// now, and it may be asked again.
-    fn refresh(&self, route: Route, question: Message) {
+    /// now, and it may be asked again. Whether it is asked.
+    fn refresh(&self, route: Route, question: Message) -> bool {
         let (Some(me), Ok(permit)) = (
             self.me.upgrade(),
             self.refreshes.clone().try_acquire_owned(),
@@ -405,12 +405,13 @@ impl Runtime {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .let_go(&question);
-            return;
+            return false;
         };
         tokio::spawn(async move {
             me.ask_and_keep(route, &question).await;
             drop(permit);
         });
+        true
     }
 
     fn count_stale(&self, reason: &str) {
@@ -430,9 +431,9 @@ impl Runtime {
         };
         match hit {
             Some(Hit::Fresh { answer, refresh }) => {
-                if refresh {
+                // Counted when it is asked again, not when there is no place for it.
+                if refresh && self.refresh(route, question) {
                     self.prefetches.fetch_add(1, Ordering::Relaxed);
-                    self.refresh(route, question);
                 }
                 pending.complete(Some(&answer), true)
             }
@@ -1840,6 +1841,8 @@ zones:
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
         assert_eq!(fake.asked(), 100 + REFRESHES as u64);
+        // Those with no place were not asked again, and are not counted as such.
+        assert_eq!(runtime.status()["cache_prefetches"], REFRESHES as u64);
         tokio::time::sleep(Duration::from_secs(11)).await;
         // Those not asked then may be asked once those are done.
         assert_eq!(asked(&runtime, &names[99]).await.2, Duration::ZERO);

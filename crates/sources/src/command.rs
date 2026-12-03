@@ -61,6 +61,26 @@ fn end(pid: Option<u32>) {
     let _ = pid;
 }
 
+/// What a program prints on one of its outputs, up to [`LONGEST`] and one byte more: a program
+/// that prints past it is ended, as one gone wrong would otherwise fill the memory until it is
+/// ended at the timeout.
+async fn bounded(
+    pipe: Option<&mut (impl tokio::io::AsyncRead + Unpin)>,
+    pid: Option<u32>,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    if let Some(pipe) = pipe {
+        let _ = pipe.take(LONGEST as u64 + 1).read_to_end(&mut bytes).await;
+        if bytes.len() > LONGEST {
+            end(pid);
+        }
+    }
+    bytes
+}
+
+/// The most a program may print, on each of its outputs: far more than any list of addresses.
+const LONGEST: usize = 64 * 1024;
+
 #[async_trait::async_trait]
 impl Source for Command {
     async fn ask(&mut self, within: Duration) -> Outcome {
@@ -93,20 +113,10 @@ impl Source for Command {
                 end(pid);
                 status
             };
-            let printed = async {
-                let mut bytes = Vec::new();
-                if let Some(stdout) = &mut stdout {
-                    let _ = stdout.read_to_end(&mut bytes).await;
-                }
-                bytes
-            };
-            let said = async {
-                let mut bytes = Vec::new();
-                if let Some(stderr) = &mut stderr {
-                    let _ = stderr.read_to_end(&mut bytes).await;
-                }
-                bytes
-            };
+            // Each is read up to a bound, and a program that prints past it is ended: one gone
+            // wrong would otherwise fill the memory until it is ended at the timeout.
+            let printed = bounded(stdout.as_mut(), pid);
+            let said = bounded(stderr.as_mut(), pid);
             tokio::join!(waited, printed, said)
         };
         let (status, stdout, stderr) = tokio::select! {
@@ -116,6 +126,12 @@ impl Source for Command {
                 return Outcome::failed(format!("the command {name} did not end within {} seconds, and was ended", within.as_secs().max(1)));
             }
         };
+        if stdout.len() > LONGEST || stderr.len() > LONGEST {
+            return Outcome::failed(format!(
+                "the command {name} printed more than {} KiB, which is no list of addresses, and was ended",
+                LONGEST / 1024
+            ));
+        }
         let output = status.map(|status| std::process::Output {
             status,
             stdout,
@@ -246,6 +262,20 @@ mod tests {
             start.elapsed()
         );
         assert_eq!(outcome.addresses.len(), 1, "{:?}", outcome.error);
+
+        // One that prints without end is ended at the bound, long before its time.
+        let start = std::time::Instant::now();
+        let outcome = script("yes 203.0.113.5").ask(Duration::from_secs(20)).await;
+        let error = outcome.error.unwrap();
+        assert!(
+            error.starts_with("the command sh printed more than 64 KiB"),
+            "{error}"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "{:?}",
+            start.elapsed()
+        );
 
         let mut missing = script("");
         missing.command = "./no-such-program".into();

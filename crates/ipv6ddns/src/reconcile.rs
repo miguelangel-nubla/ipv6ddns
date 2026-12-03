@@ -20,6 +20,9 @@ use values::Fqdn;
 
 use crate::desired::Wanted;
 
+/// The most texts of names left out kept, so that each is said once.
+const SAID_MOST: usize = 4096;
+
 /// The least a retry waits, whatever the configuration says.
 const LEAST_RETRY: Duration = Duration::from_secs(1);
 
@@ -117,6 +120,11 @@ impl Reconciler {
     pub fn want(&mut self, desired: &BTreeMap<String, Wanted>, now: Instant) -> Vec<String> {
         let mut warnings = Vec::new();
         let mut once = |said: &mut BTreeSet<String>, text: String| {
+            // Host names are made up on the network at will, and each says a new text: past
+            // SAID_MOST what was said is forgotten, and a warning still true is said again.
+            if said.len() >= SAID_MOST && !said.contains(&text) {
+                said.clear();
+            }
             if said.insert(text.clone()) {
                 warnings.push(text);
             }
@@ -210,7 +218,7 @@ impl Reconciler {
         if !state.had {
             return;
         }
-        let at = now + debounce;
+        let at = later(now, debounce);
         state.due = Some(state.retry_from.map_or(at, |retry| at.max(retry)));
         state.asked = false;
     }
@@ -261,6 +269,8 @@ impl Reconciler {
                 state.retry_from = None;
                 state.error = None;
                 state.updated = Some(now);
+                // A change that came meanwhile waited for a retry that is over now.
+                state.due = state.due.map(|due| due.min(later(now, self.debounce)));
                 // Nothing came meanwhile: the name has what it should, and one no host has is
                 // empty now, so forgotten.
                 if !state.present && state.due.is_none() {
@@ -272,7 +282,7 @@ impl Reconciler {
                 let wait = error
                     .retry_after
                     .map_or(self.retry, |asked| asked.max(self.retry));
-                let retry = now + wait;
+                let retry = later(now, wait);
                 state.retry_from = Some(retry);
                 state.error = Some(error.to_string());
                 // A change that came meanwhile waits for the retry too.
@@ -306,6 +316,14 @@ impl Reconciler {
             })
             .collect()
     }
+}
+
+/// `now` and `wait` after it. A wait past what an instant holds (a provider's Retry-After, or a
+/// debounce, of some billions of years) is taken as a century: `+` would panic the zone's task.
+fn later(now: Instant, wait: Duration) -> Instant {
+    now.checked_add(wait)
+        .or_else(|| now.checked_add(Duration::from_secs(100 * 365 * 86_400)))
+        .unwrap_or(now)
 }
 
 #[cfg(test)]
@@ -819,5 +837,43 @@ mod tests {
             write(&mut r, now + DEBOUNCE),
             ["ok.example.com = 2001:db8::2"]
         );
+    }
+
+    #[test]
+    fn a_wait_past_what_an_instant_holds_is_a_century() {
+        let (mut r, now) = reconciler();
+        r.want(&want(&[("nas", written(&["2001:db8::1"]))]), now);
+        let (nas, _) = r.take(now + DEBOUNCE).unwrap();
+        let mut error = providers::Error::new("busy");
+        error.retry_after = Some(Duration::from_secs(u64::MAX));
+        r.done(&nas, Err(error), now + DEBOUNCE);
+        assert!(r.next().is_some());
+
+        let mut r = Reconciler::new("example.com".parse().unwrap(), Duration::MAX, RETRY);
+        r.want(&want(&[("nas", written(&["2001:db8::1"]))]), now);
+        assert!(r.next().is_some());
+    }
+
+    #[test]
+    fn a_change_during_an_update_asked_for_after_a_failure_waits_no_retry_once_it_worked() {
+        let (mut r, now) = reconciler();
+        r.want(&want(&[("nas", written(&["2001:db8::1"]))]), now);
+        let (nas, _) = r.take(now + DEBOUNCE).unwrap();
+        r.done(&nas, failed("down"), now + DEBOUNCE);
+        r.update_now(now + secs(15));
+        let (nas, _) = r.take(now + secs(15)).unwrap();
+        r.want(&want(&[("nas", written(&["2001:db8::2"]))]), now + secs(16));
+        r.done(&nas, Ok(()), now + secs(17));
+        assert_eq!(r.next(), Some(now + secs(17) + DEBOUNCE));
+    }
+
+    #[test]
+    fn what_is_said_of_names_left_out_is_bounded() {
+        let (mut r, now) = reconciler();
+        for n in 0..(SAID_MOST + 10) {
+            let name = format!("{}{n}", "a".repeat(60));
+            r.want(&want(&[(name.as_str(), template(&["2001:db8::1"]))]), now);
+            assert!(r.said.len() <= SAID_MOST);
+        }
     }
 }

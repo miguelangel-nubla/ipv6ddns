@@ -214,15 +214,39 @@ impl Rfc2136 {
         if values != *wanted || records.len() != wanted.len() {
             // Records that are not there, and are answered: those of a wildcard above the
             // name, which any other name beside it has as well.
-            if wanted.is_empty() && !name.is_wildcard() && name.num_labels() > 1 {
-                let beside = Name::from_ascii(format!("ipv6ddns-{:016x}", random()))
-                    .and_then(|label| label.append_domain(&name.base_name()))
-                    .map_err(|error| Error::new(format!("no name beside {name}: {error}")))?;
-                return Ok(self.records(&beside, kind).await? == records);
+            if wanted.is_empty() {
+                return self.of_a_wildcard(name, kind, records).await;
             }
             return Ok(false);
         }
         Ok(records.iter().all(|(_, has)| *has == ttl))
+    }
+}
+
+impl Rfc2136 {
+    /// Whether the records answered for a name are those of a wildcard above it, which any
+    /// other name beside it is answered as well. The zone itself is under no wildcard of its
+    /// own, and the name beside it would be outside the zone, which a server that answers for
+    /// its zones alone refuses. The two answers are compared in any order, as a server may
+    /// shuffle a set.
+    async fn of_a_wildcard(
+        &self,
+        name: &Name,
+        kind: RecordType,
+        mut records: Vec<(String, u64)>,
+    ) -> Result<bool, Error> {
+        let zone = Name::from_ascii(self.settings.zone.with_dot())
+            .map_err(|error| Error::new(format!("{} is no name: {error}", self.settings.zone)))?;
+        if name.is_wildcard() || name.num_labels() <= zone.num_labels() {
+            return Ok(false);
+        }
+        let beside = Name::from_ascii(format!("ipv6ddns-{:016x}", random()))
+            .and_then(|label| label.append_domain(&name.base_name()))
+            .map_err(|error| Error::new(format!("no name beside {name}: {error}")))?;
+        let mut other = self.records(&beside, kind).await?;
+        other.sort();
+        records.sort();
+        Ok(other == records)
     }
 }
 
@@ -399,18 +423,13 @@ impl Provider for Rfc2136 {
             .map_err(reading)?;
         // Those of a wildcard above the name, which a name beside it is answered too, are not
         // the name's own.
-        if !records.is_empty() && !owner.is_wildcard() && owner.num_labels() > 1 {
-            let beside = Name::from_ascii(format!("ipv6ddns-{:016x}", random()))
-                .and_then(|label| label.append_domain(&owner.base_name()))
-                .map_err(|error| Error::new(format!("no name beside {name}: {error}")))?;
-            if self
-                .records(&beside, RecordType::TXT)
+        if !records.is_empty()
+            && self
+                .of_a_wildcard(&owner, RecordType::TXT, records.clone())
                 .await
                 .map_err(reading)?
-                == records
-            {
-                return Ok(Some(BTreeSet::new()));
-            }
+        {
+            return Ok(Some(BTreeSet::new()));
         }
         Ok(Some(records.into_iter().map(|(value, _)| value).collect()))
     }
@@ -521,6 +540,10 @@ mod tests {
                         }
                     } else {
                         let query = &asked.queries[0];
+                        if !query.name.to_ascii().ends_with("example.com.") {
+                            // Authoritative alone, as most primaries are: nothing outside its zone.
+                            answer.metadata.response_code = ResponseCode::Refused;
+                        }
                         let zone = zone.lock().unwrap();
                         let mut records: Vec<Record> = zone
                             .iter()
@@ -542,6 +565,10 @@ mod tests {
                                 record.name = query.name.clone();
                             }
                         }
+                        // A set in another order at every other question, as BIND's is.
+                        if QUESTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 2 == 1 {
+                            records.reverse();
+                        }
                         answer.answers = records;
                     }
                     let bytes = answer.to_vec().unwrap();
@@ -552,6 +579,8 @@ mod tests {
         });
         at
     }
+
+    static QUESTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     const SECRET: &str = "c2VjcmV0LWtleS1vZi0zMi1ieXRlcy1sb25nISEhISE=";
 
@@ -761,6 +790,54 @@ mod tests {
         );
         dns.set(&name, &addresses(&[])).await.unwrap();
         assert_eq!(stored(&zone), wildcard);
+    }
+
+    #[tokio::test]
+    async fn the_zone_itself_loses_its_records_at_a_primary_that_answers_its_zone_alone() {
+        let zone: Zone = Arc::default();
+        zone.lock().unwrap().push(record(
+            "example.com.",
+            RData::A(A("192.0.2.1".parse().unwrap())),
+        ));
+        let server = primary(&zone, None).await;
+        let dns = provider(&server, None);
+        let apex: Fqdn = "example.com".parse().unwrap();
+        dns.set(&apex, &addresses(&["2001:db8::1"])).await.unwrap();
+        assert_eq!(stored(&zone), ["example.com. AAAA 300 2001:db8::1"]);
+        dns.set(&apex, &addresses(&[])).await.unwrap();
+        assert!(stored(&zone).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_wildcard_of_several_records_is_known_in_any_order() {
+        let zone: Zone = Arc::default();
+        {
+            let mut has = zone.lock().unwrap();
+            for text in [b"a", b"b"] {
+                has.push(record(
+                    "*.example.com.",
+                    RData::TXT(TXT::try_new([text.to_vec()].into_iter()).unwrap()),
+                ));
+            }
+            for address in ["192.0.2.8", "192.0.2.9"] {
+                has.push(record(
+                    "*.example.com.",
+                    RData::A(A(address.parse().unwrap())),
+                ));
+            }
+        }
+        let updates = Arc::default();
+        let server = primary_counting(&zone, None, &updates).await;
+        let dns = provider(&server, None);
+        let challenge: Fqdn = "_acme-challenge.example.com".parse().unwrap();
+        for _ in 0..4 {
+            assert_eq!(dns.texts(&challenge).await.unwrap(), Some(BTreeSet::new()));
+        }
+        let name: Fqdn = "nas.example.com".parse().unwrap();
+        for _ in 0..4 {
+            dns.set(&name, &addresses(&[])).await.unwrap();
+        }
+        assert_eq!(*updates.lock().unwrap(), 0);
     }
 
     #[tokio::test]

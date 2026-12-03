@@ -87,17 +87,14 @@ struct Kept {
     serial: u64,
     /// Whether it is being asked again.
     refreshing: bool,
+    /// Whether it has records of the type asked: an answer that there is no such name, or
+    /// no data, is never kept stale, nor is one of a CNAME that leads to either.
+    positive: bool,
 }
 
 impl Kept {
     fn end(&self) -> Instant {
         self.since + Duration::from_secs(u64::from(self.seconds))
-    }
-
-    /// Whether it has records: an answer that there is no such name, or no data, is never
-    /// kept stale.
-    fn positive(&self) -> bool {
-        !self.answer.answers.is_empty()
     }
 }
 
@@ -111,14 +108,36 @@ pub struct Cache {
     uses: u64,
 }
 
+/// Whether an answer has records of the type asked. The record of that type is at the end of
+/// a chain of CNAMEs, so the type alone is looked at; an RRSIG is no data of another type.
+fn positive(answer: &Message, kind: RecordType) -> bool {
+    answer.metadata.response_code == ResponseCode::NoError
+        && answer
+            .answers
+            .iter()
+            .any(|record| kind == RecordType::ANY || record.record_type() == kind)
+}
+
+/// Whether upstream answered at all: no such name, no data or records, whole. A failure or a
+/// truncated answer says nothing of the name.
+fn answered(answer: &Message) -> bool {
+    !answer.metadata.truncation
+        && matches!(
+            answer.metadata.response_code,
+            ResponseCode::NoError | ResponseCode::NXDomain
+        )
+}
+
 /// How long an answer may be kept: none, of one that is never kept.
-fn lifetime(answer: &Message) -> Option<u32> {
+fn lifetime(answer: &Message, positive: bool) -> Option<u32> {
     if answer.metadata.truncation {
         return None;
     }
     let code = answer.metadata.response_code;
-    let seconds = if code == ResponseCode::NoError && !answer.answers.is_empty() {
-        // The shortest of its records' TTLs.
+    let seconds = if positive {
+        // The shortest of its records' TTLs. An OPT or a TSIG is read apart from these, so
+        // never counts. A TTL with its high bit set is kept a day, as is any upstream says:
+        // the cache checks nothing of what upstream answers.
         let all = answer
             .answers
             .iter()
@@ -202,7 +221,7 @@ impl Cache {
 
     /// How long one is kept after it ends.
     fn keep(&self, kept: &Kept) -> Duration {
-        if kept.positive() {
+        if kept.positive {
             self.policy.keep
         } else {
             Duration::ZERO
@@ -270,7 +289,7 @@ impl Cache {
         kept.refreshing |= refresh;
         records(&mut answer, &|ttl| ttl.saturating_sub(elapsed).max(1));
         // No such name, or no data, is told for as long as it is kept, as its SOA says.
-        if answer.answers.is_empty() {
+        if !kept.positive {
             let left = left.max(1);
             for record in &mut answer.authorities {
                 if record.record_type() == RecordType::SOA {
@@ -290,13 +309,21 @@ impl Cache {
 
     /// Keeps what upstream answered to a question, when it may be kept. One that is full drops
     /// a stale answer first, the one that ended longest ago, and otherwise the answer that was
-    /// asked for longest ago. A failure keeps what was there, stale or not.
+    /// asked for longest ago. A failure keeps what was there, stale or not, and so does an
+    /// answer that can't be kept of one still fresh; but such an answer ends one that has
+    /// ended, as upstream's word is then that the records kept are no more.
     pub fn put(&mut self, question: &Message, answer: &Message, now: Instant) {
         let Some(key) = Self::key(question) else {
             return;
         };
-        let Some(seconds) = lifetime(answer) else {
-            self.let_go(question);
+        let positive = positive(answer, key.kind);
+        let Some(seconds) = lifetime(answer, positive) else {
+            let ended = self.kept.get(&key).is_some_and(|kept| kept.end() <= now);
+            if ended && answered(answer) {
+                self.remove(&key);
+            } else {
+                self.let_go(question);
+            }
             return;
         };
         if self.policy.size == 0 {
@@ -324,6 +351,7 @@ impl Cache {
             used: self.uses,
             serial: self.uses,
             refreshing: false,
+            positive,
         };
         self.order.insert(self.uses, key.clone());
         self.ends.insert((kept.end(), kept.serial), key.clone());
@@ -692,6 +720,92 @@ mod tests {
         assert!(cache.is_empty());
         cache.put(&asked, &nothing(ResponseCode::NoError, Some((60, 60))), now);
         assert_eq!(cache.sweep(now + Duration::from_secs(60)), None);
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn an_answer_upstream_gave_but_that_cant_be_kept_ends_a_stale_one_and_a_failure_doesnt() {
+        let now = Instant::now();
+        let at = |seconds: u64| now + Duration::from_secs(seconds);
+        let asked = question("www.example.org.");
+        let gone = [
+            nothing(ResponseCode::NXDomain, None),
+            nothing(ResponseCode::NoError, None),
+            answer("www.example.org.", 0),
+        ];
+        for word in gone {
+            let mut cache = kept_with(true, 3600, StaleAnswer::AtOnce, 10);
+            cache.put(&asked, &answer("www.example.org.", 60), now);
+            assert_eq!(
+                told(cache.lookup(&asked, at(100))),
+                Some(("stale", 30, true))
+            );
+            cache.put(&asked, &word, at(100));
+            assert_eq!(told(cache.lookup(&asked, at(101))), None, "{word:?}");
+            assert!(cache.is_empty());
+        }
+        // One still fresh is kept for its own TTL, and a failure or a truncated answer is no
+        // word of upstream's: the stale answer stays.
+        let mut truncated = answer("www.example.org.", 60);
+        truncated.metadata.truncation = true;
+        for word in [
+            nothing(ResponseCode::ServFail, None),
+            nothing(ResponseCode::Refused, None),
+            truncated,
+        ] {
+            let mut cache = kept_with(true, 3600, StaleAnswer::AtOnce, 10);
+            cache.put(&asked, &answer("www.example.org.", 60), now);
+            cache.lookup(&asked, at(100));
+            cache.put(&asked, &word, at(100));
+            assert_eq!(
+                told(cache.lookup(&asked, at(101))),
+                Some(("stale", 30, true))
+            );
+        }
+        let mut cache = kept_with(true, 3600, StaleAnswer::AtOnce, 10);
+        cache.put(&asked, &answer("www.example.org.", 60), now);
+        cache.put(&asked, &nothing(ResponseCode::NXDomain, None), at(10));
+        assert_eq!(
+            told(cache.lookup(&asked, at(11))),
+            Some(("fresh", 49, false))
+        );
+    }
+
+    #[test]
+    fn a_cname_to_no_such_name_or_to_no_data_is_never_kept_stale() {
+        let now = Instant::now();
+        let asked = question("x.example.org.");
+        for code in [ResponseCode::NXDomain, ResponseCode::NoError] {
+            let mut cache = kept_with(true, 3600, StaleAnswer::AtOnce, 10);
+            let mut chain = nothing(code, Some((300, 300)));
+            chain.add_answer(Record::from_rdata(
+                name("x.example.org."),
+                300,
+                RData::CNAME(hickory_proto::rr::rdata::CNAME(name("y.example.org."))),
+            ));
+            cache.put(&asked, &chain, now);
+            assert!(
+                cache
+                    .lookup(&asked, now + Duration::from_secs(299))
+                    .is_some()
+            );
+            assert!(
+                cache
+                    .lookup(&asked, now + Duration::from_secs(300))
+                    .is_none(),
+                "{code:?}"
+            );
+            assert!(cache.is_empty());
+        }
+        // A CNAME without an SOA and without the type asked is not kept at all.
+        let mut cache = kept_with(true, 3600, StaleAnswer::AtOnce, 10);
+        let mut chain = nothing(ResponseCode::NoError, None);
+        chain.add_answer(Record::from_rdata(
+            name("x.example.org."),
+            300,
+            RData::CNAME(hickory_proto::rr::rdata::CNAME(name("y.example.org."))),
+        ));
+        cache.put(&asked, &chain, now);
         assert!(cache.is_empty());
     }
 

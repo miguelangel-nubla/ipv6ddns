@@ -103,6 +103,9 @@ pub struct Listener {
     pub server_name: Option<Fqdn>,
 }
 
+/// The file of the ACME account's key, beside each certificate got by ACME.
+pub const ACME_ACCOUNT_KEY: &str = "acme-account.key";
+
 /// A certificate, of files: with its chain, and its private key, in PEM.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Certificate {
@@ -234,6 +237,25 @@ impl<'de> Deserialize<'de> for OneOrMany {
     }
 }
 
+/// A key written with nothing after it, as when every entry of its list is commented out, is
+/// given and empty, which is refused: not left out, which would be the default, wider reading.
+fn given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<OneOrMany>, D::Error> {
+    OneOrMany::deserialize(d).map(Some)
+}
+
+/// As `given`, for a list.
+fn given_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
+    Option::<Vec<String>>::deserialize(d).map(|list| Some(list.unwrap_or_default()))
+}
+
+/// An unquoted `null` is YAML's null, and is the answer of that name, as the pages write it.
+fn null_answer<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<BlockedAnswerSetting>, D::Error> {
+    Option::<BlockedAnswerSetting>::deserialize(d)
+        .map(|answer| Some(answer.unwrap_or(BlockedAnswerSetting::Null)))
+}
+
 impl schemars::JsonSchema for OneOrMany {
     fn schema_name() -> std::borrow::Cow<'static, str> {
         "OneOrMany".into()
@@ -270,13 +292,13 @@ pub(crate) struct ListenerSection {
     /// The addresses, each a URL of its scheme: `dns://`, `tls://`, `https://` and `quic://` for
     /// a resolver, `http://` and `https://` for the web server, `esphome://` for Home
     /// Assistant's device. Each at an address, a network, as `dns://192.168.1.0/24` for the
-    /// machine's address in it, a host name, or none, as `dns://:53` for every address; with
+    /// machine's address in it, a host name, or a port alone, as `dns://53` for every address; with
     /// the scheme's port without one: 53, 853, 443, 8053 and 6053.
     listen: OneOrMany,
     /// The clients its servers answer, each a network, as `192.168.1.0/24`: the web server's,
     /// Home Assistant's device's and the resolver's. A resolver's own `allow` replaces it for
     /// DNS. Without any, every client that reaches it: `listen` says where that is.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     allow: Option<OneOrMany>,
     /// The certificate its encrypted addresses show, one of `certificates`.
     #[serde(default)]
@@ -315,7 +337,7 @@ pub(crate) struct ResolverSection {
     /// The clients it answers with DNS, on all its listeners, each a network, as
     /// `192.168.1.0/24`: without it, each listener's. It replaces theirs, wider or narrower; the
     /// web server keeps the listener's.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     allow: Option<OneOrMany>,
     /// The servers it asks for every name outside its zones, in order: each an address, as
     /// `1.1.1.1`, or a URL, as `tls://one.one.one.one` or `https://dns.google/dns-query`.
@@ -356,7 +378,7 @@ pub(crate) struct UpdatesSection {
     /// Where the keys may be used from, each a network: a key's own replaces it. Without
     /// either, the clients the resolver answers. It may be wider than those: a client outside
     /// them can use a key, and is refused every other query.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     allow: Option<OneOrMany>,
     /// The TSIG keys, by their name, which the client signs with.
     #[serde(default)]
@@ -371,7 +393,7 @@ pub(crate) struct KeySection {
     secret: values::Secret,
     /// Where it may be used from, each a network, wider or narrower than that of `updates`:
     /// without it, that of `updates`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given")]
     allow: Option<OneOrMany>,
     /// What it may change: each one of `challenges`, `addresses` and `names`.
     #[serde(default)]
@@ -459,7 +481,7 @@ pub(crate) struct BlockSection {
     allow: Vec<String>,
     /// How a blocked name is answered: `nxdomain`, that there is no such name, or `null`, the
     /// addresses `0.0.0.0` and `::`. Default: nxdomain.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_answer")]
     answer: Option<BlockedAnswerSetting>,
     /// How long a client keeps a blocked answer, from a second to a day. Default: 1m.
     #[serde(default)]
@@ -595,7 +617,7 @@ pub(crate) struct ZoneSection {
     #[serde(default)]
     ttl: Option<Span>,
     /// The resolvers that answer it, each one of `resolvers`: without it, every one.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "given_list")]
     resolvers: Option<Vec<String>>,
     /// Its own records, beside the tasks' names: relative to the zone, or in full within it,
     /// as `printer A 192.168.1.20` or `_ipp._tcp SRV 0 0 631 printer`.
@@ -885,6 +907,17 @@ pub(crate) fn certificates(
             }
             if !reqwest_url(&acme.directory) || !acme.directory.starts_with("https://") {
                 problems.push(Problem::at(&format!("{path}.acme.directory"), format!("{:?} is not the URL of an authority's directory, of https://: write it as https://acme-staging-v02.api.letsencrypt.org/directory, or leave it out for Let's Encrypt", acme.directory)));
+            }
+        }
+        if new.acme.is_some() {
+            let account = new
+                .certificate
+                .parent()
+                .unwrap_or(std::path::Path::new("."))
+                .join(ACME_ACCOUNT_KEY);
+            if new.certificate == account || new.key == account {
+                problems.push(Problem::at(&path, format!("{ACME_ACCOUNT_KEY} beside the certificate is the file of the ACME account's key: name the certificate and its key otherwise")));
+                continue;
             }
         }
         let files = |one: &Certificate| [one.certificate.clone(), one.key.clone()];
@@ -1528,6 +1561,7 @@ pub(crate) fn check(
                 Scheme::Dns | Scheme::Tls | Scheme::Quic if !of_resolver => problems.push(Problem::at(&at, format!("{} is DNS, which only a resolver serves, and none uses {name}: name it in a resolver's listeners, or leave the entry out", entry.written))),
                 Scheme::Esphome if !of_device => problems.push(Problem::at(&at, format!("{} is the device of Home Assistant's, and it doesn't use {name}: name it in homeassistant.listeners, or leave the entry out", entry.written))),
                 Scheme::Http if !of_web => problems.push(Problem::at(&at, format!("{} is HTTP, which only the web server serves, and it doesn't use {name}: name it in web.listeners, or leave the entry out", entry.written))),
+                Scheme::Https if !of_resolver && !of_web => problems.push(Problem::at(&at, format!("{} is HTTPS, which a resolver or the web server serves, and neither uses {name}: name it in a resolver's listeners or in web.listeners, or leave the entry out", entry.written))),
                 _ => {}
             }
         }

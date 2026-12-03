@@ -313,7 +313,7 @@ A client set to `kids.dns.local.example.com` gets the `kids` resolver; one set t
 
 The rules, checked at start:
 
-- **Only encrypted entries of one scheme share a port**: `tls://` with `tls://`, `quic://` with `quic://`, `https://` with `https://`. A `dns://` entry never does: plain DNS has no name a client asks. Entries share when they listen on the same address and port, however written: `tls://192.168.1.2` and `tls://192.168.1.2:853` are one. Entries that only overlap, as `tls://853`, every address, and `tls://192.168.1.2`, can't both listen: the configuration is refused at load, and the error says to write the same address in both.
+- **Only encrypted entries of one scheme share a port**: `tls://` with `tls://`, `quic://` with `quic://`, `https://` with `https://`. A `dns://` entry never does: plain DNS has no name a client asks. Entries share when they listen on the same address and port, however written: `tls://192.168.1.2` and `tls://192.168.1.2:853` are one. Entries that only overlap, as `tls://853`, every address, and `tls://192.168.1.2`, share the socket at the addresses both have, and each address only one has is that one's alone.
 - **Each listener there has a resolver**, and a certificate.
 - **Two listeners of one certificate, or of certificates both for a name, are told apart by `server_name`.** A name both would be shown for, as `dns.lan.example.com` in both, or `kids.lan.example.com` and the wildcard `*.lan.example.com`, goes to the first of them, so the later one needs a `server_name`, the name its clients ask: without it, the configuration is refused at load, and the error says to add it. The first needs none. A wildcard is for one label: `*.lan.example.com` is for `kids.lan.example.com`, not `a.kids.lan.example.com`, nor `lan.example.com`. Of a certificate from Let's Encrypt, the names are compared as written under `acme.names`.
 - **No two listeners there have one `server_name`.**
@@ -353,7 +353,7 @@ certificates:
 
 A client set to `kids.dns.local.example.com` gets `kids`; one set to `dns.local.example.com`, to another name of the certificate, as `other.dns.local.example.com`, or to the address alone, gets `lan`. Each listener keeps its own `allow`, resolver and web server, and each resolver's DDR tells its own listener's `server_name`. The report tells, of each shared socket, the clients each listener answers: of `kids` here, those that ask its name alone.
 
-Over HTTPS, a request is the listener's of the name of the TLS handshake, whatever its `Host` header says: the certificate the client checked was that one's. On a shared `https://` entry, every path but `/dns-query` is the web server's of that listener, if it has one, and not found otherwise. Over a shared `tls://` entry, the [keys](#dynamic-updates) are the first listener's resolver's: an update, or a signed query, to another listener there is refused. Send them over plain DNS, or an entry of the resolver's own.
+Over HTTPS, a request is the listener's of the name of the TLS handshake, whatever its `Host` header says: the certificate the client checked was that one's. On a shared `https://` entry, every path but `/dns-query` is the web server's of that listener, if it has one, and not found otherwise. Over a shared `tls://` entry, the [keys](#dynamic-updates) are those of the resolver of the listener the TLS handshake named, or of the first listener without a name it knows.
 
 The report shows each shared socket under each resolver, with its listener, the others there, and the clients it gets: `Shared: tls://192.168.1.2:853, listener kids, with lan: the clients that ask kids.dns.local.example.com`. In `/status.json`, it is `shared`, of each resolver.
 
@@ -551,7 +551,7 @@ At a provider, the name is public, with a private address. Nothing on the intern
 
 ### Discovery by the clients
 
-A client set to use the resolver's plain address can find its encrypted transports by itself, by Discovery of Designated Resolvers ([RFC 9462](https://www.rfc-editor.org/rfc/rfc9462)): it asks the `SVCB` records of `_dns.resolver.arpa`, and the resolver answers them itself, with authority, and never asks upstream. Each record is one encrypted entry the client's [`allow`](#allow) admits: its listener's `server_name`, or else the first name of its certificate that is no wildcard, which the client checks, the protocol (`dot`, `h2` with the path `/dns-query{?dns}`, or `doq`), the port when it isn't the default, and the addresses it listens on: of an entry on all addresses, as `tls://:853`, the one the client asked, and never a link-local one, which would need its interface. An entry whose certificate has only wildcard names, and no `server_name`, isn't told. The name is read from the certificate at each answer, so a renewal for another name is told at once.
+A client set to use the resolver's plain address can find its encrypted transports by itself, by Discovery of Designated Resolvers ([RFC 9462](https://www.rfc-editor.org/rfc/rfc9462)): it asks the `SVCB` records of `_dns.resolver.arpa`, and the resolver answers them itself, with authority, and never asks upstream. Each record is one encrypted entry the client's [`allow`](#allow) admits: its listener's `server_name`, or else the first name of its certificate that is no wildcard, which the client checks, the protocol (`dot`, `h2` with the path `/dns-query{?dns}`, or `doq`), the port when it isn't the default, and the addresses it listens on: of an entry on all addresses, as `tls://853`, the one the client asked, and never a link-local one, which would need its interface. An entry whose certificate has only wildcard names, and no `server_name`, isn't told. The name is read from the certificate at each answer, so a renewal for another name is told at once.
 
 A listener's **`server_name`** is the name its clients use, as `kids.dns.local.example.com` of a certificate for `*.dns.local.example.com`: it must be a name of its certificate, which is checked at start. A renewed certificate that is no longer for it is logged once, and the certificate's own name is told instead. On a port that [several listeners share](#several-listeners-on-one-port), each resolver tells its own listener's name: a client of each finds its own. Other types at `_dns.resolver.arpa` have no data, and other names under `resolver.arpa` don't exist. A resolver without encrypted entries forwards these names as any other.
 
@@ -780,7 +780,7 @@ Before an update, certbot and nsupdate look for the zone of the name, with SOA q
 | `SERVFAIL` | Where the change goes failed, such as the provider: nothing was changed |
 
 - **Updates come over plain DNS, UDP or TCP, and DNS over TLS.** Over DNS over HTTPS or over QUIC, signatures aren't checked, so an update, or a signed query, is refused there.
-- **The TTLs of the records sent are ignored.** What ipv6ddns writes has its own: the zone's, for instance.
+- **The TTLs of the records sent are not published.** What ipv6ddns writes has its own: the zone's, for instance. For a `names` permission, the TTL sets how long the name lasts: three times it, a minute at the least (see [how names are kept](guides/dhcp-server-names.md#how-names-are-kept)).
 - **Every update is logged**, with what it changed or why it was refused, and `/status.json` has each key's counts and its last update.
 
 ## How a query is answered
@@ -800,7 +800,7 @@ The resolver goes through these steps in order, and the first one that applies g
 
 - **Which zone:** a name belongs to the deepest zone that holds it. `printer.lab.lan.example.com` belongs to `lab.lan.example.com` rather than `lan.example.com`, while `printer.lan.example.com` belongs to `lan.example.com`.
 - **No data:** the answer is "no data" when the name has nothing of the type asked, or when it is a task's name that has no address yet, or no longer has one. "No data" is `NOERROR` with an empty answer and an SOA of the zone, which the resolver makes. The SOA tells the client to remember that answer for 10 seconds, so a host that shows up has its name a moment later.
-- **Wildcards:** a wildcard such as `*.dev` answers any name under `dev` that has nothing of its own, provided no name in between has something. It answers `a.dev` and `a.b.dev`, but it doesn't answer `a.b.dev` when `b.dev`, or a name under `b.dev`, has records. The answer carries the name the client asked.
+- **Wildcards:** a wildcard such as `*.dev` answers any name under `dev` that has nothing of its own and no name under it, provided no name in between has something. It answers `a.dev` and `a.b.dev`, but it doesn't answer `a.b.dev` when `b.dev`, or a name under `b.dev`, has records. The answer carries the name the client asked.
 - **A name the zone doesn't have** isn't answered `NXDOMAIN`. It gets whatever the upstream servers answer, because a zone can be part of a domain that exists elsewhere, such as `lan.example.com` inside a public `example.com`.
 
 ### Forwarded queries
@@ -822,7 +822,7 @@ A query of type CNAME gets the CNAME alone.
 
 ### Answers too big for UDP
 
-A client's UDP size is 512 bytes, or what its EDNS says. An answer bigger than that has `TC` set, and the client asks again over TCP.
+A client's UDP size is 512 bytes, or what its EDNS says, up to 1232 bytes: the resolver sends no more over UDP, as a longer answer may be cut in pieces on its way. An answer bigger than that has `TC` set, and the client asks again over TCP.
 
 A query with an EDNS version other than 0 gets `BADVERS`, as [RFC 6891](https://www.rfc-editor.org/rfc/rfc6891) asks.
 
@@ -973,7 +973,9 @@ When a name's TTL ends, its answer with records is kept for another `stale.keep`
 
 A stale answer has a TTL of 30 seconds, as RFC 8767 recommends, so clients ask again soon; `stale.ttl` sets another, from 1s to 5m. It is the longest a client may use an answer that went out of date: with `answer: at_once`, a lower one, as `ttl: 5s`, shortens that at the cost of clients asking again more often. Stale answers count toward `cache.size`, and are dropped first when the cache is full. An answer is dropped once `stale.keep` has passed since its TTL ended. With `keep: 0`, nothing is kept after its TTL.
 
-"No such name" and "no data" are never kept stale. RFC 8767 allows it, but a name that has just been created would then be hidden while upstream is down. Without a stale answer, the client gets `SERVFAIL` and asks again.
+"No such name" and "no data" are never kept stale, nor is a CNAME that leads to either. RFC 8767 allows it, but a name that has just been created would then be hidden while upstream is down. Without a stale answer, the client gets `SERVFAIL` and asks again.
+
+A stale answer ends as soon as upstream answers the name, even with an answer that can't be kept, such as "no such name" without an SOA or records of TTL 0. Only a failure, or no answer at all, leaves it kept.
 
 Only upstream answers are cached, so local names, a resolver's own records, and blocked names are never stale: they're answered from memory as they are now.
 

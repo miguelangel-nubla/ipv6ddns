@@ -162,6 +162,7 @@ impl Blocklist {
             // Each is of letters, digits, hyphens, underscores and dots alone, as is_name
             // found.
             let text = std::str::from_utf8(name(start)).unwrap_or_default();
+            // No longer than the first buffer, whose places all fit: never u32::MAX.
             *start = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
             buffer.push_str(text);
         }
@@ -211,7 +212,8 @@ impl Blocklist {
     }
 
     /// Whether the list has a name, or one above it: in any letters, with a dot at its end or
-    /// without.
+    /// without. A label with an escaped dot in it is split there: a name no host has may be
+    /// blocked as below one of the list, never the other way.
     pub fn blocks(&self, name: &str) -> bool {
         let lower = name.trim_end_matches('.').to_ascii_lowercase();
         let mut rest = lower.as_str();

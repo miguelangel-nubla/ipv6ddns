@@ -661,6 +661,12 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
                 continue;
             }
         };
+        // `reported.by` takes a plugin's name, a type of plugin and kernel alike: a name that is
+        // one of the others would match more than the plugin it names.
+        if name == "kernel" || (plugins::TYPES.contains(&name.as_str()) && name != kind) {
+            problems.push(Problem::at(&path, format!("{name} is the name, in reported.by, of {}: name the plugin otherwise, as router", if name == "kernel" { "this machine's own neighbors".to_string() } else { format!("every plugin of type {name}") })));
+            continue;
+        }
         let mut track = serde_path_to_error::Track::new();
         let reader = serde_path_to_error::Deserializer::new(Value::Object(settings), &mut track);
         let read = match plugins::Settings::read(&kind, reader) {
@@ -763,12 +769,24 @@ fn given(
             problems.push(Problem::at(&path, "").with_inner(&error));
             continue;
         }
-        // The router sends the name as its hostname, where a comma is between several.
-        if read.kind() == "push"
-            && (name.contains([',', '/']) || name.trim() != name || name.is_empty())
-        {
-            problems.push(Problem::at(&path, "the name of a push source is the hostname its router sends: it has no comma, no slash and no space around it"));
-            continue;
+        // The router sends the name as its hostname, where a comma is between several. The name
+        // is also in its file's, push-<name>.json: no folder of its own, and one file for each.
+        if read.kind() == "push" {
+            if name.contains([',', '/', '\\'])
+                || name.trim() != name
+                || name.is_empty()
+                || name == "."
+                || name == ".."
+            {
+                problems.push(Problem::at(&path, "the name of a push source is the hostname its router sends: it has no comma, no slash, no backslash and no space around it"));
+                continue;
+            }
+            if let Some((other, _)) = sources.iter().find(|(other, source): &(&String, &Source)| {
+                source.settings.kind() == "push" && other.to_lowercase() == name.to_lowercase()
+            }) {
+                problems.push(Problem::at(&path, format!("the push sources {other} and {name} differ in case alone, and a folder that tells no case apart would keep them in one file: name them apart")));
+                continue;
+            }
         }
         sources.insert(
             name,
@@ -1126,6 +1144,12 @@ fn reword(message: &str, path: &mut String) -> String {
     if let Some(rest) = message.strip_prefix("invalid type: ")
         && let Some((found, expected)) = rest.split_once(", expected ")
     {
+        // A section's own reader expects its Rust type, which says nothing to who wrote it.
+        if expected.starts_with("struct ") {
+            return format!(
+                "{found} is written where its keys are expected, each on a line of its own under it"
+            );
+        }
         return format!("{found} is written where {expected} is expected");
     }
     message.to_string()
