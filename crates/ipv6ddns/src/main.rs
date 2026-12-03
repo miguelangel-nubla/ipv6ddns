@@ -17,6 +17,12 @@ const EXIT_CONFIGURATION: u8 = 78;
 /// Where the configuration is looked for, without `--config`.
 const DEFAULT_PATHS: [&str; 2] = ["config.yaml", "/etc/ipv6ddns/config.yaml"];
 
+/// The static Linux builds' allocator: musl's own keeps what this program frees under its
+/// steady churn of small allocations, and grows without end where mimalloc stays flat.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn main() -> ExitCode {
     let flags = Flags::parse();
     let (path, config) = match read(flags.config.as_deref()) {

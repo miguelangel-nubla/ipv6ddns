@@ -42,6 +42,11 @@ tokio-util = { workspace = true }
 tracing = { workspace = true }
 values = { workspace = true }
 
+# musl's own malloc keeps the memory freed under this program's steady allocations and grows
+# without end (5 MB a minute on a LAN of 170 hosts, where glibc's and mimalloc's stay flat).
+[target.'cfg(all(target_os = "linux", target_env = "musl"))'.dependencies]
+mimalloc = "0.1"
+
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["net"] }
 
