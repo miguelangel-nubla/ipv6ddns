@@ -1780,6 +1780,7 @@ zones:
             prefetch,
             keep: Duration::from_secs(keep),
             answer,
+            stale_ttl: resolver::STALE_TTL,
         }
     }
 
