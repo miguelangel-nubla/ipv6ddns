@@ -657,6 +657,17 @@ impl AddressFilter {
     }
 }
 
+/// The names of the kinds the address of the host of that MAC is of, as a filter's `type`
+/// writes them, in the order of the list of kinds: `global`, `private`, `ula`, `cgnat`,
+/// `link_local`, `eui64`, `random`, `temporary`. The same test as a filter's.
+pub fn kinds_of(mac: Mac, address: &Address) -> Vec<&'static str> {
+    KINDS
+        .iter()
+        .filter(|(_, kind)| is_kind(*kind, mac, address))
+        .map(|(name, _)| *name)
+        .collect()
+}
+
 /// Whether the address of the host of that MAC is of the kind.
 pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
     match (kind, address.ip) {

@@ -815,10 +815,12 @@ fn discovery(state: &State, now: Instant) -> Line {
                         })
                         .collect();
                     let ip = address.ip.to_string();
+                    // Its kinds, as a filter's `type` names them and by the filter's own test.
+                    let kinds = config::filter::kinds_of(host.mac, address).join(" ");
                     Line::address(
                         &ip,
                         format!(
-                            "{:<pad$} {}",
+                            "{:<pad$} {}  {kinds}",
                             "",
                             seen(address.first_seen(), address.expires),
                             pad = 48usize.saturating_sub(ip.len())
@@ -1896,17 +1898,47 @@ blocklists:
                 "expires_in_seconds": 3599,
             }])
         );
-        for (at, ip) in [(8, "192.168.1.55"), (10, "fd00::55")] {
-            assert_eq!(words(at), [ip, "0s", "59m59s"]);
+        // Each address with its kinds after its times, as a filter's `type` names them.
+        for (at, ip, kinds) in [
+            (8, "192.168.1.55", &["private"][..]),
+            (10, "fd00::55", &["ula", "random"][..]),
+        ] {
+            assert_eq!(words(at)[..3], [ip, "0s", "59m59s"]);
+            assert_eq!(words(at)[3..], *kinds, "{drawn}");
             assert_eq!(
                 words(at + 1),
                 ["ndp:answered", "on", "eth0", "0s", "59m59s"]
             );
         }
         // In columns: each time ends where the one above it does.
-        for at in [4, 6, 8, 9, 10, 11] {
+        for at in [4, 6, 9, 11] {
             assert_eq!(lines[at].len(), lines[3].len(), "{drawn}");
         }
+        for at in [8, 10] {
+            assert_eq!(
+                lines[at].find("59m59s"),
+                lines[3].find("1m59s").map(|end| end - 1),
+                "{drawn}"
+            );
+        }
+        assert_eq!(
+            json["hosts"][0]["addresses"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| (a["address"].clone(), a["types"].clone()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    serde_json::json!("192.168.1.55"),
+                    serde_json::json!(["private"])
+                ),
+                (
+                    serde_json::json!("fd00::55"),
+                    serde_json::json!(["ula", "random"])
+                ),
+            ]
+        );
         stop.cancel();
     }
 }

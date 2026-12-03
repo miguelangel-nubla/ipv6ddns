@@ -428,6 +428,7 @@ pub fn status(state: &State) -> Value {
                         "address": a.ip,
                         "own": a.own,
                         "temporary": a.temporary,
+                        "types": config::filter::kinds_of(host.mac, a),
                         "seen": a.records.iter().map(|r| r.origin.to_string()).collect::<Vec<_>>(),
                         "first_seen_seconds_ago": since(a.first_seen()),
                         "expires_in_seconds": a.expires.map(until),

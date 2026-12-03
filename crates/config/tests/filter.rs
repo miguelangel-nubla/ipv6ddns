@@ -558,3 +558,64 @@ fn a_filter_says_what_is_wrong_in_its_own_words() {
             .contains("unknown variant `arp`")
     );
 }
+
+#[test]
+fn the_kinds_an_address_is_shown_of_are_those_a_filter_takes_it_by() {
+    let snapshot = hosts();
+    let mut shown: Vec<(IpAddr, String)> = snapshot
+        .hosts
+        .values()
+        .flat_map(|host| {
+            host.addresses
+                .values()
+                .map(|a| (a.ip, config::filter::kinds_of(host.mac, a).join(" ")))
+        })
+        .collect();
+    shown.sort();
+    let shown: Vec<(String, String)> = shown
+        .into_iter()
+        .map(|(ip, kinds)| (ip.to_string(), kinds))
+        .collect();
+    let expected = [
+        ("93.184.216.9", "global"),
+        ("100.64.0.9", "cgnat"),
+        ("169.254.1.1", "link_local"),
+        ("192.168.1.5", "private"),
+        ("2001:db8:1::1", "global random"),
+        ("2001:db8:1::5", "global random"),
+        ("2001:db8:1::7e57", "global random temporary"),
+        ("2001:db8:1::abcd", "global random"),
+        ("2001:db8:1:0:211:22ff:fe33:4455", "global eui64"),
+        ("fd00::5", "ula random"),
+        ("fe80::211:22ff:fe33:4455", "link_local eui64"),
+    ];
+    let expected: Vec<(String, String)> = expected
+        .iter()
+        .map(|(ip, kinds)| (ip.to_string(), kinds.to_string()))
+        .collect();
+    assert_eq!(shown, expected);
+    // A filter of each kind takes the addresses shown of it, and no other: with link_local
+    // asked for too, which lets a link-local address be taken at all.
+    for kind in [
+        "global",
+        "private",
+        "ula",
+        "cgnat",
+        "link_local",
+        "eui64",
+        "random",
+        "temporary",
+    ] {
+        let mut of_kind = taken(&format!("address:\n  type: [{kind}]"));
+        of_kind.extend(taken(&format!("address:\n  type: [{kind}, link_local]")));
+        of_kind.sort();
+        of_kind.dedup();
+        let mut said: Vec<String> = expected
+            .iter()
+            .filter(|(_, kinds)| kinds.split(' ').any(|k| k == kind))
+            .map(|(ip, _)| ip.clone())
+            .collect();
+        said.sort();
+        assert_eq!(of_kind, said, "{kind}");
+    }
+}
