@@ -459,7 +459,7 @@ pub fn status(state: &State) -> Value {
                     })
                 })
                 .collect();
-            json!({"mac": host.mac.to_string(), "names": names, "addresses": addresses, "services": services})
+            json!({"mac": host.mac.to_string(), "maker": discovery::vendor::of(host.mac), "locally_administered": host.mac.is_local(), "names": names, "addresses": addresses, "services": services})
         })
         .collect();
     let warnings: Vec<Value> = state

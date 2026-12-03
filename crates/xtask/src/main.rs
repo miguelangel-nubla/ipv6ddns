@@ -5,6 +5,8 @@
 //!   cargo xtask reference  writes docs/reference/configuration.md and providers.md, of the same
 //!   cargo xtask pictures   draws docs/images/<name>-light.svg and -dark.svg, of <name>.report,
 //!                          and architecture-dark.svg, of architecture-light.svg
+//!   cargo xtask oui <csv>...  writes crates/discovery/data/oui.bin, of the IEEE's lists of MAC
+//!                          blocks: see crates/xtask/src/oui.rs
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -13,6 +15,7 @@ use clap::CommandFactory;
 
 #[cfg(test)]
 mod examples;
+mod oui;
 mod pictures;
 mod reference;
 
@@ -94,7 +97,19 @@ fn main() -> ExitCode {
                         .map_err(|error| format!("docs/images/{name}: {error}"))
                 })
             }),
-        _ => Err("the tasks are: man, schema, reference, pictures".to_string()),
+        "oui" => std::env::args()
+            .skip(2)
+            .map(|file| std::fs::read_to_string(&file).map_err(|error| format!("{file}: {error}")))
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(|lists| match lists.is_empty() {
+                true => Err("give the IEEE's CSV files: see crates/xtask/src/oui.rs".to_string()),
+                false => oui::encode(&lists),
+            })
+            .and_then(|registry| {
+                std::fs::write(root().join("crates/discovery/data/oui.bin"), registry)
+                    .map_err(|error| format!("crates/discovery/data/oui.bin: {error}"))
+            }),
+        _ => Err("the tasks are: man, schema, reference, pictures, oui".to_string()),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
