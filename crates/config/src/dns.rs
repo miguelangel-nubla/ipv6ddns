@@ -489,7 +489,11 @@ pub(crate) struct StaleSection {
     /// How long an answer is kept after it ends, up to 7d: 0 for not at all. Default: 1d.
     #[serde(default)]
     keep: Option<Span>,
-    /// When one is told, with a TTL of 30 seconds: `on_failure`, when upstream fails or is
+    /// The TTL a stale answer is told with, from 1s to 5m: how long a client may keep it,
+    /// so how long one that went out of date can be used. Default: 30s, as RFC 8767 advises.
+    #[serde(default)]
+    ttl: Option<Span>,
+    /// When one is told, with the TTL above: `on_failure`, when upstream fails or is
     /// slower than 1.8 seconds, or `at_once`, while upstream is asked behind it. Default:
     /// on_failure.
     #[serde(default)]
@@ -515,7 +519,18 @@ fn cache(
     };
     let stale = section.stale.unwrap_or(StaleSection {
         keep: None,
+        ttl: None,
         answer: None,
+    });
+    let stale_ttl = stale.ttl.map_or(default.stale_ttl, |span| {
+        let seconds = span.0.as_secs();
+        if !(1..=300).contains(&seconds) || span.0.subsec_nanos() != 0 {
+            problems.push(Problem::at(
+                &format!("{path}.cache.stale.ttl"),
+                "a stale answer's TTL is of whole seconds from 1s to 5m, as ttl: 30s",
+            ));
+        }
+        u32::try_from(seconds.clamp(1, 300)).unwrap_or(30)
     });
     let keep = stale.keep.map_or(default.keep, |span| span.0);
     if keep > Duration::from_secs(7 * 86400) {
@@ -539,6 +554,7 @@ fn cache(
         prefetch: section.prefetch.unwrap_or(default.prefetch),
         keep,
         answer,
+        stale_ttl,
     }
 }
 

@@ -38,6 +38,8 @@ pub struct Policy {
     /// How long an answer with records is kept after it ends, stale: of none, not at all.
     pub keep: Duration,
     pub answer: StaleAnswer,
+    /// The TTL a stale answer is told with, in seconds.
+    pub stale_ttl: u32,
 }
 
 impl Default for Policy {
@@ -47,6 +49,7 @@ impl Default for Policy {
             prefetch: true,
             keep: Duration::from_secs(86400),
             answer: StaleAnswer::OnFailure,
+            stale_ttl: STALE_TTL,
         }
     }
 }
@@ -150,6 +153,7 @@ impl Cache {
             prefetch: false,
             keep: Duration::ZERO,
             answer: StaleAnswer::OnFailure,
+            stale_ttl: STALE_TTL,
         })
     }
 
@@ -252,7 +256,8 @@ impl Cache {
         if !fresh {
             let refresh = policy.answer == StaleAnswer::AtOnce && !kept.refreshing;
             kept.refreshing |= refresh;
-            records(&mut answer, &|_| STALE_TTL);
+            let stale_ttl = policy.stale_ttl;
+            records(&mut answer, &|_| stale_ttl);
             return Some(Hit::Stale { answer, refresh });
         }
         let elapsed = u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX);
@@ -549,6 +554,7 @@ mod tests {
             prefetch,
             keep: Duration::from_secs(keep),
             answer,
+            stale_ttl: STALE_TTL,
         })
     }
 
@@ -602,6 +608,21 @@ mod tests {
         let mut off = kept_with(false, 0, StaleAnswer::OnFailure, 10);
         off.put(&asked, &answer("www.example.org.", 100), now);
         assert_eq!(told(off.lookup(&asked, at(95))), Some(("fresh", 5, false)));
+    }
+
+    #[test]
+    fn a_stale_answer_is_told_with_the_ttl_the_policy_gives() {
+        let now = Instant::now();
+        let asked = question("www.example.org.");
+        let mut cache = Cache::with(Policy {
+            stale_ttl: 5,
+            ..Policy::default()
+        });
+        cache.put(&asked, &answer("www.example.org.", 60), now);
+        assert_eq!(
+            told(cache.lookup(&asked, now + Duration::from_secs(61))),
+            Some(("stale", 5, false))
+        );
     }
 
     #[test]

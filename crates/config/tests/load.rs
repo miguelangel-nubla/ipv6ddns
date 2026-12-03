@@ -1768,6 +1768,7 @@ fn a_cache_is_of_its_size_prefetched_and_keeps_stale_answers_a_day_by_default() 
             prefetch: true,
             keep: Duration::from_secs(86400),
             answer: resolver::StaleAnswer::OnFailure,
+            stale_ttl: 30,
         }
     );
     assert_eq!(cache("      size: 0\n").size, 0);
@@ -1793,6 +1794,14 @@ fn a_cache_is_of_its_size_prefetched_and_keeps_stale_answers_a_day_by_default() 
         Duration::ZERO
     );
 
+    assert_eq!(cache("      stale:\n        ttl: 5s\n").stale_ttl, 5);
+    assert_eq!(cache("      stale:\n        ttl: 5m\n").stale_ttl, 300);
+    for wrong in ["0s", "6m", "1500ms"] {
+        said_at(
+            &resolver(&format!("    cache:\n      stale:\n        ttl: {wrong}\n")),
+            "resolvers.lan.cache.stale.ttl",
+        );
+    }
     said_at(
         &resolver("    cache:\n      stale:\n        keep: 8d\n"),
         "resolvers.lan.cache.stale.keep",

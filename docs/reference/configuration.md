@@ -257,7 +257,8 @@ Answers kept stale: of records only, never that there is no such name or no data
 | Key | Takes | |
 |---|---|---|
 | `keep` | duration | How long an answer is kept after it ends, up to 7d: 0 for not at all. Default: 1d. |
-| `answer` | `on_failure`, `at_once` | When one is told, with a TTL of 30 seconds: `on_failure`, when upstream fails or is slower than 1.8 seconds, or `at_once`, while upstream is asked behind it. Default: on_failure. |
+| `ttl` | duration | The TTL a stale answer is told with, from 1s to 5m: how long a client may keep it, so how long one that went out of date can be used. Default: 30s, as RFC 8767 advises. |
+| `answer` | `on_failure`, `at_once` | When one is told, with the TTL above: `on_failure`, when upstream fails or is slower than 1.8 seconds, or `at_once`, while upstream is asked behind it. Default: on_failure. |
 
 ### forward
 
