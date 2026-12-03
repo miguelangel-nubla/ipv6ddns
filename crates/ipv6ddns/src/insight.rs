@@ -10,8 +10,9 @@ use crate::desired::{self, Taken, Trace};
 use crate::report::{Line, Role};
 
 /// Past this many characters, an address's line has the names it went to on a line of their own
-/// under it.
-pub const WIDE: usize = 120;
+/// under it: with the 12 of its indent, the line fits a screen of 100 columns, as `--live` cuts
+/// a line at the screen's width and the names, last on it, would be what it cut.
+pub const WIDE: usize = 88;
 
 /// How many hosts a line lists before it says how many more.
 const LISTED: usize = 6;
@@ -275,21 +276,23 @@ tasks:
         let stop = tokio_util::sync::CancellationToken::new();
         let state = state(&stop).await;
         let drawn = text(&report(&state));
+        // An address's line, and the one under it.
         let line = |starting: &str| {
-            drawn
-                .lines()
-                .find(|line| line.trim_start().starts_with(starting))
-                .unwrap_or_else(|| panic!("no {starting}: {drawn}"))
-                .to_string()
+            let lines: Vec<&str> = drawn.lines().collect();
+            let at = lines
+                .iter()
+                .position(|line| line.trim_start().starts_with(starting))
+                .unwrap_or_else(|| panic!("no {starting}: {drawn}"));
+            (lines[at].to_string(), lines[at + 1].trim().to_string())
         };
-        assert!(
-            line("2001:db8::55").ends_with("  global  random  via ndp  → nas: nas.lan"),
-            "{drawn}"
-        );
-        assert!(
-            line("fd00::55").ends_with("random  via ndp  taken by no task"),
-            "{drawn}"
-        );
+        // Too wide for a screen of 100 columns beside the address: on a line of their own, where
+        // --live, which cuts a line at the screen's width, still shows them.
+        let (global, names) = line("2001:db8::55");
+        assert!(global.ends_with("  global  random  via ndp"), "{drawn}");
+        assert_eq!(names, "→ nas: nas.lan", "{drawn}");
+        let (ula, names) = line("fd00::55");
+        assert!(ula.ends_with("random  via ndp"), "{drawn}");
+        assert_eq!(names, "taken by no task", "{drawn}");
         let tasks = &drawn[drawn.find("\nTasks:\n").unwrap() + 1..];
         let tasks = &tasks[..tasks.find("\n\n").unwrap()];
         assert_eq!(
@@ -325,7 +328,7 @@ Tasks:
             zone: "lan".into(),
             name: name.into(),
         };
-        let line = Line::new(format!("{:<70}", "2001:db8::55   1m   59m"));
+        let line = Line::new(format!("{:<60}", "2001:db8::55   1m   59m"));
         let short = taken("nas.lan");
         let beside = with_taken(line.clone(), &[&short]);
         assert_eq!(beside.text, "2001:db8::55   1m   59m  → everyone: nas.lan");

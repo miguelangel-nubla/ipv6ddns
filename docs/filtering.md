@@ -290,7 +290,7 @@ Addresses without a MAC, such as the network's public IPv4, don't go through fil
 
 The report, `--live` and `/status.json` say what the tasks made of each address, and `--explain` says why. All of them ask the code that makes the records, so what they say is what is written.
 
-Under the hosts found, each address ends with the tasks that took it and the names it went to, as `→ nas: nas.lan, nas.example.com`, or with `taken by no task`. A name is in full where the configuration says its zone's name. When the line would be wider than 120 characters, the names go on a line of their own under the address. `/status.json` has them as each address's `taken`, a list of `task`, `zone`, as the configuration calls it, and `name`.
+Under the hosts found, each address ends with the tasks that took it and the names it went to, as `→ nas: nas.lan, nas.example.com`, or with `taken by no task`. A name is in full where the configuration says its zone's name. When the line would be wider than 100 columns with its indent, the names go on a line of their own under the address, so that `--live`, which cuts a line at the screen's width, still shows them. `/status.json` has them as each address's `taken`, a list of `task`, `zone`, as the configuration calls it, and `name`.
 
 The report's `Tasks:` section has, for each task, how many hosts each filter took, by the first filter that took one of their addresses, and the hosts it took nothing of, by reason. A host's reason is that of the filter that came nearest to taking one of its addresses: the one that got furthest through its rules, in the order a filter tests them: `mac`, `mac_type`, `self`, `service`, then the address's `family`, link-local, `type`, `prefix`, `mask`, `seen`, `not_seen`, and last `prefix_source`.
 
