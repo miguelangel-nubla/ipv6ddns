@@ -355,14 +355,14 @@ A client set to `kids.dns.local.example.com` gets `kids`; one set to `dns.local.
 
 Over HTTPS, a request is the listener's of the name of the TLS handshake, whatever its `Host` header says: the certificate the client checked was that one's. On a shared `https://` entry, every path but `/dns-query` is the web server's of that listener, if it has one, and not found otherwise. Over a shared `tls://` entry, the [keys](#dynamic-updates) are those of the resolver of the listener the TLS handshake named, or of the first listener without a name it knows.
 
-The report shows each shared socket under each resolver, with its listener, the others there, and the clients it gets: `Shared: tls://192.168.1.2:853, listener kids, with lan: the clients that ask kids.dns.local.example.com`. In `/status.json`, it is `shared`, of each resolver.
+The report's `Listeners:` section ends each encrypted socket with the names that reach its listener there: `kids` with `as kids.dns.local.example.com`, and `lan` with `as dns.local.example.com, or no name`, as it also takes the clients that ask no name or a name no listener there has. In `/status.json`, they are `names` and `default`, of each socket under `listeners`. See [In the report](#in-the-report).
 
 ## Encrypted upstream servers
 
 The resolver can ask an upstream server over an encrypted connection. The network in between, such as your ISP's, then can't read the names asked or change the answers.
 
 - **`tls://host[:port]`** is DNS over TLS ([RFC 7858](https://www.rfc-editor.org/rfc/rfc7858)). The port is 853 unless you give another. Nothing goes after the host: a path is only for `https://`.
-- **`https://host[:port]/path`** is DNS over HTTPS ([RFC 8484](https://www.rfc-editor.org/rfc/rfc8484)). The port is 443 unless you give another. The path is where the server answers, and you have to give it. For most servers it is `/dns-query`. Each query is a `POST` of `application/dns-message`, over HTTP/2 when the server supports it. Redirects aren't followed.
+- **`https://host[:port]/path`** is DNS over HTTPS ([RFC 8484](https://www.rfc-editor.org/rfc/rfc8484)). The port is 443 unless you give another. The path is where the server answers, and you have to give it. For most servers it is `/dns-query`. A path other than `/dns-query` may be your account's, as `https://dns.nextdns.io/<id>`, so the report, `/status.json` and `/metrics` show it as `<hidden>`. Each query is a `POST` of `application/dns-message`, over HTTP/2 when the server supports it. Redirects aren't followed.
 
 ```yaml
 listeners:

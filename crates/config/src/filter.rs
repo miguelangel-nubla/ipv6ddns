@@ -128,7 +128,9 @@ pub struct InstancePattern(Vec<char>);
 impl InstancePattern {
     pub fn matches(&self, name: &str) -> bool {
         let name: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
-        // Glob matching with the last star to go back to.
+        // Glob matching with the last star to go back to. Each step moves on in the name or
+        // moves that star's start on, so it is at most the name's length times the pattern's,
+        // of 63 letters at the most, however many stars there are.
         let pattern = &self.0;
         let (mut p, mut n) = (0, 0);
         let mut star: Option<(usize, usize)> = None;
@@ -417,6 +419,8 @@ pub struct MaskedAddress {
 }
 
 impl MaskedAddress {
+    // An address of IPv4 mapped in IPv6 is never seen here as IPv6: whatever tells of a host
+    // makes it IPv4 first (`to_canonical`), so it is compared with a mask of IPv4.
     pub fn matches(&self, address: IpAddr) -> bool {
         match (address, self.value, self.mask) {
             (IpAddr::V6(a), IpAddr::V6(value), IpAddr::V6(mask)) => {

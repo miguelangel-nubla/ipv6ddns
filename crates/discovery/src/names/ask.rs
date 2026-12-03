@@ -15,7 +15,7 @@ use crate::model::{Claim, Event, Hint, Interface, NameOrigin, Protocol, Way, Who
 /// How long a question waits for its answer.
 const WAIT: Duration = Duration::from_secs(5);
 /// How many questions wait at most: past that, no more are asked until some are answered, or
-/// waited long enough.
+/// waited long enough. Those waited long enough go before any is given up.
 const MOST: usize = 1024;
 
 /// The socket a datagram came by, or leaves by.

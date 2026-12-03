@@ -171,6 +171,8 @@ pub async fn run_with(
     let discovery = Discovery::start(config.discovery.clone(), stop.clone())
         .map_err(|error| error.to_string())?;
 
+    // An error of the start after this returns with the tasks still in the set: its drop
+    // aborts them, and main ends with a failure (with --live, the dropped `started` stops it).
     let mut tasks = JoinSet::new();
     let events = crate::events::Events::default();
     let (desired_tx, desired_rx) = watch::channel(Arc::new(Desired::default()));
@@ -436,6 +438,8 @@ pub async fn run_with(
             .as_ref()
             .map(|acme| acme.zone.clone())
             .unwrap_or_default();
+        // Not reached after `started` is sent: the configuration refuses an acme.zone that is
+        // no provider's zone, or whose provider writes no TXT records.
         let Some(provider) = of_zone.get(&zone).cloned() else {
             return Err(format!(
                 "certificates.{}.acme.zone: there is no zone {zone}",

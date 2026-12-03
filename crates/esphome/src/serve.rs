@@ -323,6 +323,10 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         }
                         new
                         };
+                        // Told after the lock is let go. Two keys told out of turn would need
+                        // another client to finish its handshake, hello and key with this new
+                        // key in the moment before this send, so what is told last is what is
+                        // held. The wait for room is of this connection alone, which has the key.
                         if let Some(new) = new {
                             let _ = server.told.send(Told::Key(new)).await;
                         }

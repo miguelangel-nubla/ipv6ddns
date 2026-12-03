@@ -533,4 +533,22 @@ mod tests {
             "{error}"
         );
     }
+
+    #[tokio::test]
+    async fn a_noise_frame_said_again_or_out_of_turn_is_an_error() {
+        // Each frame is opened with the next nonce, so one heard again, or before the one
+        // that came first, does not open.
+        let (mut client, mut device) = both().await;
+        seal(7, b"first", &mut client).unwrap();
+        let second = seal(7, b"second", &mut client).unwrap();
+        let raw = read(&mut &second[..], false, false).await.unwrap();
+        assert!(open(raw, &mut device).is_err());
+
+        let (mut client, mut device) = both().await;
+        let first = seal(7, b"first", &mut client).unwrap();
+        let raw = read(&mut &first[..], false, false).await.unwrap();
+        assert_eq!(open(raw, &mut device).unwrap(), (7, b"first".to_vec()));
+        let raw = read(&mut &first[..], false, false).await.unwrap();
+        assert!(open(raw, &mut device).is_err());
+    }
 }

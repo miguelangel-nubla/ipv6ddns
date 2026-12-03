@@ -52,6 +52,9 @@ fn end(pid: Option<u32>) {
     #[cfg(unix)]
     if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) {
         // Its group, which is its own: a script's curl that hangs goes with the script.
+        // After the program is reaped its id is still the group's while any of the group
+        // lives, and is free only once none does, when the signal finds no one or, for it to
+        // reach another, the ids must wrap round to a new group's leader in between.
         let _ = nix::sys::signal::killpg(
             nix::unistd::Pid::from_raw(pid),
             nix::sys::signal::Signal::SIGKILL,
