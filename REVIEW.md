@@ -430,7 +430,7 @@ The parts:
 - **Two keys given at once.** One write lock. `of_two_keys_given_at_once_one_is_taken`.
 - **The reading task left when `serve` is dropped.** Comment at `reading.abort()` (`serve.rs`).
 - **A Noise frame said again or out of turn.** The receive nonce refuses it. `a_noise_frame_said_again_or_out_of_turn_is_an_error` (`frame.rs`).
-- **A silent client.** Let go after a while. `a_client_is_let_go_after_it_says_nothing_for_a_while` (`serve.rs`).
+- **A silent client.** Pinged after 60 s, let go after 180 s without an answer. `a_client_is_let_go_after_it_says_nothing_for_a_while` (`serve.rs`).
 - **The trusted count going below zero or leaking.** Added once, taken away only if added. `the_trusted_clients_are_counted_after_their_hello`.
 - **A key given while another is told, and a trusted client waiting on room.** Comment "Told after the lock is let go" at `NOISE_ENCRYPTION_SET_KEY_REQUEST` (`serve.rs`).
 - **A state longer than Home Assistant holds.** Cut to 255 characters. Comment at `stated`.
@@ -448,6 +448,8 @@ Nothing at present.
 - **A client that stopped reading blocked its connection.** Now a write has 30 s. `a_client_that_does_not_read_is_let_go` (`serve.rs`).
 - **Entities that came between a client's list and its subscription were never listed.** Now the client is let go to list again. `an_entity_that_comes_between_the_list_and_the_subscription_lets_the_client_go` (`serve.rs`).
 - **The count of trusted clients could arrive out of order.** Now read from the counter itself. No test; `crates/ipv6ddns/src/device.rs: run`.
+- **Home Assistant was let go every 3 minutes, its entities unavailable until it connected again.** aioesphomeapi takes any message of the device's for its ping, so while states come it sends nothing, and the device let it go after 180 s of silence. The device now pings a client quiet for 60 s, as ESPHome's own do, and lets it go only when that goes unanswered. `a_client_told_states_that_answers_the_device_pings_is_kept` (`serve.rs`); aioesphomeapi `connection.py`, "Any valid message from the remote cancels the pending ping".
+- **A name's entities, one set for every name, were all added turned on.** They are listed `disabled_by_default`, for the user to turn on those wanted; the device's own stay on. `tools/esphome-program.py`, run by `tools/live-esphome.sh`, checks it against aioesphomeapi.
 - **No limit on connections per listener, and accept errors retried at once.** Now 32 places, as the Go had, past which a connection is dropped, and 100 ms after a failed accept. `a_listener_lets_go_a_connection_past_its_places` (`crates/ipv6ddns/src/device.rs`).
 
 #### What a user can notice
@@ -455,6 +457,7 @@ Nothing at present.
 - A frozen Home Assistant host no longer shows as connected for ever.
 - A name that appears while Home Assistant reconnects shows up there.
 - A device listener holds 32 connections at the most.
+- Home Assistant is no longer dropped every 3 minutes, and a name's entities are added to it turned off.
 
 ### The packages, the release, CI, the tools and the pages
 

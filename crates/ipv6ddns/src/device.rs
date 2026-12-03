@@ -290,6 +290,8 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
             name: format!("{} {shown}", of.name),
             kind,
             diagnostic,
+            // One of each name: Home Assistant adds them off, and its user turns on those wanted.
+            disabled_by_default: true,
         };
         out.push((
             entity(
@@ -335,6 +337,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
                 icon: "mdi:lan",
             },
             diagnostic: true,
+            disabled_by_default: false,
         },
         Now::Number(hosts as f32),
     ));
@@ -346,6 +349,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
                 icon: "mdi:refresh",
             },
             diagnostic: false,
+            disabled_by_default: false,
         },
         Now::None,
     ));
@@ -590,6 +594,7 @@ mod tests {
                 icon: "",
             },
             diagnostic: false,
+            disabled_by_default: false,
         };
         let text = |text: &str| Now::Text(text.into());
         let ids = |of: &[(Entity, Now)]| -> Vec<String> {
