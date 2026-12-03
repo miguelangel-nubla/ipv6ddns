@@ -843,7 +843,7 @@ fn discovery(state: &State, now: Instant) -> Line {
                 })
                 .collect();
             lines.push(Line::quiet("addresses:").with(of_host));
-            Line::named(&host.mac.to_string(), "").with(lines)
+            host_line(host.mac).with(lines)
         })
         .collect();
     Line::new(format!(
@@ -851,6 +851,24 @@ fn discovery(state: &State, now: Instant) -> Line {
         snapshot.hosts.len()
     ))
     .with(under)
+}
+
+/// Who made a MAC's card, as the IEEE's registry says, or that software gave it: a phone's
+/// private address, a container's or a virtual machine's. None for a block no list has.
+pub fn maker(mac: discovery::Mac) -> Option<String> {
+    match mac.is_local() {
+        true => Some("locally administered".to_string()),
+        false => discovery::vendor::of(mac),
+    }
+}
+
+/// A host's line: its MAC, and after it, as a detail, who made its card.
+fn host_line(mac: discovery::Mac) -> Line {
+    let at = mac.to_string();
+    match maker(mac) {
+        Some(maker) => Line::named(&at, format!("  {maker}")).quiet_from(at.len()),
+        None => Line::named(&at, ""),
+    }
 }
 
 /// What in the configuration runs, and does nothing: as the log said it, once.
@@ -1817,6 +1835,30 @@ blocklists:
         );
     }
 
+    #[test]
+    fn a_host_says_who_made_its_card_or_that_software_gave_its_mac() {
+        for (mac, drawn) in [
+            (
+                [0x00, 0x03, 0x93, 1, 2, 3],
+                "00:03:93:01:02:03  Apple, Inc.",
+            ),
+            (
+                [0x02, 0x03, 0x93, 1, 2, 3],
+                "02:03:93:01:02:03  locally administered",
+            ),
+            (
+                [0xda, 0xa1, 0x19, 1, 2, 3],
+                "da:a1:19:01:02:03  locally administered",
+            ),
+            // A block no list has: the MAC alone.
+            ([0xfc, 0x00, 0x00, 1, 2, 3], "fc:00:00:01:02:03"),
+        ] {
+            let line = host_line(discovery::Mac::new(mac));
+            assert_eq!(line.text, drawn);
+            assert_eq!(line.marks.len(), 1 + usize::from(drawn.len() > 17));
+        }
+    }
+
     #[tokio::test]
     async fn the_discovery_lists_each_host_with_its_names_and_addresses_and_who_told() {
         let stop = tokio_util::sync::CancellationToken::new();
@@ -1884,7 +1926,7 @@ blocklists:
             lines[..3],
             [
                 "Discovery: 1 hosts, 1 named, 2 addresses",
-                "    00:11:22:33:44:55",
+                "    00:11:22:33:44:55  CIMSYS Inc",
                 "        names:",
             ],
             "{drawn}"
@@ -1898,6 +1940,8 @@ blocklists:
         );
         assert_eq!(lines[7], "        addresses:");
         let json = crate::web::status(&state);
+        assert_eq!(json["hosts"][0]["maker"], "CIMSYS Inc");
+        assert_eq!(json["hosts"][0]["locally_administered"], false);
         assert_eq!(
             json["hosts"][0]["services"],
             serde_json::json!([{

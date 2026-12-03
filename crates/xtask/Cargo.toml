@@ -12,6 +12,7 @@ publish.workspace = true
 clap = { workspace = true }
 clap_mangen = { workspace = true }
 config = { workspace = true }
+discovery = { workspace = true }
 ipv6ddns = { path = "../ipv6ddns" }
 serde_json = { workspace = true }
 

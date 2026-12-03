@@ -51,6 +51,8 @@ A switch whose ports each have their own MAC sends LLDP from a port's MAC. Its n
 
 The web report and `--live` show a host's addresses under its MAC, each with how long ago it was first seen, how long it stays, and its [kinds](filtering.md#address), as a filter's `type` names them, as `2001:db8::5  3m10s  56m50s  global random`. `/status.json` has them as the host's `addresses`, each with its `types`, a list in the same order. After the kinds is what the tasks made of the address: `→ nas: nas.lan`, or `taken by no task`; see [why an address is taken or left](filtering.md#why-an-address-is-taken-or-left).
 
+The web report and `--live` show after a host's MAC who made its network card, as the IEEE's registry of MAC blocks names the maker, as `b8:27:eb:12:34:56  Raspberry Pi Foundation`, or `locally administered` for a MAC that software gave rather than the maker: a phone's private address, a container's or a virtual machine's. A MAC of a block the registry doesn't list, or whose holder asked not to be named, shows alone. `/status.json` has them as the host's `maker`, `null` when there is none, and `locally_administered`, `true` or `false`. The registry is built into the program and changes with its releases; `cargo xtask oui` writes it from the IEEE's public lists.
+
 The web report and `--live` show a host's names under its MAC. Each name lists what said it. `/status.json` has them as the host's `names`, with what said each under `said_by`.
 
 Names are useful in two ways:

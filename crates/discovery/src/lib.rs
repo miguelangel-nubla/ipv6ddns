@@ -20,6 +20,7 @@ pub mod sys;
 mod table;
 pub mod tables;
 pub mod traffic;
+pub mod vendor;
 pub mod wire;
 
 pub use discover::{Discovery, Settings};

@@ -4583,6 +4583,7 @@ dependencies = [
  "clap",
  "clap_mangen",
  "config",
+ "discovery",
  "ipv6ddns",
  "jsonschema",
  "serde_json",
