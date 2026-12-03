@@ -816,11 +816,15 @@ fn discovery(state: &State, now: Instant) -> Line {
                         .collect();
                     let ip = address.ip.to_string();
                     // Its kinds, as a filter's `type` names them and by the filter's own test.
-                    let kinds = config::filter::kinds_of(host.mac, address).join(" ");
+                    // None, as of an IPv4-mapped address, leaves no space after the times.
+                    let kinds: String = config::filter::kinds_of(host.mac, address)
+                        .iter()
+                        .map(|kind| format!("  {kind}"))
+                        .collect();
                     Line::address(
                         &ip,
                         format!(
-                            "{:<pad$} {}  {kinds}",
+                            "{:<pad$} {}{kinds}",
                             "",
                             seen(address.first_seen(), address.expires),
                             pad = 48usize.saturating_sub(ip.len())
