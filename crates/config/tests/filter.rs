@@ -619,3 +619,121 @@ fn the_kinds_an_address_is_shown_of_are_those_a_filter_takes_it_by() {
         assert_eq!(of_kind, said, "{kind}");
     }
 }
+
+/// What the filter written in `yaml` says of each address: `taken`, or why it leaves it.
+fn reasons(yaml: &str) -> Vec<(String, String)> {
+    let filter: Filter = serde_json::from_value(config::yaml::tree(yaml).unwrap())
+        .unwrap_or_else(|error| panic!("{yaml}: {error}"));
+    let snapshot = hosts();
+    let mut said: Vec<(IpAddr, String)> = Vec::new();
+    for host in snapshot.hosts.values() {
+        for a in host.addresses.values() {
+            let refusal = filter.refusal(host, a);
+            // The reason and the match are one test: a reason is given of each address the
+            // filter leaves, and of none it takes.
+            assert_eq!(
+                refusal.is_none(),
+                filter.matches(host, a),
+                "{yaml}: {}",
+                a.ip
+            );
+            said.push((a.ip, refusal.map_or("taken".to_string(), |r| r.to_string())));
+        }
+    }
+    said.sort();
+    said.into_iter()
+        .map(|(ip, why)| (ip.to_string(), why))
+        .collect()
+}
+
+#[test]
+fn a_filter_says_why_it_leaves_each_address_it_leaves_and_of_none_it_takes() {
+    // Of filters of every rule: the reason agrees with the match.
+    for yaml in [
+        "{}",
+        "mac: 00:11:22:33:44:55",
+        "mac: 00:11:22:00:00:00/ff:ff:ff:00:00:00",
+        "mac_type: [local]",
+        "mac_type: ['!local', unicast]",
+        "self: true",
+        "self: false",
+        "service: _esphomelib._tcp",
+        "service:\n  type: _raop._tcp\n  instance: '*@Living*'",
+        "address:\n  family: [4]",
+        "address:\n  family: [6]\n  type: [global, '!temporary']",
+        "address:\n  type: [link_local]",
+        "address:\n  type: [eui64]",
+        "address:\n  prefix: 2001:db8:1::/64",
+        "address:\n  mask: ['::5/::ffff']",
+        "address:\n  seen:\n    - protocol: ndp\n      on: eth0",
+        "address:\n  not_seen:\n    - reported:\n        from: leases",
+        "address:\n  seen:\n    - reported:\n        by: mikrotik",
+    ] {
+        reasons(yaml);
+    }
+    let of = |yaml: &str, ip: &str| {
+        reasons(yaml)
+            .into_iter()
+            .find(|(at, _)| at == ip)
+            .map(|(_, why)| why)
+            .unwrap()
+    };
+    let nas = "2001:db8:1:0:211:22ff:fe33:4455";
+    assert_eq!(of("mac: 02:aa:bb:cc:dd:ee", nas), "its MAC is none of mac");
+    assert_eq!(
+        of("mac_type: [local]", nas),
+        "its MAC is not local: mac_type local"
+    );
+    assert_eq!(
+        of("mac_type: ['!global']", nas),
+        "its MAC is global: mac_type !global"
+    );
+    assert_eq!(of("self: true", nas), "it is not this machine's: self true");
+    assert_eq!(
+        of("self: false", "2001:db8:1::1"),
+        "it is this machine's: self false"
+    );
+    assert_eq!(
+        of("service: _airplay._tcp", nas),
+        "it offers no service of service"
+    );
+    assert_eq!(
+        of("address:\n  family: [4]", nas),
+        "it is IPv6: family leaves 6"
+    );
+    assert_eq!(
+        of("{}", "fe80::211:22ff:fe33:4455"),
+        "it is link_local, which type doesn't ask for"
+    );
+    assert_eq!(
+        of("address:\n  type: [ula]", nas),
+        "it is not ula: type ula"
+    );
+    assert_eq!(
+        of("address:\n  type: ['!eui64']", nas),
+        "it is eui64: type !eui64"
+    );
+    assert_eq!(
+        of("address:\n  prefix: 2001:db8:2::/64", nas),
+        "it is not in prefix 2001:db8:2::/64"
+    );
+    assert_eq!(
+        of("address:\n  mask: ['::5/::ffff']", nas),
+        "its bits are not those of mask ::5/::ffff"
+    );
+    assert_eq!(
+        of(
+            "address:\n  seen:\n    - protocol: ndp\n      on: eth1",
+            nas
+        ),
+        "it was never seen by ndp, on eth1: seen"
+    );
+    assert_eq!(
+        of(
+            "address:\n  not_seen:\n    - reported:\n        from: leases",
+            "192.168.1.5"
+        ),
+        "it was seen reported from leases: not_seen"
+    );
+    assert_eq!(of("{}", nas), "taken");
+}

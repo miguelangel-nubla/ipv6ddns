@@ -589,20 +589,37 @@ impl SeenBy {
 }
 
 impl Filter {
-    /// Whether the filter takes this address of this host.
+    /// Whether the filter takes this address of this host: when it has no reason to leave it.
     pub fn matches(&self, host: &Host, address: &Address) -> bool {
+        self.refusal(host, address).is_none()
+    }
+
+    /// Why the filter leaves this address of this host: the first of its rules that doesn't
+    /// hold, in the order it tests them. None, when it takes the address. [`Filter::matches`]
+    /// is this, so the reason given is always the filter's own.
+    pub fn refusal(&self, host: &Host, address: &Address) -> Option<Refusal> {
         let mac = host.mac;
-        (self.mac.is_empty() || self.mac.iter().any(|pattern| pattern.matches(mac)))
-            && self
-                .mac_type
-                .iter()
-                .all(|rule| rule.kind.of(mac) != rule.not)
-            && self.own.is_none_or(|own| own == address.own)
-            && self
-                .service
-                .as_ref()
-                .is_none_or(|service| service.matches(host))
-            && self.address.matches(mac, address)
+        if !(self.mac.is_empty() || self.mac.iter().any(|pattern| pattern.matches(mac))) {
+            return Some(Refusal::Mac);
+        }
+        if let Some(rule) = self
+            .mac_type
+            .iter()
+            .find(|rule| rule.kind.of(mac) == rule.not)
+        {
+            return Some(Refusal::MacType(*rule));
+        }
+        if let Some(own) = self.own.filter(|own| *own != address.own) {
+            return Some(Refusal::Own(own));
+        }
+        if self
+            .service
+            .as_ref()
+            .is_some_and(|service| !service.matches(host))
+        {
+            return Some(Refusal::Service);
+        }
+        self.address.refusal(mac, address)
     }
 
     /// The MACs whose stable IPv6 address, the one made of the MAC, the filter asks for: those
@@ -621,7 +638,7 @@ impl Filter {
 }
 
 impl AddressFilter {
-    fn matches(&self, mac: Mac, address: &Address) -> bool {
+    fn refusal(&self, mac: Mac, address: &Address) -> Option<Refusal> {
         let ip = address.ip;
         let family = if ip.is_ipv4() { Family::V4 } else { Family::V6 };
         let families: &[Family] = if self.family.is_empty() {
@@ -629,31 +646,181 @@ impl AddressFilter {
         } else {
             &self.family
         };
+        if !families.contains(&family) {
+            return Some(Refusal::Family(family));
+        }
         // An address that works on its own link alone is in no record unless the filter asks for
         // it by its kind: a name with it would be of no use to anyone on another link.
         let asks_link_local = self
             .kinds
             .iter()
             .any(|rule| rule.kind == Kind::LinkLocal && !rule.not);
-        families.contains(&family)
-            && (asks_link_local || !is_kind(Kind::LinkLocal, mac, address))
-            && self
-                .kinds
-                .iter()
-                .all(|rule| is_kind(rule.kind, mac, address) != rule.not)
-            && self.prefix.is_none_or(|prefix| prefix.contains(ip))
-            // Every rule of a filter must hold: one or another is a filter for each.
-            && self.mask.iter().all(|masked| masked.matches(ip))
-            && self.seen.iter().all(|seen| {
-                address
-                    .records
-                    .iter()
-                    .any(|record| seen.matches(&record.origin))
-            })
-            && !address
+        if !asks_link_local && is_kind(Kind::LinkLocal, mac, address) {
+            return Some(Refusal::LinkLocal);
+        }
+        if let Some(rule) = self
+            .kinds
+            .iter()
+            .find(|rule| is_kind(rule.kind, mac, address) == rule.not)
+        {
+            return Some(Refusal::Kind(*rule));
+        }
+        if let Some(prefix) = self.prefix.filter(|prefix| !prefix.contains(ip)) {
+            return Some(Refusal::Prefix(prefix));
+        }
+        // Every rule of a filter must hold: one or another is a filter for each.
+        if let Some(masked) = self.mask.iter().find(|masked| !masked.matches(ip)) {
+            return Some(Refusal::Mask(*masked));
+        }
+        let seen_so = |seen: &SeenBy| {
+            address
                 .records
                 .iter()
-                .any(|r| self.not_seen.iter().any(|seen| seen.matches(&r.origin)))
+                .any(|record| seen.matches(&record.origin))
+        };
+        if let Some(seen) = self.seen.iter().find(|seen| !seen_so(seen)) {
+            return Some(Refusal::NotSeen(seen.clone()));
+        }
+        if let Some(seen) = self.not_seen.iter().find(|seen| seen_so(seen)) {
+            return Some(Refusal::Seen(seen.clone()));
+        }
+        None
+    }
+}
+
+/// Why a filter leaves an address: the rule of it that doesn't hold.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Refusal {
+    /// The host's MAC is none of `mac`.
+    Mac,
+    /// The host's MAC is not of the kind the rule asks, or is of the kind it refuses.
+    MacType(MacTypeRule),
+    /// `self` asks for this machine's own addresses (true), or for all but those (false).
+    Own(bool),
+    /// The host offers no service of `service`.
+    Service,
+    /// The address is of this family, which `family` leaves.
+    Family(Family),
+    /// The address is of its link alone, and `type` doesn't ask for `link_local`.
+    LinkLocal,
+    /// The address is not of the kind the rule asks, or is of the kind it refuses.
+    Kind(KindRule),
+    /// The address is outside `prefix`.
+    Prefix(Prefix),
+    /// The address's bits are not those of this `mask`.
+    Mask(MaskedAddress),
+    /// The address was never seen in this way of `seen`.
+    NotSeen(SeenBy),
+    /// The address was seen in this way of `not_seen`.
+    Seen(SeenBy),
+}
+
+impl Refusal {
+    /// How far the filter got before it left the address: the later its rule, the nearer it
+    /// came to taking it.
+    pub fn stage(&self) -> u8 {
+        match self {
+            Self::Mac => 0,
+            Self::MacType(_) => 1,
+            Self::Own(_) => 2,
+            Self::Service => 3,
+            Self::Family(_) => 4,
+            Self::LinkLocal => 5,
+            Self::Kind(_) => 6,
+            Self::Prefix(_) => 7,
+            Self::Mask(_) => 8,
+            Self::NotSeen(_) => 9,
+            Self::Seen(_) => 10,
+        }
+    }
+}
+
+fn mac_type_name(kind: MacType) -> &'static str {
+    MAC_TYPES
+        .iter()
+        .find(|(_, known)| *known == kind)
+        .map_or("", |(name, _)| *name)
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    KINDS
+        .iter()
+        .find(|(_, known)| *known == kind)
+        .map_or("", |(name, _)| *name)
+}
+
+impl fmt::Display for Refusal {
+    /// In a few words, with the rule of the filter that leaves the address.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Mac => f.write_str("its MAC is none of mac"),
+            Self::MacType(rule) if rule.not => {
+                write!(f, "its MAC is {0}: mac_type !{0}", mac_type_name(rule.kind))
+            }
+            Self::MacType(rule) => {
+                write!(
+                    f,
+                    "its MAC is not {0}: mac_type {0}",
+                    mac_type_name(rule.kind)
+                )
+            }
+            Self::Own(true) => f.write_str("it is not this machine's: self true"),
+            Self::Own(false) => f.write_str("it is this machine's: self false"),
+            Self::Service => f.write_str("it offers no service of service"),
+            Self::Family(Family::V4) => f.write_str("it is IPv4: family leaves 4"),
+            Self::Family(Family::V6) => f.write_str("it is IPv6: family leaves 6"),
+            Self::LinkLocal => f.write_str("it is link_local, which type doesn't ask for"),
+            Self::Kind(rule) if rule.not => write!(f, "it is {0}: type !{0}", kind_name(rule.kind)),
+            Self::Kind(rule) => write!(f, "it is not {0}: type {0}", kind_name(rule.kind)),
+            Self::Prefix(prefix) => write!(f, "it is not in prefix {prefix}"),
+            Self::Mask(masked) => write!(f, "its bits are not those of mask {masked}"),
+            Self::NotSeen(seen) => write!(f, "it was never seen {seen}: seen"),
+            Self::Seen(seen) => write!(f, "it was seen {seen}: not_seen"),
+        }
+    }
+}
+
+impl fmt::Display for MaskedAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.value, self.mask)
+    }
+}
+
+impl fmt::Display for SeenBy {
+    /// As `by ndp, answered, on eth0`, or `reported by mikrotik from leases`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(reported) = &self.reported {
+            let mut said = "reported".to_string();
+            if !reported.by.is_empty() {
+                said.push_str(&format!(" by {}", reported.by.join(" or ")));
+            }
+            if !reported.from.is_empty() {
+                let from: Vec<&str> = reported
+                    .from
+                    .iter()
+                    .map(|table| match table {
+                        TableName::Neighbors => "neighbors",
+                        TableName::Leases => "leases",
+                    })
+                    .collect();
+                said.push_str(&format!(" from {}", from.join(" or ")));
+            }
+            parts.push(said);
+        }
+        if let Some(protocol) = self.protocol {
+            parts.push(format!("by {}", format!("{protocol:?}").to_lowercase()));
+        }
+        if let Some(way) = self.way {
+            parts.push(format!("{way:?}").to_lowercase());
+        }
+        if !self.on.is_empty() {
+            parts.push(format!("on {}", self.on.join(" or ")));
+        }
+        if parts.is_empty() {
+            return f.write_str("in any way");
+        }
+        f.write_str(&parts.join(", "))
     }
 }
 
