@@ -193,7 +193,7 @@ So when a name's domain changes, because you changed its host name or its zone i
 
 A zone whose provider tells its name, as Route 53 does, has its names' entities once ipv6ddns has asked it.
 
-Home Assistant reads the list of entities only when it connects, so the device ends the connection to give it a new one, and Home Assistant connects again at once. To keep that rare, while Home Assistant is connected the list grows at most once every 10 minutes: a name that appears in between, such as one a template or a DHCP server gives, gets its entities then. An entity is never taken away while ipv6ddns runs. When its name goes, its state is unknown until the name comes back.
+Home Assistant reads the list of entities only when it connects. So that it is never let go for a new one, the list doesn't grow while Home Assistant is connected: a name that appears meanwhile, such as one a template or a DHCP server gives, gets its entities at Home Assistant's next connection, as after a restart of Home Assistant or of ipv6ddns, or a reload of the integration. A name's entities are added turned off: turn on those you want. An entity is never taken away while ipv6ddns runs. When its name goes, its state is unknown until the name comes back.
 
 Inside, the device knows an entity by the zone, as the configuration calls it, and the name in full, such as `cloudflare_www_example_com_addresses`. Two names can give the same id, like `a-b.example.com` and `a.b.example.com` of one zone. Each then gets a hash added, such as `cloudflare_a_b_example_com_1f0c2a9e_addresses`. They stay two entities.
 
