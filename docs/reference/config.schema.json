@@ -3481,15 +3481,16 @@
           ],
           "description": "The servers that look up an upstream given by host name, and nothing else: each an\naddress."
         },
-        "cache_size": {
-          "type": [
-            "integer",
-            "null"
+        "cache": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheSection"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "format": "uint",
-          "minimum": 0,
-          "description": "How many answers of its upstream servers it keeps. Default: 10000.",
-          "default": null
+          "description": "How it keeps the answers of its upstream servers."
         },
         "records": {
           "type": "array",
@@ -3541,6 +3542,78 @@
         }
       },
       "description": "A DNS server for the clients of the network."
+    },
+    "CacheSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint",
+          "minimum": 0,
+          "description": "How many answers it keeps, the stale with the rest: 0 for none. Default: 10000.",
+          "default": null
+        },
+        "prefetch": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether an answer asked in the last tenth of its TTL, of 10 seconds or more, is asked\nagain behind it, so that it doesn't end while it is used. Default: true.",
+          "default": null
+        },
+        "stale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StaleSection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Answers kept after their TTL ends, to tell when upstream fails (RFC 8767)."
+        }
+      },
+      "description": "The cache of a resolver's upstream answers."
+    },
+    "StaleSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "keep": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long an answer is kept after it ends, up to 7d: 0 for not at all. Default: 1d."
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/StaleAnswerSetting"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "When one is told, with a TTL of 30 seconds: `on_failure`, when upstream fails or is\nslower than 1.8 seconds, or `at_once`, while upstream is asked behind it. Default:\non_failure."
+        }
+      },
+      "description": "Answers kept stale: of records only, never that there is no such name or no data."
+    },
+    "StaleAnswerSetting": {
+      "type": "string",
+      "enum": [
+        "on_failure",
+        "at_once"
+      ]
     },
     "PrivateReverseSetting": {
       "type": "string",
