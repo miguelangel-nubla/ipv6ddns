@@ -11,7 +11,7 @@ use tracing::debug;
 
 use crate::frame::{self, Mode, Raw, Refused};
 use crate::messages::{self as m, id};
-use crate::{Entities, Entity, Kind, Server, State, Told};
+use crate::{Entities, Entity, Kind, Server, State, SubDevice, Told};
 
 /// How long a connection may say nothing: Home Assistant asks every minute whether the
 /// device is there.
@@ -48,6 +48,7 @@ fn listed(entity: &Entity) -> (u32, Vec<u8>) {
                 icon: (*icon).to_string(),
                 entity_category: category,
                 disabled_by_default: entity.disabled_by_default,
+                device_id: entity.device.as_ref().map_or(0, |device| device.id),
                 device_class: (*device_class).to_string(),
             },
         ),
@@ -61,6 +62,7 @@ fn listed(entity: &Entity) -> (u32, Vec<u8>) {
                 icon: String::new(),
                 entity_category: category,
                 disabled_by_default: entity.disabled_by_default,
+                device_id: entity.device.as_ref().map_or(0, |device| device.id),
             },
         ),
         Kind::Count { unit, icon } => message(
@@ -76,6 +78,7 @@ fn listed(entity: &Entity) -> (u32, Vec<u8>) {
                 state_class: 1,
                 entity_category: category,
                 disabled_by_default: entity.disabled_by_default,
+                device_id: entity.device.as_ref().map_or(0, |device| device.id),
             },
         ),
         Kind::Button { icon } => message(
@@ -87,6 +90,7 @@ fn listed(entity: &Entity) -> (u32, Vec<u8>) {
                 icon: (*icon).to_string(),
                 entity_category: category,
                 disabled_by_default: entity.disabled_by_default,
+                device_id: entity.device.as_ref().map_or(0, |device| device.id),
                 device_class: String::new(),
             },
         ),
@@ -96,6 +100,7 @@ fn listed(entity: &Entity) -> (u32, Vec<u8>) {
 /// What tells a client what an entity is now: none, of a button, which is nothing.
 fn stated(entity: &Entity, state: &State) -> Option<(u32, Vec<u8>)> {
     let key = entity.key();
+    let device_id = entity.device.as_ref().map_or(0, |device| device.id);
     Some(match (&entity.kind, state) {
         (Kind::Button { .. }, _) => return None,
         (Kind::Text { .. }, State::Text(text)) => message(
@@ -105,6 +110,7 @@ fn stated(entity: &Entity, state: &State) -> Option<(u32, Vec<u8>)> {
                 // A state of Home Assistant's holds 255 characters.
                 state: text.chars().take(255).collect(),
                 missing_state: false,
+                device_id,
             },
         ),
         (Kind::Text { .. }, _) => message(
@@ -113,6 +119,7 @@ fn stated(entity: &Entity, state: &State) -> Option<(u32, Vec<u8>)> {
                 key,
                 state: String::new(),
                 missing_state: true,
+                device_id,
             },
         ),
         (Kind::Problem, State::On(on)) => message(
@@ -121,6 +128,7 @@ fn stated(entity: &Entity, state: &State) -> Option<(u32, Vec<u8>)> {
                 key,
                 state: *on,
                 missing_state: false,
+                device_id,
             },
         ),
         (Kind::Problem, _) => message(
@@ -129,6 +137,7 @@ fn stated(entity: &Entity, state: &State) -> Option<(u32, Vec<u8>)> {
                 key,
                 state: false,
                 missing_state: true,
+                device_id,
             },
         ),
         (Kind::Count { .. }, State::Number(number)) => message(
@@ -137,6 +146,7 @@ fn stated(entity: &Entity, state: &State) -> Option<(u32, Vec<u8>)> {
                 key,
                 state: *number,
                 missing_state: false,
+                device_id,
             },
         ),
         (Kind::Count { .. }, _) => message(
@@ -145,9 +155,27 @@ fn stated(entity: &Entity, state: &State) -> Option<(u32, Vec<u8>)> {
                 key,
                 state: 0.0,
                 missing_state: true,
+                device_id,
             },
         ),
     })
+}
+
+/// The sub-devices of the entities, once each.
+fn devices(all: &Entities) -> Vec<m::SubDeviceInfo> {
+    let mut devices: Vec<&SubDevice> = all
+        .iter()
+        .filter_map(|(entity, _)| entity.device.as_ref())
+        .collect();
+    devices.sort();
+    devices.dedup();
+    devices
+        .into_iter()
+        .map(|device| m::SubDeviceInfo {
+            device_id: device.id,
+            name: device.name.clone(),
+        })
+        .collect()
 }
 
 /// The ids of the entities, in their order.
@@ -271,6 +299,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         manufacturer: "ipv6ddns".to_string(),
                         friendly_name: server.device.friendly_name.clone(),
                         api_encryption_supported: true,
+                        devices: devices(&entities.borrow()),
                         api_encryption_provisionable: server.provisioning && server.key.read().unwrap_or_else(PoisonError::into_inner).is_none(),
                     })),
                     id::LIST_ENTITIES_REQUEST => {
@@ -421,6 +450,7 @@ mod tests {
             kind,
             diagnostic: false,
             disabled_by_default: false,
+            device: None,
         }
     }
 

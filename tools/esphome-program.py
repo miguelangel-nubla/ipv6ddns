@@ -10,6 +10,7 @@ import base64
 import sys
 
 from aioesphomeapi import APIClient
+from aioesphomeapi.model import build_device_unique_id
 
 ZERO_NOISE_PSK = base64.b64encode(bytes(32)).decode()
 KEY = base64.b64encode(bytes(range(40, 72))).decode()
@@ -26,8 +27,20 @@ async def main():
 
     client = APIClient(host, port, None, noise_psk=KEY)
     await client.connect(login=True)
+    info = await client.device_info()
     entities, _ = await client.list_entities_services()
     by_id = {entity.object_id: entity for entity in entities}
+    # A zone's names are of a sub-device of the zone's: Home Assistant knows an entity by its
+    # sub-device and its name, so a name in two zones is two entities.
+    devices = {device.device_id: device.name for device in info.devices}
+    assert list(devices.values()) == ["ipv6ddns home"], devices
+    (zone,) = devices
+    assert zone != 0, devices
+    name = by_id["home_vpn_lan_example_com_addresses"]
+    assert name.device_id == zone, name
+    assert by_id["update_now"].device_id == 0, by_id["update_now"]
+    mac = info.mac_address
+    assert build_device_unique_id(mac, name, version=3) == f"{mac}/{zone}/text_sensor/vpn.lan.example.com addresses"
     assert sorted(by_id) == ["discovered_hosts", "home_vpn_lan_example_com_addresses", "update_now"], sorted(by_id)
     assert by_id["home_vpn_lan_example_com_addresses"].name == "vpn.lan.example.com addresses"
     # A name's entities are many: Home Assistant adds them off. The device's own are on.

@@ -57,6 +57,18 @@ pub struct Entity {
     /// Whether Home Assistant adds it turned off, for its user to turn on: of entities there
     /// are many of, of which a user wants a few.
     pub disabled_by_default: bool,
+    /// The sub-device it is of, in Home Assistant: none, of the device itself. Home Assistant
+    /// knows an entity by its sub-device and its name, so two sub-devices may have entities of
+    /// one name.
+    pub device: Option<SubDevice>,
+}
+
+/// A device of the device's own, which Home Assistant shows apart, as linked to it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SubDevice {
+    /// Not 0, which is the device itself: the same at every start.
+    pub id: u32,
+    pub name: String,
 }
 
 impl Entity {
@@ -130,6 +142,7 @@ mod tests {
             kind: Kind::Problem,
             diagnostic: false,
             disabled_by_default: false,
+            device: None,
         };
         // FNV-1 of "addresses", as ESPHome's fnv1_hash gives it. Go's ipv6ddns took FNV-1a.
         assert_eq!(entity("addresses").key(), 0xb79c_71db);

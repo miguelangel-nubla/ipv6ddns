@@ -17,6 +17,7 @@ fn entity(id: &str, name: &str, kind: Kind) -> Entity {
         kind,
         diagnostic: false,
         disabled_by_default: false,
+        device: None,
     }
 }
 

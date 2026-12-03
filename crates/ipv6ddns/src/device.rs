@@ -9,7 +9,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use base64::Engine;
-use esphome::{Device, Entities, Entity, Kind, Server, State as Now, Told};
+use esphome::{Device, Entities, Entity, Kind, Server, State as Now, SubDevice, Told};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use tokio::net::TcpListener;
@@ -216,23 +216,17 @@ struct Of {
     failed: bool,
 }
 
-/// What each name is shown as in Home Assistant, which knows an entity by its name: the name, and
-/// of a name that is in more than one zone, the zone after it, so that no two are the same.
-fn shown(names: &[Of]) -> Vec<String> {
-    let mut zones: BTreeMap<&str, usize> = BTreeMap::new();
-    for of in names {
-        *zones.entry(of.name.as_str()).or_default() += 1;
+/// The sub-device of a zone's names, in Home Assistant. It knows an entity by its sub-device and
+/// its name, and a name is one of a zone: a name in two zones is two entities, each of its zone.
+/// Its id is of the zone's key, the same at every start, and never 0, the device's own.
+fn zone_device(zone: &str) -> SubDevice {
+    let id = zone.bytes().fold(2_166_136_261u32, |hash, byte| {
+        hash.wrapping_mul(16_777_619) ^ u32::from(byte)
+    });
+    SubDevice {
+        id: id.max(1),
+        name: format!("ipv6ddns {zone}"),
     }
-    names
-        .iter()
-        .map(|of| {
-            if zones.get(of.name.as_str()).is_some_and(|count| *count > 1) {
-                format!("{} ({})", of.name, of.zone)
-            } else {
-                of.name.clone()
-            }
-        })
-        .collect()
 }
 
 /// The entities of the state as it is now.
@@ -291,8 +285,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
             .or_default() += 1;
     }
     let mut out = Vec::new();
-    let labels = shown(&names);
-    for (of, label) in names.iter().zip(&labels) {
+    for of in &names {
         let mut id = plain(&format!("{}_{}", of.zone, of.name));
         if ids.get(&id).is_some_and(|count| *count > 1) {
             let hash = Sha1::digest(format!("{}/{}", of.zone, of.name));
@@ -304,11 +297,12 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
         // What a name's update did is a diagnostic, beside its addresses, which are its state.
         let entity = |suffix: &str, shown: &str, kind: Kind, diagnostic: bool| Entity {
             id: format!("{id}_{suffix}"),
-            name: format!("{label} {shown}"),
+            name: format!("{} {shown}", of.name),
             kind,
             diagnostic,
             // One of each name: Home Assistant adds them off, and its user turns on those wanted.
             disabled_by_default: true,
+            device: Some(zone_device(&of.zone)),
         };
         out.push((
             entity(
@@ -355,6 +349,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
             },
             diagnostic: true,
             disabled_by_default: false,
+            device: None,
         },
         Now::Number(hosts as f32),
     ));
@@ -367,6 +362,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
             },
             diagnostic: false,
             disabled_by_default: false,
+            device: None,
         },
         Now::None,
     ));
@@ -606,28 +602,14 @@ mod tests {
     }
 
     #[test]
-    fn a_name_in_two_zones_is_shown_with_its_zone() {
-        // Home Assistant makes an entity's unique id of its name: two alike, it keeps one.
-        let of = |zone: &str, name: &str| Of {
-            zone: zone.into(),
-            name: name.into(),
-            addresses: Vec::new(),
-            updated: None,
-            failed: false,
-        };
-        let names = [
-            of("lan", "nas.example.com"),
-            of("local", "nas.example.com"),
-            of("lan", "tv.example.com"),
-        ];
-        assert_eq!(
-            shown(&names),
-            [
-                "nas.example.com (lan)",
-                "nas.example.com (local)",
-                "tv.example.com"
-            ]
-        );
+    fn each_zone_is_a_sub_device_of_its_own() {
+        // Home Assistant makes an entity's unique id of its sub-device and its name: a name in
+        // two zones is two entities only if the zones are two sub-devices.
+        let (lan, local) = (zone_device("lan"), zone_device("local"));
+        assert_ne!(lan.id, local.id);
+        assert_ne!(lan.id, 0, "0 is the device itself");
+        assert_eq!(lan, zone_device("lan"), "the same at every start");
+        assert_eq!(lan.name, "ipv6ddns lan");
     }
 
     #[test]
@@ -648,6 +630,7 @@ mod tests {
             },
             diagnostic: false,
             disabled_by_default: false,
+            device: None,
         };
         let text = |text: &str| Now::Text(text.into());
         let ids = |of: &[(Entity, Now)]| -> Vec<String> {
