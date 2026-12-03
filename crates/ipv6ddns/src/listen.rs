@@ -660,13 +660,24 @@ impl Bound {
                         // resolver has: one with none serves no one.
                         let mut open = Vec::new();
                         for (key, want) in wanted.iter().filter(|(key, _)| serving.contains_key(key)) {
-                            for plan in &want.plans {
+                            let named: Vec<crate::encrypted::Named> = want
+                                .plans
+                                .iter()
+                                .map(|plan| crate::encrypted::Named {
+                                    server_name: plan.server_name.clone(),
+                                    certificate: plan.certificate.as_ref().map(|cert| cert.names()).unwrap_or_default(),
+                                })
+                                .collect();
+                            for (at, plan) in want.plans.iter().enumerate() {
                                 // DNS has a socket of UDP and one of TCP: told once.
                                 if want.scheme == Scheme::Dns && key.0 == Proto::Tcp {
                                     continue;
                                 }
+                                let encrypted = want.scheme.encrypted();
                                 open.push(crate::app::Socket {
                                     listener: plan.listener.clone(),
+                                    names: if encrypted { crate::encrypted::reaching(&named, at) } else { Vec::new() },
+                                    default: encrypted && at == 0,
                                     resolver: plan.resolver.as_ref().map(|runtime| runtime.name.clone()),
                                     scheme: want.scheme.name(),
                                     at: key.1,

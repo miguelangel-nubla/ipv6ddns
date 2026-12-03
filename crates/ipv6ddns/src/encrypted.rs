@@ -56,26 +56,71 @@ pub struct Member {
 /// 2. else the first whose certificate is for that name;
 /// 3. else, of a client that asks no name, or a name of none, the first.
 pub fn choose(members: &[Member], asked: Option<&str>) -> usize {
+    let listeners: Vec<Named> = members
+        .iter()
+        .map(|member| Named {
+            server_name: member.server_name.clone(),
+            certificate: member.certificate.names(),
+        })
+        .collect();
+    pick(&listeners, asked)
+}
+
+/// Of a listener at a shared address and port, what tells it from the others there.
+#[derive(Clone, Debug, Default)]
+pub struct Named {
+    pub server_name: Option<String>,
+    /// The names of its certificate, as it is for them.
+    pub certificate: Vec<String>,
+}
+
+/// [`choose`], of the names alone.
+pub fn pick(listeners: &[Named], asked: Option<&str>) -> usize {
     let Some(asked) = asked.map(|name| name.trim_end_matches('.').to_ascii_lowercase()) else {
         return 0;
     };
-    let named = members.iter().position(|member| {
-        member
+    let named = listeners.iter().position(|listener| {
+        listener
             .server_name
             .as_deref()
             .is_some_and(|name| name.eq_ignore_ascii_case(&asked))
     });
     named
         .or_else(|| {
-            members.iter().position(|member| {
-                member
-                    .certificate
-                    .names()
-                    .iter()
-                    .any(|name| is_for(name, &asked))
-            })
+            listeners
+                .iter()
+                .position(|listener| listener.certificate.iter().any(|name| is_for(name, &asked)))
         })
         .unwrap_or(0)
+}
+
+/// The names a client asks to reach the listener `at` among those of one address and port,
+/// as [`pick`] chooses: its `server_name`, or else those of its certificate that no other
+/// takes first; each with whether its certificate is for it. A wildcard stands for the names
+/// under it.
+pub fn reaching(listeners: &[Named], at: usize) -> Vec<(String, bool)> {
+    let Some(listener) = listeners.get(at) else {
+        return Vec::new();
+    };
+    let asked: Vec<String> = match &listener.server_name {
+        Some(name) => vec![name.to_ascii_lowercase()],
+        None => listener.certificate.clone(),
+    };
+    asked
+        .into_iter()
+        .filter(|name| {
+            // A wildcard is tried as a name under it.
+            let tried = match name.strip_prefix("*.") {
+                Some(above) => format!("any.{above}"),
+                None => name.clone(),
+            };
+            pick(listeners, Some(&tried)) == at
+        })
+        .map(|name| {
+            let covered = listener.certificate.iter().any(|of| is_for(of, &name));
+            (name, covered)
+        })
+        .collect()
 }
 
 /// Shows one certificate, whatever is asked: the listener was chosen already.
@@ -1313,5 +1358,67 @@ mod tests {
         }
         assert!(free.is_some(), "the UDP socket of QUIC is free again");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+#[cfg(test)]
+mod reaching_tests {
+    use super::*;
+
+    fn named(server_name: Option<&str>, certificate: &[&str]) -> Named {
+        Named {
+            server_name: server_name.map(str::to_string),
+            certificate: certificate.iter().map(|name| name.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn the_names_that_reach_a_listener_are_those_the_choice_gives_it() {
+        let wildcard = ["dns.local.example", "*.dns.local.example"];
+        // Two listeners of one certificate, told apart by their server_name.
+        let shared = [
+            named(Some("dns.local.example"), &wildcard),
+            named(Some("kids.dns.local.example"), &wildcard),
+        ];
+        assert_eq!(
+            reaching(&shared, 0),
+            [("dns.local.example".to_string(), true)]
+        );
+        assert_eq!(
+            reaching(&shared, 1),
+            [("kids.dns.local.example".to_string(), true)]
+        );
+        // Without server_name, the names of each one's certificate that no one before takes.
+        let own = [
+            named(None, &["a.example", "both.example"]),
+            named(None, &["b.example", "both.example", "*.b.example"]),
+        ];
+        assert_eq!(
+            reaching(&own, 0),
+            [
+                ("a.example".to_string(), true),
+                ("both.example".to_string(), true)
+            ]
+        );
+        assert_eq!(
+            reaching(&own, 1),
+            [
+                ("b.example".to_string(), true),
+                ("*.b.example".to_string(), true)
+            ]
+        );
+        // A server_name its certificate is not for.
+        let wrong = [named(Some("other.example"), &["a.example"])];
+        assert_eq!(reaching(&wrong, 0), [("other.example".to_string(), false)]);
+        // Each name shown is chosen for its listener, by the choice the server makes.
+        for listeners in [&shared[..], &own[..], &wrong[..]] {
+            for at in 0..listeners.len() {
+                for (name, _) in reaching(listeners, at) {
+                    let asked = name.replace('*', "any");
+                    assert_eq!(pick(listeners, Some(&asked)), at, "{name}");
+                }
+            }
+            assert_eq!(pick(listeners, None), 0, "no name is the first's");
+        }
     }
 }

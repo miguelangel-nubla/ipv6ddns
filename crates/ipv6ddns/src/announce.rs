@@ -508,6 +508,8 @@ mod network {
         fn socket(scheme: &'static str, at: SocketAddr) -> crate::app::Socket {
             crate::app::Socket {
                 listener: "lan".into(),
+                names: Vec::new(),
+                default: false,
                 resolver: None,
                 scheme,
                 at,

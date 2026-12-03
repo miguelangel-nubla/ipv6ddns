@@ -595,18 +595,83 @@ fn listeners(state: &State) -> Option<Line> {
     if sockets.is_empty() {
         return None;
     }
-    let mut under: Vec<Line> = Vec::new();
+    // Each listener's, in the order it was first met: DNS, then the encrypted, IPv4 first.
+    let rank = |scheme: &str| {
+        ["dns", "tls", "quic", "https", "http", "esphome"]
+            .iter()
+            .position(|of| *of == scheme)
+            .unwrap_or(usize::MAX)
+    };
+    let mut listeners: Vec<(String, Vec<crate::app::Socket>)> = Vec::new();
     for socket in sockets {
-        let at = Line::address(&socket.told(), "");
-        match under
+        match listeners
             .iter_mut()
-            .find(|line| line.text == format!("{}:", socket.listener))
+            .find(|(name, _)| *name == socket.listener)
         {
-            Some(line) => line.under.push(at),
-            None => under.push(Line::named(&socket.listener, ":").with(vec![at])),
+            Some((_, of)) => of.push(socket),
+            None => listeners.push((socket.listener.clone(), vec![socket])),
         }
     }
+    let wide = listeners
+        .iter()
+        .flat_map(|(_, of)| of.iter().map(|socket| socket.told().chars().count()))
+        .max()
+        .unwrap_or(0);
+    let under = listeners
+        .into_iter()
+        .map(|(name, mut of)| {
+            of.sort_by(|a, b| {
+                (rank(a.scheme), a.at.is_ipv6(), a.at.ip(), a.at.port()).cmp(&(
+                    rank(b.scheme),
+                    b.at.is_ipv6(),
+                    b.at.ip(),
+                    b.at.port(),
+                ))
+            });
+            let lines = of.iter().map(listening).map(|(told, names)| {
+                let pad = wide.saturating_sub(told.chars().count());
+                match names {
+                    None => Line::address(&told, ""),
+                    Some(names) => {
+                        let mut line = Line::address(&told, format!("{:pad$}    as ", ""));
+                        let mut first = true;
+                        for (name, covered) in names {
+                            if !first {
+                                line.text.push_str(", ");
+                            }
+                            first = false;
+                            let start = line.text.len();
+                            line.text.push_str(&name);
+                            if name != "or no name" {
+                                let end = line.text.len();
+                                line = line.mark(start..end, Role::Name);
+                            }
+                            if !covered {
+                                line.text.push_str(" (not in its certificate)");
+                                line = line.mood(Mood::Waits);
+                            }
+                        }
+                        line
+                    }
+                }
+            });
+            Line::named(&name, ":").with(lines.collect())
+        })
+        .collect();
     Some(Line::new("Listeners:").with(under))
+}
+
+/// A socket as it is told: where, and of an encrypted one, the names it is reached by.
+fn listening(socket: &crate::app::Socket) -> (String, Option<Vec<(String, bool)>>) {
+    let told = socket.told();
+    if socket.names.is_empty() && !socket.default {
+        return (told, None);
+    }
+    let mut names = socket.names.clone();
+    if socket.default {
+        names.push(("or no name".to_string(), true));
+    }
+    (told, Some(names))
 }
 
 fn sources(state: &State) -> Option<Line> {
@@ -1832,10 +1897,84 @@ blocklists:
     ) -> crate::app::Socket {
         crate::app::Socket {
             listener: listener.into(),
+            names: Vec::new(),
+            default: false,
             resolver: resolver.map(Into::into),
             scheme,
             at: at.parse().unwrap(),
         }
+    }
+
+    #[tokio::test]
+    async fn a_shared_encrypted_socket_tells_the_name_that_reaches_each_listener() {
+        let state = State::empty();
+        let with = |listener: &str,
+                    scheme: &'static str,
+                    at: &str,
+                    names: &[(&str, bool)],
+                    default: bool| {
+            crate::app::Socket {
+                names: names
+                    .iter()
+                    .map(|(name, covered)| (name.to_string(), *covered))
+                    .collect(),
+                default,
+                ..socket(listener, None, scheme, at)
+            }
+        };
+        *state.sockets.write().unwrap() = vec![
+            with(
+                "lan",
+                "https",
+                "10.0.0.1:443",
+                &[("dns.example", true)],
+                true,
+            ),
+            with(
+                "lan",
+                "tls",
+                "[fd00::1]:853",
+                &[("dns.example", true)],
+                true,
+            ),
+            with("lan", "dns", "[fd00::1]:53", &[], false),
+            with("lan", "tls", "10.0.0.1:853", &[("dns.example", true)], true),
+            with("lan", "dns", "10.0.0.1:53", &[], false),
+            with(
+                "kids",
+                "tls",
+                "10.0.0.1:853",
+                &[("kids.example", false)],
+                false,
+            ),
+            with("kids", "dns", "10.0.0.1:5300", &[], false),
+        ];
+        let drawn = text(&[listeners(&state).unwrap()]);
+        let lines: Vec<&str> = drawn.lines().map(str::trim_end).collect();
+        assert_eq!(
+            lines,
+            [
+                "Listeners:",
+                "    lan:",
+                "        dns://10.0.0.1:53",
+                "        dns://[fd00::1]:53",
+                "        tls://10.0.0.1:853      as dns.example, or no name",
+                "        tls://[fd00::1]:853     as dns.example, or no name",
+                "        https://10.0.0.1:443    as dns.example, or no name",
+                "    kids:",
+                "        dns://10.0.0.1:5300",
+                "        tls://10.0.0.1:853      as kids.example (not in its certificate)",
+            ],
+            "{drawn}"
+        );
+        let json = crate::web::status(&state);
+        let kids = &json["listeners"].as_array().unwrap()[5];
+        assert_eq!(kids["listener"], "kids");
+        assert_eq!(kids["default"], false);
+        assert_eq!(
+            kids["names"],
+            serde_json::json!([{"name": "kids.example", "certificate_covers": false}])
+        );
     }
 
     #[tokio::test]
