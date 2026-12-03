@@ -242,7 +242,16 @@ impl Ssh {
             .await
             .map_err(|error| failed("the command was not run", error))?;
         let mut output = Vec::new();
+        // The channel closes alike when the command ended and when the connection was cut,
+        // as by a router that reboots: only a command that ended says how it ended.
+        let mut ended = false;
         while let Some(message) = channel.wait().await {
+            if matches!(
+                message,
+                ChannelMsg::ExitStatus { .. } | ChannelMsg::ExitSignal { .. }
+            ) {
+                ended = true;
+            }
             if let ChannelMsg::Data { data } = message {
                 if output.len() + data.len() > LONGEST {
                     return Err(format!(
@@ -253,6 +262,12 @@ impl Ssh {
                 }
                 output.extend_from_slice(&data);
             }
+        }
+        if !ended {
+            return Err(format!(
+                "{}: the connection was cut before the command ended",
+                self.address
+            ));
         }
         Ok(String::from_utf8_lossy(&output).into_owned())
     }
@@ -329,6 +344,20 @@ mod tests {
             .await
             .unwrap();
         assert!(server.host_keys.contains(&output.fingerprint));
+    }
+
+    #[tokio::test]
+    async fn a_command_whose_connection_is_cut_is_not_taken_as_done() {
+        let cut: Answer = Arc::new(|_: &str| Some(format!("half a list{}", ssh_server::CUT)));
+        let server = ssh_server::start("root", "secret", cut).await;
+        let ssh = client(&server.address, "secret", None);
+        assert_eq!(
+            ssh.run("uci -X show dhcp").await.unwrap_err(),
+            format!(
+                "{}: the connection was cut before the command ended",
+                server.address
+            )
+        );
     }
 
     #[tokio::test]

@@ -29,6 +29,40 @@ use crate::forward::Forwarder;
 /// open: what is past them is not taken.
 const AT_ONCE: usize = 1024;
 const CONNECTIONS: usize = 256;
+
+/// Raises the number of files the process may have open to the most it may: each socket, each
+/// connection and each question upstream is one, and the bounds above add up, for each
+/// address of the machine, past the 1024 that systemd and most shells give. The Go runtime did
+/// it by itself.
+pub fn raise_open_files() {
+    #[cfg(unix)]
+    {
+        use nix::sys::resource::{Resource, getrlimit, setrlimit};
+        let Ok((soft, hard)) = getrlimit(Resource::RLIMIT_NOFILE) else {
+            return;
+        };
+        // macOS refuses more than its OPEN_MAX, whatever the hard limit says.
+        for wanted in [hard, hard.min(10240)] {
+            if wanted <= soft || setrlimit(Resource::RLIMIT_NOFILE, wanted, hard).is_ok() {
+                return;
+            }
+        }
+    }
+}
+
+/// How long a socket waits after a connection it could not accept. An error such as no files
+/// left leaves the socket ready, so that the next accept fails at once, and a loop without a
+/// wait would take a whole processor for as long as it lasts.
+const ACCEPT_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Waits [`ACCEPT_PAUSE`] after a failed accept: false when `stop` comes first.
+pub async fn after_failed_accept(stop: &CancellationToken) -> bool {
+    tokio::select! {
+        () = stop.cancelled() => false,
+        () = tokio::time::sleep(ACCEPT_PAUSE) => true,
+    }
+}
+
 /// How many cached answers are asked again behind their clients at once: past it, one isn't
 /// until a later client asks for it, so that a burst does not flood upstream.
 const REFRESHES: usize = 64;
@@ -661,6 +695,8 @@ pub async fn serve_udp(
     allow: Allow,
     stop: CancellationToken,
 ) {
+    // A socket is of one address of the machine, never of all (listen.rs opens one for each):
+    // this is the address the client asked at, as the encrypted entries told it need.
     let at = socket
         .local_addr()
         .map_or(IpAddr::from([0, 0, 0, 0]), |at| at.ip());
@@ -752,6 +788,9 @@ pub async fn serve_tcp(
                 Ok(accepted) => accepted,
                 Err(error) => {
                     debug!(%error, "a connection to a resolver was not accepted");
+                    if !after_failed_accept(&stop).await {
+                        return;
+                    }
                     continue;
                 }
             },
@@ -782,6 +821,28 @@ mod tests {
 
     use super::*;
     use crate::forward::testing::{question, serve, upstream};
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_accept_waits_before_the_next_and_not_past_the_stop() {
+        let stop = CancellationToken::new();
+        let start = tokio::time::Instant::now();
+        assert!(after_failed_accept(&stop).await);
+        assert_eq!(start.elapsed(), ACCEPT_PAUSE);
+        stop.cancel();
+        let start = tokio::time::Instant::now();
+        assert!(!after_failed_accept(&stop).await);
+        assert_eq!(start.elapsed(), std::time::Duration::ZERO);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_files_the_process_may_open_are_raised_to_the_most_it_may() {
+        use nix::sys::resource::{Resource, getrlimit};
+        let (_, hard) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+        raise_open_files();
+        let (soft, _) = getrlimit(Resource::RLIMIT_NOFILE).unwrap();
+        assert!(soft == hard || soft >= 10240, "{soft} of {hard}");
+    }
 
     const CONFIG: &str = r#"
 listeners:

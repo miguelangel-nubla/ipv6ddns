@@ -1525,3 +1525,79 @@ fn how_an_address_was_found_is_said_in_a_few_words_each_once() {
     let found = t.snapshot().hosts[&mac(1)].addresses[&ip("2001:db8::1")].found_by();
     assert_eq!(found, ["ndp", "router", "dhcp", "kernel"]);
 }
+
+#[test]
+fn a_name_said_again_is_of_the_addresses_its_host_still_has() {
+    // A phone that goes through a temporary address after another, and says its name of each.
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "fe80::1", ndp(0)), now);
+    t.apply(named("iphone", mdns(0), of("fe80::1", "fe80::1")), now);
+    for i in 0..100u16 {
+        let temporary = format!("2001:db8::{:x}", 0x100 + i);
+        t.apply(seen(mac(1), &temporary, ndp(0)), now);
+        t.apply(named("iphone", mdns(0), of("fe80::1", &temporary)), now);
+    }
+    // The temporary addresses go; the link-local one and the name are said again meanwhile.
+    let later = now + HOUR - secs(60);
+    t.apply(seen(mac(1), "fe80::1", ndp(0)), later);
+    t.apply(named("iphone", mdns(0), of("fe80::1", "fe80::1")), later);
+    run(&mut t, now + HOUR + secs(60));
+    assert!(!has(&mut t, mac(1), "2001:db8::100"));
+    t.apply(
+        named("iphone", mdns(0), of("fe80::1", "fe80::1")),
+        now + HOUR + secs(60),
+    );
+    let of = &t.names[&Holder::Mac(mac(1))].names[&HostName::clean("iphone").unwrap()].of;
+    assert_eq!(of.len(), 1, "fe80::1 alone");
+}
+
+#[test]
+fn addresses_made_up_fill_no_more_than_their_share() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    // One host that says it has address after address.
+    for i in 0..ADDRESSES_EACH as u32 + 10 {
+        let address = format!("2001:db8:1::{:x}:{:x}", i >> 16, i & 0xffff);
+        t.apply(seen(mac(2), &address, ndp(0)), now);
+    }
+    assert_eq!(t.hosts[&mac(2)].addresses.len(), ADDRESSES_EACH);
+    // Hosts made up by the thousand, each with an address of its own.
+    for i in 0..ADDRESSES_MOST as u32 {
+        let m = Mac::new([0x02, 0, (i >> 16) as u8, (i >> 8) as u8, i as u8, 1]);
+        let address = format!("2001:db8:2::{:x}:{:x}", i >> 16, i & 0xffff);
+        t.apply(seen(m, &address, ndp(0)), now);
+    }
+    assert_eq!(t.by_ip.len(), ADDRESSES_MOST);
+    // What was there stays, and is seen again; a new one is not taken.
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(1));
+    assert!(has(&mut t, mac(1), "2001:db8::1"));
+    t.apply(seen(mac(3), "2001:db8::3", ndp(0)), now + secs(1));
+    assert!(!has(&mut t, mac(3), "2001:db8::3"));
+    // This machine's own address is always taken.
+    t.apply(
+        Event::Own {
+            mac: mac(9),
+            ip: ip("2001:db8::9"),
+            on: eth(0),
+            temporary: false,
+        },
+        now + secs(1),
+    );
+    assert!(has(&mut t, mac(9), "2001:db8::9"));
+}
+
+#[test]
+fn an_address_that_goes_between_two_macs_leaves_few_entries_in_the_queue() {
+    let (mut t, now) = table();
+    for i in 0..10_000u64 {
+        let m = mac(1 + (i % 2) as u8);
+        t.apply(
+            seen(m, "2001:db8::1", ndp(0)),
+            now + Duration::from_millis(i),
+        );
+    }
+    assert!(t.deadlines.len() < 2048, "{}", t.deadlines.len());
+    // What is left still comes due: the address goes after its lifetime.
+    run(&mut t, now + HOUR * 2);
+    assert!(t.hosts.is_empty() && t.deadlines.is_empty());
+}

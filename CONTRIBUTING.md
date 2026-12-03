@@ -153,7 +153,7 @@ A tag makes a release. Work goes to `dev`, where CI runs on every push. It reach
 
 - **The version is in the source**: set it in `Cargo.toml`'s `[workspace.package]`, and tag that commit `v` and the version, as `v0.32.0`. The release fails when the tag and `Cargo.toml` differ, so that a build from the source says the same version as the release.
 - **The release runs no tests**: it checks that CI passed on the tagged commit, so wait for CI before tagging.
-- **It is made by scripts**: [`tools/build.sh`](tools/build.sh) builds every target with cargo-zigbuild, and [`tools/release.sh`](tools/release.sh) makes of them the archives, the packages, `checksums.txt` and the images. `SNAPSHOT=1 tools/release.sh files` makes the files of a release without one.
+- **It is made by scripts**: [`tools/build.sh`](tools/build.sh) builds every target with cargo-zigbuild, and [`tools/release.sh`](tools/release.sh) makes of them the archives, the packages, `checksums.txt` and the images. `SNAPSHOT=1 tools/release.sh files` makes the files of a release without one. It needs GNU tar.
 - **A prerelease** is a tag on `dev` with a prerelease part: `v0.33.0-rc.1`, `-rc.2`, `-beta.1`.
   - GitHub marks it as a prerelease, not as the latest release.
   - Its images only get its own tags. `latest`, `vX` and `vX.Y` stay on the last release, so nobody gets a prerelease without asking for it.

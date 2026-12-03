@@ -54,6 +54,8 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
     // The zone's name first: every name is in full before anything uses it. A provider that
     // must ask for it is asked again until it tells, so that a start needs no network.
     let mut failing = false;
+    // It is not raced with the stop: each provider bounds its requests in time, so a stop
+    // waits for one of them at the most.
     let origin = loop {
         match zone.provider.zone().await {
             Ok(origin) => break origin,

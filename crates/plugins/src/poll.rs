@@ -46,6 +46,8 @@ pub async fn run(
             () = stop.cancelled() => return,
             _ = ticks.tick() => {}
         }
+        // A stop may drop a reading half-way: a reading only asks the router and writes
+        // nothing, and the status and the events are told after it, so nothing is half-told.
         let read = tokio::select! {
             () = stop.cancelled() => return,
             read = timeout(READ_TIMEOUT, source.read()) => read,

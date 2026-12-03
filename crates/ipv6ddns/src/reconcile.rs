@@ -886,10 +886,23 @@ mod tests {
     #[test]
     fn what_is_said_of_names_left_out_is_bounded() {
         let (mut r, now) = reconciler();
+        // Every label is 65 characters, past the 63 a label may have, so every name is left out.
+        let name = |n: usize| format!("{}{n:05}", "a".repeat(60));
+        let mut said = 0;
         for n in 0..(SAID_MOST + 10) {
-            let name = format!("{}{n}", "a".repeat(60));
-            r.want(&want(&[(name.as_str(), template(&["2001:db8::1"]))]), now);
+            said += r
+                .want(
+                    &want(&[(name(n).as_str(), template(&["2001:db8::1"]))]),
+                    now,
+                )
+                .len();
             assert!(r.said.len() <= SAID_MOST);
         }
+        assert_eq!(said, SAID_MOST + 10, "each name said once");
+        let first = r.want(
+            &want(&[(name(0).as_str(), template(&["2001:db8::1"]))]),
+            now,
+        );
+        assert_eq!(first.len(), 1, "said again once forgotten");
     }
 }

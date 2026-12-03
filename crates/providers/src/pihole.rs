@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use values::{Fqdn, Secret};
 
-use crate::http::{Answer, Http, send};
+use crate::http::{Answer, Http, send, send_listing};
 use crate::records::verify;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
@@ -76,7 +76,7 @@ impl PiHole {
         if let Some(session) = session {
             request = request.header("X-FTL-SID", session);
         }
-        send(request).await
+        send_listing(request).await
     }
 
     /// Logs in, and returns the session.
@@ -180,24 +180,29 @@ impl Provider for PiHole {
             .entries(name)
             .await
             .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?;
+        // The first of a wanted address stays: the same written another way goes.
         let mut kept = Vec::new();
-        let mut changed = false;
+        let mut gone = Vec::new();
         for (entry, ip) in &entries {
-            // The first of a wanted address stays: the same written another way goes.
             if wanted.contains(ip) && !kept.contains(ip) {
                 kept.push(*ip);
-                continue;
+            } else {
+                gone.push((entry, ip));
             }
-            changed = true;
-            self.call(Method::DELETE, &self.hosts(Some(entry))?)
-                .await
-                .map_err(|e| e.while_doing(format_args!("deleting the record {ip} of {name}")))?;
         }
+        // The missing are made first, and the others deleted after, so that the name is at
+        // no moment without an address, and an update that fails halfway leaves the old ones.
+        let mut changed = !gone.is_empty();
         for ip in wanted.iter().filter(|ip| !kept.contains(ip)) {
             changed = true;
             self.call(Method::PUT, &self.hosts(Some(&format!("{ip} {name}")))?)
                 .await
                 .map_err(|e| e.while_doing(format_args!("making the record {ip} of {name}")))?;
+        }
+        for (entry, ip) in gone {
+            self.call(Method::DELETE, &self.hosts(Some(entry))?)
+                .await
+                .map_err(|e| e.while_doing(format_args!("deleting the record {ip} of {name}")))?;
         }
         if !changed {
             return Ok(());
@@ -273,6 +278,11 @@ mod tests {
             }
             match request.method.as_str() {
                 "GET" => Reply::json(200, json!({"config": {"dns": {"hosts": server.hosts}}})),
+                // An address it fails to take, as a server that is busy.
+                "PUT" if entry.starts_with("2001:db8::bad ") => Reply::json(
+                    500,
+                    json!({"error": {"key": "busy", "message": "busy", "hint": null}}),
+                ),
                 "PUT" => {
                     server.hosts.push(entry);
                     Reply::json(201, json!({}))
@@ -302,6 +312,22 @@ mod tests {
 
     fn addresses(list: &[&str]) -> Values {
         Values::Addresses(list.iter().map(|a| a.parse().unwrap()).collect())
+    }
+
+    #[tokio::test]
+    async fn a_new_address_is_made_before_the_old_one_goes() {
+        let server = Arc::new(StdMutex::new(Server::default()));
+        server.lock().unwrap().hosts = vec!["2001:db8::1 nas.lan".into()];
+        let fake = serve(&server);
+        let pihole = provider(&fake.url(), "secret");
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        assert!(
+            pihole
+                .set(&name, &addresses(&["2001:db8::bad"]))
+                .await
+                .is_err()
+        );
+        assert_eq!(server.lock().unwrap().hosts, ["2001:db8::1 nas.lan"]);
     }
 
     #[tokio::test]

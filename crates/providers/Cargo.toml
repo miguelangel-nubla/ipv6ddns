@@ -32,7 +32,7 @@ hyper = { workspace = true }
 hyper-util = { workspace = true }
 rcgen = { workspace = true }
 routers = { workspace = true, features = ["testing"] }
-tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "test-util"] }
 tokio-rustls = { workspace = true }
 tracing-subscriber = { workspace = true }
 

@@ -32,6 +32,7 @@ resolvers:
       stale:
         keep: 1d                          # keep an answer this long after its TTL ends
         answer: on_failure                # tell it when upstream fails, or at_once
+        ttl: 30s                          # the TTL it is told with
     records:                              # records for names outside its zones, written in full
       - www.example.com. CNAME nas.lan.example.com.
 
@@ -162,10 +163,11 @@ Records for names outside all of the resolver's zones. For example, a public dom
 
 How the resolver keeps upstream answers in [its cache](#the-cache):
 
-- `size`: how many answers it keeps, stale ones included. `10000` by default, `0` for none.
+- `size`: how many answers it keeps, stale ones included. `10000` by default, `0` for none. Their bytes are bounded too, at 4 KiB each on average (40 MiB of `10000`, and 1 MiB at the least): a cache of long answers keeps fewer, and an answer longer than that whole bound is not kept.
 - `prefetch`: whether an answer asked in the last tenth of its TTL is [asked again in the background](#prefetch). `true` by default.
 - `stale.keep`: how long an answer is kept after its TTL ends, to [answer with when upstream fails](#stale-answers). `1d` by default, up to `7d`, `0` for none.
 - `stale.answer`: when a stale answer is given. `on_failure` by default: when upstream fails, or is slower than 1.8 seconds. `at_once`: right away, while upstream is asked in the background.
+- `stale.ttl`: the TTL a [stale answer](#stale-answers) is told with. `30s` by default, whole seconds from `1s` to `5m`.
 
 ## Listeners
 
@@ -311,7 +313,7 @@ certificates:
 
 A client set to `kids.dns.local.example.com` gets the `kids` resolver; one set to `dns.lan.example.com`, or to the address alone, the `lan` one.
 
-The rules, checked at start:
+The rules, checked at start, of the entries that share a socket and of those that would once the machine had an address both are of, as a network that has none yet:
 
 - **Only encrypted entries of one scheme share a port**: `tls://` with `tls://`, `quic://` with `quic://`, `https://` with `https://`. A `dns://` entry never does: plain DNS has no name a client asks. Entries share when they listen on the same address and port, however written: `tls://192.168.1.2` and `tls://192.168.1.2:853` are one. Entries that only overlap, as `tls://853`, every address, and `tls://192.168.1.2`, share the socket at the addresses both have, and each address only one has is that one's alone.
 - **Each listener there has a resolver**, and a certificate.
@@ -773,7 +775,7 @@ Before an update, certbot and nsupdate look for the zone of the name, with SOA q
 |---|---|
 | `NOERROR` | The update is applied, or it changed nothing |
 | `NOTAUTH`, with a TSIG error | The key is unknown, or of another algorithm (`BADKEY`); the signature is wrong (`BADSIG`); or the clocks are more than 5 minutes apart (`BADTIME`) |
-| `REFUSED` | Unsigned; from outside the key's `allow`; of a zone of none of its permissions; of a record outside them; or, of `challenges`, past 60 updates a minute of the key |
+| `REFUSED` | Unsigned; from outside the key's `allow`; of a zone of none of its permissions; of a record outside them; or, of `challenges`, past 60 updates and signed TXT queries a minute of the key |
 | `NOTZONE` | A record of a name outside the update's zone |
 | `FORMERR` | A message RFC 2136 doesn't allow |
 | `YXDOMAIN`, `NXDOMAIN`, `YXRRSET`, `NXRRSET` | A prerequisite that doesn't hold, as RFC 4703's conflict checks ask them |

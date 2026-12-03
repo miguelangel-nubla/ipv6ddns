@@ -15,7 +15,7 @@ use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use tokio::net::TcpListener;
@@ -34,6 +34,12 @@ pub const PATH: &str = "/dns-query";
 /// How long a handshake may take, and how many connections are open at once.
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const CONNECTIONS: usize = 512;
+/// How long a stream of DNS over QUIC has to bring its query: a connection kept alive by its
+/// pings holds no stream for ever.
+const QUERY_WAIT: Duration = Duration::from_secs(10);
+/// How long a client of HTTPS has to send the headers of a request, and the body of a POST,
+/// and how often one of HTTP/2 is pinged: a client stalled or gone holds no place for ever.
+const READ_WAIT: Duration = Duration::from_secs(30);
 
 /// A listener at a shared address and port: its certificate, and its servers.
 #[derive(Clone)]
@@ -55,6 +61,9 @@ pub struct Member {
 /// 1. the one whose `server_name` is that name;
 /// 2. else the first whose certificate is for that name;
 /// 3. else, of a client that asks no name, or a name of none, the first.
+///
+/// It is always an index of `members`: a socket's members are never none, as its first
+/// listener has a certificate or the start is refused.
 pub fn choose(members: &[Member], asked: Option<&str>) -> usize {
     let listeners: Vec<Named> = members
         .iter()
@@ -189,6 +198,7 @@ async fn over_https(
     request: Request<Incoming>,
     runtime: &Runtime,
     allowed: bool,
+    who: Option<crate::dns::Asked>,
 ) -> Response<Full<Bytes>> {
     const MESSAGE: &str = "application/dns-message";
     let query = if request.method() == Method::GET {
@@ -219,9 +229,20 @@ async fn over_https(
             );
         }
         // A body is a message at the most, and one longer is answered 413.
-        match Limited::new(request.into_body(), 65535).collect().await {
-            Ok(body) => body.to_bytes().to_vec(),
+        match timeout(
+            READ_WAIT,
+            Limited::new(request.into_body(), 65535).collect(),
+        )
+        .await
+        {
+            Ok(Ok(body)) => body.to_bytes().to_vec(),
             Err(_) => {
+                return plain(
+                    StatusCode::REQUEST_TIMEOUT,
+                    "the body of the query did not come in time",
+                );
+            }
+            Ok(Err(_)) => {
                 return plain(
                     StatusCode::PAYLOAD_TOO_LARGE,
                     "a query is 65535 bytes at the most",
@@ -234,7 +255,7 @@ async fn over_https(
             "a query is by GET or by POST",
         );
     };
-    match runtime.answer(&query, allowed, false).await {
+    match runtime.answer_to(&query, allowed, false, who).await {
         Some(reply) => {
             let mut response = Response::new(Full::new(Bytes::from(reply)));
             response.headers_mut().insert(
@@ -264,6 +285,9 @@ pub async fn serve(
                 Ok(accepted) => accepted,
                 Err(error) => {
                     debug!(%error, "an encrypted connection was not accepted");
+                    if !crate::dns::after_failed_accept(&stop).await {
+                        return;
+                    }
                     continue;
                 }
             },
@@ -315,7 +339,16 @@ pub async fn serve(
                         // its Host says: the certificate the client checked was that one's.
                         let response = match (&member.resolver, request.uri().path() == PATH) {
                             (Some(runtime), true) => {
-                                over_https(request, runtime, allows(&member.dns_allow, ip)).await
+                                // Who asks, and where: one that asks for the designated
+                                // resolvers is told them, and not what upstream has. A
+                                // signature is checked over plain DNS and TLS alone.
+                                let who = at.map(|at| crate::dns::Asked {
+                                    client: ip,
+                                    at,
+                                    signable: false,
+                                });
+                                let allowed = allows(&member.dns_allow, ip);
+                                over_https(request, runtime, allowed, who).await
                             }
                             _ if member.web => {
                                 let refused = member
@@ -329,7 +362,17 @@ pub async fn serve(
                         Ok::<_, Infallible>(response)
                     }
                 });
-                let builder = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+                let mut builder =
+                    hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
+                builder
+                    .http1()
+                    .timer(TokioTimer::new())
+                    .header_read_timeout(READ_WAIT);
+                builder
+                    .http2()
+                    .timer(TokioTimer::new())
+                    .keep_alive_interval(READ_WAIT)
+                    .keep_alive_timeout(READ_WAIT);
                 let _ = builder
                     .serve_connection(TokioIo::new(stream), service)
                     .await;
@@ -345,14 +388,19 @@ pub async fn serve(
 
 /// Answers the queries of a connection of DNS over QUIC, of RFC 9250: each on a stream of its
 /// own, with its length before it.
-async fn over_quic(connection: quinn::Connection, runtime: Arc<Runtime>, allowed: bool) {
+async fn over_quic(
+    connection: quinn::Connection,
+    runtime: Arc<Runtime>,
+    allowed: bool,
+    who: Option<crate::dns::Asked>,
+) {
     while let Ok((mut send, mut receive)) = connection.accept_bi().await {
         let runtime = Arc::clone(&runtime);
         let connection = connection.clone();
         tokio::spawn(async move {
             // A stream holds a message and its length at the most. quinn's defaults bound the
             // streams of a connection at 100 at once, and end one quiet for 30 seconds.
-            let Ok(framed) = receive.read_to_end(65537).await else {
+            let Ok(Ok(framed)) = timeout(QUERY_WAIT, receive.read_to_end(65537)).await else {
                 return;
             };
             let Some((length, query)) = framed.split_first_chunk::<2>() else {
@@ -367,7 +415,7 @@ async fn over_quic(connection: quinn::Connection, runtime: Arc<Runtime>, allowed
                 connection.close(quinn::VarInt::from_u32(2), b"");
                 return;
             }
-            let Some(reply) = runtime.answer(query, allowed, false).await else {
+            let Some(reply) = runtime.answer_to(query, allowed, false, who).await else {
                 return;
             };
             let Ok(length) = u16::try_from(reply.len()) else {
@@ -390,6 +438,9 @@ pub async fn serve_quic(
     stop: CancellationToken,
 ) -> Result<(), String> {
     let members = Arc::new(members);
+    let open = Arc::new(Semaphore::new(CONNECTIONS));
+    // The socket is of one address of the machine: the one its clients ask at.
+    let at = socket.local_addr().ok().map(|at| at.ip());
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
@@ -415,8 +466,14 @@ pub async fn serve_quic(
                 None => break,
             },
         };
+        // As over TCP: past so many connections at once, one more is refused.
+        let Ok(permit) = Arc::clone(&open).try_acquire_owned() else {
+            incoming.refuse();
+            continue;
+        };
         let (members, stop) = (Arc::clone(&members), stop.clone());
         tokio::spawn(async move {
+            let _permit = permit;
             let Ok(Ok(connection)) = timeout(HANDSHAKE, incoming).await else {
                 return;
             };
@@ -429,10 +486,16 @@ pub async fn serve_quic(
             let Some(runtime) = member.resolver.clone() else {
                 return;
             };
-            let allowed = allows(&member.dns_allow, connection.remote_address().ip());
+            let client = connection.remote_address().ip();
+            let allowed = allows(&member.dns_allow, client);
+            let who = at.map(|at| crate::dns::Asked {
+                client,
+                at,
+                signable: false,
+            });
             tokio::select! {
                 () = stop.cancelled() => connection.close(0u32.into(), b""),
-                () = over_quic(connection.clone(), runtime, allowed) => {}
+                () = over_quic(connection.clone(), runtime, allowed, who) => {}
             }
         });
     }
@@ -863,6 +926,125 @@ mod tests {
             .unwrap();
         assert_eq!(response.status().as_u16(), 200);
         response.bytes().await.unwrap()
+    }
+
+    /// Sends that over HTTPS, of HTTP/1.1, and stops: what the server answers before it lets
+    /// the connection go, which it must do by itself.
+    async fn stalled_over_https(sent: &[u8]) -> String {
+        let folder = folder(&format!("stalled-{}", sent.len()));
+        let name = "dns.lan.example.com";
+        let members = vec![member(&folder, "lan", &[name], None)];
+        let stop = CancellationToken::new();
+        let [_, https, _] = serve_all(&members, &stop).await;
+        let stream = tokio::net::TcpStream::connect(https).await.unwrap();
+        let mut stream = tokio_rustls::TlsConnector::from(client(&members, &[b"http/1.1"]))
+            .connect(
+                rustls::pki_types::ServerName::try_from(name).unwrap(),
+                stream,
+            )
+            .await
+            .unwrap();
+        stream.write_all(sent).await.unwrap();
+        // The handshake was made on the real clock; what follows is the server's time alone.
+        tokio::time::pause();
+        let answer = crate::web::read_on_a_paused_clock(&mut stream, Duration::from_secs(300))
+            .await
+            .expect("a stalled client is let go");
+        tokio::time::resume();
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+        String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[tokio::test]
+    async fn a_client_of_https_that_stalls_is_let_go() {
+        // Its headers never end, and a POST's body never ends.
+        stalled_over_https(b"GET /dns-query HTTP/1.1\r\nHost: x\r\n").await;
+        let answer = stalled_over_https(
+            b"POST /dns-query HTTP/1.1\r\nHost: x\r\nContent-Type: application/dns-message\r\nContent-Length: 100\r\n\r\nab",
+        )
+        .await;
+        assert!(answer.starts_with("HTTP/1.1 408"), "{answer}");
+    }
+
+    #[tokio::test]
+    async fn dns_over_quic_has_so_many_connections_at_once_at_the_most() {
+        let folder = folder("quic-many");
+        let name = "dns.lan.example.com";
+        let members = vec![member(&folder, "lan", &[name], None)];
+        let stop = CancellationToken::new();
+        let [_, _, quic] = serve_all(&members, &stop).await;
+        let endpoint = quic_client(&client(&members, &[b"doq"]));
+        let mut open = Vec::new();
+        for _ in 0..CONNECTIONS {
+            open.push(endpoint.connect(quic, name).unwrap().await.unwrap());
+        }
+        let past = timeout(
+            Duration::from_secs(5),
+            endpoint.connect(quic, name).unwrap(),
+        )
+        .await;
+        assert!(matches!(past, Ok(Err(_))), "one past them is refused");
+        // One that ends frees its place.
+        open.pop().unwrap().close(0u32.into(), b"");
+        let mut again = None;
+        for _ in 0..50 {
+            if let Ok(connection) = endpoint.connect(quic, name).unwrap().await {
+                again = Some(connection);
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(again.is_some(), "a place came free");
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn designated_resolvers_are_told_over_https_and_quic_and_not_asked_upstream() {
+        let folder = folder("ddr");
+        // An upstream server that tells whether it was asked.
+        let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let name = "dns.lan.example.com";
+        let mut lan = member(&folder, "lan", &[name], None);
+        let runtime = resolver_of("lan", &[], &upstream.local_addr().unwrap().to_string());
+        lan.resolver = Some(Arc::clone(&runtime));
+        let members = vec![lan];
+        let stop = CancellationToken::new();
+        let [_, https, quic] = serve_all(&members, &stop).await;
+        runtime.set_encrypted(vec![crate::dns::Encrypted {
+            entry: "lan".to_string(),
+            protocol: resolver::ddr::Protocol::Https,
+            at: https,
+            every: false,
+            allow: Arc::new(vec!["127.0.0.0/8".parse().unwrap()]),
+            certificate: Arc::clone(&members[0].certificate),
+            server_name: None,
+        }]);
+        let config = client(&members, &[b"doq"]);
+        let connection = quic_client(&config)
+            .connect(quic, name)
+            .unwrap()
+            .await
+            .unwrap();
+        let http = https_client(&folder, "lan", name, https, false);
+        let url = format!("https://{name}:{}{PATH}", https.port());
+        let mut query = question("_dns.resolver.arpa.", RecordType::SVCB);
+        query.metadata.id = 0;
+        let told = format!("1 {name}. alpn=h2, port={}", https.port());
+        let over_https = said(&posted(&http, &url, query.to_vec().unwrap()).await);
+        assert!(over_https.starts_with(&told), "HTTPS: {over_https}");
+        let over_quic = said(&over_quic_stream(&connection, &query).await);
+        assert!(over_quic.starts_with(&told), "QUIC: {over_quic}");
+        let mut buffer = [0u8; 512];
+        assert!(
+            timeout(Duration::from_millis(300), upstream.recv_from(&mut buffer))
+                .await
+                .is_err(),
+            "nothing went upstream"
+        );
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[tokio::test]

@@ -174,6 +174,8 @@ impl Source for Dns {
         let mut errors = Vec::new();
         let count = self.families.len();
         for (i, family) in self.families.iter().enumerate() {
+            // Saturating: once the time is spent, what is left is none, and a try of none fails
+            // at once rather than the clock going below zero.
             let family_end =
                 Instant::now() + share(end.saturating_duration_since(Instant::now()), count - i);
             let mut failed = Vec::new();

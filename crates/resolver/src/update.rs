@@ -65,6 +65,8 @@ pub fn signed(bytes: &[u8], message: &Message, keys: &[Key], now: u64) -> Signed
     let Some(signature) = &message.signature else {
         return Signed::No;
     };
+    // A reply that can't be encoded signed is sent unsigned, and one that can't be encoded at
+    // all is empty: here and in `sign`, never a panic.
     let refused = |context: TSigResponseContext| {
         let mut reply = reply_to(message, ResponseCode::NotAuth);
         let unsigned = reply.to_vec().unwrap_or_default();

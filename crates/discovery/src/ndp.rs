@@ -18,6 +18,10 @@ use crate::wire::icmp6::{Message, NEIGHBOR_HOP_LIMIT};
 ///   neighbor's, and anyone can send one: it is passed over, so that it makes nothing be sent.
 ///
 /// A neighbor discovery message whose hop limit is not 255 passed a router, and is nobody's.
+/// What has 255 is from the link, and its addresses are not held to the link's prefixes: a
+/// host of the link can say any address is its own, as over ARP, which gives that address to
+/// its own MAC and no other host's, and a link of /128 addresses alone (DHCPv6) has no prefix
+/// to hold them to.
 pub fn interpret(
     data: &[u8],
     from: Ipv6Addr,
