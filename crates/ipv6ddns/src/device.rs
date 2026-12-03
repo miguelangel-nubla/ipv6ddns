@@ -22,9 +22,6 @@ use crate::app::State;
 
 /// How often the entities are made again of the state.
 const AGAIN: Duration = Duration::from_secs(2);
-/// How long the entities stay as they are, at the least, while Home Assistant is connected: it
-/// takes another only when it connects again, so the device lets it go for each new one.
-const GROW: Duration = Duration::from_secs(10 * 60);
 /// The most a state of Home Assistant's holds.
 const LONGEST: usize = 255;
 /// How many connections a listener of the device holds at once: past them, one is let go as
@@ -426,6 +423,14 @@ fn kept(shown: &mut Vec<Entity>, now: Vec<(Entity, Now)>, may_grow: bool) -> Vec
     out
 }
 
+/// Whether the entities shown may take the new ones: only while no client that has the key is
+/// connected. Home Assistant reads the list only when it connects, so a new entity while it is
+/// would mean letting it go; a name's entities wait instead for its next connection, as one
+/// after a restart of either.
+fn may_grow(new: bool, unseen: bool) -> bool {
+    new && unseen
+}
+
 /// Keeps the device's entities as the state is, and does what its clients tell it, until
 /// `stop`.
 pub async fn run(
@@ -442,17 +447,13 @@ pub async fn run(
         connected,
     } = made;
     let mut shown: Vec<Entity> = Vec::new();
-    let mut grown: Option<tokio::time::Instant> = None;
     loop {
         let all = self::entities(&state);
         let new = all
             .iter()
             .any(|(entity, _)| !shown.iter().any(|known| known.id == entity.id));
         let unseen = server.trusted.load(std::sync::atomic::Ordering::SeqCst) == 0;
-        let may_grow = new && (unseen || grown.is_none_or(|at| at.elapsed() >= GROW));
-        if may_grow {
-            grown = Some(tokio::time::Instant::now());
-        }
+        let may_grow = may_grow(new, unseen);
         let now = Arc::new(kept(&mut shown, all, may_grow));
         entities.send_if_modified(|current| {
             let differs = *current != now;
@@ -582,6 +583,13 @@ mod tests {
         let read = tokio::time::timeout(Duration::from_secs(5), past.read(&mut [0; 1])).await;
         assert!(matches!(read, Ok(Ok(0))), "{read:?}");
         stop.cancel();
+    }
+
+    #[test]
+    fn new_entities_wait_while_home_assistant_is_connected() {
+        assert!(may_grow(true, true));
+        assert!(!may_grow(true, false), "connected: it would be let go");
+        assert!(!may_grow(false, true));
     }
 
     #[test]

@@ -449,6 +449,7 @@ Nothing at present.
 - **Entities that came between a client's list and its subscription were never listed.** Now the client is let go to list again. `an_entity_that_comes_between_the_list_and_the_subscription_lets_the_client_go` (`serve.rs`).
 - **The count of trusted clients could arrive out of order.** Now read from the counter itself. No test; `crates/ipv6ddns/src/device.rs: run`.
 - **Home Assistant was let go every 3 minutes, its entities unavailable until it connected again.** aioesphomeapi takes any message of the device's for its ping, so while states come it sends nothing, and the device let it go after 180 s of silence. The device now pings a client quiet for 60 s, as ESPHome's own do, and lets it go only when that goes unanswered. `a_client_told_states_that_answers_the_device_pings_is_kept` (`serve.rs`); aioesphomeapi `connection.py`, "Any valid message from the remote cancels the pending ping".
+- **Home Assistant was let go every 10 minutes while new names kept appearing**, as the device grew its list of entities, which Home Assistant reads only when it connects (its ESPHome integration's `_on_connect`; aioesphomeapi takes a listing only as the answer to its own request). The list now grows only while no client with the key is connected: a new name's entities wait for the next connection. `new_entities_wait_while_home_assistant_is_connected` (`device.rs`).
 - **A name's entities, one set for every name, were all added turned on.** They are listed `disabled_by_default`, for the user to turn on those wanted; the device's own stay on. `tools/esphome-program.py`, run by `tools/live-esphome.sh`, checks it against aioesphomeapi.
 - **No limit on connections per listener, and accept errors retried at once.** Now 32 places, as the Go had, past which a connection is dropped, and 100 ms after a failed accept. `a_listener_lets_go_a_connection_past_its_places` (`crates/ipv6ddns/src/device.rs`).
 
@@ -457,7 +458,7 @@ Nothing at present.
 - A frozen Home Assistant host no longer shows as connected for ever.
 - A name that appears while Home Assistant reconnects shows up there.
 - A device listener holds 32 connections at the most.
-- Home Assistant is no longer dropped every 3 minutes, and a name's entities are added to it turned off.
+- Home Assistant is no longer dropped every 3 minutes, nor every 10 for new names, which it gets at its next connection; and a name's entities are added to it turned off.
 
 ### The packages, the release, CI, the tools and the pages
 
