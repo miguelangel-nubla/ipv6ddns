@@ -60,6 +60,11 @@ pub struct State {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Socket {
     pub listener: String,
+    /// Of an encrypted one, the names a client asks to reach its listener there, each with
+    /// whether its certificate is for it.
+    pub names: Vec<(String, bool)>,
+    /// Whether its listener is the one there of a client that asks no name, or one of none.
+    pub default: bool,
     /// The resolver it is of: none, of one that is the web server's alone.
     pub resolver: Option<String>,
     pub scheme: &'static str,
