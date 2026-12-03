@@ -286,7 +286,8 @@ resolvers:
       - 192.168.1.1
     bootstrap:
       - 9.9.9.9
-    cache_size: 10000
+    cache:
+      size: 10000
     records:
       - www.example.com. CNAME nas.lan.example.com.
     forward:

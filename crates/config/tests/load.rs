@@ -750,7 +750,7 @@ web:
     let resolver = &config.resolvers["lan"];
     assert_eq!(resolver.upstream.len(), 2);
     assert_eq!(resolver.bootstrap, ["9.9.9.9:53".parse().unwrap()]);
-    assert_eq!((resolver.cache_size, resolver.records.len()), (10000, 1));
+    assert_eq!((resolver.cache.size, resolver.records.len()), (10000, 1));
     assert_eq!(resolver.private_reverse, resolver::PrivateReverse::Forward);
     assert_eq!(config.listeners["lan"].allow.as_ref().unwrap().len(), 2);
     let home = &config.local_zones["home"];
@@ -1758,14 +1758,60 @@ fn an_address_of_allow_is_that_address_alone() {
 }
 
 #[test]
-fn a_cache_of_no_size_is_none() {
+fn a_cache_is_of_its_size_prefetched_and_keeps_stale_answers_a_day_by_default() {
+    let cache =
+        |more: &str| loads(&resolver(&format!("    cache:\n{more}"))).resolvers["lan"].cache;
     assert_eq!(
-        loads(&resolver("    cache_size: 0\n")).resolvers["lan"].cache_size,
-        0
+        loads(&resolver("")).resolvers["lan"].cache,
+        resolver::Policy {
+            size: 10000,
+            prefetch: true,
+            keep: Duration::from_secs(86400),
+            answer: resolver::StaleAnswer::OnFailure,
+        }
+    );
+    assert_eq!(cache("      size: 0\n").size, 0);
+    assert_eq!(
+        cache("      size: 500\n"),
+        resolver::Policy {
+            size: 500,
+            ..resolver::Policy::default()
+        }
+    );
+    assert!(!cache("      prefetch: false\n").prefetch);
+    let stale = cache("      stale:\n        keep: 3d\n        answer: at_once\n");
+    assert_eq!(
+        (stale.keep, stale.answer, stale.prefetch),
+        (
+            Duration::from_secs(3 * 86400),
+            resolver::StaleAnswer::AtOnce,
+            true
+        )
     );
     assert_eq!(
-        loads(&resolver("    cache_size: 500\n")).resolvers["lan"].cache_size,
-        500
+        cache("      stale:\n        keep: 0\n").keep,
+        Duration::ZERO
+    );
+
+    said_at(
+        &resolver("    cache:\n      stale:\n        keep: 8d\n"),
+        "resolvers.lan.cache.stale.keep",
+    );
+    said_at(
+        &resolver("    cache:\n      stale:\n        keep: 0\n        answer: at_once\n"),
+        "resolvers.lan.cache.stale.answer",
+    );
+    said_at(
+        &resolver("    cache:\n      stale:\n        answer: always\n"),
+        "resolvers.lan.cache.stale.answer",
+    );
+    said_at(
+        &resolver("    cache:\n      ttl: 5\n"),
+        "resolvers.lan.cache.ttl",
+    );
+    said_at(
+        &resolver("    cache_size: 500\n"),
+        "resolvers.lan.cache_size",
     );
 }
 
@@ -2147,7 +2193,8 @@ fn the_defaults_the_reference_states_are_the_loader_s() {
         "How long a client keeps a blocked answer, from a second to a day. Default: 1m.",
         "The TTL of its records. Default: 1m.",
         "How often it is downloaded again, an hour at the least. Default: 24h.",
-        "How many answers of its upstream servers it keeps. Default: 10000.",
+        "How many answers it keeps, the stale with the rest: 0 for none. Default: 10000.",
+        "How long an answer is kept after it ends, up to 7d: 0 for not at all. Default: 1d.",
     ] {
         assert!(
             schema.contains(stated),
@@ -2168,7 +2215,7 @@ fn the_defaults_the_reference_states_are_the_loader_s() {
     ));
     let lan = &config.resolvers["lan"];
     assert_eq!(lan.block.as_ref().unwrap().ttl, Duration::from_secs(60));
-    assert_eq!(lan.cache_size, 10000);
+    assert_eq!(lan.cache, resolver::Policy::default());
     assert_eq!(config.local_zones["home"].ttl, Duration::from_secs(60));
     assert_eq!(config.blocklists["pro"].every, Duration::from_secs(86400));
 }

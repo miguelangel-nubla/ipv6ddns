@@ -26,7 +26,12 @@ resolvers:
     upstream:                             # the servers it asks for every other name, in order
       - 192.168.1.1
       - 1.1.1.1
-    cache_size: 10000                     # how many upstream answers it caches (the default)
+    cache:                                # how it keeps upstream answers (these are the defaults)
+      size: 10000                         # how many it keeps, stale ones included
+      prefetch: true                      # ask again near the end of a TTL, behind the client
+      stale:
+        keep: 1d                          # keep an answer this long after its TTL ends
+        answer: on_failure                # tell it when upstream fails, or at_once
     records:                              # records for names outside its zones, written in full
       - www.example.com. CNAME nas.lan.example.com.
 
@@ -153,9 +158,14 @@ How the lookup behaves:
 
 Records for names outside all of the resolver's zones. For example, a public domain's name that the LAN should reach at a local address. Write each name in full, with its trailing dot, and write the targets the same way.
 
-### `cache_size`
+### `cache`
 
-How many upstream answers the resolver keeps in [its cache](#the-cache): `10000` by default, `0` for none.
+How the resolver keeps upstream answers in [its cache](#the-cache):
+
+- `size`: how many answers it keeps, stale ones included. `10000` by default, `0` for none.
+- `prefetch`: whether an answer asked in the last tenth of its TTL is [asked again in the background](#prefetch). `true` by default.
+- `stale.keep`: how long an answer is kept after its TTL ends, to [answer with when upstream fails](#stale-answers). `1d` by default, up to `7d`, `0` for none.
+- `stale.answer`: when a stale answer is given. `on_failure` by default: when upstream fails, or is slower than 1.8 seconds. `at_once`: right away, while upstream is asked in the background.
 
 ## Listeners
 
@@ -922,7 +932,7 @@ The [web report](installation.md#the-web-report) has a `Forward:` line for each 
 
 ## The cache
 
-The resolver keeps the upstream servers' answers, up to `cache_size` of them, `10000` by default. When a name is asked again while its answer is still valid, the resolver answers from the cache without asking upstream. With `cache_size: 0`, it keeps nothing and asks every time.
+The resolver keeps the upstream servers' answers, up to `cache.size` of them, `10000` by default. When a name is asked again while its answer is still valid, the resolver answers from the cache without asking upstream. With `size: 0`, it keeps nothing and asks every time.
 
 How long an answer is kept:
 
@@ -941,7 +951,32 @@ What a client gets from the cache:
 - An answer is dropped when its time is up, so a TTL served is always at least 1.
 - An answer too big for the client's UDP size is truncated, like any answer.
 
-The same name and type asked with the DO or CD bit, or without the RD bit, is a different answer, and is kept separately. When the cache is full, the answer that was asked for longest ago is dropped to make room.
+The same name and type asked with the DO or CD bit, or without the RD bit, is a different answer, and is kept separately. When the cache is full, a [stale answer](#stale-answers) is dropped first, the one whose TTL ended longest ago. With none, the answer that was asked for longest ago is dropped to make room.
+
+### Prefetch
+
+Without prefetch, the first client to ask a name after its TTL ends waits for upstream: 30 to 70 ms for a name with a short TTL, such as `archlinux.org` with 60 seconds. With `prefetch: true`, the default, a name asked in the last tenth of its TTL is answered from the cache at once, and asked upstream again in the background. Its fresh answer replaces the old one. A name that is asked often never leaves the cache, and no client waits for it.
+
+- Only an answer whose TTL is 10 seconds or more is prefetched. For a shorter one, the asking would take most of it.
+- A name is asked again once at a time, however many clients ask for it meanwhile.
+- At most 64 names are asked again at once, per resolver. Past that, a name is answered from the cache without being asked again, and the next client that asks for it in its last tenth tries again. A burst of queries can't flood upstream.
+- If upstream fails, the answer kept stays until its TTL ends.
+
+Prefetch respects TTLs: no client gets an answer older than its owner allows. It only asks upstream a little earlier, so names that are used are asked slightly more often.
+
+### Stale answers
+
+When a name's TTL ends, its answer with records is kept for another `stale.keep`, a day by default, as [RFC 8767](https://www.rfc-editor.org/rfc/rfc8767) describes. It is then used in either of two ways:
+
+- **`answer: on_failure`**, the default: the name is asked upstream as usual. The stale answer is given only when upstream fails: when no server answers, or when they answer `SERVFAIL` or `REFUSED`. It is also given when upstream takes longer than 1.8 seconds, the client timer RFC 8767 recommends. Upstream's answer is still kept in the cache when it comes. With a working upstream, clients never see a stale answer. When upstream is down, names that were asked within the day keep working.
+- **`answer: at_once`**, as Unbound's `serve-expired` or AdGuard's optimistic cache: the stale answer is given right away, and the name is asked upstream in the background, once at a time. No client waits after a TTL ends. The cost is that the first client after the TTL ends gets the old answer. For names whose owners set short TTLs, so that a change reaches clients quickly, such as a failover, that client gets one out-of-date answer, for up to 30 seconds.
+
+A stale answer has a TTL of 30 seconds, as RFC 8767 recommends, so clients ask again soon. Stale answers count toward `cache.size`, and are dropped first when the cache is full. An answer is dropped once `stale.keep` has passed since its TTL ended. With `keep: 0`, nothing is kept after its TTL.
+
+"No such name" and "no data" are never kept stale. RFC 8767 allows it, but a name that has just been created would then be hidden while upstream is down. Without a stale answer, the client gets `SERVFAIL` and asks again.
+
+Only upstream answers are cached, so local names, a resolver's own records, and blocked names are never stale: they're answered from memory as they are now.
+
 
 Local names are never cached. A task's name, a record or a reverse name comes from memory, and follows discovery at once. For a local CNAME to an outside name, the CNAME is always current, and its target's answer comes from the cache like any forwarded answer.
 
@@ -1117,7 +1152,7 @@ An address already taken by another program, or by another instance, isn't caugh
 - A query still waiting for an upstream server when the time is up is abandoned.
 - The connections kept open to encrypted upstream servers are closed.
 
-**Status.** The [web report](installation.md#the-web-report) shows each resolver: where it listens, whom it answers, how many queries of each kind it answered, and how many answers its cache holds.
+**Status.** The [web report](installation.md#the-web-report) shows each resolver: where it listens, whom it answers, how many queries of each kind it answered, and how many answers its cache holds, and, once there are any, how many of them are stale, how many names were prefetched, and how many stale answers were given, by reason.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/resolvers-dark.svg">
@@ -1133,10 +1168,12 @@ A resolver that isn't serving is in red, with the reason. Under each resolver, t
 - `Queries:`, by kind, and `Cache:`, how many answers it holds of how many it may;
 - a line of each key of [dynamic updates](#dynamic-updates), with its permissions and the updates it applied and refused.
 
-- **`/status.json`** has the resolvers under `resolvers`. Each has `queries`, by kind; `upstream`, each server with its `server`, its `failures` and the `addresses` found of one given by host name; `forward` and `block`; `keys`, each with its `permissions`, `applied`, `refused` and `last_update_seconds_ago`; `zones`, each with its `zone`, `ttl`, `names` and `records`; `records`, its own; and `cache_entries` of `cache_size`. Each socket listened on is under `listening`, with its `listener`, its `resolver` and where it is, `at`.
+- **`/status.json`** has the resolvers under `resolvers`. Each has `queries`, by kind; `upstream`, each server with its `server`, its `failures` and the `addresses` found of one given by host name; `forward` and `block`; `keys`, each with its `permissions`, `applied`, `refused` and `last_update_seconds_ago`; `zones`, each with its `zone`, `ttl`, `names` and `records`; `records`, its own; `cache_entries` of `cache_size`, `cache_stale_entries` of them stale; `cache_prefetches`, how many names were asked again in the background; and `cache_stale_answers`, how many stale answers were given, by reason: `failure`, `timeout` and `at_once`. Each socket listened on is under `listening`, with its `listener`, its `resolver` and where it is, `at`.
 - **`/metrics`** has:
   - `ipv6ddns_resolver_queries_total` by `kind`: `local`, `nodata`, `forwarded`, `cached`, `blocked`, `refused` and `servfail`. A query answered from the cache is `cached`, and one an upstream server answered is `forwarded`. A local name whose CNAME leads outside is `local` in both cases, and `blocked` when the name it leads to is blocked.
   - `ipv6ddns_resolver_cache_entries`.
+  - `ipv6ddns_resolver_cache_prefetches_total`.
+  - `ipv6ddns_resolver_cache_stale_answers_total` by `reason`: `failure`, `timeout` and `at_once`.
   - `ipv6ddns_resolver_zone_names` and `ipv6ddns_resolver_zone_records` by `zone`: the names its tasks have addresses for, and the records written in it.
   - `ipv6ddns_resolver_upstream_failures_total` by `upstream`, where an encrypted upstream is named as written.
   - `ipv6ddns_resolver_forward_failures_total` by `domain` and `upstream`: of the servers of each domain of [`forward`](#forwarding-a-domain).
@@ -1176,4 +1213,4 @@ The instances can differ in two cases, and a client may ask either one meanwhile
 - **DNSSEC:** local answers aren't signed. If you give a different answer here to a name in a publicly signed zone, such as `www.example.com` in a signed `example.com`, the name fails on a client that validates DNSSEC itself. That includes every name of a zone such as `lan.example.com`, when `example.com` is signed. Put such names in a zone that isn't signed, such as `home.arpa`, or in a domain of your own that you don't sign. Forwarded answers are relayed as they are. They include their signatures when the client's DO bit asks for them, and are cached separately from the answers asked without it.
 - **Upstream:** over plain DNS, the names asked and the answers cross the network unencrypted. Anyone on the path can read the questions and change the answers. An [encrypted upstream](#encrypted-upstream-servers) protects that path up to the server, which still sees every name. The clients' own queries to the resolver are plain DNS, on the LAN, unless they use the [encrypted transports](#encrypted-dns-for-the-clients).
 - **Updates:** a key's secret lets its holder change what its permissions say, and nothing else. Keep it in a file, as `${file:tsig_nas}`, give each machine a key of its own, and narrow its `allow` to where it is used. A key's permissions are checked for every record of an update, and an update refused changes nothing.
-- **Cache:** an upstream answer is served to every client for its TTL, including a wrong answer, as with any caching resolver. Nothing is kept for more than a day, or across a restart. With `cache_size: 0`, the resolver asks every time.
+- **Cache:** an upstream answer is served to every client for its TTL, including a wrong answer, as with any caching resolver. Nothing is answered for more than a day past its TTL, or kept across a restart. A stale answer is given only when upstream fails, unless `stale.answer: at_once`. With `cache.size: 0`, the resolver asks every time.

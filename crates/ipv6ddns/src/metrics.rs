@@ -258,6 +258,43 @@ pub fn metrics(state: &State) -> String {
     );
     metric(
         &mut out,
+        "ipv6ddns_resolver_cache_prefetches_total",
+        "counter",
+        "The cached answers a resolver asked upstream again, in the last tenth of their TTL, while it answered from the cache.",
+        resolvers
+            .iter()
+            .map(|(name, status, _)| {
+                (
+                    labels(&[("resolver", name)]),
+                    status["cache_prefetches"].to_string(),
+                )
+            })
+            .collect(),
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_resolver_cache_stale_answers_total",
+        "counter",
+        "The answers a resolver told stale, after their TTL ended, by reason: failure, timeout, at_once.",
+        resolvers
+            .iter()
+            .flat_map(|(name, status, _)| {
+                status["cache_stale_answers"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(reason, count)| {
+                        (
+                            labels(&[("resolver", name), ("reason", reason)]),
+                            count.to_string(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
+    );
+    metric(
+        &mut out,
         "ipv6ddns_resolver_zone_names",
         "gauge",
         "The names of a resolver's zone that its tasks have addresses for.",
@@ -531,7 +568,7 @@ mod tests {
             text.matches("# TYPE ").count(),
         );
         let own = if cfg!(target_os = "linux") { 2 } else { 0 };
-        assert_eq!((helps, types), (26 + own, 26 + own));
+        assert_eq!((helps, types), (28 + own, 28 + own));
         for line in text.lines().filter(|line| !line.starts_with('#')) {
             assert!(
                 line.rsplit_once(' ')

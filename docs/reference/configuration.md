@@ -229,12 +229,35 @@ DNS servers for the clients of the network: each answers the zones of the provid
 | `allow` | one or a list | The clients it answers with DNS, on all its listeners, each a network, as `192.168.1.0/24`: without it, each listener's. It replaces theirs, wider or narrower; the web server keeps the listener's. |
 | `upstream` | one or a list | The servers it asks for every name outside its zones, in order: each an address, as `1.1.1.1`, or a URL, as `tls://one.one.one.one` or `https://dns.google/dns-query`. |
 | `bootstrap` | one or a list | The servers that look up an upstream given by host name, and nothing else: each an address. |
-| `cache_size` | number | How many answers of its upstream servers it keeps. Default: 10000. |
+| `cache` | object | How it keeps the answers of its upstream servers. |
 | `records` | list of string | Its own records, of names outside its zones, each written in full, as `www.example.com. CNAME nas.lan.example.com.`. |
 | `private_reverse` | `answer`, `forward` | The reverse names of private addresses it has no name for: `answer`, that there is no such name, as RFC 6303 asks, or `forward`, to its upstream. Default: answer. |
 | `forward` | list of object | Domains whose names, and those below them, are asked of servers of their own, as a company's of its VPN. |
 | `block` | object | The names it answers as blocked, of the lists of `blocklists`. |
 | `updates` | object | Dynamic updates (RFC 2136), signed with TSIG keys: of a DHCP server's names, of a router's address, or of an ACME client's challenge. |
+
+### cache
+
+`resolvers.<name>.cache`
+
+The cache of a resolver's upstream answers.
+
+| Key | Takes | |
+|---|---|---|
+| `size` | number | How many answers it keeps, the stale with the rest: 0 for none. Default: 10000. |
+| `prefetch` | boolean | Whether an answer asked in the last tenth of its TTL, of 10 seconds or more, is asked again behind it, so that it doesn't end while it is used. Default: true. |
+| `stale` | object | Answers kept after their TTL ends, to tell when upstream fails (RFC 8767). |
+
+#### stale
+
+`resolvers.<name>.cache.stale`
+
+Answers kept stale: of records only, never that there is no such name or no data.
+
+| Key | Takes | |
+|---|---|---|
+| `keep` | duration | How long an answer is kept after it ends, up to 7d: 0 for not at all. Default: 1d. |
+| `answer` | `on_failure`, `at_once` | When one is told, with a TTL of 30 seconds: `on_failure`, when upstream fails or is slower than 1.8 seconds, or `at_once`, while upstream is asked behind it. Default: on_failure. |
 
 ### forward
 

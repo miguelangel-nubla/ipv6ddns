@@ -10,7 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
 use config::Config;
-use resolver::{Address, Blocklist, Cache, Kind, Message, Route, Step, View, Zone};
+use resolver::{
+    Address, Blocklist, Cache, Hit, Kind, Message, Route, StaleAnswer, Step, View, Zone,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
@@ -27,6 +29,37 @@ use crate::forward::Forwarder;
 /// open: what is past them is not taken.
 const AT_ONCE: usize = 1024;
 const CONNECTIONS: usize = 256;
+/// How many cached answers are asked again behind their clients at once: past it, one isn't
+/// until a later client asks for it, so that a burst does not flood upstream.
+const REFRESHES: usize = 64;
+/// How long a client waits for upstream when a stale answer is kept, as RFC 8767 recommends:
+/// past it, it is told the stale answer, and upstream's comes into the cache when it comes.
+const CLIENT_TIME: std::time::Duration = std::time::Duration::from_millis(1800);
+/// Why a stale answer was told, as it is counted.
+const STALE_REASONS: [&str; 3] = ["failure", "timeout", "at_once"];
+
+/// Asks upstream in a test, in place of its servers.
+#[cfg(test)]
+type Upstream = Arc<
+    dyn Fn(Message) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Message>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Whether what upstream answered is a failure: none, or a server that could not answer.
+fn failed(answer: Option<&Message>) -> bool {
+    answer.is_none_or(|answer| {
+        matches!(
+            answer.metadata.response_code,
+            hickory_proto::op::ResponseCode::ServFail | hickory_proto::op::ResponseCode::Refused
+        )
+    })
+}
+
+/// The clock of the cache: tokio's, which a test can stop and move.
+fn cache_now() -> std::time::Instant {
+    tokio::time::Instant::now().into_std()
+}
 /// How long a connection over TCP may say nothing.
 const IDLE: Duration = Duration::from_secs(10);
 
@@ -82,7 +115,15 @@ pub struct Runtime {
     pub name: String,
     view: RwLock<Arc<View>>,
     cache: Mutex<Cache>,
-    cache_size: usize,
+    /// Itself, for what it asks upstream behind its clients.
+    me: std::sync::Weak<Runtime>,
+    /// The answers being asked again behind their clients.
+    refreshes: Arc<Semaphore>,
+    prefetches: AtomicU64,
+    /// The stale answers told, by why: of `STALE_REASONS`.
+    stale: [AtomicU64; 3],
+    #[cfg(test)]
+    upstream: std::sync::OnceLock<Upstream>,
     pub forwarder: Forwarder,
     /// The servers of each domain of `forward`, in the order of the configuration.
     forwards: Vec<(String, Forwarder)>,
@@ -99,15 +140,20 @@ pub struct Runtime {
 
 impl Runtime {
     pub fn new(name: &str, settings: &config::Resolver) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             name: name.to_string(),
             view: RwLock::new(Arc::new(View {
                 own: settings.records.clone(),
                 private_reverse: settings.private_reverse,
                 ..View::default()
             })),
-            cache: Mutex::new(Cache::new(settings.cache_size)),
-            cache_size: settings.cache_size,
+            cache: Mutex::new(Cache::with(settings.cache)),
+            me: me.clone(),
+            refreshes: Arc::new(Semaphore::new(REFRESHES)),
+            prefetches: AtomicU64::new(0),
+            stale: Default::default(),
+            #[cfg(test)]
+            upstream: std::sync::OnceLock::new(),
             forwarder: Forwarder::new(&settings.upstream, &settings.bootstrap),
             forwards: settings
                 .forward
@@ -302,44 +348,119 @@ impl Runtime {
         let view = Arc::clone(&self.view.read().unwrap_or_else(PoisonError::into_inner));
         let reply = match view.answer(&query, allowed, std::time::Instant::now()) {
             Step::Reply(reply) => reply,
-            Step::Ask(pending) => {
-                let question = pending.upstream();
-                let kept = self
-                    .cache
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .get(&question, std::time::Instant::now());
-                match kept {
-                    Some(answer) => pending.complete(Some(&answer), true),
-                    None => {
-                        // Only the servers of a domain are asked about its names: the upstream
-                        // ones don't know them.
-                        let forwarder = match pending.route {
-                            Route::Upstream => Some(&self.forwarder),
-                            Route::Domain(at) => {
-                                self.forwards.get(at).map(|(_, forwarder)| forwarder)
-                            }
-                        };
-                        let answer = match forwarder {
-                            Some(forwarder) => forwarder.ask(&question).await,
-                            None => None,
-                        };
-                        if let Some(answer) = &answer {
-                            self.cache
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .put(&question, answer, std::time::Instant::now());
-                        }
-                        pending.complete(answer.as_ref(), false)
-                    }
-                }
-            }
+            Step::Ask(pending) => self.ask(pending).await,
         };
         self.count(reply.kind);
         if let (Some((at, mac)), Some(updates)) = (sign, self.updates.get()) {
             return Some(updates.sign(at, &reply.message, mac, limit));
         }
         Some(resolver::wire(&reply.message, limit))
+    }
+
+    /// Asks upstream, or the servers of a domain: only those are asked about its names, as the
+    /// upstream ones don't know them.
+    async fn ask_upstream(&self, route: Route, question: &Message) -> Option<Message> {
+        #[cfg(test)]
+        if let Some(upstream) = self.upstream.get() {
+            return upstream(question.clone()).await;
+        }
+        let forwarder = match route {
+            Route::Upstream => Some(&self.forwarder),
+            Route::Domain(at) => self.forwards.get(at).map(|(_, forwarder)| forwarder),
+        };
+        match forwarder {
+            Some(forwarder) => forwarder.ask(question).await,
+            None => None,
+        }
+    }
+
+    /// Asks upstream, and keeps what it answered.
+    async fn ask_and_keep(&self, route: Route, question: &Message) -> Option<Message> {
+        let answer = self.ask_upstream(route, question).await;
+        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        match &answer {
+            Some(answer) => cache.put(question, answer, cache_now()),
+            None => cache.let_go(question),
+        }
+        answer
+    }
+
+    /// Asks upstream again about an answer kept, behind its client: of so many at once, not
+    /// now, and it may be asked again.
+    fn refresh(&self, route: Route, question: Message) {
+        let (Some(me), Ok(permit)) = (
+            self.me.upgrade(),
+            self.refreshes.clone().try_acquire_owned(),
+        ) else {
+            self.cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .let_go(&question);
+            return;
+        };
+        tokio::spawn(async move {
+            me.ask_and_keep(route, &question).await;
+            drop(permit);
+        });
+    }
+
+    fn count_stale(&self, reason: &str) {
+        if let Some(at) = STALE_REASONS.iter().position(|of| *of == reason) {
+            self.stale[at].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The reply to what is asked upstream: from the cache, fresh or stale, or what upstream
+    /// answers.
+    async fn ask(&self, pending: resolver::Pending) -> resolver::Reply {
+        let question = pending.upstream();
+        let route = pending.route;
+        let (hit, policy) = {
+            let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+            (cache.lookup(&question, cache_now()), cache.policy())
+        };
+        match hit {
+            Some(Hit::Fresh { answer, refresh }) => {
+                if refresh {
+                    self.prefetches.fetch_add(1, Ordering::Relaxed);
+                    self.refresh(route, question);
+                }
+                pending.complete(Some(&answer), true)
+            }
+            Some(Hit::Stale { answer, refresh }) if policy.answer == StaleAnswer::AtOnce => {
+                if refresh {
+                    self.refresh(route, question);
+                }
+                self.count_stale("at_once");
+                pending.complete(Some(&answer), true)
+            }
+            Some(Hit::Stale { answer: stale, .. }) => {
+                // Upstream is asked on its own, so that its answer is kept when it comes after
+                // the client's time.
+                let Some(me) = self.me.upgrade() else {
+                    return pending.complete(Some(&stale), true);
+                };
+                let asked = question.clone();
+                let mut asking = tokio::spawn(async move { me.ask_and_keep(route, &asked).await });
+                tokio::select! {
+                    answered = &mut asking => match answered.ok().flatten() {
+                        Some(answer) if !failed(Some(&answer)) => pending.complete(Some(&answer), false),
+                        _ => {
+                            self.count_stale("failure");
+                            pending.complete(Some(&stale), true)
+                        }
+                    },
+                    () = tokio::time::sleep(CLIENT_TIME) => {
+                        self.count_stale("timeout");
+                        pending.complete(Some(&stale), true)
+                    }
+                }
+            }
+            None => {
+                let answer = self.ask_and_keep(route, &question).await;
+                pending.complete(answer.as_ref(), false)
+            }
+        }
     }
 
     /// How it is doing, for `/status.json`.
@@ -384,7 +505,13 @@ impl Runtime {
             })
             .collect();
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = cache_now();
         cache.sweep(now);
+        let stale: serde_json::Map<String, Value> = STALE_REASONS
+            .iter()
+            .zip(&self.stale)
+            .map(|(reason, count)| ((*reason).to_string(), json!(count.load(Ordering::Relaxed))))
+            .collect();
         let forwards: Vec<Value> = self
             .forwards
             .iter()
@@ -410,7 +537,10 @@ impl Runtime {
             "zones": zones,
             "records": view.own.values().map(Vec::len).sum::<usize>(),
             "cache_entries": cache.len(),
-            "cache_size": self.cache_size,
+            "cache_size": cache.policy().size,
+            "cache_stale_entries": cache.stale(now),
+            "cache_prefetches": self.prefetches.load(Ordering::Relaxed),
+            "cache_stale_answers": stale,
         })
     }
 }
@@ -670,7 +800,13 @@ tasks:
     /// A resolver of the configuration above, with that upstream server, and the name `nas`
     /// with an address.
     fn runtime(server: std::net::SocketAddr) -> Arc<Runtime> {
+        runtime_with(server, resolver::Policy::default())
+    }
+
+    /// The same, of a cache of that policy.
+    fn runtime_with(server: std::net::SocketAddr, policy: resolver::Policy) -> Arc<Runtime> {
         let mut config = config::load(CONFIG, &config::Sources::none()).unwrap();
+        config.resolvers["lan"].cache = policy;
         config.resolvers["lan"].upstream = vec![upstream(server)];
         // The servers of the domain forwarded are others: where no one answers.
         config.resolvers["lan"].forward[0].upstream =
@@ -1540,5 +1676,261 @@ zones:
             "the renewal's name, at once"
         );
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// How the upstream of a test answers.
+    #[derive(Clone, Copy)]
+    enum Says {
+        /// An address of the count of questions, with that TTL.
+        Address(u32),
+        Nothing,
+        ServFail,
+    }
+
+    /// An upstream that answers after `delay` as it `says`, and counts its questions.
+    struct Fake {
+        asked: AtomicU64,
+        says: Mutex<(Says, Duration)>,
+    }
+
+    impl Fake {
+        fn set(&self, says: Says, delay: Duration) {
+            *self.says.lock().unwrap() = (says, delay);
+        }
+
+        fn asked(&self) -> u64 {
+            self.asked.load(Ordering::Relaxed)
+        }
+    }
+
+    fn faked(policy: resolver::Policy) -> (Arc<Runtime>, Arc<Fake>) {
+        use hickory_proto::op::MessageType;
+        use hickory_proto::rr::rdata::A;
+        let runtime = runtime_with("127.0.0.1:1".parse().unwrap(), policy);
+        let fake = Arc::new(Fake {
+            asked: AtomicU64::new(0),
+            says: Mutex::new((Says::Address(100), Duration::from_millis(50))),
+        });
+        let of = Arc::clone(&fake);
+        let upstream: Upstream = Arc::new(move |question: Message| {
+            let fake = Arc::clone(&of);
+            Box::pin(async move {
+                let count = fake.asked.fetch_add(1, Ordering::Relaxed) + 1;
+                let (says, delay) = *fake.says.lock().unwrap();
+                tokio::time::sleep(delay).await;
+                let mut answer = question.clone();
+                answer.metadata.message_type = MessageType::Response;
+                match says {
+                    Says::Address(ttl) => {
+                        answer.add_answer(resolver::Record::from_rdata(
+                            question.queries[0].name().clone(),
+                            ttl,
+                            resolver::RData::A(A::new(203, 0, 113, count as u8)),
+                        ));
+                        Some(answer)
+                    }
+                    Says::Nothing => None,
+                    Says::ServFail => {
+                        answer.metadata.response_code = ResponseCode::ServFail;
+                        Some(answer)
+                    }
+                }
+            })
+        });
+        assert!(runtime.upstream.set(upstream).is_ok());
+        (runtime, fake)
+    }
+
+    /// What a client is told of a name, and how long it waited.
+    async fn asked(runtime: &Runtime, name: &str) -> (String, Option<u32>, Duration) {
+        let start = tokio::time::Instant::now();
+        let reply = runtime
+            .answer(&question(name, RecordType::A).to_vec().unwrap(), true, true)
+            .await
+            .unwrap();
+        let ttl = Message::from_vec(&reply)
+            .unwrap()
+            .answers
+            .first()
+            .map(|record| record.ttl);
+        (told(&reply), ttl, start.elapsed())
+    }
+
+    fn policy(prefetch: bool, keep: u64, answer: StaleAnswer) -> resolver::Policy {
+        resolver::Policy {
+            size: 100,
+            prefetch,
+            keep: Duration::from_secs(keep),
+            answer,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_in_its_last_tenth_is_told_at_once_and_asked_again_once_behind_it() {
+        let (runtime, fake) = faked(policy(true, 0, StaleAnswer::OnFailure));
+        let name = "www.example.org.";
+        asked(&runtime, name).await;
+        assert_eq!(fake.asked(), 1);
+        tokio::time::advance(Duration::from_secs(89)).await;
+        let (_, ttl, _) = asked(&runtime, name).await;
+        assert_eq!(
+            (ttl, fake.asked()),
+            (Some(11), 1),
+            "not before the last tenth"
+        );
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let (said, ttl, waited) = asked(&runtime, name).await;
+        assert_eq!(
+            (said.as_str(), ttl, waited),
+            ("NoError [A 203.0.113.1]", Some(10), Duration::ZERO),
+            "at once, from the cache"
+        );
+        asked(&runtime, name).await;
+        asked(&runtime, name).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(fake.asked(), 2, "asked again once");
+        let (said, ttl, _) = asked(&runtime, name).await;
+        assert_eq!((said.as_str(), ttl), ("NoError [A 203.0.113.2]", Some(100)));
+        assert_eq!(runtime.status()["cache_prefetches"], 1);
+        assert_eq!(runtime.status()["queries"]["cached"], 5);
+
+        // Without prefetch, it ends and is asked as it is.
+        let (runtime, fake) = faked(policy(false, 0, StaleAnswer::OnFailure));
+        asked(&runtime, name).await;
+        tokio::time::advance(Duration::from_secs(95)).await;
+        asked(&runtime, name).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(fake.asked(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_of_answers_to_ask_again_asks_upstream_so_many_at_once_at_the_most() {
+        let (runtime, fake) = faked(resolver::Policy {
+            size: 1000,
+            ..policy(true, 0, StaleAnswer::OnFailure)
+        });
+        let names: Vec<String> = (0..100).map(|i| format!("n{i}.example.org.")).collect();
+        fake.set(Says::Address(1000), Duration::from_millis(50));
+        for name in &names {
+            asked(&runtime, name).await;
+        }
+        fake.set(Says::Address(1000), Duration::from_secs(10));
+        tokio::time::advance(Duration::from_secs(905)).await;
+        for name in &names {
+            assert_eq!(asked(&runtime, name).await.2, Duration::ZERO);
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(fake.asked(), 100 + REFRESHES as u64);
+        tokio::time::sleep(Duration::from_secs(11)).await;
+        // Those not asked then may be asked once those are done.
+        assert_eq!(asked(&runtime, &names[99]).await.2, Duration::ZERO);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(fake.asked(), 100 + REFRESHES as u64 + 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stale_answer_is_told_when_upstream_fails_and_not_before() {
+        let (runtime, fake) = faked(policy(true, 86400, StaleAnswer::OnFailure));
+        let name = "www.example.org.";
+        fake.set(Says::Address(60), Duration::from_millis(50));
+        asked(&runtime, name).await;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        let (said, ttl, waited) = asked(&runtime, name).await;
+        assert_eq!(
+            (said.as_str(), ttl, waited),
+            (
+                "NoError [A 203.0.113.2]",
+                Some(60),
+                Duration::from_millis(50)
+            ),
+            "upstream answers: no stale answer"
+        );
+        for (says, reason) in [(Says::Nothing, "failure"), (Says::ServFail, "failure")] {
+            tokio::time::advance(Duration::from_secs(61)).await;
+            fake.set(says, Duration::from_millis(50));
+            let (said, ttl, waited) = asked(&runtime, name).await;
+            assert_eq!(
+                (said.as_str(), ttl, waited),
+                (
+                    "NoError [A 203.0.113.2]",
+                    Some(30),
+                    Duration::from_millis(50)
+                ),
+                "{reason}"
+            );
+        }
+        let status = runtime.status();
+        assert_eq!(
+            status["cache_stale_answers"],
+            json!({"failure": 2, "timeout": 0, "at_once": 0})
+        );
+        assert_eq!(status["cache_stale_entries"], 1);
+
+        // Past keep, it is gone, and the failure is told.
+        let (runtime, fake) = faked(policy(true, 3600, StaleAnswer::OnFailure));
+        fake.set(Says::Address(60), Duration::from_millis(50));
+        asked(&runtime, name).await;
+        fake.set(Says::Nothing, Duration::from_millis(50));
+        tokio::time::advance(Duration::from_secs(60 + 3599)).await;
+        assert_eq!(asked(&runtime, name).await.1, Some(30));
+        tokio::time::advance(Duration::from_secs(1)).await;
+        assert_eq!(asked(&runtime, name).await.0, "ServFail []");
+        assert_eq!(runtime.status()["cache_entries"], 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_upstream_gets_a_stale_answer_told_at_1_8_seconds_and_its_own_kept() {
+        let (runtime, fake) = faked(policy(true, 86400, StaleAnswer::OnFailure));
+        let name = "www.example.org.";
+        fake.set(Says::Address(60), Duration::from_millis(50));
+        asked(&runtime, name).await;
+        tokio::time::advance(Duration::from_secs(61)).await;
+        fake.set(Says::Address(60), Duration::from_secs(5));
+        let (said, ttl, waited) = asked(&runtime, name).await;
+        assert_eq!(
+            (said.as_str(), ttl, waited),
+            (
+                "NoError [A 203.0.113.1]",
+                Some(30),
+                Duration::from_millis(1800)
+            )
+        );
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let (said, ttl, waited) = asked(&runtime, name).await;
+        assert_eq!(
+            (said.as_str(), ttl, waited),
+            ("NoError [A 203.0.113.2]", Some(60), Duration::ZERO),
+            "the late answer was kept"
+        );
+        assert_eq!(runtime.status()["cache_stale_answers"]["timeout"], 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn at_once_a_stale_answer_is_told_without_waiting_and_asked_again_behind_it() {
+        let (runtime, fake) = faked(policy(true, 86400, StaleAnswer::AtOnce));
+        let name = "www.example.org.";
+        fake.set(Says::Address(60), Duration::from_millis(50));
+        asked(&runtime, name).await;
+        tokio::time::advance(Duration::from_secs(3600)).await;
+        let (said, ttl, waited) = asked(&runtime, name).await;
+        assert_eq!(
+            (said.as_str(), ttl, waited),
+            ("NoError [A 203.0.113.1]", Some(30), Duration::ZERO)
+        );
+        asked(&runtime, name).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(fake.asked(), 2, "asked again once");
+        let (said, ttl, _) = asked(&runtime, name).await;
+        assert_eq!((said.as_str(), ttl), ("NoError [A 203.0.113.2]", Some(60)));
+        assert_eq!(runtime.status()["cache_stale_answers"]["at_once"], 2);
+
+        // When asking again fails, the stale answer stays, and is asked again later.
+        tokio::time::advance(Duration::from_secs(61)).await;
+        fake.set(Says::Nothing, Duration::from_millis(50));
+        assert_eq!(asked(&runtime, name).await.1, Some(30));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(asked(&runtime, name).await.1, Some(30));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(fake.asked(), 4);
     }
 }

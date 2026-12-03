@@ -447,10 +447,27 @@ fn resolvers(state: &State) -> Option<Line> {
             .map(|(kind, count)| format!("{kind} {count}"))
             .collect();
         lines.push(Line::new(format!("Queries: {}", queries.join(", "))));
-        lines.push(Line::new(format!(
+        let stale: Vec<String> = status["cache_stale_answers"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, count)| count.as_u64().unwrap_or(0) > 0)
+            .map(|(reason, count)| format!("{reason} {count}"))
+            .collect();
+        let mut cache = format!(
             "Cache: {} of {}",
             status["cache_entries"], status["cache_size"]
-        )));
+        );
+        if status["cache_stale_entries"].as_u64().unwrap_or(0) > 0 {
+            cache += &format!(", {} stale", status["cache_stale_entries"]);
+        }
+        if status["cache_prefetches"].as_u64().unwrap_or(0) > 0 {
+            cache += &format!(", prefetched {}", status["cache_prefetches"]);
+        }
+        if !stale.is_empty() {
+            cache += &format!(", told stale: {}", stale.join(", "));
+        }
+        lines.push(Line::new(cache));
         if let Some(keys) = status["keys"].as_object() {
             for (key, of) in keys {
                 let permissions: Vec<&str> = of["permissions"]
