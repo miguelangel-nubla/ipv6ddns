@@ -897,7 +897,7 @@ fn services(
         .into_iter()
         .map(|(instance, of)| {
             if let [service] = of[..] {
-                let rest = format!(" {} {}", service.service.kind, at(service));
+                let rest = format!("  {} {}", service.service.kind, at(service));
                 let pad = 48usize.saturating_sub(instance.chars().count() + rest.chars().count());
                 return Line::named(
                     instance,

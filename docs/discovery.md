@@ -62,7 +62,7 @@ i91bf20210111aawrf38379209   2c:a5:9c:3b:48:3a Hangzhou Hikvision Digital Techno
             _cgi._tcp  :80                                     1m0s       1h0m
             _http._tcp :80
             _psia._tcp other.local:8080                        1m0s         0s
-        Printer _ipp._tcp :631                                 1m0s       1h0m
+        Printer  _ipp._tcp :631                                1m0s       1h0m
     addresses:
         192.168.1.64                                           1m0s       1h0m  private  via ndp
             ndp:answered on eth0
