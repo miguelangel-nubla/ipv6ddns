@@ -18,8 +18,9 @@ const EXIT_CONFIGURATION: u8 = 78;
 const DEFAULT_PATHS: [&str; 2] = ["config.yaml", "/etc/ipv6ddns/config.yaml"];
 
 /// The static Linux builds' allocator: musl's own keeps what this program frees under its
-/// steady churn of small allocations, and grows without end where mimalloc stays flat.
-#[cfg(all(target_os = "linux", target_env = "musl"))]
+/// steady churn of small allocations, and grows without end where mimalloc stays flat. Not where
+/// there are no 64-bit atomics, as on ARMv5, where mimalloc's C doesn't link.
+#[cfg(all(target_os = "linux", target_env = "musl", target_has_atomic = "64"))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
