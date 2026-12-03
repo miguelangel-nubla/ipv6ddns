@@ -390,7 +390,14 @@ pub fn status(state: &State) -> Value {
     let listening: Vec<Value> = state
         .listening()
         .iter()
-        .map(|socket| json!({"listener": socket.listener, "resolver": socket.resolver, "at": socket.told()}))
+        .map(|socket| {
+            let names: Vec<Value> = socket
+                .names
+                .iter()
+                .map(|(name, covered)| json!({"name": name, "certificate_covers": covered}))
+                .collect();
+            json!({"listener": socket.listener, "resolver": socket.resolver, "at": socket.told(), "names": names, "default": socket.default})
+        })
         .collect();
     let certificates: serde_json::Map<String, Value> = state
         .certificates
