@@ -570,4 +570,30 @@ tasks:
                 .starts_with("no host is printer among the 2")
         );
     }
+
+    #[tokio::test]
+    async fn a_running_instance_that_doesn_t_answer_or_no_web_server_is_an_error() {
+        let none = config::load(
+            "zones:\n  lan:\n    provider: technitium\n    url: http://192.168.1.2:5380\n    token: t\n    zone: lan\n",
+            &Sources::none(),
+        )
+        .unwrap();
+        assert!(fetch(&none).await.unwrap_err().contains("no web server"));
+        // A port nothing listens on: refused at once.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let closed = config::load(
+            &format!("listeners:\n  web:\n    listen:\n      - http://127.0.0.1:{port}\nweb:\n  listeners:\n    - web\n"),
+            &Sources::none(),
+        )
+        .unwrap();
+        let error = run(&closed, "macmini").await.unwrap_err();
+        assert!(
+            error.starts_with(
+                "the running ipv6ddns can't be asked for its hosts: http://127.0.0.1:"
+            ),
+            "{error}"
+        );
+    }
 }
