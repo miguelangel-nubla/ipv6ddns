@@ -51,6 +51,9 @@ pub struct Line {
     /// Whether a screen narrower than it shows it on several lines, rather than cut: an
     /// error, which is read whole.
     pub wraps: bool,
+    /// The class the page gives this line and those under it, that a toggle of the page hides:
+    /// `link-local` of a link-local address.
+    pub hides: Option<&'static str>,
 }
 
 impl Line {
@@ -61,6 +64,7 @@ impl Line {
             under: Vec::new(),
             marks: Vec::new(),
             wraps: false,
+            hides: None,
         }
     }
 
@@ -733,117 +737,11 @@ fn discovery(state: &State, now: Instant) -> Line {
         .sum();
     // The names each address went to, of the tasks: none, without a configuration.
     let trace = crate::insight::trace(state, &snapshot);
-    let seen = |first: Instant, expires: Option<Instant>| {
-        let left = expires.map_or("this machine's".to_string(), |at| {
-            lasting(at.saturating_duration_since(now))
-        });
-        format!(
-            "{:>10} {:>10}",
-            lasting(now.saturating_duration_since(first)),
-            left
-        )
-    };
-    let under = snapshot
-        .hosts
-        .values()
-        .map(|host| {
-            let mut lines = Vec::new();
-            if !host.names.is_empty() {
-                let names = host
-                    .names
-                    .values()
-                    .map(|name| {
-                        let said = name
-                            .said
-                            .iter()
-                            .map(|said| {
-                                Line::quiet(format!(
-                                    "{:<44} {}",
-                                    said.origin.to_string(),
-                                    seen(said.first_seen, Some(said.expires))
-                                ))
-                            })
-                            .collect();
-                        Line::named(
-                            name.name.as_str(),
-                            format!(
-                                "{:<pad$} {}",
-                                "",
-                                seen(name.first_seen, Some(name.expires)),
-                                pad = 48usize.saturating_sub(name.name.as_str().len())
-                            ),
-                        )
-                        .quiet_from(name.name.as_str().len())
-                        .with(said)
-                    })
-                    .collect();
-                lines.push(Line::quiet("names:").with(names));
-            }
-            if !host.services.is_empty() {
-                let services = host
-                    .services
-                    .iter()
-                    .map(|service| {
-                        let said = &service.service;
-                        let label = format!("{} {}", said.instance, said.kind);
-                        let at = format!("{}:{}", said.target, said.port);
-                        Line::named(
-                            &said.instance,
-                            format!(
-                                " {} {at:<pad$} {}",
-                                said.kind,
-                                seen(service.first_seen, Some(service.expires)),
-                                pad = 47usize.saturating_sub(label.chars().count())
-                            ),
-                        )
-                        .quiet_from(said.instance.len())
-                    })
-                    .collect();
-                lines.push(Line::quiet("services:").with(services));
-            }
-            let of_host = host
-                .addresses
-                .values()
-                .map(|address| {
-                    let records = address
-                        .records
-                        .iter()
-                        .map(|record| {
-                            Line::quiet(format!(
-                                "{:<44} {}",
-                                record.origin.to_string(),
-                                seen(record.first_seen, record.expires)
-                            ))
-                        })
-                        .collect();
-                    let ip = address.ip.to_string();
-                    // Its kinds, as a filter's `type` names them and by the filter's own test.
-                    // None, as of an IPv4-mapped address, leaves no space after the times.
-                    let kinds: String = config::filter::kinds_of(host.mac, address)
-                        .iter()
-                        .map(|kind| format!("  {kind}"))
-                        .collect();
-                    let line = Line::address(
-                        &ip,
-                        format!(
-                            "{:<pad$} {}{kinds}",
-                            "",
-                            seen(address.first_seen(), address.expires),
-                            pad = 48usize.saturating_sub(ip.len())
-                        ),
-                    );
-                    let line = found_and_checking(line, ip.len(), address, now).with(records);
-                    match &trace {
-                        Some(trace) => {
-                            crate::insight::with_taken(line, &trace.of(host.mac, address.ip))
-                        }
-                        None => line,
-                    }
-                })
-                .collect();
-            lines.push(Line::quiet("addresses:").with(of_host));
-            host_line(host.mac).with(lines)
-        })
+    let mut hosts: Vec<&discovery::Host> = snapshot.hosts.values().map(|host| &**host).collect();
+    hosts.sort_by(|a, b| host_order(a, b));
+    let under = hosts
+        .into_iter()
+        .map(|host| host_report(host, now, trace.as_ref()))
         .collect();
     Line::new(format!(
         "Discovery: {} hosts, {named} named, {addresses} addresses",
@@ -861,12 +759,249 @@ pub fn maker(mac: discovery::Mac) -> Option<String> {
     }
 }
 
-/// A host's line: its MAC, and after it, as a detail, who made its card.
-fn host_line(mac: discovery::Mac) -> Line {
-    let at = mac.to_string();
-    match maker(mac) {
-        Some(maker) => Line::named(&at, format!("  {maker}")).quiet_from(at.len()),
-        None => Line::named(&at, ""),
+/// How long ago it was first seen, and how long it stays: in two columns.
+fn seen_at(now: Instant) -> impl Fn(Instant, Option<Instant>) -> String {
+    move |first: Instant, expires: Option<Instant>| {
+        let left = expires.map_or("this machine's".to_string(), |at| {
+            lasting(at.saturating_duration_since(now))
+        });
+        format!(
+            "{:>10} {:>10}",
+            lasting(now.saturating_duration_since(first)),
+            left
+        )
+    }
+}
+
+/// A host's line, with its names, services and addresses under it.
+fn host_report(
+    host: &discovery::Host,
+    now: Instant,
+    trace: Option<&crate::desired::Trace>,
+) -> Line {
+    let seen = seen_at(now);
+    // A child's times show only where they differ from those of the line it is under: the
+    // name's of what said it, the address's of each record, and, of an instance with several
+    // services, the first service's of the others.
+    let unless = |times: String, parent: &str| {
+        if times == parent {
+            String::new()
+        } else {
+            times
+        }
+    };
+    let mut lines = Vec::new();
+    if !host.names.is_empty() {
+        let names = host
+            .names
+            .values()
+            .map(|name| {
+                let own = seen(name.first_seen, Some(name.expires));
+                let said = name
+                    .said
+                    .iter()
+                    .map(|said| {
+                        let times = unless(seen(said.first_seen, Some(said.expires)), &own);
+                        Line::quiet(format!("{:<44} {times}", said.origin.to_string()))
+                    })
+                    .collect();
+                Line::named(
+                    name.name.as_str(),
+                    format!(
+                        "{:<pad$} {own}",
+                        "",
+                        pad = 48usize.saturating_sub(name.name.as_str().len())
+                    ),
+                )
+                .quiet_from(name.name.as_str().len())
+                .with(said)
+            })
+            .collect();
+        lines.push(Line::quiet("names:").with(names));
+    }
+    if !host.services.is_empty() {
+        lines.push(Line::quiet("services:").with(services(host, &seen)));
+    }
+    let of_host = host
+        .addresses
+        .values()
+        .map(|address| {
+            let own = seen(address.first_seen(), address.expires);
+            let records = address
+                .records
+                .iter()
+                .map(|record| {
+                    let times = unless(seen(record.first_seen, record.expires), &own);
+                    Line::quiet(format!("{:<44} {times}", record.origin.to_string()))
+                })
+                .collect();
+            let ip = address.ip.to_string();
+            // Its kinds, as a filter's `type` names them and by the filter's own test.
+            // None, as of an IPv4-mapped address, leaves no space after the times.
+            let of_kinds = config::filter::kinds_of(host.mac, address);
+            let kinds: String = of_kinds.iter().map(|kind| format!("  {kind}")).collect();
+            let line = Line::address(
+                &ip,
+                format!(
+                    "{:<pad$} {own}{kinds}",
+                    "",
+                    pad = 48usize.saturating_sub(ip.len())
+                ),
+            );
+            let mut line = found_and_checking(line, ip.len(), address, now).with(records);
+            if of_kinds.contains(&"link_local") {
+                line.hides = Some("link-local");
+            }
+            match &trace {
+                Some(trace) => crate::insight::with_taken(line, &trace.of(host.mac, address.ip)),
+                None => line,
+            }
+        })
+        .collect();
+    lines.push(Line::quiet("addresses:").with(of_host));
+    host_line(host).with(lines)
+}
+
+/// A host's services, by instance. An instance with one service is one line: its name, the
+/// service's type, where it is and its times. One with several is a line of its name, with a
+/// line under it of each service, the types in a column. Where it is is `:port` when the
+/// target is one of the host's own names, else `target:port`. The first service under an
+/// instance always shows its times; each after it, only where they differ from the first's.
+fn services(
+    host: &discovery::Host,
+    seen: &dyn Fn(Instant, Option<Instant>) -> String,
+) -> Vec<Line> {
+    let own = |target: &str| {
+        let label = target.trim_end_matches('.').trim_end_matches(".local");
+        host.names
+            .keys()
+            .any(|name| name.as_str().eq_ignore_ascii_case(label))
+    };
+    let mut instances: Vec<(&str, Vec<&discovery::Service>)> = Vec::new();
+    for service in &host.services {
+        let instance = service.service.instance.as_str();
+        match instances.iter_mut().find(|(name, _)| *name == instance) {
+            Some((_, of)) => of.push(service),
+            None => instances.push((instance, vec![service])),
+        }
+    }
+    instances.sort_by(|a, b| natural(a.0, b.0));
+    let at = |service: &discovery::Service| {
+        let said = &service.service;
+        match own(&said.target) {
+            true => format!(":{}", said.port),
+            false => format!("{}:{}", said.target, said.port),
+        }
+    };
+    instances
+        .into_iter()
+        .map(|(instance, of)| {
+            if let [service] = of[..] {
+                let rest = format!(" {} {}", service.service.kind, at(service));
+                let pad = 48usize.saturating_sub(instance.chars().count() + rest.chars().count());
+                return Line::named(
+                    instance,
+                    format!(
+                        "{rest}{:<pad$} {}",
+                        "",
+                        seen(service.first_seen, Some(service.expires))
+                    ),
+                )
+                .quiet_from(instance.len());
+            }
+            let kind = of.iter().map(|s| s.service.kind.len()).max().unwrap_or(0);
+            let place = of.iter().map(|s| at(s).len()).max().unwrap_or(0);
+            let first = seen(of[0].first_seen, Some(of[0].expires));
+            let under = of
+                .iter()
+                .enumerate()
+                .map(|(i, service)| {
+                    let times = seen(service.first_seen, Some(service.expires));
+                    let times = if i > 0 && times == first {
+                        String::new()
+                    } else {
+                        times
+                    };
+                    let head = format!("{:<kind$} {:<place$}", service.service.kind, at(service));
+                    // Its times end in the column of the names' and the addresses'.
+                    let pad = 44usize.saturating_sub(head.chars().count());
+                    Line::quiet(format!("{head}{:<pad$} {times}", ""))
+                })
+                .collect();
+            Line::named(instance, "").with(under)
+        })
+        .collect()
+}
+
+/// The order of two texts, A to Z whatever the case, and the numbers in them by their value:
+/// `host2` before `host10`.
+fn natural(a: &str, b: &str) -> std::cmp::Ordering {
+    fn runs(text: &str) -> Vec<(bool, String)> {
+        let mut runs: Vec<(bool, String)> = Vec::new();
+        for c in text.chars().flat_map(char::to_lowercase) {
+            let digit = c.is_ascii_digit();
+            match runs.last_mut() {
+                Some((was, run)) if *was == digit => run.push(c),
+                _ => runs.push((digit, c.to_string())),
+            }
+        }
+        runs
+    }
+    let (x, y) = (runs(a), runs(b));
+    for (p, q) in x.iter().zip(&y) {
+        let order = match (p, q) {
+            ((true, p), (true, q)) => {
+                let (p, q) = (p.trim_start_matches('0'), q.trim_start_matches('0'));
+                p.len().cmp(&q.len()).then_with(|| p.cmp(q))
+            }
+            ((_, p), (_, q)) => p.cmp(q),
+        };
+        if order.is_ne() {
+            return order;
+        }
+    }
+    x.len().cmp(&y.len()).then_with(|| a.cmp(b))
+}
+
+/// The order of the hosts, the same from one refresh to the next: those with a name first, by
+/// their first name in the order of [`natural`]; then those without, by their first address,
+/// an IPv4 one before IPv6 and each by its value; then by MAC.
+fn host_order(a: &discovery::Host, b: &discovery::Host) -> std::cmp::Ordering {
+    use std::cmp::Ordering::{Greater, Less};
+    let name = |host: &discovery::Host| host.names.keys().next().map(|n| n.as_str().to_string());
+    let first = |host: &discovery::Host| host.addresses.keys().next().copied();
+    let order = match (name(a), name(b)) {
+        (Some(x), Some(y)) => natural(&x, &y),
+        (Some(_), None) => Less,
+        (None, Some(_)) => Greater,
+        (None, None) => match (first(a), first(b)) {
+            (Some(_), None) => Less,
+            (None, Some(_)) => Greater,
+            (x, y) => x.cmp(&y),
+        },
+    };
+    order.then_with(|| a.mac.cmp(&b.mac))
+}
+
+/// A host's line: its first name, when it has one, then its MAC, and after it, as a detail,
+/// who made its card.
+fn host_line(host: &discovery::Host) -> Line {
+    let at = host.mac.to_string();
+    let line = match maker(host.mac) {
+        Some(maker) => Line::address(&at, format!(" {maker}")).quiet_from(at.len()),
+        None => Line::address(&at, ""),
+    };
+    match host.names.keys().next() {
+        None => line,
+        Some(name) => {
+            let name = name.as_str();
+            let shift = name.len() + 3;
+            let mut named = Line::named(name, format!("   {}", line.text));
+            for (part, role) in line.marks {
+                named = named.mark(part.start + shift..part.end + shift, role);
+            }
+            named
+        }
     }
 }
 
@@ -1290,11 +1425,30 @@ pub const REFRESH: &str = r#"<script>
 })();
 </script>"#;
 
+/// What the page lets its reader hide: the link-local addresses, with what is under each. The
+/// CSS hides them while the box is ticked, with no script; the script remembers the box in the
+/// browser's storage. The box stays out of the lines the page draws again.
+pub const TOGGLES: &str = r#"<div class="toggles"><label><input type="checkbox" id="hide-link-local"> hide link-local</label></div>
+<script>
+(function () {
+  var box = document.getElementById("hide-link-local");
+  try {
+    box.checked = localStorage.getItem("hide-link-local") === "1";
+    box.addEventListener("change", function () {
+      localStorage.setItem("hide-link-local", box.checked ? "1" : "0");
+    });
+  } catch (e) {}
+})();
+</script>"#;
+
 /// The report as a page: the same lines, with red for what fails, amber for what waits or
 /// has no address, and green for what works; the titles in bold, the names in blue, the
 /// addresses in purple and the details in grey; in the browser's light or dark theme.
 pub fn page(sections: &[Line]) -> String {
     fn draw(line: &Line, depth: usize, out: &mut String) {
+        if let Some(hides) = line.hides {
+            let _ = write!(out, "<span class=\"{hides}\">");
+        }
         out.push_str(&"    ".repeat(depth));
         for (paint, piece) in line.pieces() {
             match class(paint) {
@@ -1307,6 +1461,9 @@ pub fn page(sections: &[Line]) -> String {
         out.push('\n');
         for under in &line.under {
             draw(under, depth + 1, out);
+        }
+        if line.hides.is_some() {
+            out.push_str("</span>");
         }
     }
     let mut body = String::new();
@@ -1325,7 +1482,7 @@ pub fn page(sections: &[Line]) -> String {
     };
     let (light, dark) = (variables(false), variables(true));
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\n.works {{ color: var(--works); }}\n.waits {{ color: var(--waits); }}\n.fails {{ color: var(--fails); font-weight: 600; }}\n.heading {{ color: var(--heading); font-weight: 600; }}\n.name {{ color: var(--name); }}\n.address {{ color: var(--address); }}\n.quiet {{ color: var(--quiet); }}\n</style>\n</head>\n<body>\n<pre>{body}</pre>\n{REFRESH}\n</body>\n</html>\n"
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\n.works {{ color: var(--works); }}\n.waits {{ color: var(--waits); }}\n.fails {{ color: var(--fails); font-weight: 600; }}\n.heading {{ color: var(--heading); font-weight: 600; }}\n.name {{ color: var(--name); }}\n.address {{ color: var(--address); }}\n.quiet {{ color: var(--quiet); }}\n.toggles {{ padding: 8px 16px 0; font: 13px ui-sans-serif, system-ui, sans-serif; color: var(--quiet); }}\nbody:has(#hide-link-local:checked) .link-local {{ display: none; }}\n</style>\n</head>\n<body>\n{TOGGLES}\n<pre>{body}</pre>\n{REFRESH}\n</body>\n</html>\n"
     )
 }
 
@@ -1875,28 +2032,231 @@ blocklists:
         );
     }
 
+    /// A host of that MAC, with those names and addresses, each said or seen a minute ago and
+    /// staying an hour, by mDNS on eth0.
+    fn host(mac: [u8; 6], names: &[&str], ips: &[&str], now: Instant) -> discovery::Host {
+        let on = discovery::Interface::new("eth0");
+        let (first, expires) = (
+            now - Duration::from_secs(60),
+            now + Duration::from_secs(3600),
+        );
+        discovery::Host {
+            mac: discovery::Mac::new(mac),
+            names: names
+                .iter()
+                .map(|name| {
+                    let name = discovery::HostName::clean(name).unwrap();
+                    let said = discovery::Said {
+                        origin: discovery::NameOrigin::Protocol {
+                            protocol: discovery::Protocol::Mdns,
+                            on: Some(on.clone()),
+                        },
+                        first_seen: first,
+                        last_seen: now,
+                        expires,
+                    };
+                    let of = discovery::Name {
+                        name: name.clone(),
+                        said: vec![said],
+                        first_seen: first,
+                        expires,
+                    };
+                    (name, of)
+                })
+                .collect(),
+            addresses: ips
+                .iter()
+                .map(|ip| {
+                    let ip: std::net::IpAddr = ip.parse().unwrap();
+                    let record = discovery::Record {
+                        origin: discovery::Origin::Protocol {
+                            protocol: discovery::Protocol::Ndp,
+                            way: discovery::Way::Answered,
+                            on: on.clone(),
+                        },
+                        first_seen: first,
+                        last_seen: now,
+                        expires: Some(expires),
+                    };
+                    let address = discovery::Address {
+                        ip,
+                        records: vec![record],
+                        expires: Some(expires),
+                        own: false,
+                        temporary: false,
+                        probes: 0,
+                    };
+                    (ip, address)
+                })
+                .collect(),
+            services: Vec::new(),
+        }
+    }
+
+    fn service(
+        instance: &str,
+        kind: &str,
+        target: &str,
+        port: u16,
+        first: Instant,
+        expires: Instant,
+    ) -> discovery::Service {
+        discovery::Service {
+            service: discovery::Announced {
+                kind: kind.into(),
+                instance: instance.into(),
+                port,
+                target: target.into(),
+                txt: Vec::new(),
+            },
+            on: vec![discovery::Interface::new("eth0")],
+            first_seen: first,
+            last_seen: first,
+            expires,
+        }
+    }
+
     #[test]
-    fn a_host_says_who_made_its_card_or_that_software_gave_its_mac() {
-        for (mac, drawn) in [
+    fn a_host_says_its_name_then_its_mac_then_who_made_its_card() {
+        let now = Instant::now();
+        for (mac, names, drawn) in [
             (
                 [0x00, 0x03, 0x93, 1, 2, 3],
-                "00:03:93:01:02:03  Apple, Inc.",
+                &["mac-mini"][..],
+                "mac-mini   00:03:93:01:02:03 Apple, Inc.",
+            ),
+            (
+                [0x00, 0x03, 0x93, 1, 2, 3],
+                &[][..],
+                "00:03:93:01:02:03 Apple, Inc.",
             ),
             (
                 [0x02, 0x03, 0x93, 1, 2, 3],
-                "02:03:93:01:02:03  locally administered",
+                &["phone"][..],
+                "phone   02:03:93:01:02:03 locally administered",
             ),
             (
                 [0xda, 0xa1, 0x19, 1, 2, 3],
-                "da:a1:19:01:02:03  locally administered",
+                &[][..],
+                "da:a1:19:01:02:03 locally administered",
             ),
             // A block no list has: the MAC alone.
-            ([0xfc, 0x00, 0x00, 1, 2, 3], "fc:00:00:01:02:03"),
+            ([0xfc, 0x00, 0x00, 1, 2, 3], &[][..], "fc:00:00:01:02:03"),
         ] {
-            let line = host_line(discovery::Mac::new(mac));
+            let line = host_line(&host(mac, names, &[], now));
             assert_eq!(line.text, drawn);
-            assert_eq!(line.marks.len(), 1 + usize::from(drawn.len() > 17));
+            let paints: Vec<_> = line.pieces();
+            let mac = mac.map(|b| format!("{b:02x}")).join(":");
+            assert!(
+                paints.contains(&(Paint::Role(Role::Address), mac.as_str())),
+                "{paints:?}"
+            );
+            if let Some(name) = names.first() {
+                assert_eq!(paints[0], (Paint::Role(Role::Name), *name));
+            }
         }
+    }
+
+    #[test]
+    fn the_services_go_under_their_instance_and_a_child_shows_only_times_that_differ() {
+        let now = Instant::now();
+        let mut printer = host(
+            [0x2c, 0xa5, 0x9c, 0x3b, 0x48, 0x3a],
+            &["i91bf20210111aawrf38379209"],
+            &["192.168.1.64", "fe80::2ea5:9cff:fe3b:483a"],
+            now,
+        );
+        let (first, expires) = (
+            now - Duration::from_secs(60),
+            now + Duration::from_secs(3600),
+        );
+        let camera = "HIKVISION I91BF - F38379209";
+        let own = "i91bf20210111aawrf38379209.local";
+        printer.services = vec![
+            service(camera, "_cgi._tcp", own, 80, first, expires),
+            service(camera, "_http._tcp", own, 80, first, expires),
+            service(camera, "_psia._tcp", "other.local", 8080, first, now),
+            service("Printer", "_ipp._tcp", own, 631, first, expires),
+        ];
+        // A source that differs from its name's times shows them.
+        let name = printer.names.values_mut().next().unwrap();
+        name.said.push(discovery::Said {
+            origin: discovery::NameOrigin::Protocol {
+                protocol: discovery::Protocol::Llmnr,
+                on: None,
+            },
+            first_seen: now,
+            last_seen: now,
+            expires,
+        });
+        let drawn = text(&[host_report(&printer, now, None)]);
+        let lines: Vec<&str> = drawn.lines().map(str::trim_end).collect();
+        let words = |at: usize| lines[at].split_whitespace().collect::<Vec<_>>();
+        assert_eq!(
+            lines[0],
+            "i91bf20210111aawrf38379209   2c:a5:9c:3b:48:3a Hangzhou Hikvision Digital Technology Co.,Ltd.",
+            "{drawn}"
+        );
+        assert_eq!(lines[1], "    names:");
+        assert_eq!(words(2), ["i91bf20210111aawrf38379209", "1m0s", "1h0m"]);
+        // The source that agrees with its name says no times; the one that doesn't, does.
+        assert_eq!(words(3), ["mdns", "on", "eth0"], "{drawn}");
+        assert_eq!(words(4), ["llmnr", "0s", "1h0m"], "{drawn}");
+        assert_eq!(lines[5], "    services:");
+        assert_eq!(lines[6], format!("        {camera}"));
+        // The types in a column, the host's own target as its port alone.
+        assert!(
+            lines[7].starts_with("            _cgi._tcp  :80         "),
+            "{drawn}"
+        );
+        assert_eq!(words(7), ["_cgi._tcp", ":80", "1m0s", "1h0m"]);
+        assert_eq!(lines[8], "            _http._tcp :80", "{drawn}");
+        assert_eq!(words(9), ["_psia._tcp", "other.local:8080", "1m0s", "0s"]);
+        assert_eq!(words(10), ["Printer", "_ipp._tcp", ":631", "1m0s", "1h0m"]);
+        // Every time ends in the same column.
+        for at in [7, 9, 10] {
+            assert_eq!(lines[at].len(), lines[2].len(), "{drawn}");
+        }
+        assert_eq!(lines[11], "    addresses:");
+        assert_eq!(words(12)[..3], ["192.168.1.64", "1m0s", "1h0m"]);
+        assert_eq!(words(13), ["ndp:answered", "on", "eth0"], "{drawn}");
+        assert_eq!(
+            words(14)[..4],
+            ["fe80::2ea5:9cff:fe3b:483a", "1m0s", "1h0m", "link_local"]
+        );
+        // The page puts the link-local address, with what is under it, in what its toggle
+        // hides, and has the toggle.
+        let page = page(&[host_report(&printer, now, None)]);
+        let hidden = page.split("<span class=\"link-local\">").nth(1).unwrap();
+        assert!(hidden.contains("fe80::2ea5:9cff:fe3b:483a"), "{page}");
+        assert!(!page.contains("<span class=\"link-local\"><span class=\"address\">192"));
+        assert!(page.contains("<input type=\"checkbox\" id=\"hide-link-local\">"));
+        assert!(page.contains("body:has(#hide-link-local:checked) .link-local { display: none; }"));
+        assert!(page.contains("localStorage"));
+    }
+
+    #[test]
+    fn the_hosts_go_named_from_a_to_z_then_unnamed_by_their_first_address() {
+        let now = Instant::now();
+        let hosts = [
+            host([0, 0, 0, 0, 0, 1], &[], &["fd00::1"], now),
+            host([0, 0, 0, 0, 0, 2], &["nas10"], &["192.168.1.9"], now),
+            host([0, 0, 0, 0, 0, 3], &[], &["192.168.1.10", "fd00::2"], now),
+            host([0, 0, 0, 0, 0, 4], &["Apple-TV"], &[], now),
+            host([0, 0, 0, 0, 0, 5], &["nas2"], &[], now),
+            host([0, 0, 0, 0, 0, 6], &[], &["192.168.1.9"], now),
+            host([0, 0, 0, 0, 0, 7], &["zebra"], &[], now),
+            host([0, 0, 0, 0, 0, 8], &["bravo"], &[], now),
+        ];
+        let mut order: Vec<&discovery::Host> = hosts.iter().collect();
+        order.sort_by(|a, b| host_order(a, b));
+        assert_eq!(
+            order.iter().map(|h| h.mac.to_string()).collect::<Vec<_>>(),
+            [4, 8, 5, 2, 7, 6, 3, 1].map(|n| format!("00:00:00:00:00:{n:02x}")),
+        );
+        assert!(natural("host2", "host10").is_lt());
+        assert!(natural("Alpha", "beta").is_lt());
+        assert!(natural("a01", "a1").is_ne());
     }
 
     #[tokio::test]
@@ -1966,18 +2326,15 @@ blocklists:
             lines[..3],
             [
                 "Discovery: 1 hosts, 1 named, 2 addresses",
-                "    00:11:22:33:44:55  CIMSYS Inc",
+                "    laptop   00:11:22:33:44:55 CIMSYS Inc",
                 "        names:",
             ],
             "{drawn}"
         );
         assert_eq!(words(3), ["laptop", "0s", "1m59s"]);
-        assert_eq!(words(4), ["mdns", "on", "eth0", "0s", "1m59s"]);
+        assert_eq!(words(4), ["mdns", "on", "eth0"]);
         assert_eq!(lines[5], "        services:", "{drawn}");
-        assert_eq!(
-            words(6),
-            ["Laptop", "_ssh._tcp", "laptop.local:22", "0s", "59m59s"]
-        );
+        assert_eq!(words(6), ["Laptop", "_ssh._tcp", ":22", "0s", "59m59s"]);
         assert_eq!(lines[7], "        addresses:");
         let json = crate::web::status(&state);
         assert_eq!(json["hosts"][0]["maker"], "CIMSYS Inc");
@@ -2005,15 +2362,10 @@ blocklists:
             assert_eq!(words(at)[3..n - 2], *kinds, "{drawn}");
             // And how it was found, in a few words.
             assert_eq!(words(at)[n - 2..], ["via", "ndp"], "{drawn}");
-            assert_eq!(
-                words(at + 1),
-                ["ndp:answered", "on", "eth0", "0s", "59m59s"]
-            );
+            assert_eq!(words(at + 1), ["ndp:answered", "on", "eth0"]);
         }
         // In columns: each time ends where the one above it does.
-        for at in [4, 6, 9, 11] {
-            assert_eq!(lines[at].len(), lines[3].len(), "{drawn}");
-        }
+        assert_eq!(lines[6].len(), lines[3].len(), "{drawn}");
         for at in [8, 10] {
             assert_eq!(
                 lines[at].find("59m59s"),

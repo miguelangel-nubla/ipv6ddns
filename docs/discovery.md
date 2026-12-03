@@ -49,9 +49,30 @@ A name is kept by itself, for the MAC it is said of, or for the address, of reve
 
 A switch whose ports each have their own MAC sends LLDP from a port's MAC. Its name is then also given to the chassis MAC the frame tells, but only when that MAC has the same first three bytes, the maker's, as the port's. The chassis MAC is only the frame's claim, and this rule stops a host from naming any other host on the link with it.
 
+The web report and `--live` list the hosts with a name first, A to Z with the numbers in a name by their value (`nas2` before `nas10`), then those without one by their first address, IPv4 before IPv6, so a host stays in its place from one refresh to the next. A host's line is its first name, when it has one, then its MAC and who made its card, as `i91bf20210111aawrf38379209   2c:a5:9c:3b:48:3a Hangzhou Hikvision Digital Technology Co.,Ltd.`. Under it are its names, services and addresses:
+
+```
+i91bf20210111aawrf38379209   2c:a5:9c:3b:48:3a Hangzhou Hikvision Digital Technology Co.,Ltd.
+    names:
+        i91bf20210111aawrf38379209                             1m0s       1h0m
+            mdns on eth0
+            llmnr                                                0s       1h0m
+    services:
+        HIKVISION I91BF - F38379209
+            _cgi._tcp  :80                                     1m0s       1h0m
+            _http._tcp :80
+            _psia._tcp other.local:8080                        1m0s         0s
+        Printer _ipp._tcp :631                                 1m0s       1h0m
+    addresses:
+        192.168.1.64                                           1m0s       1h0m  private  via ndp
+            ndp:answered on eth0
+```
+
+A line under another shows its times only where they differ from those of the line it is under: what said a name, of the name's; a record of an address, of the address's. The services are by instance: an instance with one service is one line, and one with several is a line of its name with a line of each service under it, its type, then `:port` when the service's target is one of the host's names or `target:port` when it isn't. There the first service always shows its times, and each after it only where they differ from the first's. The web report has a box, `hide link-local`, that hides the link-local addresses with what is under them; the browser remembers it.
+
 The web report and `--live` show a host's addresses under its MAC, each with how long ago it was first seen, how long it stays, and its [kinds](filtering.md#address), as a filter's `type` names them, as `2001:db8::5  3m10s  56m50s  global random`. `/status.json` has them as the host's `addresses`, each with its `types`, a list in the same order. After the kinds is what the tasks made of the address: `→ nas: nas.lan`, or `taken by no task`; see [why an address is taken or left](filtering.md#why-an-address-is-taken-or-left).
 
-The web report and `--live` show after a host's MAC who made its network card, as the IEEE's registry of MAC blocks names the maker, as `b8:27:eb:12:34:56  Raspberry Pi Foundation`, or `locally administered` for a MAC that software gave rather than the maker: a phone's private address, a container's or a virtual machine's. A MAC of a block the registry doesn't list, or whose holder asked not to be named, shows alone. `/status.json` has them as the host's `maker`, `null` when there is none, and `locally_administered`, `true` or `false`. The registry is built into the program and changes with its releases; `cargo xtask oui` writes it from the IEEE's public lists.
+The web report and `--live` show after a host's MAC who made its network card, as the IEEE's registry of MAC blocks names the maker, as `b8:27:eb:12:34:56 Raspberry Pi Foundation`, or `locally administered` for a MAC that software gave rather than the maker: a phone's private address, a container's or a virtual machine's. A MAC of a block the registry doesn't list, or whose holder asked not to be named, shows alone. `/status.json` has them as the host's `maker`, `null` when there is none, and `locally_administered`, `true` or `false`. The registry is built into the program and changes with its releases; `cargo xtask oui` writes it from the IEEE's public lists.
 
 After its kinds, a line says how the address was found, in a few words, each once in the order each first was: the protocol that saw it (`ndp`, `arp`, `ping`, `mdns`, `dhcp`...), `dhcp` of a DHCP lease a plugin reported, `router` of a plugin's neighbor table, `kernel` of this machine's, and `own` of this machine's own address, as `via ndp, router`. The records under the address say each in full.
 
