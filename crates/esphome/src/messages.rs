@@ -88,9 +88,20 @@ pub struct DeviceInfoResponse {
     pub friendly_name: String,
     #[prost(bool, tag = "19")]
     pub api_encryption_supported: bool,
+    #[prost(message, repeated, tag = "20")]
+    pub devices: Vec<SubDeviceInfo>,
     /// Whether the device waits for its client to give it its key.
     #[prost(bool, tag = "26")]
     pub api_encryption_provisionable: bool,
+}
+
+/// A sub-device, as the device's information lists it.
+#[derive(Clone, PartialEq, Message)]
+pub struct SubDeviceInfo {
+    #[prost(uint32, tag = "1")]
+    pub device_id: u32,
+    #[prost(string, tag = "2")]
+    pub name: String,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -109,6 +120,8 @@ pub struct ListEntitiesBinarySensor {
     pub icon: String,
     #[prost(int32, tag = "9")]
     pub entity_category: i32,
+    #[prost(uint32, tag = "10")]
+    pub device_id: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -134,6 +147,8 @@ pub struct ListEntitiesSensor {
     pub disabled_by_default: bool,
     #[prost(int32, tag = "13")]
     pub entity_category: i32,
+    #[prost(uint32, tag = "14")]
+    pub device_id: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -152,6 +167,8 @@ pub struct ListEntitiesTextSensor {
     pub entity_category: i32,
     #[prost(string, tag = "8")]
     pub device_class: String,
+    #[prost(uint32, tag = "9")]
+    pub device_id: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -170,6 +187,8 @@ pub struct ListEntitiesButton {
     pub entity_category: i32,
     #[prost(string, tag = "8")]
     pub device_class: String,
+    #[prost(uint32, tag = "9")]
+    pub device_id: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -180,6 +199,8 @@ pub struct BinarySensorState {
     pub state: bool,
     #[prost(bool, tag = "3")]
     pub missing_state: bool,
+    #[prost(uint32, tag = "4")]
+    pub device_id: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -190,6 +211,8 @@ pub struct SensorState {
     pub state: f32,
     #[prost(bool, tag = "3")]
     pub missing_state: bool,
+    #[prost(uint32, tag = "4")]
+    pub device_id: u32,
 }
 
 #[derive(Clone, PartialEq, Message)]
@@ -200,6 +223,8 @@ pub struct TextSensorState {
     pub state: String,
     #[prost(bool, tag = "3")]
     pub missing_state: bool,
+    #[prost(uint32, tag = "4")]
+    pub device_id: u32,
 }
 
 /// What the device asks Home Assistant to send: the state of an entity, or of its attribute.
@@ -287,6 +312,7 @@ mod tests {
                 manufacturer: "mf".into(),
                 friendly_name: "DDNS".into(),
                 api_encryption_supported: true,
+                devices: Vec::new(),
                 api_encryption_provisionable: true,
             }),
             "120464646e73".to_string()
@@ -309,6 +335,7 @@ mod tests {
             icon: "mdi:x".into(),
             entity_category: DIAGNOSTIC,
             disabled_by_default: false,
+            device_id: 0,
             device_class: "dc".into(),
         };
         assert_eq!(
@@ -322,6 +349,7 @@ mod tests {
             icon: "mdi:x".into(),
             entity_category: DIAGNOSTIC,
             disabled_by_default: false,
+            device_id: 0,
             device_class: "dc".into(),
         };
         assert_eq!(
@@ -339,6 +367,7 @@ mod tests {
             state_class: 1,
             entity_category: DIAGNOSTIC,
             disabled_by_default: false,
+            device_id: 0,
         };
         assert_eq!(
             hex(&sensor),
@@ -352,12 +381,14 @@ mod tests {
             icon: "mdi:x".into(),
             entity_category: DIAGNOSTIC,
             disabled_by_default: false,
+            device_id: 0,
         };
         assert_eq!(hex(&binary), head + "2a026463" + "42056d64693a78" + "4802");
         let state = |state: &str, missing_state: bool| TextSensorState {
             key,
             state: state.into(),
             missing_state,
+            device_id: 0,
         };
         assert_eq!(
             hex(&state("ab", false)),
@@ -368,14 +399,21 @@ mod tests {
             key,
             state: 3.0,
             missing_state: false,
+            device_id: 0,
         };
         assert_eq!(hex(&number), "0d01020304".to_string() + "1500004040");
         let on = BinarySensorState {
             key,
             state: true,
             missing_state: false,
+            device_id: 0,
         };
         assert_eq!(hex(&on), "0d01020304".to_string() + "1001");
+        // A state of a sub-device's entity names it, field 4.
+        assert_eq!(
+            hex(&BinarySensorState { device_id: 5, ..on }),
+            "0d01020304".to_string() + "1001" + "2005"
+        );
         assert_eq!(
             hex(&NoiseEncryptionSetKeyResponse { success: true }),
             "0801"

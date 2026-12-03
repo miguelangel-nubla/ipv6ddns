@@ -185,9 +185,11 @@ If two networks share one wire, such as two macvlan networks on one bridge, an a
 
 *name* last update, *name* update and Discovered hosts are in the Diagnostic category, so Home Assistant shows them apart from the addresses.
 
+Discovered hosts and Update now are of the device itself. A zone's names are of a device of the zone's, which Home Assistant shows linked to it ("via ipv6ddns"): of a zone `lan`, a device "ipv6ddns lan". Home Assistant knows an entity by its device and its name, so a name that is in two zones is two entities, one on each zone's device.
+
 A Home Assistant state holds 255 characters, about six full IPv6 addresses. When a name has more addresses than fit, the state has the first ones, and then a count of the rest, such as `+3 more`.
 
-*name* is the name's domain, such as `www.example.com`. Home Assistant builds an entity's id from the device's name and the entity's name: `sensor.ipv6ddns_www_example_com_addresses`, `binary_sensor.ipv6ddns_www_example_com_update`.
+*name* is the name's domain, such as `www.example.com`. Home Assistant builds an entity's id from its device's name and the entity's name: of a zone `lan`, `sensor.ipv6ddns_lan_www_example_com_addresses`, `binary_sensor.ipv6ddns_lan_www_example_com_update`.
 
 So when a name's domain changes, because you changed its host name or its zone in the configuration, Home Assistant sees new entities. The old ones stay unavailable until you delete them.
 
