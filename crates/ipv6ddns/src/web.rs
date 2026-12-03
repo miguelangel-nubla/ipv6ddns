@@ -20,6 +20,8 @@ use crate::app::State;
 /// How long a client has to send the headers of a request, or the body of an update, and how
 /// long a stop waits for what is being answered: a stalled client holds no task forever.
 const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How many connections are open at once: past it, one more is closed unanswered.
+const CONNECTIONS: usize = 512;
 
 /// Serves the connections of a socket, until `stop`.
 pub async fn serve(
@@ -28,6 +30,7 @@ pub async fn serve(
     allow: Option<std::sync::Arc<Vec<values::Prefix>>>,
     stop: CancellationToken,
 ) {
+    let open = std::sync::Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
     loop {
         let stream = tokio::select! {
             () = stop.cancelled() => return,
@@ -35,11 +38,17 @@ pub async fn serve(
                 Ok(accepted) => accepted,
                 Err(error) => {
                     debug!(%error, "a connection to the web server was not accepted");
+                    if !crate::dns::after_failed_accept(&stop).await {
+                        return;
+                    }
                     continue;
                 }
             },
         };
         let (stream, from) = stream;
+        let Ok(permit) = std::sync::Arc::clone(&open).try_acquire_owned() else {
+            continue;
+        };
         // The clients outside those written are refused.
         let refused = allow
             .as_ref()
@@ -47,6 +56,7 @@ pub async fn serve(
         let state = state.clone();
         let stop = stop.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             let service = service_fn(move |request: Request<Incoming>| {
                 let state = state.clone();
                 async move { Ok::<_, Infallible>(respond(request, &state, from.ip(), refused).await) }
@@ -172,6 +182,7 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
         }
         response
     };
+    // HEAD is answered as GET: hyper leaves out the body of the answer.
     if request.method() != Method::GET && request.method() != Method::HEAD {
         return reply(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -514,6 +525,39 @@ pub fn status(state: &State) -> Value {
     })
 }
 
+/// Reads `stream` to its end on the paused clock, moving the clock a second at a time up to
+/// `limit`, with real time between the steps: a jump straight to the limit could pass before a
+/// server on a loaded machine took the connection or read it. `None` past the limit.
+#[cfg(test)]
+pub(crate) async fn read_on_a_paused_clock(
+    stream: &mut (impl tokio::io::AsyncRead + Unpin),
+    limit: std::time::Duration,
+) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut answer = Vec::new();
+    let mut gone = std::time::Duration::ZERO;
+    {
+        let read = stream.read_to_end(&mut answer);
+        tokio::pin!(read);
+        loop {
+            // A blocking task in flight keeps the paused clock from jumping by itself.
+            let step = tokio::task::spawn_blocking(|| {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            });
+            tokio::select! {
+                _ = &mut read => break,
+                _ = step => {}
+            }
+            if gone >= limit {
+                return None;
+            }
+            tokio::time::advance(std::time::Duration::from_secs(1)).await;
+            gone += std::time::Duration::from_secs(1);
+        }
+    }
+    Some(answer)
+}
+
 #[cfg(test)]
 mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -528,14 +572,45 @@ mod tests {
         let server = tokio::spawn(serve(listener, State::empty(), None, stop.clone()));
         let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
         client.write_all(sent).await.unwrap();
-        let mut answer = Vec::new();
-        tokio::time::timeout(READ_WAIT * 3, client.read_to_end(&mut answer))
+        let answer = read_on_a_paused_clock(&mut client, READ_WAIT * 3)
             .await
-            .expect("a stalled client is let go")
-            .ok();
+            .expect("a stalled client is let go");
         stop.cancel();
         server.await.unwrap();
         String::from_utf8_lossy(&answer).into_owned()
+    }
+
+    #[tokio::test]
+    async fn the_web_server_has_so_many_connections_at_once_at_the_most() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        tokio::spawn(serve(listener, State::empty(), None, stop.clone()));
+        let mut open = Vec::new();
+        for _ in 0..CONNECTIONS {
+            open.push(tokio::net::TcpStream::connect(address).await.unwrap());
+        }
+        // One past them is closed unanswered; the others are answered.
+        let mut past = tokio::net::TcpStream::connect(address).await.unwrap();
+        let _ = past
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await;
+        let mut answer = Vec::new();
+        let _ = past.read_to_end(&mut answer).await;
+        assert!(answer.is_empty(), "{}", String::from_utf8_lossy(&answer));
+        let first = &mut open[0];
+        first
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut answer = Vec::new();
+        first.read_to_end(&mut answer).await.unwrap();
+        assert!(
+            answer.starts_with(b"HTTP/1.1 "),
+            "{}",
+            String::from_utf8_lossy(&answer)
+        );
+        stop.cancel();
     }
 
     #[tokio::test(start_paused = true)]

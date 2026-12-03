@@ -5,8 +5,9 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use hickory_proto::op::{Message as Wire, MessageType, OpCode, Query};
-use hickory_proto::rr::{Name, RData, RecordType};
+use hickory_proto::op::{Header, Message as Wire, MessageType, OpCode, Query};
+use hickory_proto::rr::{Name, RData, Record as WireRecord, RecordType};
+use hickory_proto::serialize::binary::{BinDecodable, BinDecoder};
 
 pub const TYPE_A: u16 = 1;
 pub const TYPE_PTR: u16 = 12;
@@ -56,6 +57,8 @@ pub enum Data {
     A(Ipv4Addr),
     Aaaa(Ipv6Addr),
     Ptr(String),
+    /// Of a name that is another's alias: that other name.
+    Cname(String),
     /// A service's: the name of the host that offers it, in lower case, without the dot at its
     /// end, and its port.
     Srv {
@@ -71,10 +74,25 @@ pub enum Data {
 impl Message {
     /// Reads a message, and at most `most` of its records. Nothing is taken from one that is
     /// wrong anywhere: a message cut short, a name that loops.
+    ///
+    /// It is read record by record, and not as hickory reads a message: that refuses the whole
+    /// of one with a record of no data, which responders send as a service's text of no string
+    /// (RFC 6763 6.1), and which is read here as that.
     pub fn parse(packet: &[u8], most: usize) -> Option<Self> {
-        let wire = Wire::from_vec(packet).ok()?;
-        let questions = wire
-            .queries
+        let mut decoder = BinDecoder::new(packet);
+        let Header { metadata, counts } = Header::read(&mut decoder).ok()?;
+        let queries = (0..counts.queries)
+            .map(|_| Query::read(&mut decoder).ok())
+            .collect::<Option<Vec<_>>>()?;
+        let mut section = |count: u16| {
+            (0..count)
+                .map(|_| WireRecord::read(&mut decoder).ok())
+                .collect::<Option<Vec<_>>>()
+        };
+        let answers = section(counts.answers)?;
+        section(counts.authorities)?;
+        let additionals = section(counts.additionals)?;
+        let questions = queries
             .iter()
             .map(|query| Question {
                 name: text(&query.name),
@@ -82,10 +100,10 @@ impl Message {
                 class: u16::from(query.query_class),
             })
             .collect();
-        let records = wire
-            .answers
+        let records = answers
             .iter()
-            .chain(&wire.additionals)
+            .chain(&additionals)
+            .filter(|record| record.record_type() != RecordType::OPT)
             .take(most)
             .map(|record| Record {
                 name: text(&record.name),
@@ -97,23 +115,25 @@ impl Message {
                     RData::A(a) => Data::A(a.0),
                     RData::AAAA(aaaa) => Data::Aaaa(aaaa.0),
                     RData::PTR(ptr) => Data::Ptr(text(&ptr.0)),
+                    RData::CNAME(cname) => Data::Cname(text(&cname.0)),
                     RData::SRV(srv) => Data::Srv {
                         target: text(&srv.target),
                         port: srv.port,
                     },
                     RData::TXT(txt) => Data::Txt(txt.txt_data.iter().map(|s| s.to_vec()).collect()),
+                    RData::Update0(RecordType::TXT) => Data::Txt(Vec::new()),
                     _ => Data::Other,
                 },
             })
             .collect();
         Some(Self {
-            id: wire.metadata.id,
-            response: wire.metadata.message_type == MessageType::Response,
-            opcode: u8::from(wire.metadata.op_code),
-            rcode: wire.metadata.response_code.low(),
+            id: metadata.id,
+            response: metadata.message_type == MessageType::Response,
+            opcode: u8::from(metadata.op_code),
+            rcode: metadata.response_code.low(),
             questions,
             records,
-            answers: u16::try_from(wire.answers.len()).unwrap_or(u16::MAX),
+            answers: counts.answers,
         })
     }
 }
@@ -243,6 +263,11 @@ pub(crate) mod testing {
                     let mut raw = Vec::new();
                     encode_name(&mut raw, target);
                     (TYPE_PTR, raw)
+                }
+                Data::Cname(target) => {
+                    let mut raw = Vec::new();
+                    encode_name(&mut raw, target);
+                    (5, raw)
                 }
                 Data::Srv { target, port } => {
                     // Its priority, weight and port, then its target.
@@ -439,6 +464,21 @@ mod tests {
         short[at] = 3;
         short.pop();
         assert_eq!(Message::parse(&short, 8), None);
+    }
+
+    #[test]
+    fn a_record_of_no_data_is_read_with_the_others() {
+        // A service's text of no string, which responders send (RFC 6763 6.1), and an address.
+        let packet = response(
+            0,
+            &[
+                ("tv._airplay._tcp.local", 1, 4500, Data::Txt(vec![])),
+                ("tv.local", 1, 120, Data::A([10, 0, 0, 1].into())),
+            ],
+        );
+        let message = Message::parse(&packet, 8).unwrap();
+        assert_eq!(message.records[0].data, Data::Txt(vec![]));
+        assert_eq!(message.records[1].data, Data::A([10, 0, 0, 1].into()));
     }
 
     #[test]

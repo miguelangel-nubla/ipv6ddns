@@ -227,6 +227,8 @@ pub async fn run_with(
     let mut source_states = IndexMap::new();
     let mut pushes = IndexMap::new();
     let mut watched = Vec::new();
+    // Each sender calls notify_one, which keeps a permit while no one waits: a change between
+    // the computation of the records and their wait is not missed.
     let given_changed = Arc::new(Notify::new());
     for ((name, source), asks) in config.sources.iter().zip(asked) {
         let (status_tx, status_rx) = watch::channel(sources::Status::default());

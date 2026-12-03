@@ -48,7 +48,7 @@ values = { workspace = true }
 mimalloc = "0.1"
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["net"] }
+nix = { workspace = true, features = ["net", "resource"] }
 
 [dev-dependencies]
 rcgen = { workspace = true }

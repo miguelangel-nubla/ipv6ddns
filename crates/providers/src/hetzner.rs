@@ -135,6 +135,7 @@ impl Hetzner {
             .await?
             .json("Hetzner's API")?;
         let sets: Vec<Rrset> = serde_json::from_value(listed["rrsets"].clone()).unwrap_or_default();
+        // A name is the same in other letters, as DNS has it.
         Ok(sets
             .into_iter()
             .find(|set| set.name.eq_ignore_ascii_case(sub)))
@@ -242,6 +243,8 @@ impl Provider for Hetzner {
                         .await
                         .map_err(writing)?;
                     }
+                    // A change of the TTL alone is not read back: the values were read just
+                    // before, and stay; the action is waited on until it is done or failed.
                     if ttl.is_some() && current.ttl != ttl {
                         let ttl = json!({"ttl": ttl});
                         self.change(

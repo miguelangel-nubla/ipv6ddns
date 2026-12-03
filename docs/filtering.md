@@ -317,7 +317,7 @@ $ ipv6ddns --explain macmini
             fe80::55      leaves: it is link_local, which type doesn't ask for
 ```
 
-The tasks are those of the configuration as it is on the disk now, so a change can be tried before it is run. The hosts are those the running ipv6ddns knows: `--explain` reads its `/status.json` from the configuration's [web server](installation.md#what-it-serves), at the first entry of the `web` block's listeners that answers. An entry on every address, as `http://8080`, is asked on the loopback; one of a network is skipped. An `https://` entry's certificate is not checked, as it is asked by address: nothing is sent, and only the report is read. Without a web server, or when none answers within 5 seconds, `--explain` says so and ends with an error.
+The tasks are those of the configuration as it is on the disk now, so a change can be tried before it is run. The hosts are those the running ipv6ddns knows: `--explain` reads its `/status.json` from the configuration's [web server](installation.md#what-it-serves), at the first entry of the `web` block's listeners that answers. An entry on every address, as `http://8080`, is asked on the loopback; one of a network at this machine's addresses in it. An `https://` entry's certificate is not checked, as it is asked by address: nothing is sent, and only the report is read. Without a web server, or when none answers within 5 seconds, `--explain` says so and ends with an error.
 
 ## Examples
 

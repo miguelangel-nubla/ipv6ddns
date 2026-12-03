@@ -190,22 +190,20 @@ impl Cert {
     /// Reads the files again when they changed. Ones that don't read keep the certificate
     /// that is shown, and the log says why, once.
     pub fn renew(&self) {
+        // Held from the look at the times to the store of what was read: one that looks while
+        // another reads waits for it, and finds the new certificate shown when it returns, as
+        // acme::run wants of the files it just wrote.
+        let mut error = self.error.lock().unwrap_or_else(PoisonError::into_inner);
         let now = stamps(&self.files);
         // While its files don't read they are read at every look: a change of their owner or
         // mode, which leaves the times as they were, is seen too.
-        let failing = self
-            .error
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some();
         {
             let mut before = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
-            if *before == now && !failing {
+            if *before == now && error.is_none() {
                 return;
             }
             *before = now;
         }
-        let mut error = self.error.lock().unwrap_or_else(PoisonError::into_inner);
         match read(&self.files) {
             Ok(shown) => {
                 info!(certificate = %self.name, "certificate {}: its files changed, and it is shown from now on: for {}", self.name, shown.names.join(", "));
@@ -470,5 +468,37 @@ mod tests {
         assert_eq!(certificate.shown().unwrap().names, ["new.example.com"]);
         assert!(certificate.error.lock().unwrap().is_some());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_renewal_read_by_two_at_once_is_shown_to_both_when_they_return() {
+        let folder = folder("at-once");
+        let files = write(&folder, "home", &["old.example.com"]);
+        let a = write(&folder.join("a"), "home", &["a.example.com"]);
+        let b = write(&folder.join("b"), "home", &["b.example.com"]);
+        let certificate = Cert::new("home", &files).unwrap();
+        for round in 1..200u64 {
+            let new = if round % 2 == 0 { &a } else { &b };
+            std::fs::copy(&new.key, &files.key).unwrap();
+            std::fs::copy(&new.certificate, &files.certificate).unwrap();
+            touch(&files.certificate, round);
+            let wanted = new_names(new);
+            let together = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    scope.spawn(|| {
+                        together.wait();
+                        // As acme::run does: it reads the files it just wrote and takes them.
+                        certificate.renew();
+                        assert_eq!(certificate.shown().unwrap().names, wanted, "round {round}");
+                    });
+                }
+            });
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    fn new_names(files: &config::Certificate) -> Vec<String> {
+        read(files).unwrap().names
     }
 }

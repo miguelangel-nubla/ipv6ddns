@@ -54,13 +54,14 @@ The parts:
 - **A private reverse zone that is forwarded.** `reverse()` leaves it to its servers. Comment in `View::reverse` (`answer.rs`).
 - **An update's delete with a TTL, or an addition of a meta type.** A delete's TTL is ignored either way; hickory reads no data for a meta type, and the key's grant still limits name and type. Comments in `Update::read` (`update.rs`).
 - **An UPDATE with no zone section.** The guard asks for exactly one question before `queries[0]`. Comment there in `Update::read`.
+- **An IPv4-mapped IPv6 reverse name, or a class other than IN for a local name.** No host has a mapped address and it is in no private reverse zone, so it is asked upstream as any public reverse name; a CH query for a local name is asked upstream with no local record in the chain. `a_mapped_address_or_a_class_other_than_in_is_asked_upstream_without_local_data` (`answer.rs`).
+- **TTL arithmetic going below zero.** `left()` gives nothing at or past the end before it takes any time away; the cache saturates. Doc comment of `left()` (`answer.rs`).
+- **An UPDATE or TSIG reply that can't be encoded.** It is never unwrapped: an empty reply or the unsigned one is sent. Comment above `refused` in `signed()` (`update.rs`).
 
 #### Open questions
 
-- **The cache is bounded by count, not bytes.** Up to 10000 entries of up to 64 KiB. Settled by choosing a byte limit (and whether it is a key), then a running total kept in `remove()`.
-- **Warnings of unsigned or refused updates are not limited.** `crates/ipv6ddns/src/updates.rs` logs each; the Go said it once per client. A bounded map of clients and kinds would settle it.
 - **The loop check's copy of the wildcard walk.** `cname_of` in `crates/config/src/dns.rs` doesn't stop at a name with names below it, so it may report a loop the resolver wouldn't follow. Rare.
-- **An empty non-terminal with no wildcard above is asked upstream.** As `docs/resolver.md` says; whether a zone's empty non-terminals should get no data is the owner's call.
+- **An empty non-terminal with no wildcard above is asked upstream.** As `docs/resolver.md` says; whether a zone's empty non-terminals should get no data is the owner's call. The zone's apex with nothing written at `@` is the same case: `dig SOA lan.example.com` is asked upstream, though the zone's no-data answers carry an SOA owned by that apex, so upstream's NXDOMAIN there contradicts it. Answering it locally would hide a public apex's records upstream. Settled by the owner: handle `name == zone.origin` in `data_at` before `wildcard()` (the SOA for SOA, no data otherwise), or say in `docs/resolver.md` that the apex is forwarded.
 - **A zone's record under a deeper zone is silently dead.** It could be refused at load, with a message saying to write it in the deeper zone.
 - **UDP answers are capped at 1232 bytes.** The Go entry "UDP answers sent up to the client's EDNS size" no longer holds. `a_reply_too_long_for_udp_says_so_and_edns_is_the_resolvers_own`; `docs/resolver.md` now says so.
 
@@ -73,6 +74,7 @@ The parts:
 - **DDR answered queries with a bad EDNS version, several questions or another class.** Now these go on to `View::answer`. `a_query_the_resolver_would_not_answer_as_it_is_is_left_to_it` (`ddr.rs`).
 - **A TSIG signature was believed within the client's whole fudge.** A fudge of 65535 meant 18 hours. Now the smaller of the fudge and five minutes, both ends included. `a_signature_is_believed_within_the_clients_fudge_and_five_minutes_at_most` (`update.rs`).
 - **A client's AD bit was not sent upstream.** A client asking with AD and without DO (dig, or glibc with `trust-ad`) never got AD, as a validating upstream sets it only when asked (RFC 6840 5.7). Now `Pending` keeps the bit and `upstream()` sets it; the cache key leaves it out, as the comment on `Key` says. `the_clients_ad_bit_is_asked_upstream_for_its_answer_to_have_it` (`answer.rs`).
+- **The cache was bounded by count alone.** 10000 answers of up to 64 KiB could hold hundreds of MiB. Now each entry keeps its length on the wire and the cache a running total; the bound is 4 KiB times `cache.size`, 1 MiB at the least, and `put` drops stale entries, then the least asked, while the count or the bytes would go over. An answer longer than the whole bound is not kept. `a_cache_of_long_answers_keeps_so_many_bytes_at_the_most` (`cache.rs`, `BYTES_EACH`, `BYTES_LEAST`).
 
 #### What a user can notice
 
@@ -82,6 +84,7 @@ The parts:
 - `dig +edns=1 +noednsneg _dns.resolver.arpa SVCB` gets BADVERS.
 - A client signing with a fudge over 300 is held to five minutes.
 - `dig` without `+dnssec` gets the `ad` flag on forwarded answers from a validating upstream.
+- A cache full of long answers holds 40 MiB at the most with the default `cache.size` of 10000; with a very small `cache.size`, an answer longer than 1 MiB is not cached.
 
 ### The DNS server, the listeners and the certificates: `dns`, `forward`, `listen`, `encrypted`, `web`, `acme`, `certs`, `blocklists`
 
@@ -102,14 +105,21 @@ The parts:
 - **A socket opened at bind and not used.** Bounded by what bind opened, and freed with the task. Comment above `ready` in `Bound::run` (`listen.rs`).
 - **ACME: challenges left, half-written pairs, a failed attempt, a nameless zone.** Challenges are removed on every path and at start, a pair that doesn't match is ordered again, a failure waits an hour, a nameless zone a minute. `the_challenges_a_run_before_left_are_removed_at_the_start`, `an_attempt_that_fails_is_kept_with_its_error_and_made_again_an_hour_later`, `the_names_are_looked_at_again_a_minute_after_the_zone_did_not_tell_its_name` (`acme.rs`); `a_renewal_writes_the_key_first_and_the_certificate_after` (`certs.rs`).
 - **Blocklists: bombs, redirects, pages, the time of a copy, tokens, parsing.** 64 MiB after decoding, five redirects and never to http, a page or an error keeps the copy, a copy dated in the future is due within `every`, logs name the host alone, one list parsed at a time. `a_download_longer_than_any_list_is_refused`, `more_than_5_redirects_are_refused`, `a_copy_that_is_due_is_asked_whether_it_changed_and_what_is_no_list_is_not_taken`, `a_log_says_a_lists_server_alone`, `one_list_is_read_at_a_time_even_when_the_task_that_asked_is_stopped` (`blocklists.rs`); doc comment of `write_whole` (the copies hold public data alone).
+- **A response, or a frame that is no message, is answered.** `answer_to` returns nothing for both, and the connection ends. Comment in `answer_to` and doc of `Runtime::answer` (`dns.rs`).
+- **The UDP socket's own address is the wildcard.** `listen.rs` opens one socket per address of the machine. Comment above `let at` in `serve_udp` (`dns.rs`).
+- **A provider's `zone()` not raced with the stop.** Each provider bounds its requests in time. Comment above the origin loop in `run` (`zone.rs`).
+- **A DoH answer of id 0.** It still has to match the question's name and type. Comment above the match in `over_https` (`forward.rs`); `a_server_that_echoes_the_question_or_answers_another_is_no_answer`.
+- **A socket member without a resolver, or a choice out of bounds.** The connection ends without one, and the members are never empty. Doc of `choose()` (`encrypted.rs`).
+- **HEAD on the report.** Answered as GET; hyper leaves out the body. Comment above the method check in `answer()` (`web.rs`).
+- **A `.new` copy taken for an unused list.** The stem is taken before the first dot. Comment above `let stem` in `remove_unused` (`blocklists.rs`).
+- **A directory file that fails to write after a certificate was got.** Only when something other than a file sits at its path. Comment above the writes (`acme.rs`).
 
 #### Open questions
 
-- **HTTPS connections have no idle or read limit** (`encrypted.rs`). Settled by a header timeout, an idle limit on the stream and a timeout on the POST body, with a test.
-- **The open-files limit is never raised.** The Go raised the soft limit itself; `main.rs` should raise it to the hard one.
-- **The refresh of a server's addresses stalls its clients, and DoH tries one address per family** (`forward.rs`).
-- **`listen.rs`:** a false "no such address" at bind, a failed `getifaddrs` closing every socket, a collision freezing every listener, a served socket keeping its old members, the first listener's `allow` alone answering a shared socket, and a stop that doesn't wait for queries in flight. Making the pass in `Bound::run` testable comes first.
-- **Others:** accept errors retried at once, no QUIC connection limit, the plain web server's missing connection limit and write timeout, three in `acme` (the renewal wait, a limit on each attempt, a longer retry), the key folder made only at the end, per-client TCP places, and a Host check against DNS rebinding (the last two are the owner's call).
+- **DoH tries one address per family** (`forward.rs`). reqwest is given the addresses and tries one of each family, so a dead first address isn't passed over for a second. Settled by a client per address, or a connector that tries each, with a test of two IPv4 addresses, the first dead.
+- **`listen.rs`:** a failed `getifaddrs` closing every socket, a collision freezing every listener, a served socket keeping its old members, the first listener's `allow` alone answering a shared socket, and a stop that doesn't wait for queries in flight. Making the pass in `Bound::run` testable comes first.
+- **Others:** idle DoT connections closed only when the next question comes, the plain web server's write timeout, three in `acme` (the renewal wait, a limit on each attempt, a longer retry), the key folder made only at the end, per-client TCP places, and a Host check against DNS rebinding (the last two are the owner's call).
+- **The test `a_bootstrap_that_goes_on_failing_is_warned_of_once_until_it_tells_again` sometimes sees no warning when run with the others** (`forward.rs`). It passes alone. Likely tracing's per-callsite interest cache, shared with threads that log with no subscriber. Settled by capturing the warning without tracing's global state.
 
 #### Fixed
 
@@ -124,6 +134,17 @@ The parts:
 - **A bootstrap server that kept failing was warned of every 10 s.** Now once, when it goes from working to failing. `a_bootstrap_that_goes_on_failing_is_warned_of_once_until_it_tells_again` (`forward.rs`).
 - **A wall clock far ahead ordered a certificate again right after each one.** The due time came out in the past. Now the next attempt is at least an hour after the last success. `a_certificate_just_got_is_not_asked_for_again_within_the_hour_whatever_the_clock` (`acme.rs: not_again_before`).
 - **A DoH upstream's private path (a NextDNS id) showed on the report, `/status.json` and `/metrics`.** Now shown as `<hidden>` unless it is `/dns-query`, numbered when two come out alike; logs still name it whole. `a_path_of_https_other_than_dns_query_is_not_shown` (`crates/config/src/dns.rs: shown`), used by `Forwarder::status`.
+- **A bootstrap look-up longer than the wait to ask again was made again at every question, by every question.** Its time was counted from its start. Now from its end; one question looks the name up at a time, the others use the addresses found and wait only when there are none. `a_look_up_longer_than_the_wait_to_ask_again_is_not_made_again_at_once`, `while_a_server_name_is_looked_up_again_other_questions_use_what_was_found` (`forward.rs`).
+- **The status test measured wall-clock time.** Now it asserts only that the look-up has not finished, which on one thread proves `status()` didn't wait. `the_status_does_not_wait_for_a_server_name_being_looked_up` (`forward.rs`).
+- **A renewal read by two at once could give one the old certificate.** Now the lock is held from the look at the files until what was read is stored. `a_renewal_read_by_two_at_once_is_shown_to_both_when_they_return` (`certs.rs`).
+- **Over DoH and DoQ, `_dns.resolver.arpa` was asked upstream, and a signed message was logged as from 0.0.0.0.** The client and the socket's address were not passed. Now they are. `designated_resolvers_are_told_over_https_and_quic_and_not_asked_upstream` (`encrypted.rs`).
+- **Encrypted entries that could share a socket once an address came were never checked to be told apart.** Now every pair that could meet is checked at start, and each new socket in `Bound::run`. `encrypted_entries_that_could_share_a_socket_are_told_apart_before_the_machine_has_one` (`listen.rs: told_apart_wherever_they_meet`).
+- **A second entry of a server on an address another of its entries listens on stopped the start with "the machine has no such address".** Now an entry's addresses are asked of `here()` directly. `an_address_another_entry_of_the_server_listens_on_too_is_no_missing_address` (`listen.rs`).
+- **The open-files limit was never raised.** Now the soft limit is raised to the hard one, or 10240 where macOS refuses more. `the_files_the_process_may_open_are_raised_to_the_most_it_may` (`dns.rs: raise_open_files`).
+- **A failed accept was tried again at once, holding a core.** Now it waits 200 ms, or the stop. `a_failed_accept_waits_before_the_next_and_not_past_the_stop` (`dns.rs: after_failed_accept`), used by `dns.rs`, `encrypted.rs` and `web.rs`.
+- **DNS over QUIC had no limit of connections, and a stream could wait for its query for ever.** Now 512 connections, as TLS and HTTPS, and 10 s for a query. `dns_over_quic_has_so_many_connections_at_once_at_the_most` (`encrypted.rs`).
+- **An HTTPS connection had no time limit after its handshake.** Now 30 s for headers and between requests, HTTP/2 pings, and 30 s for a POST body (then 408). `a_client_of_https_that_stalls_is_let_go` (`encrypted.rs`).
+- **The plain web server had no limit of connections.** Now 512; past them a connection is closed unanswered. `the_web_server_has_so_many_connections_at_once_at_the_most` (`web.rs`).
 
 #### What a user can notice
 
@@ -133,6 +154,11 @@ The parts:
 - An upstream by name that can't be looked up is warned of once, not every 10 s.
 - With a clock weeks ahead, a certificate is ordered at most once an hour.
 - A DoH upstream such as `https://dns.nextdns.io/<id>` shows as `https://dns.nextdns.io/<hidden>`.
+- When the bootstrap servers go silent, an upstream by name goes on answering with the addresses it knows.
+- A client asking `SVCB _dns.resolver.arpa` over DoH or DoQ gets the local encrypted entries.
+- Two encrypted listeners that would share a socket once an address comes, and can't be told apart, are refused at start.
+- `http://8053` and `http://127.0.0.1:8053` under one listener no longer stop the start.
+- Past 512 DoQ or web connections at once, new ones are refused; a DoH client that stalls is let go after 30 s.
 
 ### The records, the updates and the report: the rest of `crates/ipv6ddns`
 
@@ -146,22 +172,43 @@ The parts:
 - **`/nic/update` says nohost before badauth.** Harmless: the names are on the report. Comment before the nohost check (`push.rs`).
 - **HTML in a name on the page; a subtraction in `/metrics`.** `escaped()` covers `&`, `<` and `>`, tested in `report.rs`; the counters grow together. Comments at the two subtractions (`metrics.rs`).
 - **The device's key file.** Opened 0600, and a test asserts it (`device.rs`).
+- **A notify of a change lost between its reading and the select.** `notify_one` keeps a permit while no task waits. Comment above `let given_changed` (`app.rs: run_with`); comments above the selects of `Written::expire` and `Held::expire` (`updates.rs`).
+- **Host names in events carrying terminal escapes.** Discovery turns control characters into `?` where it reads them. Comment above the "host {mac} named" loop (`events.rs`).
+- **A lease or records left without the other.** Every IN add gets a lease, and leases are kept only of names with records. Comment above `leases.retain` (`updates.rs: change_names`).
+- **A lease of a negative or huge TTL.** A TTL with its high bit set is zero, 60 s at the least and 3*2^31 s at the most. Doc of `lease_of` (`updates.rs`).
+- **A signature trusted over HTTPS or QUIC.** Refused before any key is looked at. Comment above `if message.signature.is_some() && !signable` (`updates.rs: Updates::handle`).
+- **The device's addresses past 255 characters.** An address is 45 at the most, so the first always fits. `a_names_addresses_are_one_state_of_255_characters_at_the_most` (`device.rs`).
+- **The device's own mDNS query taken as a conflict.** Only a response can conflict. Comment at the top of `Announced::conflicts`.
+- **A subtraction in the report's line of time.** The text is built from it. Comment above `when_at` (`report.rs`).
 
 #### Open questions
 
 - **The device's mDNS answers legacy unicast queries from anywhere** (`announce.rs`). A query not from port 5353 is answered by unicast to its source, with no on-link check: a reflection. Settled by the hop limit or the prefix lengths carried in discovery's `Datagram`, then dropping off-link queries, seen in `tools/live-test.sh`.
-- **Left for a later look:** an http source's URL in the web page, the names file written whole and 0600, cross-zone unnamed hosts, limiting the refusals' log, the zone's biased select, a source held at the start, expiry told under a lock, the read limit of signed TXT, `--explain`'s networks message, repeated announce warnings and answers, the device's count of connections, duplicate upstream series, folder sync, and the device's growing entities.
+- **A lease's expiry tells the discovery after it lets go of the names lock** (`updates.rs: Held::expire`). With a full report channel, a name updated again in between can be told and then untold. Settled by sending `untell_name` before `drop(names)`, once a test can hold the channel full.
+- **A name deleted or expired in one zone of a key unnames that host in the key's other zones.** All of a key's grants share one reporter. A reporter per key and zone changes "reported by" and filters: the owner's call.
+- **At a start, a name of a host and a source loses the source's records until the source answers.** Between REWRITE.md's "nothing applied is kept" and `docs/sources.md`'s "a failing source never takes a record away": the owner's call.
+- **Left for a later look:** an http source's URL in the web page, the zone's biased select, the device's count of connections, duplicate upstream series (a refusal at load in `crates/config`), folder sync after a rename, and the device's growing entities (documented as meant).
 
 #### Fixed
 
 - **A Retry-After or debounce past what an Instant holds panicked the zone's task.** Now both go through `later()`, a century at the most. `a_wait_past_what_an_instant_holds_is_a_century` (`reconcile.rs`).
 - **A change during an update asked for after a failure waited for the old retry.** Now, once the update worked, it waits the debounce alone. `a_change_during_an_update_asked_for_after_a_failure_waits_no_retry_once_it_worked` (`reconcile.rs`).
 - **The warnings of names left out grew without bound.** Now 4096 texts said, and 256 warnings kept. `what_is_said_of_names_left_out_is_bounded` (`reconcile.rs`), `the_warnings_kept_are_bounded` (`events.rs`).
+- **The test of that bound could not fail.** Its names were valid below 1000, so the clear never ran. Now every label is too long, and the test goes past the bound and sees a text said again. `what_is_said_of_names_left_out_is_bounded` (`reconcile.rs`).
 - **Control characters of an error reached `--live` and `/status.txt`.** Now shown as `?`. `a_control_of_an_error_is_shown_as_a_question_mark` (`events.rs`).
 - **Resident memory assumed 4096-byte pages.** Now read as VmRSS in kB. `the_resident_memory_is_read_in_kb_whatever_the_page_size` (`metrics.rs`).
 - **On Windows, `--live` took each key twice.** Key releases are now dropped. No test; `live.rs`.
 - **A provider's Retry-After had no ceiling.** One huge value held a name's writes for that long. Now an hour at the most, or the retry if longer; "update now" still goes past it. `a_provider_that_asks_for_a_year_is_left_alone_for_an_hour` (`reconcile.rs`, `ASKED_AT_MOST`).
 - **The stop could wait for ever on blocking threads, and a second Ctrl-C did nothing.** A look-up or an `ndp` run still going held the runtime. Now the runtime ends with a 1 s `shutdown_timeout`. No test; `main.rs: LEFT`.
+- **Warnings of unsigned or refused updates were not limited.** Each message was logged, from any source. Now each kind is told once a client, the set cleared past 4096. `a_refusal_that_needs_no_key_is_told_once_a_client` (`updates.rs`).
+- **A challenge value sent again kept its first time,** and was removed an hour after the first add, in the middle of a validation. Now a value sent again starts its hour again. `a_challenge_sent_again_starts_its_time_again` (`updates.rs`).
+- **A due removal could take out a value written again while it waited for the lock.** Now what is due is worked out under the lock. `a_value_written_again_while_its_removal_waited_stays` (`updates.rs: change_texts_held`).
+- **The DHCP names file was written without a sync, readable by all.** Now written whole, 0600. `the_names_file_is_its_owners_alone` (`updates.rs`).
+- **Signed TXT reads of a challenge were outside the 60 a minute.** Now they share the window with the updates, and past it get REFUSED. `past_sixty_reads_of_a_challenge_in_a_minute_a_key_is_refused` (`updates.rs: once_more`).
+- **An announcement still going could follow the goodbye at the stop.** Now a new one ends the one before, and the stop ends it before the goodbye. `nothing_of_an_announcement_goes_once_it_is_ended` (`announce.rs`).
+- **The several-ports warning was logged every 10 s, and said "the first".** Now once, naming the lowest. No test of the once; `the_port_and_the_interfaces_announced_are_those_the_device_listens_on` (`announce.rs`).
+- **An mDNS question asked twice was answered twice.** Now the answers are told once each. `a_question_asked_twice_is_answered_once` (`announce.rs`).
+- **`--explain` said there was no web server when its entries were networks.** Now it asks at this machine's addresses in them, or says why it can't. `a_web_server_written_as_networks_is_asked_at_this_machines_addresses_in_them` (`explain.rs`).
 
 #### What a user can notice
 
@@ -169,6 +216,12 @@ The parts:
 - Memory figures are right on kernels with 16K or 64K pages.
 - A name whose provider asks to wait more than an hour is tried again after an hour.
 - Stopping no longer hangs on a look-up still going.
+- A refused unsigned or badly signed update is logged once per client and kind.
+- An ACME client that retries one authorization near the hour keeps its challenge.
+- A key's signed TXT queries of challenges count toward its 60 a minute.
+- `names-<key>,<zone>.json` is readable by its owner alone.
+- After a stop, Home Assistant no longer sees the device announced again after its goodbye.
+- `--explain` works with web listeners written as networks.
 
 ### The discovery: `crates/discovery`
 
@@ -188,15 +241,17 @@ The parts:
 - **Device documents fetched elsewhere, or too large.** Asked of the sender only, limited, with a timeout and no redirect. `a_document_is_asked_for_and_read` (`names/fetch.rs`).
 - **`Discovery::stopped` hanging.** Its own `Reports` is dropped first. Comment at `Discovery::stopped` (`discover.rs`).
 - **The pace bucket spinning, and the names workers' backoff.** Floored at 1 ms; saturated then capped. Comments in `try_take` (`pace.rs`) and `waits()` (`names/mod.rs`).
+- **Lifetimes of networks and services overflowing the clock.** They are u32 seconds, and the configured ones are capped. Comments above `let expires` in `Table::name` and `Table::offer`.
+- **A kernel neighbor with a zero or group MAC.** `Table::seen` refuses it. Comment at `Change::Neighbor` (`links.rs: Links::apply`).
+- **NDP targets not held to the link's prefixes.** Hop limit 255 proves the sender is on the link, and an off-link target only adds to the sender's own MAC. Doc of `ndp::interpret`.
+- **Browse answers making the worker send without bound.** Only `_x._tcp` and `_udp` types, each once a round. Comment above `browse_type` (`names/worker.rs`).
 
 #### Open questions
 
-- **Hosts and addresses in the table have no bound.** Made-up NAs or ARP messages make them for `discovery.lifetime`. Whether to refuse or evict, and the numbers, are the owner's call.
-- **The deadline queue grows with flapping addresses and names.** One stale entry per packet; rebuilding it when much larger than the table would settle it.
 - **On a link of /128 addresses alone (DHCPv6), global ping replies are passed over.** It needs another source of on-link prefixes, and a live test.
 - **macOS: each join after a link drop adds a `groups` entry and a SIOCADDMULTI** (`sys/apple/bpf.rs: join`). Three per carrier drop. Skipping a pair already held settles it, seen first as root in `tests/live_macos.rs`.
 - **The live test `it_sends_within_its_budget_on_a_busy_network` fails in the container.** The ARP sweep sent 34, not 253. Not yet run on a tree before the last change, nor in CI's live job.
-- **An mDNS message with an empty TXT record is dropped whole.** hickory refuses an RDLENGTH of 0; it needs a reader record by record.
+- **An address refused past the table's bounds is not logged.** Whether to say it is the owner's call.
 
 #### Fixed
 
@@ -213,6 +268,11 @@ The parts:
 - **Stopped mDNS readers stayed in the worker's set.** Now drained at each change of the links. No test; `names/worker.rs`.
 - **macOS without root: the kernel's table was read at once after the ping.** Now a second after. No test; `ndp.rs`.
 - **After a link dropped and came back, joining its groups failed for ever.** The socket kept the groups, the kernel said EADDRINUSE, and every change of the links joined again. Now EADDRINUSE counts as joined. `a_group_joined_before_the_link_dropped_is_joined_once_it_is_back` (`tests/live.rs`; `sys/unix/udp.rs: LinkUdp::join`).
+- **Hosts and addresses in the table had no bound.** Now 65536 addresses in all and 1024 for a host; past them a new address is refused, nothing evicted, and this machine's own are always taken. `addresses_made_up_fill_no_more_than_their_share` (`table_tests.rs`).
+- **The deadline queue grew by one entry a packet for flapping addresses and names.** Now rebuilt from the live times when it grows past twice its last size plus 1024. `an_address_that_goes_between_two_macs_leaves_few_entries_in_the_queue` (`table_tests.rs`; `table.rs: Table::queue`).
+- **An mDNS message with an empty TXT record was dropped whole.** Now read record by record; any other malformed record still refuses the message. `a_record_of_no_data_is_read_with_the_others` (`wire/dns.rs`).
+- **A name said again kept every address its host ever had.** Now its addresses are those the host still has. `a_name_said_again_is_of_the_addresses_its_host_still_has` (`table_tests.rs`).
+- **A reverse answer through a CNAME (RFC 2317) was read as no name.** Now CNAMEs are followed within the answer, four names at the most. `a_name_given_by_an_alias_of_a_smaller_zone_is_followed` (`names/pointer.rs`).
 
 #### What a user can notice
 
@@ -221,6 +281,9 @@ The parts:
 - Taking an interface out of a bridge no longer makes it lose its addresses.
 - `discovery.name_servers` with a scoped link-local address gives names.
 - After a cable or Wi-Fi comes back, the debug log no longer says at every change that LLDP and DHCP can't be heard.
+- Devices whose mDNS answers carry an empty TXT record give their names and services.
+- Hosts in a reverse zone delegated by CNAME, smaller than a /24, get their names from `discovery.name_servers`.
+- Past 65536 addresses in all, or 1024 for one host, new addresses are not shown until some go.
 
 ### The providers and the routers: `crates/providers`, `crates/routers`
 
@@ -234,17 +297,15 @@ The parts:
 - **Secrets to an unpinned SSH host; hangs.** The host key is checked before any password; timeouts at every layer. `host_key_may_be_any_of_the_hosts_keys_and_another_gets_no_password`, `a_host_that_stops_answering_fails_within_the_timeout` (`ssh.rs`).
 - **Answers without bound from Gravity.** `http::send` reads 1 MiB at the most. Comment above `send(request)` (`gravity.rs`).
 - **Read-modify-write races in pfSense and OpenWrt.** One at a time. Comments at `ONE_AT_A_TIME`.
+- **Names in providers' answers in another case.** Compared without case. Comment above the find in `Hetzner::rrset`.
+- **Hetzner: a change of TTL alone not read back.** The values were just read, and the action is waited on. Comment above the `change_ttl` call.
+- **RouterOS lengths overflowing.** Four bytes at the most, and the answer is bounded. Comment at the end of `read_length` (`routeros.rs`).
+- **Detached tasks and a plain password compare in the routers.** Only in test fakes. Comments at the fake router's spawn (`routeros.rs`) and in `Handler::auth_password` (`ssh_server.rs`).
 
 #### Open questions
 
-- **SSH: a command cut short or failed is taken as done** (`routers/ssh.rs: run_on`). Its exit status is not read.
+- **SSH: a non-zero exit status is not looked at** (`routers/ssh.rs: run_on`). A cut connection now fails, but exit 1 with empty output is taken as the output. Which commands refuse a non-zero status is a choice per caller: OpenWrt's `uci` and the Windows read should; the SSH plugin's may not.
 - **Windows: a failed read is taken as no records.** `-ErrorAction SilentlyContinue` prints `[]`; needs a real Windows DNS server to check.
-- **AdGuard Home, Pi-hole, UniFi and Windows remove before they add.**
-- **The 1 MiB answer limit cuts whole-server listings.** A second limit for listings would settle it.
-- **Route 53: an alias set makes a malformed DELETE.**
-- **RFC 2136: BADTIME is told as a key problem.**
-- **Windows over SSH without `host_key` gives no warning.**
-- **OpenWrt: a removed address that a lease still serves fails the update.**
 
 #### Fixed
 
@@ -256,6 +317,14 @@ The parts:
 - **OVH: a change made during another update's refresh was not published.** The flag is now cleared before the request. No test of its own; `what_was_not_published_is_by_the_next_update` still holds the failure case.
 - **OVH failed on a null `ttl`, `subDomain` or `target`.** Now read as missing. `a_ttl_that_is_null_is_read_as_none` (`ovh.rs`).
 - **A RouterOS answer was bounded per word and per row, not in all.** A peer sending words without end was kept until the timeout. Now 16 MiB for one answer, every length counted. `an_answer_longer_than_any_router_sends_is_refused_before_it_is_all_kept` (`routeros.rs`, `LONGEST_ANSWER`).
+- **RFC 2136: a name whose own records equal a wildcard's above it never lost them.** They were taken for the wildcard's. Now records of a type none is wanted of are always deleted. `a_name_loses_its_own_records_that_are_the_same_as_a_wildcards` (`rfc2136.rs`).
+- **SSH: a command whose connection was cut was taken as done.** Now it fails without an exit status or signal. `a_command_whose_connection_is_cut_is_not_taken_as_done` (`routers/src/ssh.rs`).
+- **RFC 2136: BADTIME was told as a key problem.** Now it names the clock. `what_the_server_refuses_says_what_to_check` (`rfc2136.rs`).
+- **Windows over SSH without `host_key` gave no warning.** Now once, with the key to pin. `over_ssh_unpinned_it_warns_once_with_the_key_to_pin` (`windows.rs`).
+- **Route 53: an alias set made a malformed DELETE, and the whole batch was refused.** Now an alias of a type none is wanted of is left as it is. `an_alias_of_a_type_none_is_wanted_of_is_left_as_it_is` (`route53.rs`).
+- **The 1 MiB answer limit cut whole-server listings.** Listings now read 16 MiB. `an_answer_is_read_up_to_a_mebibyte_and_a_listing_up_to_16` (`http.rs: send_listing`).
+- **AdGuard Home, Pi-hole, UniFi and Windows removed before they added.** Now missing addresses are made first. `a_new_address_is_made_before_the_old_one_goes` (`adguardhome.rs`, `pihole.rs`, `unifi.rs`), `a_record_of_another_ttl_is_made_again_and_the_names_under_it_are_left` (`windows.rs`).
+- **OpenWrt: a removed address that a lease still serves failed the update.** Now, when every wanted address is served, it is taken as served from elsewhere; a reload that didn't take is no longer seen by the look-up for a removal alone. `an_address_removed_that_a_lease_still_serves_is_no_failure` (`openwrt.rs`).
 
 #### What a user can notice
 
@@ -263,6 +332,12 @@ The parts:
 - A UniFi zone or plugin with an http:// URL and a `tls_fingerprint` is refused at load.
 - After NTP steps the clock, OVH recovers at the next retry.
 - A MikroTik router or plugin sending more than 16 MiB in one answer fails at once.
+- A name with its own records equal to a wildcard's loses them; under a wildcard, a name that wants none of a type gets one update a pass that changes nothing.
+- An OpenWrt or Windows zone, or the SSH plugin, whose connection drops during a command fails and retries.
+- During a prefix change a name keeps its old address until the new one is written.
+- A wrong clock is named as the cause of an RFC 2136 refusal; a Windows zone over SSH without `host_key` warns once.
+- Large OPNsense, pfSense, AdGuard Home and Pi-hole servers keep working; a Route 53 alias stays.
+- Removing an address a lease also serves no longer fails, though it still waits 10 s.
 
 ### The configuration: `crates/config`, `crates/values`
 
@@ -275,13 +350,14 @@ The parts:
 - **Alias expansion filling memory.** The file is the machine owner's. Doc of `yaml::tree`.
 - **A huge `cache.size`.** Nothing is allocated ahead. Comment at `CacheSection.size` (`dns.rs`).
 - **Overflow of times, duplicate keys, YAML 1.1 words.** `it_is_read_from_a_text_or_a_number` (`duration.rs`), `a_key_written_twice_is_an_error_with_its_line`, `the_words_of_yaml_1_1_are_words` (`yaml.rs`).
+- **`global` taking benchmark and documentation ranges.** No host of a network has them. Comment at the `Kind::Global` arms (`filter.rs`).
+- **A password written as a number shown in a load error.** It is the file's own text, told to its owner at the start. Comment in `reword` at the "invalid type" return (`load.rs`).
 
 #### Open questions
 
 - **A `server_name` is refused twice in the whole file, but `docs/resolver.md` says per shared address and port.** The comparison also keeps case and a final dot. The owner picks the rule; then the code or the page follows.
 
 - **The schema and the loader disagree on times in quotes ("300") and families as text.** Which side wins is the owner's call.
-- **A key written as `8` and as `"8"` merge silently.** Needs its own visitor that keeps merge keys.
 - **`0.0.0.0` and `[::]` in `listen` load but bind nothing.** Read them as every address, or refuse them with a hint.
 
 #### Fixed
@@ -297,6 +373,7 @@ The parts:
 - **A plugin named `kernel` or after another type made `reported.by` ambiguous.** Now refused. `what_is_wrong_in_a_plugin_is_said_at_its_key`.
 - **An empty section was told with a Rust type's name.** Now said in words. `a_section_or_an_entry_that_is_no_mapping_is_said_at_its_key`.
 - **One wrong key in a resolver, web or homeassistant section also asked to delete the listeners and blocklists it uses.** The section was left out of the checks of use. Now what it names is read from the raw tree. `a_section_whose_settings_are_wrong_still_uses_what_it_names` (`tests/load.rs`; `load.rs: written_names`).
+- **A key written as `8` and as `"8"` in one map merged silently.** Now the YAML is read by its own visitor, which refuses it with its line. `a_name_written_as_a_number_and_in_quotes_is_written_twice` (`yaml.rs`).
 
 #### What a user can notice
 
@@ -304,6 +381,7 @@ The parts:
 - `answer: null` answers 0.0.0.0 and ::.
 - New load errors: push names, ACME files, times over ten years, https:// in a device listener, plugin names.
 - A wrong key in a resolver, web or homeassistant section is said alone, without "no ... uses it".
+- A map that writes one key both as a number and in quotes fails to load.
 
 ### The sources and the plugins: `crates/sources`, `crates/plugins`
 
@@ -316,6 +394,8 @@ The parts:
 - **A push lifetime across a restart or a clock moved back.** `a_restart_keeps_what_was_sent_for_what_is_left_of_its_lifetime` (`push.rs`).
 - **`killpg` after `wait` hitting another process.** The group id stays taken while any member lives. Comment in `command.rs: end`.
 - **A failed or partial answer removing addresses.** Only the families told are replaced. `an_answer_is_all_there_is_and_a_failure_keeps_what_it_could_not_tell` (`sources/src/lib.rs`).
+- **A plugin reading cut by the stop.** It only asks the router and writes nothing. Comment above the select in `run` (`plugins/src/poll.rs`).
+- **The dns and http deadlines going below zero.** Saturating; a try of none fails at once. Comments above `family_end` (`sources/src/dns.rs`, `sources/src/http.rs`).
 
 #### Open questions
 
@@ -331,12 +411,14 @@ The parts:
 - **The MikroTik plugin failed whole when one table trapped.** Now that table is empty, with a warning. `a_router_is_read_whole_and_a_table_it_refuses_is_none` (`mikrotik.rs`).
 - **What a command prints was read without bound.** Now 64 KiB, then it is ended. `a_program_is_run_and_one_that_fails_or_hangs_is_an_error` (`command.rs`).
 - **A UniFi answer of JSON that is not a list read as a router with no clients.** Now an error with what the console said. `an_answer_that_is_no_list_is_an_error_and_not_a_router_with_no_clients` (`plugins/src/unifi.rs`).
+- **A Kea lease released or deleted was read as live.** Kea writes the row again with `valid_lifetime` 0. Now such a row holds no lease. `kea_tells_its_columns_and_its_last_row_holds` (`plugins/src/parse/leases.rs`).
 
 #### What a user can notice
 
 - On pfSense and OPNsense with Kea, hosts no longer drop out after the hourly cleanup.
 - RouterOS 6 without the ipv6 package reports its ARP neighbors and leases.
 - A UniFi plugin whose console answers an error shows failing, not 0 neighbors.
+- On pfSense or OPNsense with Kea, a host that releases its lease stops having its DHCP name told.
 
 ### ESPHome: `crates/esphome`
 
@@ -353,10 +435,12 @@ The parts:
 - **A key given while another is told, and a trusted client waiting on room.** Comment "Told after the lock is let go" at `NOISE_ENCRYPTION_SET_KEY_REQUEST` (`serve.rs`).
 - **A state longer than Home Assistant holds.** Cut to 255 characters. Comment at `stated`.
 - **No key with provisioning off.** Not reachable from ipv6ddns. Doc comment of `Server::provisioning` (`lib.rs`).
+- **A hostile Noise handshake against the 128-byte buffers.** snow errors, never panics, and every error is a wrong key. Comment at the buffers in `frame.rs: accept`.
+- **The reading task buffering frames without bound.** 8 frames of 64 KiB at the most, and it waits. Comment at its `mpsc::channel` (`serve.rs`).
 
 #### Open questions
 
-- **No limit on connections per listener, and accept errors retried at once** (`crates/ipv6ddns/src/device.rs: serve`). The number of places (the Go had 32) is the owner's call.
+Nothing at present.
 
 #### Fixed
 
@@ -364,11 +448,13 @@ The parts:
 - **A client that stopped reading blocked its connection.** Now a write has 30 s. `a_client_that_does_not_read_is_let_go` (`serve.rs`).
 - **Entities that came between a client's list and its subscription were never listed.** Now the client is let go to list again. `an_entity_that_comes_between_the_list_and_the_subscription_lets_the_client_go` (`serve.rs`).
 - **The count of trusted clients could arrive out of order.** Now read from the counter itself. No test; `crates/ipv6ddns/src/device.rs: run`.
+- **No limit on connections per listener, and accept errors retried at once.** Now 32 places, as the Go had, past which a connection is dropped, and 100 ms after a failed accept. `a_listener_lets_go_a_connection_past_its_places` (`crates/ipv6ddns/src/device.rs`).
 
 #### What a user can notice
 
 - A frozen Home Assistant host no longer shows as connected for ever.
 - A name that appears while Home Assistant reconnects shows up there.
+- A device listener holds 32 connections at the most.
 
 ### The packages, the release, CI, the tools and the pages
 
@@ -381,15 +467,16 @@ The parts:
 - **The release run without tests or on another tag.** Comments in `.github/workflows/release.yaml`.
 - **The metrics the pages name.** Each is in the code. `every_metric_the_documentation_names_is_in_the_code` (`crates/xtask/src/examples.rs`).
 - **The flags the pages name.** `the_command_takes_its_flags_and_nothing_else` (`flags.rs`).
+- **The systemd unit's `MemoryDenyWriteExecute` and `RestrictAddressFamilies`.** No JIT, no program run on Linux, every family discovery needs. Comments above both in `packaging/ipv6ddns.service`.
+- **Alpine and Arch scripts with no init running.** They look for it first. Comments in `packaging/arch-*.sh`, `apk-postupgrade.sh` and `apk-preremove.sh`.
 - **Not read line by line yet:** the provider pages, the router guides, `filtering.md`, `sources.md`, `migration.md`, `SECURITY.md`.
 
 #### Open questions
 
 - **CI runs no ACME or ESPHome live test,** though CONTRIBUTING.md says it does.
 - **`dist-rust/` binaries are tracked in git.** 373 MB.
-- **The release check takes any one green CI run of the commit.**
-- **`release.sh`'s tar pipes hide failures and need GNU tar.**
-- **Unpinned test images and `aioesphomeapi`, an unused UniFi API key, and `report-pictures.sh` writing empty reports.**
+- **Unpinned test images and `aioesphomeapi`** (`live-plugins.sh`, `live-esphome.sh`, `live-test.sh`, `unifi-os-vm.sh`, `report-pictures.sh`). Settled by pinning each by digest, then a run of each.
+- **The UniFi API-key path is never run against the real server.** `tools/unifi-os-server.sh` exports a key no test reads.
 
 #### Fixed
 
@@ -397,6 +484,10 @@ The parts:
 - **The manual page said Linux runs without raw sockets.** It doesn't start without them. The xtask test of the made manual page.
 - **`filtering.md` gave `http://0.0.0.0:8080` for every address.** Now `http://8080`.
 - **`resolver.md` described a `Shared:` line and a `shared` key that no longer exist.** It now names the `Listeners:` section and each socket's `names` and `default` in `/status.json`. `every_link_of_the_documentation_leads_somewhere` (the new anchor).
+- **The release took any one green CI run of the commit.** Now every run must have ended in success, cancelled or skipped, and one passed. No test; `.github/workflows/release.yaml`.
+- **`release.sh`'s tar pipes hid failures, and made empty archives on macOS.** Now through files, and it stops without GNU tar. No test; `tools/release.sh: files`.
+- **`report-pictures.sh` wrote an empty report over the tracked one.** Now it stops when the program doesn't answer, and copies only a report that is not empty. No test; `tools/report-pictures.sh`.
+- **`resolver.md`'s list of cache keys left out `stale.ttl`.** Now listed, and in the example. `cargo test -p xtask`.
 
 ## The review of 0.31, the Go (November 2026)
 

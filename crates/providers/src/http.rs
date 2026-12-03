@@ -11,6 +11,9 @@ use crate::Error;
 const TIMEOUT: Duration = Duration::from_secs(30);
 /// The longest answer read: what a provider says of one name is far less.
 const LONGEST: usize = 1 << 20;
+/// The longest answer read of a server of the LAN whose API lists every name it has at once,
+/// as an override of each address: some thousands of hosts are more than [`LONGEST`].
+const LONGEST_LISTING: usize = 16 << 20;
 
 /// The HTTP client of the providers.
 ///
@@ -124,6 +127,16 @@ impl Answer {
 
 /// Sends the request and reads its answer, whatever its status.
 pub(crate) async fn send(request: RequestBuilder) -> Result<Answer, Error> {
+    send_up_to(request, LONGEST).await
+}
+
+/// [`send`], to an API that answers with the list of every name of the server, up to
+/// [`LONGEST_LISTING`].
+pub(crate) async fn send_listing(request: RequestBuilder) -> Result<Answer, Error> {
+    send_up_to(request, LONGEST_LISTING).await
+}
+
+async fn send_up_to(request: RequestBuilder, longest: usize) -> Result<Answer, Error> {
     let response = request.send().await.map_err(describe)?;
     let status = response.status();
     let retry_after = response
@@ -132,7 +145,7 @@ pub(crate) async fn send(request: RequestBuilder) -> Result<Answer, Error> {
         .and_then(|value| value.to_str().ok())
         .and_then(|seconds| seconds.trim().parse::<u64>().ok())
         .map(Duration::from_secs);
-    let body = read(response)
+    let body = read(response, longest)
         .await
         .map_err(|error| error.while_doing(format_args!("HTTP {status}: reading the answer")))?;
     Ok(Answer {
@@ -142,13 +155,13 @@ pub(crate) async fn send(request: RequestBuilder) -> Result<Answer, Error> {
     })
 }
 
-async fn read(mut response: Response) -> Result<Vec<u8>, Error> {
+async fn read(mut response: Response, longest: usize) -> Result<Vec<u8>, Error> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(describe)? {
-        if body.len() + chunk.len() > LONGEST {
+        if body.len() + chunk.len() > longest {
             return Err(Error::new(format!(
                 "the answer is longer than {} KiB",
-                LONGEST / 1024
+                longest / 1024
             )));
         }
         body.extend_from_slice(&chunk);
@@ -262,7 +275,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_answer_is_read_up_to_a_mebibyte() {
+    async fn an_answer_is_read_up_to_a_mebibyte_and_a_listing_up_to_16() {
         let long = "x".repeat(LONGEST + 1);
         for status in [200, 502] {
             let long = long.clone();
@@ -277,6 +290,23 @@ mod tests {
                 "{error}"
             );
         }
+        // The list of every name of a server is read up to 16 MiB.
+        let listing = "x".repeat(LONGEST + 1);
+        let fake = Fake::start(move |_| Reply::text(200, &listing));
+        let answer = send_listing(Http::new().unwrap().client().get(fake.url()))
+            .await
+            .unwrap();
+        assert_eq!(answer.body.len(), LONGEST + 1);
+        let fake = Fake::start(|_| Reply::text(200, &"x".repeat(LONGEST_LISTING + 1)));
+        let error = send_listing(Http::new().unwrap().client().get(fake.url()))
+            .await
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            error.ends_with("the answer is longer than 16384 KiB"),
+            "{error}"
+        );
         // What a server says in an error is cut short, so the log stays small.
         let fake = Fake::start(|_| Reply::text(500, &"y".repeat(1000)));
         let answer = send(Http::new().unwrap().client().get(fake.url()))

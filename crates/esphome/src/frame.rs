@@ -136,6 +136,8 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
                     .ok()?
                     .build_responder()
                     .ok()?;
+                // A payload that doesn't fit is an error of snow's, not a panic, and the
+                // reply is the ephemeral key and a tag, 48 bytes.
                 let mut payload = [0u8; 128];
                 noise.read_message(message.get(1..)?, &mut payload).ok()?;
                 let mut reply = [0u8; 128];

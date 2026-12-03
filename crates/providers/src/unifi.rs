@@ -144,12 +144,23 @@ impl Provider for Unifi {
             has.entry(*ip).or_default().push(record);
         }
         let body = |ip: &IpAddr| json!({"enabled": true, "key": name.as_str(), "record_type": record_type(*ip), "value": ip.to_string(), "ttl": self.ttl});
-        let mut missing: Vec<IpAddr> = wanted
+        // The missing are made first, and the others deleted after, so that the name is at
+        // no moment without an address, and an update that fails halfway leaves the old ones.
+        let missing: Vec<IpAddr> = wanted
             .iter()
             .filter(|ip| !has.contains_key(ip))
             .copied()
             .collect();
         let mut changed = !missing.is_empty();
+        for ip in &missing {
+            client
+                .call(Method::POST, "/static-dns", Some(&body(ip)))
+                .await
+                .map_err(|e| {
+                    Error::new(e).while_doing(format_args!("making the record {ip} of {name}"))
+                })?;
+        }
+        let mut again = Vec::new();
         for (ip, records) in &has {
             // One that is turned off is left as it is, and its address is not written again.
             if records.iter().any(|record| !record.enabled) {
@@ -187,10 +198,10 @@ impl Provider for Unifi {
                     })?;
             }
             if wanted.contains(ip) {
-                missing.push(*ip);
+                again.push(*ip);
             }
         }
-        for ip in missing {
+        for ip in again {
             client
                 .call(Method::POST, "/static-dns", Some(&body(&ip)))
                 .await
@@ -266,6 +277,10 @@ mod tests {
                     let list: Vec<Value> = records.iter().map(|r| json!({"_id": r.0, "enabled": r.1, "key": r.2, "record_type": r.3, "value": r.4, "ttl": r.5})).collect();
                     Reply::json(200, json!(list))
                 }
+                // An address it fails to take, as a console that is busy.
+                "POST" if body["value"] == "2001:db8::bad" => {
+                    Reply::json(500, json!({"message": "busy"}))
+                }
                 "POST" => {
                     let id = format!("new{}", records.len());
                     records.push(of(&body, id));
@@ -314,6 +329,29 @@ mod tests {
             .collect();
         all.sort();
         all
+    }
+
+    #[tokio::test]
+    async fn a_new_address_is_made_before_the_old_one_goes() {
+        let records: Records = Arc::default();
+        records.lock().unwrap().push((
+            "a".into(),
+            true,
+            "nas.lan".into(),
+            "AAAA".into(),
+            "2001:db8::1".into(),
+            300,
+        ));
+        let fake = serve(&records);
+        let unifi = provider(&fake.url(), "console-key");
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        assert!(
+            unifi
+                .set(&name, &addresses(&["2001:db8::bad"]))
+                .await
+                .is_err()
+        );
+        assert_eq!(stored(&records), ["nas.lan AAAA 2001:db8::1 300"]);
     }
 
     #[tokio::test]

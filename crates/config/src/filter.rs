@@ -848,6 +848,8 @@ pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
         (Kind::Private, IpAddr::V4(v4)) => v4.is_private(),
         (Kind::Cgnat, IpAddr::V4(v4)) => v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64,
         // What every network routes: 2000::/3 of IPv6, and of IPv4 what is of no network set apart.
+        // The ranges of benchmarks (198.18.0.0/15), 192.0.0.0/24 and IPv6's 2001:db8::/32 count
+        // as global: no host of a network has them, and `global` is said of addresses seen there.
         (Kind::Global, IpAddr::V6(v6)) => v6.octets()[0] & 0xe0 == 0x20,
         (Kind::Global, IpAddr::V4(v4)) => {
             let o = v4.octets();

@@ -30,8 +30,12 @@ YAAAAgdYhcHUwmOhYVsOZJet1GksYQ9GCYO1xLyRKut5rBg4MAAAAA
 -----END OPENSSH PRIVATE KEY-----
 ";
 
-/// What a command prints, or `None` for one that never ends.
+/// What a command prints, or `None` for one that never ends. A text that ends with [`CUT`]
+/// is printed without it, and the connection is then cut before the command ends.
 pub type Answer = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+
+/// The end of an answer whose connection is cut, as a router that reboots cuts it.
+pub const CUT: &str = "<cut>";
 
 /// What the server saw.
 #[derive(Debug, Default)]
@@ -135,6 +139,7 @@ impl server::Handler for Handler {
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.seen.lock().expect("seen").logins += 1;
+        // A plain comparison: this server is built for tests alone, and no product reaches it.
         if user == self.username && password == self.password {
             Ok(Auth::Accept)
         } else {
@@ -167,6 +172,10 @@ impl server::Handler for Handler {
         session.channel_success(channel)?;
         // A command that never ends is left so.
         if let Some(text) = (self.answer)(&command) {
+            if let Some(printed) = text.strip_suffix(CUT) {
+                session.data(channel, printed.as_bytes().to_vec())?;
+                return Err(russh::Error::Disconnect);
+            }
             session.data(channel, text.into_bytes())?;
             session.exit_status_request(channel, 0)?;
             session.eof(channel)?;

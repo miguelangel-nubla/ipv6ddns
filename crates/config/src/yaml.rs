@@ -3,6 +3,7 @@
 //! The tree is what the secrets are expanded in, and what the types are then read from, so a
 //! secret's text is never read as YAML.
 
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use serde_saphyr::{DuplicateKeyPolicy, Options};
 
@@ -16,7 +17,9 @@ pub struct YamlError {
 
 /// Reads YAML into a tree.
 ///
-/// - A key written twice in a map is an error: one of the two would be lost without a word.
+/// - A key written twice in a map is an error: one of the two would be lost without a word. So
+///   is a key written once as a number and once in quotes, as `8` and `"8"`, which the tree
+///   would hold as one.
 /// - It is YAML 1.2: `yes`, `no`, `on` and `off` are words, not true and false.
 /// - The keys of a map stay in the order they are written in.
 ///
@@ -26,13 +29,83 @@ pub fn tree(text: &str) -> Result<Value, YamlError> {
     let mut options = Options::default();
     options.duplicate_keys = DuplicateKeyPolicy::Error;
     options.strict_booleans = true;
-    serde_saphyr::from_str_with_options::<Value>(text, options).map_err(|error| {
-        let line = error.location().map(|l| l.line()).filter(|line| *line > 0);
-        YamlError {
-            line,
-            message: error.without_snippet().to_string(),
+    serde_saphyr::from_str_with_options::<Tree>(text, options)
+        .map(|tree| tree.0)
+        .map_err(|error| {
+            let line = error.location().map(|l| l.line()).filter(|line| *line > 0);
+            YamlError {
+                line,
+                message: error.without_snippet().to_string(),
+            }
+        })
+}
+
+/// A tree read as `Value` is, but a map's keys compared as the text they become: the reader
+/// tells `8` from `"8"`, where the tree has the one key "8" and would keep the later alone.
+struct Tree(Value);
+
+impl<'de> Deserialize<'de> for Tree {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_any(TreeVisitor).map(Tree)
+    }
+}
+
+struct TreeVisitor;
+
+impl<'de> Visitor<'de> for TreeVisitor {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a value of YAML")
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> Result<Value, E> {
+        Ok(Value::Bool(v))
+    }
+    fn visit_i64<E: de::Error>(self, v: i64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+    fn visit_u64<E: de::Error>(self, v: u64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<Value, E> {
+        Ok(serde_json::Number::from_f64(v).map_or(Value::Null, Value::Number))
+    }
+    fn visit_str<E: de::Error>(self, v: &str) -> Result<Value, E> {
+        Ok(Value::String(v.to_string()))
+    }
+    fn visit_string<E: de::Error>(self, v: String) -> Result<Value, E> {
+        Ok(Value::String(v))
+    }
+    fn visit_none<E: de::Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<Value, D::Error> {
+        d.deserialize_any(self)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(Tree(item)) = seq.next_element()? {
+            items.push(item);
         }
-    })
+        Ok(Value::Array(items))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut items = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            let Tree(value) = map.next_value()?;
+            if items.contains_key(&key) {
+                return Err(de::Error::custom(format!(
+                    "duplicate mapping key: {key} is written twice, once in quotes"
+                )));
+            }
+            items.insert(key, value);
+        }
+        Ok(Value::Object(items))
+    }
 }
 
 #[cfg(test)]
@@ -56,6 +129,25 @@ mod tests {
         let merged =
             tree("base: &base\n  ttl: 60\n  name: a\nzone:\n  <<: *base\n  name: b\n").unwrap();
         assert_eq!(merged["zone"], json!({"ttl": 60, "name": "b"}));
+    }
+
+    #[test]
+    fn a_name_written_as_a_number_and_in_quotes_is_written_twice() {
+        for text in [
+            "sources:\n  8:\n    type: a\n  \"8\":\n    type: b\n",
+            "sources:\n  \"8\":\n    type: a\n  8:\n    type: b\n",
+            "sources:\n  true: 1\n  \"true\": 2\n",
+        ] {
+            let error = tree(text).unwrap_err();
+            assert!(error.line.is_some(), "{error:?}");
+            assert!(
+                error.message.contains("8") || error.message.contains("true"),
+                "{error:?}"
+            );
+        }
+        // Inside a list, each map is its own.
+        let value = tree("a:\n  - 8: 1\n  - \"8\": 2\n").unwrap();
+        assert_eq!(value, json!({"a": [{"8": 1}, {"8": 2}]}));
     }
 
     #[test]

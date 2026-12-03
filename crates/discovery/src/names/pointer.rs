@@ -51,18 +51,30 @@ pub fn read(packet: &[u8], asked: IpAddr) -> Answer {
     if message.rcode != 0 {
         return Answer::Nothing;
     }
-    message
-        .records
-        .iter()
-        .take(usize::from(message.answers))
-        .find_map(|record| match &record.data {
-            Data::Ptr(target) if record.name == name => {
-                Some(Answer::Name(target.clone(), record.ttl))
+    let answers = &message.records[..usize::from(message.answers).min(message.records.len())];
+    // The name of the record wanted: the one asked, or the one it is an alias of, as the reverse
+    // zone of a block smaller than a /24 is delegated (RFC 2317). Followed a few times at most,
+    // within the answer alone, so that aliases of each other end.
+    let mut owner = name;
+    for _ in 0..ALIASES {
+        let mut alias = None;
+        for record in answers.iter().filter(|record| record.name == owner) {
+            match &record.data {
+                Data::Ptr(target) => return Answer::Name(target.clone(), record.ttl),
+                Data::Cname(target) => alias = Some(target.clone()),
+                _ => {}
             }
-            _ => None,
-        })
-        .unwrap_or(Answer::Nothing)
+        }
+        let Some(alias) = alias else {
+            break;
+        };
+        owner = alias;
+    }
+    Answer::Nothing
 }
+
+/// How many names of a reverse answer are looked at: the one asked and the aliases it leads to.
+const ALIASES: usize = 4;
 
 #[cfg(test)]
 mod tests {
@@ -105,5 +117,53 @@ mod tests {
         let mut refused = answer(&question, &[]);
         refused[3] |= 3;
         assert_eq!(read(&refused, asked), Answer::Nothing, "no such name");
+    }
+
+    #[test]
+    fn a_name_given_by_an_alias_of_a_smaller_zone_is_followed() {
+        // RFC 2317: the reverse zone of a block smaller than a /24 is delegated by aliases.
+        let asked = ip("192.0.2.9");
+        let question = question(7, asked, true).unwrap();
+        let name = dns::reverse_name(asked);
+        let alias = "9.0/25.2.0.192.in-addr.arpa";
+        let named = answer(
+            &question,
+            &[
+                (&name, 1, 300, Data::Cname(alias.into())),
+                (alias, 1, 30, Data::Ptr("nas.lan".into())),
+            ],
+        );
+        assert_eq!(read(&named, asked), Answer::Name("nas.lan".into(), 30));
+
+        let elsewhere = answer(
+            &question,
+            &[
+                (&name, 1, 300, Data::Cname(alias.into())),
+                (
+                    "8.0/25.2.0.192.in-addr.arpa",
+                    1,
+                    30,
+                    Data::Ptr("other.lan".into()),
+                ),
+            ],
+        );
+        assert_eq!(
+            read(&elsewhere, asked),
+            Answer::Nothing,
+            "a record of a name the alias is not of"
+        );
+
+        let looping = answer(
+            &question,
+            &[
+                (&name, 1, 300, Data::Cname(alias.into())),
+                (alias, 1, 300, Data::Cname(name.clone())),
+            ],
+        );
+        assert_eq!(
+            read(&looping, asked),
+            Answer::Nothing,
+            "aliases of each other"
+        );
     }
 }

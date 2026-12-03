@@ -156,6 +156,9 @@ impl Announced {
                 );
             }
         }
+        // A question asked again, or one of ANY beside one of a type, is answered once.
+        let mut seen = BTreeSet::new();
+        answers.retain(|record| seen.insert(format!("{} {}", record.name, record.data)));
         if answers.is_empty() {
             return None;
         }
@@ -187,6 +190,7 @@ impl Announced {
 
     /// Whether a response is of another device of this name, or of this MAC under another.
     pub fn conflicts(&self, response: &Message) -> bool {
+        // The device's own question, while it looks, is a query: never a conflict.
         if response.metadata.message_type != MessageType::Response {
             return false;
         }
@@ -261,6 +265,28 @@ mod network {
     use super::{Announced, SERVICE, who};
     use crate::app::State;
 
+    /// The announcement being sent, over its seconds: one at a time, and none past the
+    /// goodbye, or the device would be said to be there after it said it was gone.
+    #[derive(Default)]
+    struct Burst(Option<tokio::task::JoinHandle<()>>);
+
+    impl Burst {
+        /// Sends `this`, in place of the one before.
+        fn start(&mut self, this: impl Future<Output = ()> + Send + 'static) {
+            if let Some(before) = self.0.replace(tokio::spawn(this)) {
+                before.abort();
+            }
+        }
+
+        /// Ends the one being sent, and returns once nothing more of it can go.
+        async fn end(&mut self) {
+            if let Some(going) = self.0.take() {
+                going.abort();
+                let _ = going.await;
+            }
+        }
+    }
+
     const PORT: u16 = 5353;
     const GROUP_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
     const GROUP_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
@@ -270,8 +296,8 @@ mod network {
     const AGAIN: Duration = Duration::from_secs(10);
 
     /// The device's addresses of each interface: those of its sockets, but of the loopback and of
-    /// a link alone, which no other machine can use.
-    fn interfaces(state: &State) -> (BTreeMap<u32, Vec<IpAddr>>, Option<u16>) {
+    /// a link alone, which no other machine can use. And the ports it listens on.
+    fn interfaces(state: &State) -> (BTreeMap<u32, Vec<IpAddr>>, BTreeSet<u16>) {
         let machine = crate::listen::machine();
         let mut by_index: BTreeMap<u32, Vec<IpAddr>> = BTreeMap::new();
         let mut ports = BTreeSet::new();
@@ -293,13 +319,7 @@ mod network {
                 by_index.entry(local.index).or_default().push(ip);
             }
         }
-        if ports.len() > 1 {
-            warn!(
-                "the device listens on several ports, and only one is announced: the first, {}",
-                ports.first().copied().unwrap_or_default()
-            );
-        }
-        (by_index, ports.first().copied())
+        (by_index, ports)
     }
 
     /// The two sockets of mDNS, of each family.
@@ -376,10 +396,16 @@ mod network {
         };
         // Its sockets first: the port, and the interfaces of their addresses.
         let (mut interfaces, port) = loop {
-            let (interfaces, port) = self::interfaces(&state);
-            if let Some(port) = port
+            let (interfaces, ports) = self::interfaces(&state);
+            if let Some(&port) = ports.first()
                 && !interfaces.is_empty()
             {
+                // Said once, where the port is chosen: it is not looked at again.
+                if ports.len() > 1 {
+                    warn!(
+                        "the device listens on several ports, and only one is announced: the lowest, {port}"
+                    );
+                }
                 break (interfaces, port);
             }
             tokio::select! {
@@ -438,7 +464,8 @@ mod network {
                 }
             }
         };
-        tokio::spawn(announce(
+        let mut burst = Burst::default();
+        burst.start(announce(
             Arc::clone(&sockets),
             device.clone(),
             interfaces.clone().into_iter().collect(),
@@ -459,7 +486,7 @@ mod network {
                             sockets.join(*index);
                         }
                         interfaces = now;
-                        tokio::spawn(announce(Arc::clone(&sockets), device.clone(), interfaces.clone().into_iter().collect()));
+                        burst.start(announce(Arc::clone(&sockets), device.clone(), interfaces.clone().into_iter().collect()));
                     }
                     continue;
                 }
@@ -494,6 +521,7 @@ mod network {
             }
         }
         // Its announcement is taken away: Home Assistant knows it is gone.
+        burst.end().await;
         for (index, addresses) in &interfaces {
             sockets
                 .send(&device.announcement(addresses, true), *index, addresses)
@@ -504,6 +532,27 @@ mod network {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[tokio::test(start_paused = true)]
+        async fn nothing_of_an_announcement_goes_once_it_is_ended() {
+            let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let send = |sent: Arc<std::sync::atomic::AtomicUsize>| async move {
+                for wait in [0, 1, 2] {
+                    sleep(Duration::from_secs(wait)).await;
+                    sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            };
+            let mut burst = Burst::default();
+            burst.start(send(Arc::clone(&sent)));
+            sleep(Duration::from_millis(500)).await;
+            // Another in its place: the first ends.
+            burst.start(send(Arc::clone(&sent)));
+            sleep(Duration::from_millis(500)).await;
+            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 2);
+            burst.end().await;
+            sleep(Duration::from_secs(5)).await;
+            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 2);
+        }
 
         fn socket(scheme: &'static str, at: SocketAddr) -> crate::app::Socket {
             crate::app::Socket {
@@ -535,25 +584,29 @@ mod network {
                 socket("esphome", SocketAddr::from(([127, 0, 0, 1], 7053))),
                 socket("dns", SocketAddr::new(local.ip, 53)),
             ];
-            let (on, port) = interfaces(&state);
-            assert_eq!(port, Some(7053), "the port it listens on, not 6053");
+            let (on, ports) = interfaces(&state);
+            assert_eq!(
+                ports,
+                BTreeSet::from([7053]),
+                "the port it listens on, not 6053"
+            );
             assert_eq!(
                 on,
                 BTreeMap::from([(local.index, vec![local.ip])]),
                 "of its addresses alone, and not the loopback's"
             );
 
-            // Of two ports, the first.
+            // Of two ports, both: the lowest is announced.
             state
                 .sockets
                 .write()
                 .unwrap()
                 .push(socket("esphome", SocketAddr::new(local.ip, 7000)));
-            assert_eq!(interfaces(&state).1, Some(7000));
+            assert_eq!(interfaces(&state).1, BTreeSet::from([7000, 7053]));
 
             // None open: nothing to announce yet.
             state.sockets.write().unwrap().clear();
-            assert_eq!(interfaces(&state), (BTreeMap::new(), None));
+            assert_eq!(interfaces(&state), (BTreeMap::new(), BTreeSet::new()));
         }
     }
 }
@@ -637,6 +690,19 @@ mod tests {
             told(&waiting.announcement(&addresses(), false))[2]
                 .contains("api_encryption_supported=Noise")
         );
+    }
+
+    #[test]
+    fn a_question_asked_twice_is_answered_once() {
+        let mut query = Message::new(42, MessageType::Query, OpCode::Query);
+        for _ in 0..50 {
+            query.add_query(hickory_proto::op::Query::query(
+                name("ipv6ddns.local."),
+                RecordType::ANY,
+            ));
+        }
+        let answer = device().answer(&query, &addresses(), true).unwrap();
+        assert_eq!(answer.answers.len(), 2, "its A and its AAAA");
     }
 
     #[test]

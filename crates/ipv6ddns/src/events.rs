@@ -137,6 +137,7 @@ pub fn names_changed(
     before: &BTreeMap<(String, String), String>,
     now: &BTreeMap<(String, String), String>,
 ) {
+    // A name has no control character: the discovery made each one a '?' where it read it.
     for ((mac, name), by) in now {
         if !before.contains_key(&(mac.clone(), name.clone())) {
             events.push(Mood::Plain, format!("host {mac} named {name}, by {by}"));

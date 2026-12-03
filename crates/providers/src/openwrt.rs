@@ -15,7 +15,7 @@ use serde::Deserialize;
 use sha1::{Digest, Sha1};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
-use tracing::warn;
+use tracing::{debug, warn};
 use values::{Fqdn, Secret};
 
 use crate::records::verify;
@@ -319,6 +319,20 @@ impl OpenWrt {
                 break;
             }
             if start.elapsed() >= SERVED {
+                // An address no longer written may still be served of another source, as a
+                // lease of the same name, which is never touched: what was committed was read
+                // back, so that alone is no failure.
+                if answered && wanted.is_subset(&addresses) {
+                    let still: Vec<String> = gone
+                        .intersection(&addresses)
+                        .map(IpAddr::to_string)
+                        .collect();
+                    debug!(
+                        "dnsmasq still serves {} for {name}, of a lease or another source than its domain sections",
+                        still.join(", ")
+                    );
+                    break;
+                }
                 return Err(Error::new(format!(
                     "dnsmasq doesn't serve {name} as it was written, {} seconds after its reload: is the reload failing? logread tells",
                     SERVED.as_secs()
@@ -500,6 +514,8 @@ dhcp.cfg0df37d.ip='it's broken'
         committed: Vec<Domain>,
         /// What dnsmasq serves of nas.lan.
         served: Vec<String>,
+        /// The addresses of nas.lan's leases, which dnsmasq serves too.
+        leased: Vec<String>,
         dnsmasq: Dnsmasq,
         /// Lookups since the last reload.
         asked: u32,
@@ -572,7 +588,10 @@ dhcp.cfg0df37d.ip='it's broken'
                             .iter()
                             .filter(|s| s.1 == "nas.lan")
                             .map(|s| s.2.clone())
+                            .chain(self.leased.iter().cloned())
                             .collect();
+                        self.served.sort();
+                        self.served.dedup();
                     }
                     output += "Server:\t\t127.0.0.1\nAddress:\t127.0.0.1:53\n\n";
                     for ip in &self.served {
@@ -616,6 +635,25 @@ dhcp.cfg0df37d.ip='it's broken'
         assert_eq!(router.lock().unwrap().committed.len(), 2);
         openwrt.set(&name, &wanted).await.unwrap();
         assert!(ran(&router).is_empty(), "no commit and no reload");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_address_removed_that_a_lease_still_serves_is_no_failure() {
+        let router = Arc::new(StdMutex::new(Router {
+            leased: vec!["192.168.1.9".into()],
+            ..Router::default()
+        }));
+        let openwrt = provider(&router);
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        openwrt
+            .set(&name, &addresses(&["2001:db8::1", "192.168.1.9"]))
+            .await
+            .unwrap();
+        openwrt
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        assert_eq!(router.lock().unwrap().committed.len(), 1);
     }
 
     #[tokio::test]
