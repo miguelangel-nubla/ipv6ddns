@@ -69,6 +69,8 @@ files() {
 	extra="LICENSE.txt README.md CONTRIBUTING.md packaging/example.config.yaml packaging/ipv6ddns.1 docs"
 	printf '%s\n' "$targets" | while read -r target archive packages _; do
 		[ -n "$target" ] || continue
+		# binary's exit 1 is this assignment's status, so set -e ends the loop's subshell; the
+		# loop is the pipeline's last command, so its status is the pipeline's, and files stops.
 		file=$(binary "$target")
 		[ -n "$file" ] || continue
 		stage=$(mktemp -d)

@@ -453,6 +453,28 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_longest_lifetime_adds_to_the_clock_without_overflow() {
+        let (push, status, _) = source(Some("3650d"), &folder("never"));
+        assert!(push.update(&ips(&["203.0.113.5"]), "2001:db8:1::/64".parse().ok()));
+        let more: BTreeSet<IpAddr> = ips(&["2001:db8::1"]).into_iter().collect();
+        let changed = push.change(|now| {
+            let mut after = now.clone();
+            after.extend(&more);
+            Ok::<_, ()>((after, more.clone()))
+        });
+        assert_eq!(changed, Ok(true));
+        assert_eq!(told(&status), ["203.0.113.5", "2001:db8::1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_of_nothing_keeps_what_there_is() {
+        let (push, status, _) = source(None, &folder("nothing"));
+        assert!(push.update(&ips(&["203.0.113.5", "2001:db8::1"]), None));
+        assert!(!push.update(&[], None), "it changes nothing");
+        assert_eq!(told(&status), ["203.0.113.5", "2001:db8::1"]);
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn with_a_lifetime_what_is_not_sent_again_goes() {
         let (push, mut status, changed) = source(Some("1h"), &folder("lifetime"));
         let stop = CancellationToken::new();
@@ -636,6 +658,12 @@ mod tests {
         assert_eq!(status.borrow().prefix, prefix("2001:db8:2::/64"));
         assert_eq!(kept().as_deref(), Some("2001:db8:2::/64"));
         assert_eq!(told(&status), ["203.0.113.5"]);
+        assert!(
+            !push.update(&[], None),
+            "an update of nothing changes nothing"
+        );
+        assert_eq!(told(&status), ["203.0.113.5"]);
+        assert_eq!(status.borrow().prefix, prefix("2001:db8:2::/64"));
     }
 
     #[tokio::test]

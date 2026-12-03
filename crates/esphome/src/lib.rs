@@ -107,7 +107,8 @@ pub struct Server {
     /// The key its clients speak with. None, of a device that waits for Home Assistant to give
     /// it one: its connections are plain then, and can do nothing but give the key.
     pub key: RwLock<Option<[u8; 32]>>,
-    /// Whether a client may give the device its key.
+    /// Whether a client may give the device its key. A device without a key is meant to have
+    /// this on: without it, its clients connect plainly and can do nothing.
     pub provisioning: bool,
     pub told: mpsc::Sender<Told>,
     /// How many clients that have the key are connected.

@@ -65,7 +65,9 @@ fn main() -> ExitCode {
     };
     let stop = CancellationToken::new();
     runtime.spawn(signals(stop.clone()));
-    match runtime.block_on(ipv6ddns::app::run(config, stop)) {
+    let result = runtime.block_on(ipv6ddns::app::run(config, stop));
+    runtime.shutdown_timeout(LEFT);
+    match result {
         Ok(()) => {
             info!("ipv6ddns stopped");
             ExitCode::SUCCESS
@@ -76,6 +78,11 @@ fn main() -> ExitCode {
         }
     }
 }
+
+/// How long the end waits for blocking work still running (a lookup of a host name, on Apple a
+/// run of ndp or arp), whose time out left its thread behind: a drop of the runtime would wait
+/// for it without a bound, and with the signals' task gone, a second signal would not end it.
+const LEFT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Runs the program with the report on the terminal, and no log: what stops the start is said
 /// once the terminal is given back.
@@ -116,6 +123,7 @@ fn live(config: Config) -> ExitCode {
             .unwrap_or_else(|error| Err(format!("the program ended by itself: {error}")));
         shown.and(ran)
     });
+    runtime.shutdown_timeout(LEFT);
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {

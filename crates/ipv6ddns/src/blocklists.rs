@@ -103,6 +103,9 @@ pub fn remove_unused(state_dir: &Path, urls: &[&str]) {
 
 /// Writes a file whole, or not at all: beside it first, on the disk, and then in its place, so
 /// that a power cut can't leave a copy cut short beside an ETag that says it is whole.
+///
+/// Its mode is the umask's, not 0600: a copy is the public list, its `.json` an ETag and a
+/// time, and the URL, which may hold a token, is in the name only as a hash.
 fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut beside = file.as_os_str().to_owned();
@@ -307,6 +310,7 @@ pub async fn run(
             told = std::fs::read_to_string(&beside)
                 .ok()
                 .and_then(|text| serde_json::from_str(&text).ok());
+            // A time ahead of now, as after the clock is set back, is due within `every`.
             let at = told.as_ref().map_or(0, |told| told.at);
             due = settings
                 .every

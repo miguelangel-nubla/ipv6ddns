@@ -81,14 +81,20 @@ impl LinkUdp {
         }
     }
 
-    /// Takes what is sent to the group on the interface of that index.
+    /// Takes what is sent to the group on the interface of that index. A group the socket is
+    /// in already is no failure: a socket keeps its groups while its interface is down, so
+    /// they are joined again once a link that dropped is back.
     pub fn join(&self, group: IpAddr, index: u32) -> io::Result<()> {
         let socket = SockRef::from(&self.socket);
-        match group {
+        let joined = match group {
             IpAddr::V6(group) => socket.join_multicast_v6(&group, index),
             IpAddr::V4(group) => {
                 socket.join_multicast_v4_n(&group, &InterfaceIndexOrAddress::Index(index))
             }
+        };
+        match joined {
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => Ok(()),
+            joined => joined,
         }
     }
 

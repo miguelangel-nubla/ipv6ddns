@@ -22,6 +22,9 @@ const CONNECT: Duration = Duration::from_secs(10);
 const LONGEST_WORD: usize = 1 << 16;
 /// The most rows read of one command.
 const MOST_ROWS: usize = 100_000;
+/// The most bytes read of one answer, its sentences and their words together: a router's
+/// table is far less, and a peer that sends without end is stopped long before memory is.
+const LONGEST_ANSWER: usize = 16 << 20;
 
 /// A row of an answer: its fields.
 pub type Row = BTreeMap<String, String>;
@@ -99,14 +102,27 @@ async fn read_length<S: AsyncRead + Unpin + ?Sized>(stream: &mut S) -> std::io::
 pub async fn read_sentence<S: AsyncRead + Unpin + ?Sized>(
     stream: &mut S,
 ) -> std::io::Result<Vec<String>> {
+    let mut left = LONGEST_ANSWER;
+    read_words(stream, &mut left).await
+}
+
+/// Reads a sentence, of no more than `left` bytes, and takes what it read from `left`. Each
+/// length counts as a byte, so that an answer of empty sentences ends too.
+async fn read_words<S: AsyncRead + Unpin + ?Sized>(
+    stream: &mut S,
+    left: &mut usize,
+) -> std::io::Result<Vec<String>> {
     let mut words = Vec::new();
     loop {
         let length = read_length(stream).await?;
-        if length == 0 {
-            return Ok(words);
-        }
         if length > LONGEST_WORD {
             return Err(std::io::Error::other("a word longer than any the API says"));
+        }
+        *left = left
+            .checked_sub(length + 1)
+            .ok_or_else(|| std::io::Error::other(format!("more than {LONGEST_ANSWER} bytes")))?;
+        if length == 0 {
+            return Ok(words);
         }
         let mut word = vec![0u8; length];
         stream.read_exact(&mut word).await?;
@@ -187,8 +203,9 @@ impl Connection {
             .map_err(|error| failed(format!("it was not sent: {error}")))?;
         let mut rows = Vec::new();
         let mut trap: Option<String> = None;
+        let mut left = LONGEST_ANSWER;
         loop {
-            let words = read_sentence(&mut *self.stream)
+            let words = read_words(&mut *self.stream, &mut left)
                 .await
                 .map_err(|error| failed(format!("the answer was cut short: {error}")))?;
             let Some((kind, rest)) = words.split_first() else {
@@ -393,6 +410,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_answer_longer_than_any_router_sends_is_refused_before_it_is_all_kept() {
+        let (near, mut far) = tokio::io::duplex(1 << 16);
+        let mut connection = Connection {
+            stream: Box::new(near),
+            address: "router".to_string(),
+        };
+        tokio::spawn(async move {
+            let _ = read_sentence(&mut far).await;
+            // One row of words of 64 KiB each, 20 MiB of them, and then its end.
+            let word = format!("={}={}", "k", "v".repeat(LONGEST_WORD - 3));
+            let _ = far.write_all(&length(3)).await;
+            let _ = far.write_all(b"!re").await;
+            for _ in 0..320 {
+                let _ = far.write_all(&length(word.len())).await;
+                let _ = far.write_all(word.as_bytes()).await;
+            }
+            let _ = far.write_all(&[0]).await;
+            let _ = far.write_all(&sentence(&["!done"])).await;
+        });
+        let error = connection.ask(&["/ip/arp/print"]).await.unwrap_err();
+        assert_eq!(
+            error,
+            "router: /ip/arp/print: the answer was cut short: more than 16777216 bytes"
+        );
+    }
+
+    #[tokio::test]
     async fn a_login_that_is_refused_says_so_without_the_password() {
         let address = router("secret").await;
         let error = client(&address, "wrong-one").connect().await.err().unwrap();
@@ -400,6 +444,7 @@ mod tests {
             error,
             format!("{address} refused the login of admin: invalid user name or password (6)")
         );
+        // Port 1 is closed on any machine that runs the tests, so the refusal comes at once.
         let nobody = client("127.0.0.1:1", "x").connect().await.err().unwrap();
         assert!(
             nobody.starts_with("127.0.0.1:1 can't be reached: "),

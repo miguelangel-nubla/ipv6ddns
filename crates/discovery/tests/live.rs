@@ -1250,3 +1250,19 @@ async fn it_sends_within_its_budget_on_a_busy_network() {
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
+
+/// A socket keeps its groups while its interface is down: once the link is back, joining them
+/// again is no failure, so that the interface is taken as heard.
+#[tokio::test]
+async fn a_group_joined_before_the_link_dropped_is_joined_once_it_is_back() {
+    let lan = Lan::new();
+    let index = nix::net::if_::if_nametoindex(lan.ours.as_str()).unwrap();
+    let socket = discovery::sys::LinkUdp::open("[::]:0".parse().unwrap(), false).unwrap();
+    let group: IpAddr = "ff02::1:2".parse().unwrap();
+    socket.join(group, index).unwrap();
+    lan.peer(&["link", "set", &lan.theirs, "down"]);
+    lan.peer(&["link", "set", &lan.theirs, "up"]);
+    socket
+        .join(group, index)
+        .expect("a group still joined is joined");
+}

@@ -177,6 +177,7 @@ impl<'a> Update<'a> {
         if message.metadata.op_code != OpCode::Update || message.queries.len() != 1 {
             return Err(ResponseCode::FormErr);
         }
+        // The zone section is one question, as just checked.
         let zone = &message.queries[0];
         if zone.query_type() != RecordType::SOA || zone.query_class() != DNSClass::IN {
             return Err(ResponseCode::FormErr);
@@ -202,6 +203,9 @@ impl<'a> Update<'a> {
                 return Err(ResponseCode::FormErr);
             }
         }
+        // A delete's TTL is not checked to be 0: `apply` reads no TTL of a delete, so one of
+        // another TTL deletes the same. Of the meta types only ANY is refused: another has no
+        // data hickory reads, and the key's grant still holds the name and type an addition has.
         for record in update.changes {
             let empty = matches!(record.data, RData::Update0(_));
             let kind = record.record_type();

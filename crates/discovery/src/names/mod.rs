@@ -414,6 +414,7 @@ fn waits(
     } else if misses <= 1 {
         Duration::ZERO
     } else {
+        // Saturating, then capped: no count of misses overflows.
         rediscover
             .saturating_mul(BACKOFF.saturating_pow(misses - 1))
             .min(longest)

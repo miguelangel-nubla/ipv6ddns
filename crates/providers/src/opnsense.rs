@@ -196,6 +196,8 @@ impl Opnsense {
                 && !kept.ttl.is_empty()
                 && kept.ttl != self.ttl.to_string()
             {
+                // Not a change to read back, as the addresses stay; `change` still marks it
+                // unapplied, so that Unbound is told.
                 change(
                     format!("settings/setHostOverride/{}", kept.uuid),
                     body(ip),

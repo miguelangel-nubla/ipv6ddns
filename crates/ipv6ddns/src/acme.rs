@@ -531,6 +531,14 @@ fn due(not_before: i64, not_after: i64) -> u64 {
     u64::try_from(not_before + life * 2 / 3).unwrap_or(0)
 }
 
+/// When a certificate is asked for, `at`, once the last attempt got one at `got_at`: not
+/// before an hour after. A certificate just got is due at once only when the clock is ahead of
+/// the authority's by more than two thirds of its life, and asking again then would get
+/// another as soon as it is got, until the authority's limits refuse.
+fn not_again_before(at: u64, got_at: Option<u64>) -> u64 {
+    got_at.map_or(at, |got| at.max(got + AGAIN.as_secs()))
+}
+
 /// Keeps a certificate: gets it when there is none, and again when it is due, until `stop`.
 pub async fn run(
     certificate: Arc<Cert>,
@@ -549,6 +557,8 @@ pub async fn run(
     // Whether the one there was compared with acme.names and acme.directory: once, as they
     // change only with the configuration, which a restart reads.
     let mut compared = false;
+    // When the last attempt got one: see `not_again_before`.
+    let mut got_at: Option<u64> = None;
     loop {
         let now = seconds_now();
         let next_attempt = certificate
@@ -588,6 +598,7 @@ pub async fn run(
             (Some(shown), None) => due(shown.not_before, shown.not_after),
             (None, None) => now,
         };
+        let at = not_again_before(at, got_at);
         tokio::select! {
             () = stop.cancelled() => return,
             () = tokio::time::sleep(Duration::from_secs(at.saturating_sub(now))) => {}
@@ -606,6 +617,7 @@ pub async fn run(
             Ok(()) => {
                 getting.error = None;
                 getting.next_attempt = None;
+                got_at = Some(seconds_now());
                 drop(getting);
                 // Read now, and not at the next look at its files.
                 certificate.renew();
@@ -613,6 +625,8 @@ pub async fn run(
                     Some(shown) => {
                         info!(certificate = %name, "certificate {name}: it is got, for {}, until {}", shown.names.join(", "), crate::report::date(shown.not_after))
                     }
+                    // Not in practice: the authority's chain and rcgen's key read back. The one
+                    // shown before is due when it was, and an hour after this at the soonest.
                     None => {
                         warn!(certificate = %name, "certificate {name}: it was got, and its files don't read")
                     }
@@ -906,6 +920,26 @@ mod tests {
         );
         stop.cancel();
         task.await.unwrap();
+    }
+
+    #[test]
+    fn a_certificate_just_got_is_not_asked_for_again_within_the_hour_whatever_the_clock() {
+        let now: u64 = 10_000_000;
+        // Got at now, of ninety days, by a clock seventy days ahead: due fifty days ago.
+        let day: u64 = 86400;
+        let at = due((now - 70 * day) as i64, (now + 20 * day) as i64);
+        assert!(at < now);
+        assert_eq!(not_again_before(at, Some(now)), now + AGAIN.as_secs());
+        assert_eq!(
+            not_again_before(at, None),
+            at,
+            "the first is asked for when due"
+        );
+        assert_eq!(
+            not_again_before(now + 60 * day, Some(now)),
+            now + 60 * day,
+            "one due later is asked for when due"
+        );
     }
 
     #[test]
