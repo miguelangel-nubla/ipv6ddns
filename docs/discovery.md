@@ -249,6 +249,8 @@ The report's `Traffic:` section shows what it sent and received, by interface an
 
 An address stays for its lifetime after it was last seen. Then it goes, and its records are updated without it. The lifetime is `discovery.lifetime`, one hour by default, and it is that of the names too: a name stays for its lifetime after it was last said, by whatever said it, whether its host is there or not.
 
+Up to 65536 addresses are kept, and up to 1024 of one host: past that, a new address is not taken until one goes, so that addresses made up by the thousand can't fill the memory nor push the real hosts out. This machine's own addresses are always taken.
+
 ```yaml
 discovery:
   lifetime: 1h

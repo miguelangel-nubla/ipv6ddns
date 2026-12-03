@@ -95,6 +95,8 @@ async fn read_length<S: AsyncRead + Unpin + ?Sized>(stream: &mut S) -> std::io::
     for _ in 0..more {
         value = value << 8 | u32::from(stream.read_u8().await?);
     }
+    // Four bytes at the most fill the u32 and can't overflow it; what is read of that length
+    // is bounded by the answer's own limit, LONGEST_ANSWER, before it is kept.
     Ok(value as usize)
 }
 
@@ -281,6 +283,8 @@ mod tests {
     async fn router(password: &'static str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
+        // Left to itself: the fake router lasts as long as the test's runtime. No code of the
+        // product spawns a task of its own.
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             loop {

@@ -257,6 +257,9 @@ pub(crate) async fn run(
                                 continue;
                             }
                         }
+                        // Each type is browsed once a round on a link, of at most
+                        // TYPES_BROWSED_MOST, and only of the form _x._tcp or _x._udp: answers
+                        // made up can't make more be sent.
                         let browse = asked.browse_type(link, v6, &key.2, now);
                         types_browsed.insert(key, now);
                         send(&sockets, &traffic, &current, browse).await;

@@ -96,6 +96,12 @@ state_dir: /tmp/state
 			curl -fsS http://127.0.0.1:8053/healthz >/dev/null 2>&1 && break
 			sleep 1
 		done
+		# A program that never started would leave an empty report over the one there is.
+		curl -fsS http://127.0.0.1:8053/healthz >/dev/null 2>&1 || {
+			echo "report-pictures: ipv6ddns did not start:" >&2
+			tail -20 /tmp/log >&2
+			exit 1
+		}
 		# The hosts are asked, and ask: their names, the names of others, and a name upstream.
 		for _ in $(seq 20); do
 			ip netns exec nas ping -c1 -W1 192.168.1.2 >/dev/null 2>&1 || true
@@ -107,8 +113,18 @@ state_dir: /tmp/state
 			ip netns exec laptop dig +short +time=2 +tries=1 @192.168.1.2 "$name" >/dev/null 2>&1 || true
 		done
 		sleep 2
-		curl -fsS -H "Accept: text/html" http://127.0.0.1:8053/ >/tmp/page || { echo "no page:"; tail -20 /tmp/log; }
-		sed -n "/<pre>/,/<\/pre>/p" /tmp/page | sed "1s/.*<pre>//; \$s/<\/pre>.*//" >"/out/$1.report"
+		curl -fsS -H "Accept: text/html" http://127.0.0.1:8053/ >/tmp/page || {
+			echo "report-pictures: no page:" >&2
+			tail -20 /tmp/log >&2
+			exit 1
+		}
+		# Written in /out only when there is a report, so that a failure keeps the one there is.
+		sed -n "/<pre>/,/<\/pre>/p" /tmp/page | sed "1s/.*<pre>//; \$s/<\/pre>.*//" >/tmp/report
+		[ -s /tmp/report ] || {
+			echo "report-pictures: the page has no report" >&2
+			exit 1
+		}
+		cp /tmp/report "/out/$1.report"
 		kill "$pid"
 		wait "$pid" 2>/dev/null || true
 		rm -rf /tmp/state

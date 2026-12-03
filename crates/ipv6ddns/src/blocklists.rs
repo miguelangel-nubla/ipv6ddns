@@ -84,6 +84,7 @@ pub fn remove_unused(state_dir: &Path, urls: &[&str]) {
     let used: Vec<String> = urls.iter().map(|url| copy_of(url)).collect();
     for file in files.flatten() {
         let name = file.file_name().to_string_lossy().into_owned();
+        // Before the first dot: <hash>.txt.new follows its list, used or not.
         let stem = name.split('.').next().unwrap_or_default();
         if used.iter().any(|used| used == stem) || !file.path().is_file() {
             continue;

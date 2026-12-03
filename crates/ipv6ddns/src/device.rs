@@ -27,6 +27,9 @@ const AGAIN: Duration = Duration::from_secs(2);
 const GROW: Duration = Duration::from_secs(10 * 60);
 /// The most a state of Home Assistant's holds.
 const LONGEST: usize = 255;
+/// How many connections a listener of the device holds at once: past them, one is let go as
+/// it comes. Home Assistant needs one, and a client may stay as long as it pings.
+const PLACES: usize = 32;
 /// The file of the device's identity and of the key Home Assistant gave it, in the state
 /// folder.
 pub const STATE_FILE: &str = "homeassistant.state";
@@ -493,13 +496,14 @@ pub async fn run(
 }
 
 /// Serves the device's connections on a socket, until `stop`. A client outside those the
-/// listener answers is not taken.
+/// listener answers is not taken, nor one past the listener's places.
 pub async fn serve(
     listener: TcpListener,
     server: Arc<Server>,
     allow: Option<Arc<Vec<Prefix>>>,
     stop: CancellationToken,
 ) {
+    let places = Arc::new(tokio::sync::Semaphore::new(PLACES));
     loop {
         let (stream, from) = tokio::select! {
             () = stop.cancelled() => return,
@@ -507,6 +511,11 @@ pub async fn serve(
                 Ok(accepted) => accepted,
                 Err(error) => {
                     debug!(%error, "a connection to the device was not accepted");
+                    // Out of files, say: tried again at once, it would fail at once again.
+                    tokio::select! {
+                        () = stop.cancelled() => return,
+                        () = tokio::time::sleep(Duration::from_millis(100)) => {}
+                    }
                     continue;
                 }
             },
@@ -518,8 +527,13 @@ pub async fn serve(
             debug!(%from, "a connection to the device from outside those its listener answers");
             continue;
         }
+        let Ok(place) = Arc::clone(&places).try_acquire_owned() else {
+            debug!(%from, "a connection to the device finds no place: {PLACES} are held");
+            continue;
+        };
         let (server, stop) = (Arc::clone(&server), stop.clone());
         tokio::spawn(async move {
+            let _place = place;
             tokio::select! {
                 () = stop.cancelled() => {}
                 () = esphome::serve(stream, server) => {}
@@ -531,6 +545,40 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_listener_lets_go_a_connection_past_its_places() {
+        use tokio::io::AsyncReadExt;
+        let (_entities, entities) = watch::channel(Entities::default());
+        let (told, _told) = mpsc::channel(64);
+        let server = Arc::new(Server {
+            device: Device {
+                name: "ipv6ddns".into(),
+                friendly_name: "ipv6ddns".into(),
+                mac: "02:11:22:33:44:55".into(),
+                version: "0".into(),
+            },
+            entities,
+            wanted: Vec::new(),
+            key: RwLock::new(Some([7; 32])),
+            provisioning: false,
+            told,
+            trusted: AtomicUsize::new(0),
+        });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap();
+        let stop = CancellationToken::new();
+        tokio::spawn(serve(listener, server, None, stop.clone()));
+        // Clients that say nothing hold their places until their handshake's time is up.
+        let mut held = Vec::new();
+        for _ in 0..PLACES {
+            held.push(tokio::net::TcpStream::connect(at).await.unwrap());
+        }
+        let mut past = tokio::net::TcpStream::connect(at).await.unwrap();
+        let read = tokio::time::timeout(Duration::from_secs(5), past.read(&mut [0; 1])).await;
+        assert!(matches!(read, Ok(Ok(0))), "{read:?}");
+        stop.cancel();
+    }
 
     #[test]
     fn an_entity_stays_while_ipv6ddns_runs_and_new_ones_wait_their_turn() {
@@ -649,6 +697,25 @@ mod tests {
         assert!(told.len() <= 255 && told.ends_with(" more"), "{told}");
         let shown = told.matches("2001:").count();
         assert!(told.ends_with(&format!("+{} more", 12 - shown)), "{told}");
+        // Of the longest addresses, and many: the first is always shown, and the state has no
+        // empty start.
+        let longest: Vec<IpAddr> = (0..1000u32)
+            .map(|i| {
+                IpAddr::from(std::net::Ipv6Addr::new(
+                    0xffff,
+                    0xffff,
+                    0xffff,
+                    0xffff,
+                    0xffff,
+                    0xffff,
+                    0xffff,
+                    i as u16 | 0xf000,
+                ))
+            })
+            .collect();
+        let told = addresses(&longest);
+        assert!(told.len() <= 255 && told.starts_with("ffff:"), "{told}");
+        assert_eq!(addresses(&[]), "");
     }
 
     #[test]

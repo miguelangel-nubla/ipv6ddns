@@ -199,7 +199,8 @@ struct Found<'a> {
     zone: Option<&'a Zone>,
 }
 
-/// The seconds an address has left, for a TTL: one at the least.
+/// The seconds an address has left, for a TTL: one at the least. An address at or past its end
+/// has none, before any time is taken from it, so nothing here goes under zero.
 fn left(expires: Option<Instant>, now: Instant, ttl: u32) -> Option<u32> {
     match expires {
         None => Some(ttl.max(1)),
@@ -1746,5 +1747,24 @@ mod tests {
             answered += 1;
         }
         assert!(answered > 1000, "only {answered} messages were read");
+    }
+
+    #[test]
+    fn a_mapped_address_or_a_class_other_than_in_is_asked_upstream_without_local_data() {
+        // nas has 192.168.1.5; its IPv4-mapped IPv6 address is no address a name has, and is
+        // in no zone of the private reverse.
+        let mapped = reverse::name_of("::ffff:192.168.1.5".parse().unwrap());
+        assert_eq!(
+            ask(&mapped.to_string(), RecordType::PTR),
+            format!("ask {mapped} PTR after []")
+        );
+        let now = Instant::now();
+        let mut chaos = query("nas.lan.example.com.", RecordType::A);
+        chaos.queries[0].set_query_class(DNSClass::CH);
+        assert_eq!(
+            told(view(now).answer(&chaos, true, now)),
+            "ask nas.lan.example.com. A after []",
+            "of another class, a local name has nothing of its own"
+        );
     }
 }

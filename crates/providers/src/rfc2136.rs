@@ -9,7 +9,7 @@ use base64::Engine;
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 #[cfg(test)]
 use hickory_proto::rr::TSigResponseContext;
-use hickory_proto::rr::rdata::tsig::TsigAlgorithm;
+use hickory_proto::rr::rdata::tsig::{TsigAlgorithm, TsigError};
 use hickory_proto::rr::rdata::{A, AAAA, TXT};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType, TSigner};
 use serde::Deserialize;
@@ -202,19 +202,22 @@ impl Rfc2136 {
     }
 
     /// Whether the server has of the name, of that type, exactly the wanted values with the TTL.
+    /// With `beside_wildcard`, records a name beside it is answered too are taken for a
+    /// wildcard's above it and not the name's own, when none are wanted.
     async fn has(
         &self,
         name: &Name,
         kind: RecordType,
         wanted: &BTreeSet<String>,
         ttl: u64,
+        beside_wildcard: bool,
     ) -> Result<bool, Error> {
         let records = self.records(name, kind).await?;
         let values: BTreeSet<String> = records.iter().map(|(value, _)| value.clone()).collect();
         if values != *wanted || records.len() != wanted.len() {
             // Records that are not there, and are answered: those of a wildcard above the
             // name, which any other name beside it has as well.
-            if wanted.is_empty() {
+            if wanted.is_empty() && beside_wildcard {
                 return self.of_a_wildcard(name, kind, records).await;
             }
             return Ok(false);
@@ -287,10 +290,14 @@ impl Provider for Rfc2136 {
         let no_name = |error| Error::new(format!("{name} can't be written as a DNS name: {error}"));
         let owner = Name::from_ascii(name.with_dot()).map_err(no_name)?;
         let kinds = kinds(values);
+        // A question doesn't tell a name's own records from those of a wildcard above it,
+        // and the name may have its own, the same as the wildcard's. So what is answered of
+        // a type that is wanted to have none is always deleted: deleting what the name
+        // doesn't have changes nothing. Only the read back takes the wildcard's for none.
         let mut same = true;
         for (kind, wanted) in &kinds {
             same &= self
-                .has(&owner, record_type(kind), wanted, ttl)
+                .has(&owner, record_type(kind), wanted, ttl, false)
                 .await
                 .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?;
         }
@@ -347,8 +354,14 @@ impl Provider for Rfc2136 {
             )))
         })?;
         let signed = self.signer.is_some();
+        // A refusal for the time says so in the answer's TSIG record, which can't be signed
+        // with a time the server refuses; it only names the cause, and writes nothing.
+        let late = parsed
+            .signature()
+            .is_some_and(|tsig| tsig.data.error == Some(TsigError::BadTime));
         let refused = match parsed.metadata.response_code {
             ResponseCode::NoError => None,
+            ResponseCode::NotAuth if signed && late => Some(format!("the server refuses the update for its time: this machine's clock and the server's are more than {} minutes apart. Set the clock right, as with NTP", FUDGE / 60)),
             ResponseCode::Refused if signed => Some("the server refuses the update: its policy doesn't let the key change this name".to_string()),
             ResponseCode::Refused => Some("the server refuses the update: it takes none from this machine's address. Let it, or write tsig_key and tsig_secret".to_string()),
             ResponseCode::NotAuth if signed => Some("the server doesn't take the key, or is not the zone's primary: check tsig_key, tsig_secret and tsig_algorithm, and that server is the primary".to_string()),
@@ -372,7 +385,7 @@ impl Provider for Rfc2136 {
             let mut served = true;
             for (kind, wanted) in &kinds {
                 served &= self
-                    .has(&owner, record_type(kind), wanted, ttl)
+                    .has(&owner, record_type(kind), wanted, ttl, true)
                     .await
                     .map_err(writing)?;
             }
@@ -492,7 +505,18 @@ mod tests {
                             None => true,
                         };
                         *updates.lock().unwrap() += 1;
-                        if !allowed {
+                        let late = asked
+                            .authorities
+                            .iter()
+                            .any(|record| record.name.to_ascii() == "late.example.com.");
+                        if late && let Some(signed) = &asked.signature {
+                            // Its clock and the request's are apart, as RFC 8945 answers it.
+                            let mut tsig = signed.as_ref().clone();
+                            tsig.data.mac.clear();
+                            tsig.data.error = Some(TsigError::BadTime);
+                            answer.metadata.response_code = ResponseCode::NotAuth;
+                            answer.set_signature(Box::new(tsig));
+                        } else if !allowed {
                             answer.metadata.response_code = ResponseCode::NotAuth;
                         } else if asked
                             .authorities
@@ -523,7 +547,7 @@ mod tests {
                                 }
                             }
                         }
-                        if let Some(signer) = signer.filter(|_| allowed) {
+                        if let Some(signer) = signer.filter(|_| allowed && !late) {
                             // Signed as an answer is: over the request's signature too.
                             let request = asked.signature.as_ref().unwrap().data.mac.clone();
                             let now = SystemTime::now()
@@ -787,10 +811,11 @@ mod tests {
             "*.example.com. A 300 192.0.2.9",
             "*.example.com. AAAA 300 2001:db8::9",
         ];
-        // The name has no addresses of its own: none is what it has, again and again.
+        // The name has no addresses of its own: the delete changes nothing, and what is
+        // read back after it, the wildcard's, is taken for none.
         dns.set(&name, &addresses(&[])).await.unwrap();
         dns.set(&name, &addresses(&[])).await.unwrap();
-        assert_eq!(*updates.lock().unwrap(), 0);
+        assert_eq!(*updates.lock().unwrap(), 2);
         assert_eq!(stored(&zone), wildcard);
 
         dns.set(&name, &addresses(&["2001:db8::1"])).await.unwrap();
@@ -804,6 +829,22 @@ mod tests {
         );
         dns.set(&name, &addresses(&[])).await.unwrap();
         assert_eq!(stored(&zone), wildcard);
+    }
+
+    #[tokio::test]
+    async fn a_name_loses_its_own_records_that_are_the_same_as_a_wildcards() {
+        let zone: Zone = Arc::default();
+        {
+            let mut has = zone.lock().unwrap();
+            for name in ["*.example.com.", "nas.example.com."] {
+                has.push(record(name, RData::A(A("192.0.2.10".parse().unwrap()))));
+            }
+        }
+        let server = primary(&zone, None).await;
+        let dns = provider(&server, None);
+        let name: Fqdn = "nas.example.com".parse().unwrap();
+        dns.set(&name, &addresses(&[])).await.unwrap();
+        assert_eq!(stored(&zone), ["*.example.com. A 300 192.0.2.10"]);
     }
 
     #[tokio::test]
@@ -851,7 +892,7 @@ mod tests {
         for _ in 0..4 {
             dns.set(&name, &addresses(&[])).await.unwrap();
         }
-        assert_eq!(*updates.lock().unwrap(), 0);
+        assert_eq!(stored(&zone).len(), 4, "the wildcard's records are kept");
     }
 
     #[tokio::test]
@@ -888,6 +929,17 @@ mod tests {
         assert!(
             unsigned.contains("the server is not the zone's primary"),
             "{unsigned}"
+        );
+        // Refused for the time, the clock is named and not the key.
+        let late: Fqdn = "late.example.com".parse().unwrap();
+        let error = provider(&server, Some(("live-key", SECRET)))
+            .set(&late, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            error,
+            "writing the records of late.example.com: the server refuses the update for its time: this machine's clock and the server's are more than 5 minutes apart. Set the clock right, as with NTP"
         );
         // Refused by the server's policy: unsigned, of this address; signed, of the key.
         let refused: Fqdn = "refused.example.com".parse().unwrap();

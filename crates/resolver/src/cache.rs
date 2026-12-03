@@ -17,6 +17,10 @@ pub const STALE_TTL: u32 = 30;
 /// An answer is asked again before it ends when it is asked in the last tenth of its TTL, and
 /// that TTL is this long at the least: of a shorter one, the asking would be most of it.
 const PREFETCH_LEAST: u32 = 10;
+/// The bytes of the answers kept, all told, are `size` times these at the most, and these at the
+/// least: an answer may be as long as 64 KiB, so a cache of many is bounded by its bytes too.
+const BYTES_EACH: usize = 4096;
+const BYTES_LEAST: usize = 1 << 20;
 
 /// When a stale answer is told.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -92,6 +96,8 @@ struct Kept {
     /// Whether it has records of the type asked: an answer that there is no such name, or
     /// no data, is never kept stale, nor is one of a CNAME that leads to either.
     positive: bool,
+    /// Its length on the wire.
+    bytes: usize,
 }
 
 impl Kept {
@@ -108,6 +114,8 @@ pub struct Cache {
     /// By when each ends: the first that has ended is dropped before any other.
     ends: BTreeMap<(Instant, u64), Key>,
     uses: u64,
+    /// The bytes of all that is kept.
+    bytes: usize,
 }
 
 /// Whether an answer has records of the type asked. The record of that type is at the end of
@@ -185,6 +193,7 @@ impl Cache {
             order: BTreeMap::new(),
             ends: BTreeMap::new(),
             uses: 0,
+            bytes: 0,
         }
     }
 
@@ -195,6 +204,11 @@ impl Cache {
     /// How many answers it keeps, stale or not.
     pub fn len(&self) -> usize {
         self.kept.len()
+    }
+
+    /// The bytes of the answers it keeps, as on the wire.
+    pub fn bytes(&self) -> usize {
+        self.bytes
     }
 
     pub fn is_empty(&self) -> bool {
@@ -234,6 +248,7 @@ impl Cache {
         let kept = self.kept.remove(key)?;
         self.order.remove(&kept.used);
         self.ends.remove(&(kept.end(), kept.serial));
+        self.bytes -= kept.bytes;
         Some(kept)
     }
 
@@ -309,9 +324,9 @@ impl Cache {
         }
     }
 
-    /// Keeps what upstream answered to a question, when it may be kept. One that is full drops
-    /// a stale answer first, the one that ended longest ago, and otherwise the answer that was
-    /// asked for longest ago. A failure keeps what was there, stale or not, and so does an
+    /// Keeps what upstream answered to a question, when it may be kept. One that is full, of
+    /// answers or of bytes, drops a stale answer first, the one that ended longest ago, and
+    /// otherwise the answer that was asked for longest ago. A failure keeps what was there, stale or not, and so does an
     /// answer that can't be kept of one still fresh; but such an answer ends one that has
     /// ended, as upstream's word is then that the records kept are no more.
     pub fn put(&mut self, question: &Message, answer: &Message, now: Instant) {
@@ -332,7 +347,14 @@ impl Cache {
             return;
         }
         self.remove(&key);
-        while self.kept.len() >= self.policy.size {
+        let limit = self.policy.size.saturating_mul(BYTES_EACH).max(BYTES_LEAST);
+        let Some(bytes) = answer.to_vec().ok().map(|wire| wire.len()) else {
+            return;
+        };
+        if bytes > limit {
+            return;
+        }
+        while self.kept.len() >= self.policy.size || self.bytes + bytes > limit {
             let ended = self
                 .ends
                 .first_key_value()
@@ -354,7 +376,9 @@ impl Cache {
             serial: self.uses,
             refreshing: false,
             positive,
+            bytes,
         };
+        self.bytes += bytes;
         self.order.insert(self.uses, key.clone());
         self.ends.insert((kept.end(), kept.serial), key.clone());
         self.kept.insert(key, kept);
@@ -833,5 +857,56 @@ mod tests {
         cache.put(&b, &answer("b.example.org.", 1000), at(20));
         assert!(cache.get(&c, at(20)).is_none());
         assert_eq!(cache.len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod bytes {
+    use hickory_proto::op::{MessageType, OpCode};
+    use hickory_proto::rr::Record;
+    use hickory_proto::rr::rdata::TXT;
+
+    use super::*;
+
+    fn question(asked: &str) -> Message {
+        let mut message = Message::new(1, MessageType::Query, OpCode::Query);
+        message.add_query(Query::query(
+            Name::from_ascii(asked).unwrap(),
+            RecordType::TXT,
+        ));
+        message
+    }
+
+    fn long(asked: &str) -> Message {
+        let mut message = Message::new(1, MessageType::Response, OpCode::Query);
+        for _ in 0..240 {
+            message.add_answer(Record::from_rdata(
+                Name::from_ascii(asked).unwrap(),
+                3600,
+                RData::TXT(TXT::try_new([vec![b'x'; 250]].into_iter()).unwrap()),
+            ));
+        }
+        message
+    }
+
+    #[test]
+    fn a_cache_of_long_answers_keeps_so_many_bytes_at_the_most() {
+        let size = 300;
+        let mut cache = Cache::new(size);
+        let now = Instant::now();
+        for n in 0..size {
+            let asked = format!("n{n}.example.org.");
+            cache.put(&question(&asked), &long(&asked), now);
+        }
+        let limit = (size * BYTES_EACH).max(BYTES_LEAST);
+        assert!(cache.bytes() <= limit, "{} of {limit}", cache.bytes());
+        assert!(cache.len() < size);
+        let last = format!("n{}.example.org.", size - 1);
+        assert!(
+            cache.get(&question(&last), now).is_some(),
+            "the last is kept"
+        );
+        let total: usize = cache.kept.values().map(|kept| kept.bytes).sum();
+        assert_eq!(cache.bytes(), total, "the total is of what is kept");
     }
 }

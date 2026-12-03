@@ -180,7 +180,8 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let plain = matches!(mode, Mode::Plain);
     let (mut reader, mut writer) = tokio::io::split(stream);
     // The frames are read by a task of their own: a frame half read is not lost when
-    // something else is done meanwhile.
+    // something else is done meanwhile. It holds 8 frames of 64 KiB at most, and the task
+    // waits for room before it reads more.
     let (frames_tx, mut frames) = mpsc::channel::<Raw>(8);
     let reading = tokio::spawn(async move {
         let mut started = plain;

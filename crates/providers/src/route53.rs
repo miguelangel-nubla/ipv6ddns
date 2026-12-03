@@ -65,6 +65,8 @@ struct RecordSet {
     values: Vec<String>,
     /// Set, of one of several sets of a name that Route 53 chooses among, as weighted ones.
     chosen_by: bool,
+    /// Set, of an alias, which has no TTL and no values of its own.
+    alias: bool,
 }
 
 /// The text of each element of a document, with the names of the elements it is in.
@@ -139,6 +141,7 @@ fn record_sets(document: &str) -> Vec<RecordSet> {
             "TTL" => set.ttl = text.parse().unwrap_or(0),
             "ResourceRecords/ResourceRecord/Value" => set.values.push(text),
             "SetIdentifier" => set.chosen_by = true,
+            field if field.starts_with("AliasTarget/") => set.alias = true,
             _ => {}
         }
     }
@@ -389,6 +392,9 @@ impl Provider for Route53 {
             }
             let before = changes.len();
             match current {
+                // An alias is a user's, as ipv6ddns writes none, and Route 53 deletes one only
+                // as it is, by its target: it is left. Values wanted of its type replace it.
+                Some(current) if wanted.is_empty() && current.alias => {}
                 Some(current) if wanted.is_empty() => {
                     // A set is deleted as it is, value for value.
                     changes.push_str(&change(
@@ -500,6 +506,10 @@ mod tests {
                     let listed: String = sets
                         .range(from..)
                         .map(|((name, kind), (ttl, values))| {
+                            // An alias, written in the test as the one value ALIAS.
+                            if values == &["ALIAS"] {
+                                return format!("<ResourceRecordSet><Name>{name}</Name><Type>{kind}</Type><AliasTarget><HostedZoneId>Z2FDTNDATAQYW2</HostedZoneId><DNSName>lb.example.net.</DNSName><EvaluateTargetHealth>false</EvaluateTargetHealth></AliasTarget></ResourceRecordSet>");
+                            }
                             let records: String = values.iter().map(|v| format!("<ResourceRecord><Value>{}</Value></ResourceRecord>", v.replace('"', "&quot;"))).collect();
                             format!("<ResourceRecordSet><Name>{}</Name><Type>{kind}</Type><TTL>{ttl}</TTL><ResourceRecords>{records}</ResourceRecords></ResourceRecordSet>", name.replace('*', "\\052"))
                         })
@@ -661,6 +671,34 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(*batches.lock().unwrap(), batches_before);
+    }
+
+    #[tokio::test]
+    async fn an_alias_of_a_type_none_is_wanted_of_is_left_as_it_is() {
+        let (sets, batches): (Sets, _) = (Arc::default(), Arc::new(StdMutex::new(0)));
+        sets.lock().unwrap().insert(
+            ("www.example.com.".into(), "A".into()),
+            (0, vec!["ALIAS".into()]),
+        );
+        let fake = serve(&sets, &batches);
+        let route53 = provider(&fake, "AKIDEXAMPLE", "Z123");
+        let name: Fqdn = "www.example.com".parse().unwrap();
+        route53
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            stored(&sets),
+            [
+                r#"www.example.com. A 0 ["ALIAS"]"#,
+                r#"www.example.com. AAAA 300 ["2001:db8::1"]"#
+            ]
+        );
+        route53
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        assert_eq!(*batches.lock().unwrap(), 1);
     }
 
     #[tokio::test]

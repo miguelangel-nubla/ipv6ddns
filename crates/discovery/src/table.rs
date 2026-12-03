@@ -39,6 +39,14 @@ const CLAIMS_MOST: usize = 256;
 /// thousand: past that, the one said longest ago goes.
 const NAMES_MOST: usize = 65_536;
 
+/// How many addresses the table keeps at most, and how many of them one host has. Any host of a
+/// link can make up neighbor advertisements or ARP messages by the thousand, each of another
+/// address or another MAC: past these, a new address is not taken, rather than one that is
+/// there going, so that made-up ones can't push the real hosts out. An address already there
+/// is seen again, and this machine's own are always taken.
+const ADDRESSES_MOST: usize = 65_536;
+const ADDRESSES_EACH: usize = 1024;
+
 /// The least a name is kept for when its claim tells how long: a DNS server can say zero, that
 /// its answer is not to be kept, which would lose the name before it is asked again.
 const SHORTEST_NAME: Duration = Duration::from_secs(60);
@@ -68,6 +76,8 @@ pub struct Table {
     /// What is to be looked at, and when. An entry may be out of date: what it names is looked
     /// at again when it comes up, and tells its own time.
     deadlines: BinaryHeap<Reverse<(Instant, Deadline)>>,
+    /// How many entries the queue had when it was last made again of what is live.
+    deadlines_live: usize,
     hints: HashMap<(Interface, IpAddr), Vec<Waiting>>,
     /// The names said from an address whose MAC the table doesn't have yet.
     claims: VecDeque<(Instant, Claim)>,
@@ -238,6 +248,7 @@ impl Table {
             hosts: BTreeMap::new(),
             by_ip: HashMap::new(),
             deadlines: BinaryHeap::new(),
+            deadlines_live: 0,
             hints: HashMap::new(),
             claims: VecDeque::new(),
             offers: VecDeque::new(),
@@ -305,6 +316,36 @@ impl Table {
             self.generation += 1;
         }
         effects
+    }
+
+    /// Queues what is to be looked at, at `at`. An address that goes between two MACs is made
+    /// again each time, and names come and go, each leaving an entry that waits for its time:
+    /// when there are far more than when the queue was last made, it is made again of what is
+    /// live, which a deadline's time in its state tells. That is after as many pushes as there
+    /// were entries, so each costs little.
+    fn queue(&mut self, at: Instant, deadline: Deadline) {
+        self.deadlines.push(Reverse((at, deadline)));
+        if self.deadlines.len() <= 2 * self.deadlines_live + 1024 {
+            return;
+        }
+        let mut live = Vec::new();
+        for (mac, host) in &self.hosts {
+            for (ip, address) in &host.addresses {
+                if let Some(at) = address.queued {
+                    live.push(Reverse((at, Deadline::Address(*mac, *ip))));
+                }
+            }
+            if let Some(at) = host.services_queued {
+                live.push(Reverse((at, Deadline::Services(*mac))));
+            }
+        }
+        for (holder, names) in &self.names {
+            if let Some(at) = names.queued {
+                live.push(Reverse((at, Deadline::Names(*holder))));
+            }
+        }
+        self.deadlines = BinaryHeap::from(live);
+        self.deadlines_live = self.deadlines.len();
     }
 
     /// The hosts as they are now.
@@ -392,6 +433,9 @@ impl Table {
             return;
         }
 
+        if !self.room(mac, ip) {
+            return;
+        }
         let on = origin.on().cloned();
         let new = self.put(mac, ip, origin, at, Some(expires), effects);
         if let Some(scope) = scope {
@@ -410,6 +454,17 @@ impl Table {
         if new {
             self.settle_claims(now, effects);
         }
+    }
+
+    /// Whether the host may have the address: it has it already, or neither the table nor the
+    /// host is full.
+    fn room(&self, mac: Mac, ip: IpAddr) -> bool {
+        let host = self.hosts.get(&mac);
+        if host.is_some_and(|host| host.addresses.contains_key(&ip)) {
+            return true;
+        }
+        (self.by_ip.contains_key(&ip) || self.by_ip.len() < ADDRESSES_MOST)
+            && host.is_none_or(|host| host.addresses.len() < ADDRESSES_EACH)
     }
 
     /// Adds the record to the address of the host, making either if it isn't there, and tells
@@ -461,8 +516,7 @@ impl Table {
             && address.queued.is_none_or(|queued| deadline < queued)
         {
             address.queued = Some(deadline);
-            self.deadlines
-                .push(Reverse((deadline, Deadline::Address(mac, ip))));
+            self.queue(deadline, Deadline::Address(mac, ip));
         }
     }
 
@@ -1041,6 +1095,8 @@ impl Table {
             Some(lifetime) => lifetime.max(SHORTEST_SERVICE),
             None => self.config.names.unwrap_or(SERVICE_DEFAULT),
         };
+        // A lifetime said over the network is a TTL of u32 seconds, some 136 years at most, which
+        // the clock's i64 seconds hold. Kept so long, a service still goes with its host.
         let expires = now + lifetime;
         match host.services.get_mut(&key) {
             Some(service) => {
@@ -1087,8 +1143,7 @@ impl Table {
             && host.services_queued.is_none_or(|queued| next < queued)
         {
             host.services_queued = Some(next);
-            self.deadlines
-                .push(Reverse((next, Deadline::Services(mac))));
+            self.queue(next, Deadline::Services(mac));
         }
         None
     }
@@ -1109,8 +1164,7 @@ impl Table {
         }
         if let Some(next) = host.services.values().map(|s| s.expires).min() {
             host.services_queued = Some(next);
-            self.deadlines
-                .push(Reverse((next, Deadline::Services(mac))));
+            self.queue(next, Deadline::Services(mac));
         }
     }
 
@@ -1159,6 +1213,8 @@ impl Table {
         let Some(default) = self.config.names else {
             return;
         };
+        // A lifetime said over the network is a TTL or a lease's u32 seconds, some 136 years at
+        // most, which the clock's i64 seconds hold; the configured one is bounded in `new`.
         let expires = now + lifetime.map_or(default, |lifetime| lifetime.max(SHORTEST_NAME));
         let shown = self.shows(holder);
         let names = self.names.entry(holder).or_default();
@@ -1178,6 +1234,14 @@ impl Table {
         });
         if let Some(about) = about {
             state.of.insert((origin.clone(), about));
+        }
+        if let Holder::Mac(mac) = holder {
+            // The addresses the host no longer has go as the name is said again: else a host
+            // that goes through temporary addresses and keeps its name would keep all of them.
+            let host = self.hosts.get(&mac);
+            state
+                .of
+                .retain(|(_, ip)| host.is_some_and(|host| host.addresses.contains_key(ip)));
         }
         self.said.remove(&(state.last, holder, name.clone()));
         state.last = state.last.max(now);
@@ -1237,8 +1301,7 @@ impl Table {
             && names.queued.is_none_or(|queued| next < queued)
         {
             names.queued = Some(next);
-            self.deadlines
-                .push(Reverse((next, Deadline::Names(holder))));
+            self.queue(next, Deadline::Names(holder));
         }
     }
 

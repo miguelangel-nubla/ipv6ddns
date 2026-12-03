@@ -169,7 +169,7 @@ Without `listeners`, ipv6ddns doesn't start:
 homeassistant.listeners: it is missing: write the listeners where Home Assistant connects to the device, each one of listeners:, whose entries are as esphome://192.168.1.0/24, the network Home Assistant is on
 ```
 
-An entry without a port is at 6053. The device announces the port it listens on: with `esphome://10.2.3.4:7000`, Home Assistant finds it at 7000. The device can announce only one port: with entries of several, it announces the first, and the log says so.
+An entry without a port is at 6053. The device announces the port it listens on: with `esphome://10.2.3.4:7000`, Home Assistant finds it at 7000. The device can announce only one port: with entries of several, it announces the lowest, and the log says so once.
 
 If two networks share one wire, such as two macvlan networks on one bridge, an announcement on either reaches Home Assistant's mDNS. List only the network Home Assistant can connect to.
 
@@ -483,6 +483,6 @@ ipv6ddns speaks the ESPHome native API, version 1.10. The connection is encrypte
 
 Home Assistant knows the device by its MAC. The MAC comes from the identity in the state file, or from a fixed key. Keep the state file or the key, and Home Assistant keeps the device.
 
-The device drops a connection that sends nothing for 3 minutes. Home Assistant asks whether the device is there more often than that, so it only happens to a connection that is gone. After a drop, Home Assistant connects again.
+The device drops a connection that sends nothing for 3 minutes. Home Assistant asks whether the device is there more often than that, so it only happens to a connection that is gone. After a drop, Home Assistant connects again. Each listener holds 32 connections at once, and drops one past them as it comes; a connection that hasn't finished its start after 10 seconds is dropped too.
 
 [`tools/live-esphome.sh`](../tools/live-esphome.sh) tests the device with `aioesphomeapi`, the library Home Assistant's integration uses.

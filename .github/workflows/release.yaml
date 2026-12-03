@@ -44,10 +44,14 @@ jobs:
         name: CI passed on this commit
         env:
           GH_TOKEN: ${{ github.token }}
+        # Every run of the commit counts, not one: the push to main runs jobs the push to dev
+        # doesn't, and a weekly run may fail on a new advisory. A cancelled run says nothing.
         run: |
-          conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --commit "$GITHUB_SHA" --json conclusion --jq '[.[] | select(.conclusion == "success")] | length')
-          if [ "$conclusion" = 0 ]; then
-            echo "::error::CI has not passed on $GITHUB_SHA: wait for it, or run it, and then run this again on the tag."
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --commit "$GITHUB_SHA" --json status,conclusion)
+          passed=$(echo "$runs" | jq '[.[] | select(.conclusion == "success")] | length')
+          other=$(echo "$runs" | jq '[.[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "cancelled" and .conclusion != "skipped"))] | length')
+          if [ "$passed" = 0 ] || [ "$other" != 0 ]; then
+            echo "::error::CI has not passed on every run of $GITHUB_SHA: wait for those still running, run again those that failed, and then run this again on the tag."
             exit 1
           fi
       -

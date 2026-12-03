@@ -178,6 +178,22 @@ fn socket_address(local: &Local, port: u16) -> SocketAddr {
     }
 }
 
+/// The machine's addresses an entry is of.
+fn here<'m>(plan: &Plan, machine: &'m [Local]) -> Vec<&'m Local> {
+    match &plan.entry.at {
+        At::Every => machine.iter().collect(),
+        At::Network(network) => machine
+            .iter()
+            .filter(|local| network.contains(local.ip))
+            .collect(),
+        At::Address(ip) => machine.iter().filter(|local| local.ip == *ip).collect(),
+        At::Host(_) => machine
+            .iter()
+            .filter(|local| plan.host.contains(&local.ip))
+            .collect(),
+    }
+}
+
 /// The sockets the plans want, of the machine as it is: each address and port once.
 ///
 /// - Two servers that want one are an error, however their entries are written.
@@ -186,18 +202,7 @@ fn socket_address(local: &Local, port: u16) -> SocketAddr {
 fn wants<'a>(plans: &'a [Plan], machine: &[Local]) -> Result<BTreeMap<Key, Want<'a>>, String> {
     let mut wanted: BTreeMap<Key, Want<'a>> = BTreeMap::new();
     for plan in plans {
-        let here: Vec<&Local> = match &plan.entry.at {
-            At::Every => machine.iter().collect(),
-            At::Network(network) => machine
-                .iter()
-                .filter(|local| network.contains(local.ip))
-                .collect(),
-            At::Address(ip) => machine.iter().filter(|local| local.ip == *ip).collect(),
-            At::Host(_) => machine
-                .iter()
-                .filter(|local| plan.host.contains(&local.ip))
-                .collect(),
-        };
+        let here = here(plan, machine);
         let scheme = plan.entry.scheme;
         let protos: &[Proto] = match scheme {
             Scheme::Dns => &[Proto::Udp, Proto::Tcp],
@@ -303,6 +308,64 @@ fn told_apart(want: &Want<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// The encrypted entries that could share a socket, once the machine has an address both
+/// are of, told apart as they would be then.
+///
+/// A network may get its first address long after the start, as a prefix delegated late or a
+/// link that comes up later: what the start refuses of a socket that is shared now, it refuses
+/// of one that may be shared then, so that no listener's clients are given another's.
+fn told_apart_wherever_they_meet(plans: &[Plan]) -> Result<(), String> {
+    for (j, later) in plans.iter().enumerate() {
+        if !later.entry.scheme.encrypted() {
+            continue;
+        }
+        for first in &plans[..j] {
+            if first.entry.scheme != later.entry.scheme
+                || first.entry.port != later.entry.port
+                || first.listener == later.listener
+            {
+                continue;
+            }
+            let Some(ip) = meeting(first, later) else {
+                continue;
+            };
+            told_apart(&Want {
+                scheme: later.entry.scheme,
+                at: SocketAddr::new(ip, later.entry.port),
+                plans: vec![first, later],
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// An address both entries would be listened on at, if the machine had it: of a host name,
+/// those it has now.
+fn meeting(a: &Plan, b: &Plan) -> Option<IpAddr> {
+    let addresses = |plan: &Plan| match &plan.entry.at {
+        At::Address(ip) => vec![*ip],
+        At::Host(_) => plan.host.clone(),
+        At::Every | At::Network(_) => Vec::new(),
+    };
+    let has = |plan: &Plan, ip: IpAddr| match &plan.entry.at {
+        At::Every => true,
+        At::Network(network) => network.contains(ip),
+        At::Address(_) | At::Host(_) => addresses(plan).contains(&ip),
+    };
+    let mut candidates = addresses(a);
+    candidates.extend(addresses(b));
+    for plan in [a, b] {
+        if let At::Network(network) = &plan.entry.at {
+            candidates.push(network.address());
+        }
+    }
+    if candidates.is_empty() {
+        // Both of every address.
+        return Some(IpAddr::from(std::net::Ipv6Addr::UNSPECIFIED));
+    }
+    candidates.into_iter().find(|ip| has(a, *ip) && has(b, *ip))
+}
+
 async fn open(key: &Key) -> std::io::Result<Open> {
     Ok(match key.0 {
         Proto::Udp => Open::Udp(UdpSocket::bind(key.1).await?),
@@ -387,12 +450,13 @@ pub async fn bind(
     for want in wanted.values().filter(|want| want.scheme.encrypted()) {
         told_apart(want)?;
     }
+    told_apart_wherever_they_meet(&plans)?;
     // An address that is written must be the machine's: a network or a port alone may have
     // none yet.
+    // Of the machine's addresses, not of the sockets: an entry of a server that another entry
+    // of it listens on too has its socket, the other's.
     for plan in &plans {
-        let any = wanted
-            .values()
-            .any(|want| want.plans.iter().any(|of| std::ptr::eq(*of, plan)));
+        let any = !here(plan, &machine).is_empty();
         if !any && matches!(plan.entry.at, At::Address(_) | At::Host(_)) {
             return Err(format!(
                 "listeners: {} can't be listened on: the machine has no such address",
@@ -624,6 +688,9 @@ impl Bound {
             // Those opened at bind and not served: no more than bind opened, used again if
             // their address comes back, and closed with the task.
             let mut ready: BTreeMap<Key, Open> = opened.into_iter().collect();
+            // The shared sockets not served, as their listeners are not told apart: each is
+            // warned of once.
+            let mut refused: BTreeMap<Key, String> = BTreeMap::new();
             loop {
                 look_up_again(&mut plans, look_up).await;
                 let machine = machine();
@@ -643,6 +710,16 @@ impl Bound {
                             if serving.contains_key(key) {
                                 continue;
                             }
+                            // The start checked every entry that could share, but a host name
+                            // may come to have another's address.
+                            if want.scheme.encrypted() && let Err(error) = told_apart(want) {
+                                if refused.get(key) != Some(&error) {
+                                    warn!(at = %want.at, "{} is not listened on: {error}", want.at);
+                                    refused.insert(*key, error);
+                                }
+                                continue;
+                            }
+                            refused.remove(key);
                             let socket = match ready.remove(key) {
                                 Some(socket) => socket,
                                 None => match open(key).await {
@@ -1059,6 +1136,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
+    #[test]
+    fn encrypted_entries_that_could_share_a_socket_are_told_apart_before_the_machine_has_one() {
+        use crate::certs::testing::{folder, write};
+        let (lan, kids) = (resolver("lan"), resolver("kids"));
+        let folder = folder("apart-later");
+        let certificate =
+            |name: &str, names: &[&str]| Cert::new(name, &write(&folder, name, names)).unwrap();
+        let mut plans = [
+            plan("lan", "tls://853", At::Every, Some(&lan)),
+            plan(
+                "kids",
+                "tls://fd00:1::/64",
+                network("fd00:1::/64"),
+                Some(&kids),
+            ),
+            plan(
+                "other",
+                "tls://10.9.0.1:853",
+                At::Address("10.9.0.1".parse().unwrap()),
+                Some(&kids),
+            ),
+        ];
+        plans[0].certificate = Some(certificate(
+            "lan",
+            &["dns.example.com", "*.dns.example.com"],
+        ));
+        plans[1].certificate = Some(certificate("kids", &["kids.dns.example.com"]));
+        plans[2].certificate = Some(certificate("other", &["kids.dns.example.com"]));
+        // The machine has no address of fd00:1::/64 yet: the sockets it would share are not
+        // wanted now, and the start would pass.
+        let machine = [local("192.168.1.2", 24, 0)];
+        let wanted = wants(&plans[..2], &machine).unwrap();
+        assert!(wanted.values().all(|want| want.plans.len() == 1));
+        let error = told_apart_wherever_they_meet(&plans[..2]).unwrap_err();
+        assert!(error.starts_with("listeners.kids.server_name: it is missing: the listener shares [fd00:1::]:853 with the listener lan"), "{error}");
+        // Told apart, they pass. Entries that can never meet need nothing.
+        plans[1].server_name = Some("kids.dns.example.com".to_string());
+        assert_eq!(told_apart_wherever_they_meet(&plans[..2]), Ok(()));
+        assert_eq!(told_apart_wherever_they_meet(&plans[1..]), Ok(()));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
     #[cfg(unix)]
     #[test]
     fn the_machine_has_its_loopback_address_with_its_network() {
@@ -1130,6 +1249,23 @@ mod tests {
     fn free_port() -> u16 {
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         socket.local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn an_address_another_entry_of_the_server_listens_on_too_is_no_missing_address() {
+        let port = free_port();
+        let text = format!(
+            "listeners:\n  web:\n    listen:\n      - http://{port}\n      - http://127.0.0.1:{port}\nweb:\n  listeners:\n    - web\n"
+        );
+        let config = config::load(&text, &config::Sources::none()).unwrap();
+        let bound = bind(&config, &IndexMap::new()).await.unwrap();
+        assert!(
+            bound
+                .open
+                .iter()
+                .any(|(key, _)| key.1 == SocketAddr::from(([127, 0, 0, 1], port))),
+            "one socket for both"
+        );
     }
 
     #[tokio::test]

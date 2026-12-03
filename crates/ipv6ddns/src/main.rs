@@ -51,6 +51,7 @@ fn main() -> ExitCode {
         return live(config);
     }
     log(&config);
+    ipv6ddns::dns::raise_open_files();
     info!(version = env!("CARGO_PKG_VERSION"), configuration = %path.display(), "ipv6ddns starts");
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()

@@ -517,7 +517,8 @@ async fn get(
     }
     let (key, chain) = written?;
     // The key first: a certificate without its key is shown to no one. The directory after
-    // it: a certificate without it is asked for again at the next start.
+    // it: a certificate without it is asked for again at the next start. The directory can
+    // fail alone only where its name is something else than a file, in a folder just written.
     std::fs::create_dir_all(folder)
         .and_then(|()| write_whole(&files.key, &key))
         .and_then(|()| write_whole(&files.certificate, &chain))

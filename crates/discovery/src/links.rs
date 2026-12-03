@@ -387,6 +387,8 @@ impl Links {
                 }
                 difference(before, self.owned(index))
             }
+            // Not filtered here: the table refuses a zero or group MAC and an address that is no
+            // host's, whatever told it.
             Change::Neighbor {
                 index,
                 ip,

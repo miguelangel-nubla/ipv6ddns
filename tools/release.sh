@@ -9,6 +9,7 @@
 # build that is no release, which makes what it can of the binaries binaries has: as the
 # package test, of Linux's alone. It needs Docker: nfpm runs in its image, and the images are built by
 # buildx, whose builder must take every platform, as QEMU's emulation gives it.
+# The archives need GNU tar, as macOS's refuses their options.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -62,6 +63,11 @@ binary() {
 }
 
 files() {
+	# The archives' options (--sort, --owner, --mtime) are GNU tar's: macOS's tar refuses them.
+	if ! tar --version 2>/dev/null | grep -q 'GNU tar'; then
+		echo "release: it needs GNU tar (on macOS: brew install gnu-tar, and gnubin first in PATH)" >&2
+		exit 1
+	fi
 	rm -rf dist
 	mkdir -p dist
 	gzip -9nc packaging/ipv6ddns.1 >packaging/ipv6ddns.1.gz
@@ -76,11 +82,19 @@ files() {
 		stage=$(mktemp -d)
 		cp "$file" "$stage/"
 		# shellcheck disable=SC2086 # The files are several arguments.
-		tar -cf - $extra | tar -xf - -C "$stage"
+		# Through a file and not a pipe, whose status would be the last tar's alone.
+		tar -cf "$stage.extra.tar" $extra
+		tar -xf "$stage.extra.tar" -C "$stage"
+		rm "$stage.extra.tar"
 		case $archive in
 		Windows_*) (cd "$stage" && zip -qr -X "$OLDPWD/dist/ipv6ddns_$archive.zip" .) ;;
 		# The same bytes of the same files, whoever makes them: the owner, the times and the order.
-		*) tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$stage" -cf - . | gzip -9n >"dist/ipv6ddns_$archive.tar.gz" ;;
+		# Through a file, so that a tar that fails is an error and not an empty archive.
+		*)
+			tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$stage" -cf "$stage.tar" .
+			gzip -9n <"$stage.tar" >"dist/ipv6ddns_$archive.tar.gz"
+			rm "$stage.tar"
+			;;
 		esac
 		rm -rf "$stage"
 		[ "$packages" = - ] && continue

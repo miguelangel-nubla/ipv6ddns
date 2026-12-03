@@ -1859,7 +1859,7 @@
                 "default": null
               },
               "host_key": {
-                "description": "The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host\nthat shows none with it.",
+                "description": "The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
                 "type": [
                   "string",
                   "null"
@@ -3308,7 +3308,7 @@
             "string",
             "null"
           ],
-          "description": "The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host\nthat shows none with it.",
+          "description": "The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
           "default": null
         },
         "ttl": {

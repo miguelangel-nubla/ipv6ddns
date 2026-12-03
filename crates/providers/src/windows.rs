@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -14,6 +15,7 @@ use routers::ssh::Ssh;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::time::timeout;
+use tracing::warn;
 use values::{Fqdn, Secret, Span};
 
 use crate::records::{relative, verify};
@@ -45,7 +47,8 @@ pub struct Settings {
     #[serde(default)]
     pub identity_file: Option<PathBuf>,
     /// The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host
-    /// that shows none with it.
+    /// that shows none with it. Without it any host is believed, and the log tells the
+    /// fingerprint to write here.
     #[serde(default)]
     pub host_key: Option<String>,
     /// The TTL of the records. Without it they get the zone's own.
@@ -58,6 +61,8 @@ pub struct Windows {
     ttl: Option<u64>,
     /// None, of the server itself.
     ssh: Option<Ssh>,
+    /// Whether the log already told the fingerprint of a host that is not pinned.
+    told: AtomicBool,
     /// What a test's server prints for a command, in place of SSH or of PowerShell here.
     #[cfg(test)]
     fake: Option<FakeRun>,
@@ -156,12 +161,7 @@ fn write_script(
     ttl: Option<u64>,
 ) -> String {
     let (zone, name) = (quoted(zone.as_str()), quoted(name));
-    let mut parts = vec!["$ErrorActionPreference='Stop'".to_string()];
-    for ip in delete {
-        let kind = if ip.is_ipv4() { "A" } else { "AAAA" };
-        parts.push(format!("Remove-DnsServerResourceRecord -ZoneName {zone} -Name {name} -RRType {kind} -RecordData {} -Force", quoted(&ip.to_string())));
-    }
-    for ip in add {
+    let adding = |ip: &IpAddr| {
         let of = if ip.is_ipv4() {
             "-A -IPv4Address"
         } else {
@@ -170,11 +170,22 @@ fn write_script(
         let ttl = ttl
             .map(|seconds| format!(" -TimeToLive {}", quoted(&time_span(seconds))))
             .unwrap_or_default();
-        parts.push(format!(
+        format!(
             "Add-DnsServerResourceRecord -ZoneName {zone} -Name {name} {of} {}{ttl}",
             quoted(&ip.to_string())
-        ));
+        )
+    };
+    let mut parts = vec!["$ErrorActionPreference='Stop'".to_string()];
+    // The new addresses are made first, and the others removed after, so that the name is at
+    // no moment without an address, and a script that stops halfway leaves the old ones. One
+    // made again, of another TTL, is made after it is removed.
+    let (again, new): (Vec<&IpAddr>, Vec<&IpAddr>) = add.iter().partition(|ip| delete.contains(ip));
+    parts.extend(new.into_iter().map(adding));
+    for ip in delete {
+        let kind = if ip.is_ipv4() { "A" } else { "AAAA" };
+        parts.push(format!("Remove-DnsServerResourceRecord -ZoneName {zone} -Name {name} -RRType {kind} -RecordData {} -Force", quoted(&ip.to_string())));
     }
+    parts.extend(again.into_iter().map(adding));
     parts.push(format!("'{DONE}'"));
     parts.join("; ")
 }
@@ -224,6 +235,7 @@ impl Windows {
             zone: settings.zone,
             ttl: settings.ttl.map(|span| span.0.as_secs()),
             ssh,
+            told: AtomicBool::new(false),
             #[cfg(test)]
             fake: None,
             #[cfg(test)]
@@ -240,11 +252,14 @@ impl Windows {
             return Ok(fake(&command));
         }
         if let Some(ssh) = &self.ssh {
-            return ssh
-                .run(&command)
-                .await
-                .map(|output| output.text)
-                .map_err(Error::new);
+            let output = ssh.run(&command).await.map_err(Error::new)?;
+            if ssh.host_key.is_none() && !self.told.swap(true, Ordering::Relaxed) {
+                warn!(
+                    "the zone of Windows at {} has no host_key, so any host there is believed. Its key is {}: write host_key: {} to speak with that host alone",
+                    ssh.address, output.fingerprint, output.fingerprint
+                );
+            }
+            return Ok(output.text);
         }
         #[cfg(not(test))]
         let (program, limit) = ("powershell", TIMEOUT);
@@ -400,9 +415,9 @@ mod tests {
         assert_eq!(
             write_script(&zone(), "@", &delete, &add, Some(300)),
             "$ErrorActionPreference='Stop'; \
-             Remove-DnsServerResourceRecord -ZoneName 'corp.example.com' -Name '@' -RRType A -RecordData '192.168.1.8' -Force; \
              Add-DnsServerResourceRecord -ZoneName 'corp.example.com' -Name '@' -AAAA -IPv6Address '2001:db8::1' -TimeToLive '00:05:00'; \
              Add-DnsServerResourceRecord -ZoneName 'corp.example.com' -Name '@' -A -IPv4Address '192.168.1.9' -TimeToLive '00:05:00'; \
+             Remove-DnsServerResourceRecord -ZoneName 'corp.example.com' -Name '@' -RRType A -RecordData '192.168.1.8' -Force; \
              'ipv6ddns-done'"
         );
         assert!(!write_script(&zone(), "nas", &[], &add, None).contains("TimeToLive"));
@@ -588,12 +603,12 @@ mod tests {
         assert_eq!(
             server.lock().unwrap().changes,
             [
+                "Add nas 192.0.2.1 300",
                 "Remove nas 2001:db8::2",
                 "Remove nas 2001:db8::9",
-                "Add nas 192.0.2.1 300",
                 "Add nas 2001:db8::2 300"
             ],
-            "the one of the right TTL is not made again"
+            "a new address is made before any goes, and the one of the right TTL is not made again"
         );
         let others: Vec<String> = server
             .lock()
@@ -636,6 +651,53 @@ mod tests {
     fn over_ssh(address: &str, host_key: &str) -> Windows {
         let settings = json!({"zone": "corp.example.com", "address": address, "username": "root", "password": "secret", "host_key": host_key});
         Windows::new(serde_json::from_value(settings).unwrap()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn over_ssh_unpinned_it_warns_once_with_the_key_to_pin() {
+        #[derive(Clone, Default)]
+        struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Log {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let fake = std::sync::Arc::new(std::sync::Mutex::new(Server::default()));
+        let shared = std::sync::Arc::clone(&fake);
+        let server = routers::ssh_server::start(
+            "root",
+            "secret",
+            std::sync::Arc::new(move |command: &str| Some(shared.lock().unwrap().run(command))),
+        )
+        .await;
+        let settings = json!({"zone": "corp.example.com", "address": server.address, "username": "root", "password": "secret"});
+        let windows = Windows::new(serde_json::from_value(settings).unwrap()).unwrap();
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        let _default = tracing::subscriber::set_default(subscriber);
+        let name: Fqdn = "nas.corp.example.com".parse().unwrap();
+        windows
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        windows
+            .set(&name, &addresses(&["2001:db8::1"]))
+            .await
+            .unwrap();
+        let log = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+        assert_eq!(log.matches("has no host_key").count(), 1, "{log}");
+        assert!(
+            log.contains(&format!("write host_key: {}", server.host_keys[0])),
+            "{log}"
+        );
     }
 
     #[tokio::test]

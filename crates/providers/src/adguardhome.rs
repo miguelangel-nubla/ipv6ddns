@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use values::{Fqdn, Secret};
 
-use crate::http::{Answer, Http, send};
+use crate::http::{Answer, Http, send_listing};
 use crate::records::verify_on;
 use crate::{Error, Provider, Values, parse_address};
 
@@ -74,7 +74,7 @@ impl AdGuardHome {
         if user.is_some() || password.is_some() {
             request = request.basic_auth(user.unwrap_or_default(), password);
         }
-        let answer = send(request).await?;
+        let answer = send_listing(request).await?;
         let text = String::from_utf8_lossy(&answer.body);
         if answer.status.as_u16() == 200 && !text.trim_start().starts_with('<') {
             return Ok(answer);
@@ -137,12 +137,18 @@ impl Provider for AdGuardHome {
                 })
             }
         };
-        let mut missing: Vec<IpAddr> = wanted
+        // The missing are made first, and the others deleted after, so that the name is at
+        // no moment without an address, and an update that fails halfway leaves the old ones.
+        let missing: Vec<IpAddr> = wanted
             .iter()
             .filter(|ip| !has.contains_key(ip))
             .copied()
             .collect();
         let mut changed = !missing.is_empty();
+        for ip in &missing {
+            change("add", name.as_str(), &ip.to_string()).await?;
+        }
+        let mut again = Vec::new();
         for (ip, rewrites) in &has {
             // One that is turned off is left as it is, and its address is not written again.
             if rewrites
@@ -167,10 +173,10 @@ impl Provider for AdGuardHome {
                 change("delete", domain, answer).await?;
             }
             if wanted.contains(ip) {
-                missing.push(*ip);
+                again.push(*ip);
             }
         }
-        for ip in missing {
+        for ip in again {
             change("add", name.as_str(), &ip.to_string()).await?;
         }
         if !changed {
@@ -238,6 +244,10 @@ mod tests {
                 "/control/rewrite/add" => {
                     *writes.lock().unwrap() += 1;
                     let (domain, answer) = pair();
+                    // An address it fails to take, as a server that is busy.
+                    if answer == "2001:db8::bad" {
+                        return Reply::text(500, "busy");
+                    }
                     rewrites.push((domain, answer, Some(true)));
                     Reply::text(200, "OK")
                 }
@@ -270,6 +280,25 @@ mod tests {
             .collect();
         all.sort();
         all
+    }
+
+    #[tokio::test]
+    async fn a_new_address_is_made_before_the_old_one_goes() {
+        let rewrites: Rewrites = Arc::default();
+        rewrites
+            .lock()
+            .unwrap()
+            .push(("nas.lan".into(), "2001:db8::1".into(), None));
+        let fake = serve(&rewrites);
+        let adguard = provider(&fake.url(), Some("secret"));
+        let name: Fqdn = "nas.lan".parse().unwrap();
+        assert!(
+            adguard
+                .set(&name, &addresses(&["2001:db8::bad"]))
+                .await
+                .is_err()
+        );
+        assert_eq!(stored(&rewrites), ["nas.lan 2001:db8::1"]);
     }
 
     #[tokio::test]

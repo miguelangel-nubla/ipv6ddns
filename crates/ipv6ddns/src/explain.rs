@@ -28,7 +28,8 @@ use crate::desired::{self, Given};
 const WAIT: Duration = Duration::from_secs(5);
 
 /// The addresses of `/status.json` of the configuration's web server, in the order its
-/// listeners' entries are written: one listening on every address is asked on the loopback.
+/// listeners' entries are written: one listening on every address is asked on the loopback, and
+/// one of a network at the machine's addresses in it, as it binds them.
 pub fn urls(config: &Config) -> Vec<String> {
     let Some(web) = &config.web else {
         return Vec::new();
@@ -52,8 +53,22 @@ pub fn urls(config: &Config) -> Vec<String> {
                 At::Address(IpAddr::V4(ip)) => ip.to_string(),
                 At::Address(IpAddr::V6(ip)) => format!("[{ip}]"),
                 At::Host(name) => name.clone(),
-                // A network has no one address to ask at.
-                At::Network(_) => continue,
+                At::Network(network) => {
+                    for local in crate::listen::machine()
+                        .iter()
+                        .filter(|local| network.contains(local.ip))
+                    {
+                        let host = match local.ip {
+                            IpAddr::V4(ip) => ip.to_string(),
+                            IpAddr::V6(ip) if local.scope != 0 => {
+                                format!("[{ip}%25{}]", local.scope)
+                            }
+                            IpAddr::V6(ip) => format!("[{ip}]"),
+                        };
+                        urls.push(format!("{scheme}://{host}:{}/status.json", entry.port));
+                    }
+                    continue;
+                }
             };
             urls.push(format!("{scheme}://{host}:{}/status.json", entry.port));
         }
@@ -64,6 +79,9 @@ pub fn urls(config: &Config) -> Vec<String> {
 /// Asks the running ipv6ddns for its `/status.json`: at the first of [`urls`] that answers.
 pub async fn fetch(config: &Config) -> Result<Value, String> {
     let urls = urls(config);
+    if urls.is_empty() && config.web.is_some() {
+        return Err("the configuration's web server has no entry to ask the running ipv6ddns at: its http:// and https:// entries are written as networks, of no address of this machine. --explain reads its hosts from /status.json: add an entry of an address, as http://127.0.0.1:8053".to_string());
+    }
     if urls.is_empty() {
         return Err("the configuration has no web server to ask the running ipv6ddns at: --explain reads its hosts from /status.json, so write the web: block, with a listener of an http:// entry".to_string());
     }
@@ -462,6 +480,32 @@ tasks:
                 "http://192.168.1.2:8081/status.json",
                 "http://[::1]:9090/status.json",
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_web_server_written_as_networks_is_asked_at_this_machines_addresses_in_them() {
+        let of = |network: &str| {
+            let text = CONFIG
+                .replace("http://0.0.0.0:8080", network)
+                .replace("      - http://192.168.1.2:8081\n", "")
+                .replace("http://[::]:9090", "http://198.51.100.0/24:9090");
+            config::load(&text, &Sources::none()).unwrap()
+        };
+        // The loopback is this machine's on every system that has one.
+        let loopback = crate::listen::machine()
+            .iter()
+            .any(|local| local.ip == IpAddr::from([127, 0, 0, 1]));
+        if loopback {
+            assert_eq!(
+                urls(&of("http://127.0.0.0/8:8080")),
+                ["http://127.0.0.1:8080/status.json"]
+            );
+        }
+        let error = fetch(&of("http://192.0.2.0/24:8080")).await.unwrap_err();
+        assert!(
+            error.contains("written as networks, of no address of this machine"),
+            "{error}"
         );
     }
 

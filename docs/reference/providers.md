@@ -290,5 +290,5 @@ The DNS server of Windows, by its PowerShell cmdlets: run over SSH, or on the se
 | `username` | string | A user of the server that may change the zone's records. |
 | `password` | secret | The user's password: not needed with `identity_file`. |
 | `identity_file` | string | The file of a private key of the user, tried before the password. |
-| `host_key` | string | The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host that shows none with it. |
+| `host_key` | string | The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host that shows none with it. Without it any host is believed, and the log tells the fingerprint to write here. |
 | `ttl` | duration | The TTL of the records. Without it they get the zone's own. |

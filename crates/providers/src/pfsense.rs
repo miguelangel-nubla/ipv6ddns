@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use values::{Fqdn, Secret};
 
-use crate::http::{Answer, Http, send};
+use crate::http::{Answer, Http, send_listing};
 use crate::records::verify;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
@@ -88,7 +88,7 @@ impl Pfsense {
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let answer = send(request).await?;
+        let answer = send_listing(request).await?;
         let json: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
         let done = ["ok", "success"].contains(&json["status"].as_str().unwrap_or_default())
             || json["code"] == 200;
@@ -112,7 +112,9 @@ impl Pfsense {
         Ok(())
     }
 
-    /// The overrides, of every name.
+    /// The overrides, of every name. They are asked without `limit`, as the whole list: that
+    /// the REST API then gives every one, and no page of them, is not seen of a real one with
+    /// very many.
     async fn overrides(&self) -> Result<Vec<Override>, Error> {
         let listed: Value = self
             .call(Method::GET, "host_overrides", &[], None)

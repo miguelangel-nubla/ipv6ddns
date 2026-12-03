@@ -145,7 +145,7 @@ pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Even
             Data::Ptr(target) => {
                 dns::reverse_address(&record.name).map(|ip| (target, ip, record.ttl, true))
             }
-            Data::Srv { .. } | Data::Txt(_) | Data::Other => None,
+            Data::Cname(_) | Data::Srv { .. } | Data::Txt(_) | Data::Other => None,
         })
         .collect();
     for &(name, about, ttl, pointer) in &said {

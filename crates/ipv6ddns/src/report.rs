@@ -269,6 +269,7 @@ fn zones(state: &State, now: Instant) -> Line {
                 (": ".to_string(), mood)
             };
             let line = Line::named(name.name.as_str(), format!("{said}({when})"));
+            // The text ends with `when` in its two parentheses.
             let when_at = line.text.len() - when.len() - 2;
             let addresses = name
                 .error

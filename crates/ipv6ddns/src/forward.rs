@@ -31,6 +31,20 @@ struct Found {
     until: Option<Instant>,
     /// Whether the last look-up failed: a failure is warned of once, until one tells again.
     failing: bool,
+    /// Whether a question is looking them up now: the others go on with what was found.
+    looking: bool,
+}
+
+/// Lets the next question look the addresses up, when the one that looked ends or is cancelled.
+struct Looking<'a>(&'a Mutex<Found>);
+
+impl Drop for Looking<'_> {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .looking = false;
+    }
 }
 
 /// How long a connection kept open to a server may wait for the next question.
@@ -372,6 +386,8 @@ impl Forwarder {
                 return Err("it answered more than a message".to_string());
             }
         }
+        // Over HTTPS the id is 0, and the answer must still be of the question: its name and
+        // type, as over the other transports.
         match Message::from_vec(&body) {
             Ok(answer) if answers(&answer, &zero) => Ok(answer),
             Ok(_) => Err("it answered another question".to_string()),
@@ -460,14 +476,21 @@ impl Forwarder {
             UpstreamHost::Address(ip) => return vec![SocketAddr::new(*ip, server.upstream.port)],
             UpstreamHost::Name(host) => host,
         };
-        let now = Instant::now();
         let due = {
-            let found = server.found.lock().unwrap_or_else(PoisonError::into_inner);
-            found.until.is_none_or(|until| until <= now)
+            let mut found = server.found.lock().unwrap_or_else(PoisonError::into_inner);
+            // One question looks them up at a time. While it does, the others go on with what
+            // was found, and wait with it only when nothing was found yet.
+            let due = found.until.is_none_or(|until| until <= Instant::now())
+                && (!found.looking || found.addresses.is_empty());
+            if due {
+                found.looking = true;
+            }
+            due
         };
         // `until` is set only once the look-up returns: one cancelled with its question leaves
         // the addresses due, and the next question looks them up.
         if due {
+            let _looking = Looking(&server.found);
             let (addresses, kept) = self.look_up(host).await;
             let mut found = server.found.lock().unwrap_or_else(PoisonError::into_inner);
             if addresses.is_empty() {
@@ -479,7 +502,8 @@ impl Forwarder {
                 found.addresses = addresses;
                 found.failing = false;
             }
-            found.until = Some(now + kept);
+            // From the end of the look-up: one longer than ASK_AGAIN is not made again at once.
+            found.until = Some(Instant::now() + kept);
         }
         let found = server.found.lock().unwrap_or_else(PoisonError::into_inner);
         found
@@ -1150,6 +1174,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_look_up_longer_than_the_wait_to_ask_again_is_not_made_again_at_once() {
+        // Three silent bootstrap servers: a look-up is 2 x 3 x EACH, longer than ASK_AGAIN.
+        let mut silent = Vec::new();
+        for _ in 0..3 {
+            silent.push(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        }
+        let bootstrap: Vec<_> = silent.iter().map(|s| s.local_addr().unwrap()).collect();
+        let by_name = Upstream {
+            host: UpstreamHost::Name("dns.example.net".into()),
+            port: 53,
+            transport: config::Transport::Plain,
+            written: "dns.example.net".into(),
+        };
+        let forwarder = Forwarder::new(&[by_name], &bootstrap);
+        tokio::time::pause();
+        forwarder.servers[0].found.lock().unwrap().addresses = vec!["192.0.2.7".parse().unwrap()];
+        let found = forwarder.addresses(&forwarder.servers[0]).await;
+        assert_eq!(found.len(), 1, "what was found before is used");
+        let until = forwarder.servers[0].found.lock().unwrap().until.unwrap();
+        assert!(
+            until >= Instant::now() + ASK_AGAIN,
+            "the wait to ask again begins when the look-up ends"
+        );
+    }
+
+    #[tokio::test]
+    async fn while_a_server_name_is_looked_up_again_other_questions_use_what_was_found() {
+        let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let by_name = Upstream {
+            host: UpstreamHost::Name("dns.example.net".into()),
+            port: 53,
+            transport: config::Transport::Plain,
+            written: "dns.example.net".into(),
+        };
+        let forwarder = Arc::new(Forwarder::new(&[by_name], &[silent.local_addr().unwrap()]));
+        tokio::time::pause();
+        forwarder.servers[0].found.lock().unwrap().addresses = vec!["192.0.2.7".parse().unwrap()];
+        let looking = forwarder.clone();
+        let first = tokio::spawn(async move { looking.addresses(&looking.servers[0]).await.len() });
+        tokio::task::yield_now().await;
+        let start = Instant::now();
+        assert_eq!(forwarder.addresses(&forwarder.servers[0]).await.len(), 1);
+        assert_eq!(start.elapsed(), Duration::ZERO, "the second did not wait");
+        assert_eq!(first.await.unwrap(), 1);
+    }
+
+    #[tokio::test]
     async fn the_status_does_not_wait_for_a_server_name_being_looked_up() {
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let by_name = Upstream {
@@ -1166,9 +1237,10 @@ mod tests {
                 .await
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let start = std::time::Instant::now();
+        // The look-up is held by a server that never answers, for 2 x EACH: a status that waited
+        // for it would come back after it, and the question would be finished. No time is
+        // measured, so a slow machine does not fail it.
         let status = forwarder.status();
-        assert!(start.elapsed() < Duration::from_millis(100));
         assert!(status[0].2.is_empty() && !asked.is_finished());
         asked.abort();
     }

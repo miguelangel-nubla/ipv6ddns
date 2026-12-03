@@ -1174,6 +1174,9 @@ fn reword(message: &str, path: &mut String) -> String {
                 "{found} is written where its keys are expected, each on a line of its own under it"
             );
         }
+        // `found` may be a password written as a number, as "integer `1234`". It is the file's
+        // own text, said to its owner at the start alone; a secret from `${...}` is text always,
+        // so it never comes here.
         return format!("{found} is written where {expected} is expected");
     }
     message.to_string()

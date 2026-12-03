@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use values::{Fqdn, Secret, Span};
 
-use crate::http::{Answer, Http, send};
+use crate::http::{Answer, Http, send_listing};
 use crate::records::verify_on;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
@@ -93,7 +93,7 @@ impl Opnsense {
             None => self.http.client().get(url),
         };
         let request = request.basic_auth(&self.settings.key, Some(self.settings.secret.expose()));
-        let answer = send(request).await?;
+        let answer = send_listing(request).await?;
         let json: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
         let result = json["result"].as_str().unwrap_or_default();
         let done =
@@ -118,7 +118,9 @@ impl Opnsense {
         Ok(())
     }
 
-    /// The address overrides of the name, each with its address.
+    /// The address overrides of the name, each with its address. They are asked without
+    /// `rowCount`, as the whole list: that OPNsense then gives every one, and no page of
+    /// them, is not seen of a real one with very many.
     async fn overrides(&self, host: &str, domain: &str) -> Result<Vec<(IpAddr, Row)>, Error> {
         let listed: Value = self
             .call("settings/searchHostOverride", None)

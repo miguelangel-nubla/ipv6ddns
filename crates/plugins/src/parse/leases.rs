@@ -92,7 +92,9 @@ pub fn isc(text: &str) -> Vec<Lease> {
 }
 
 /// Kea's leases: CSV, with a header that tells its columns, written again whenever the file
-/// is started anew. The last row of an address is what holds, and its state 0 is a lease.
+/// is started anew. The last row of an address is what holds, and its state 0 is a lease,
+/// unless its valid lifetime is 0: Kea deletes a lease, as at a release, by writing it again
+/// with a lifetime of 0 and its state as it was, and its own loader drops such a row.
 pub fn kea(text: &str) -> Vec<Lease> {
     let mut leases: BTreeMap<std::net::IpAddr, Option<Lease>> = BTreeMap::new();
     let mut columns: Vec<&str> = Vec::new();
@@ -118,7 +120,8 @@ pub fn kea(text: &str) -> Vec<Lease> {
             ip: Some(ip),
             name: name(get("hostname")),
         };
-        leases.insert(ip, (get("state") == "0").then_some(lease));
+        let live = get("state") == "0" && get("valid_lifetime") != "0";
+        leases.insert(ip, live.then_some(lease));
     }
     leases.into_values().flatten().collect()
 }
@@ -197,6 +200,8 @@ address,hwaddr,client_id,valid_lifetime,expire,subnet_id,fqdn_fwd,fqdn_rev,hostn
 192.168.1.20,00:11:22:33:44:77,,3600,1700000000,1,0,0,tv.lan.,0,,0
 192.168.1.21,00:11:22:33:44:78,,3600,1700000000,1,0,0,gone,0,,0
 192.168.1.21,00:11:22:33:44:78,,0,1700000000,1,0,0,gone,2,,0
+192.168.1.22,00:11:22:33:44:79,,3600,1700000000,1,0,0,released,0,,0
+192.168.1.22,00:11:22:33:44:79,,0,1700000000,1,0,0,released,0,,0
 address,duid,valid_lifetime,expire,subnet_id,pref_lifetime,lease_type,iaid,prefix_len,fqdn_fwd,fqdn_rev,hostname,hwaddr,state,user_context,hwtype,hwaddr_source,pool_id
 fd00::20,00:01:00:01,3600,1700000000,1,1800,0,1,128,0,0,tv6,,0,,,,0
 ";
