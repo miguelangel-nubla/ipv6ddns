@@ -99,10 +99,10 @@ fn instance(name: &str) -> Option<(&str, String)> {
 /// - **A pointer record of a reverse name** says the same the other way round.
 /// - **A name is kept for the discovery's lifetime**, not its record's: a host's name record
 ///   lives two minutes, and keeping to it would ask every host again each minute.
-/// - **A record that says goodbye**, with a lifetime of zero, takes the name back from its
-///   sender, when it is of the address it came from: a host that leaves says goodbye from its
-///   own address. One of another address says that address left, and the sender keeps its
-///   name, as it does when the message says the name again.
+/// - **A record that says goodbye**, with a lifetime of zero, takes the name back from the
+///   address it is of, unless the message says the name again. The table keeps the name of the
+///   sender while it still has another address the name was said of: a host that drops one
+///   address says goodbye to it alone, and one that leaves says goodbye to all of them.
 ///
 /// - **A host's name is its own host name**: the owner of an address record of the address it
 ///   came from, whatever its services are called. A service's instance's name is service data,
@@ -153,7 +153,7 @@ pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Even
             let kept = said
                 .iter()
                 .any(|(other, _, ttl, _)| *other == name && *ttl > 0);
-            if about != from || kept {
+            if kept {
                 continue;
             }
             Some(Duration::ZERO)
@@ -447,7 +447,8 @@ mod tests {
             told(&goodbye, "fe80::9", false),
             [
                 "hint fe80::9 mdns:heard",
-                "nas.local is not fe80::9, says fe80::9"
+                "nas.local is not fe80::9, says fe80::9",
+                "nas.local is not 2001:db8:1::9, says fe80::9"
             ],
             "the record of another address is no announcement of it"
         );
@@ -463,8 +464,9 @@ mod tests {
     }
 
     #[test]
-    fn a_goodbye_of_another_address_keeps_the_name() {
-        // A host whose address left says goodbye to it from another it keeps.
+    fn a_goodbye_of_another_address_is_of_that_address() {
+        // A host whose address left says goodbye to it from another it keeps: the table keeps
+        // the name of the one it keeps.
         let left = response(
             0,
             &[(
@@ -474,7 +476,13 @@ mod tests {
                 Data::Aaaa("2001:db8:1::9".parse().unwrap()),
             )],
         );
-        assert_eq!(told(&left, "fe80::9", false), ["hint fe80::9 mdns:heard"]);
+        assert_eq!(
+            told(&left, "fe80::9", false),
+            [
+                "hint fe80::9 mdns:heard",
+                "nas.local is not 2001:db8:1::9, says fe80::9"
+            ]
+        );
         // A message that says the name again, at the new address.
         let moved = response(
             0,

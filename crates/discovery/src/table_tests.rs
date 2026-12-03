@@ -963,6 +963,107 @@ fn a_goodbye_takes_the_name_from_its_host_alone() {
     );
 }
 
+fn of(from: &str, about: &str) -> Whose {
+    Whose::Sender {
+        on: eth(0),
+        from: ip(from),
+        about: ip(about),
+        via: None,
+    }
+}
+
+#[test]
+fn a_goodbye_of_one_address_keeps_the_name_of_the_others() {
+    // A phone with a link-local and a ULA address, both named iphone.local, as one message
+    // says: it drops its ULA, saying goodbye to that record from it, and keeps its name.
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "fe80::1", ndp(0)), now);
+    t.apply(seen(mac(1), "fd00::1", ndp(0)), now);
+    t.apply(named("iphone", mdns(0), of("fe80::1", "fe80::1")), now);
+    t.apply(named("iphone", mdns(0), of("fe80::1", "fd00::1")), now);
+
+    let effects = t.apply(
+        lasting("iphone", sender("fd00::1"), Duration::ZERO),
+        now + secs(750),
+    );
+    assert!(!effects.changed && effects.notices.is_empty());
+    assert_eq!(names(&mut t, mac(1)), ["iphone"], "no flap");
+
+    // The last address it was said of says goodbye: the name goes at once.
+    let effects = t.apply(
+        lasting("iphone", sender("fe80::1"), Duration::ZERO),
+        now + secs(751),
+    );
+    assert!(effects.changed);
+    assert!(
+        matches!(&effects.notices[..], [Notice::NameWithdrawn { name, .. }] if name.as_str() == "iphone")
+    );
+    assert!(names(&mut t, mac(1)).is_empty());
+}
+
+#[test]
+fn a_host_that_leaves_says_goodbye_to_every_address_and_its_name_goes() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "fe80::1", ndp(0)), now);
+    t.apply(seen(mac(1), "fd00::1", ndp(0)), now);
+    t.apply(named("iphone", mdns(0), of("fe80::1", "fe80::1")), now);
+    t.apply(named("iphone", mdns(0), of("fe80::1", "fd00::1")), now);
+    // One message, from its link-local address, with both records at zero.
+    let first = t.apply(
+        lasting("iphone", of("fe80::1", "fe80::1"), Duration::ZERO),
+        now + secs(1),
+    );
+    let second = t.apply(
+        lasting("iphone", of("fe80::1", "fd00::1"), Duration::ZERO),
+        now + secs(1),
+    );
+    assert!(first.notices.is_empty());
+    assert!(
+        matches!(&second.notices[..], [Notice::NameWithdrawn { name, .. }] if name.as_str() == "iphone")
+    );
+    assert!(names(&mut t, mac(1)).is_empty());
+
+    // An address the host no longer has keeps nothing: a goodbye of the one left takes it.
+    t.apply(
+        named("nas", mdns(0), of("fe80::1", "fe80::1")),
+        now + secs(2),
+    );
+    t.apply(
+        named("nas", mdns(0), of("fe80::1", "fd00::9")),
+        now + secs(2),
+    );
+    let effects = t.apply(
+        lasting("nas", sender("fe80::1"), Duration::ZERO),
+        now + secs(3),
+    );
+    assert!(effects.changed, "fd00::9 is no address of the host");
+    assert!(names(&mut t, mac(1)).is_empty());
+}
+
+#[test]
+fn a_host_that_renames_itself_has_its_new_name_at_once() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "fe80::1", ndp(0)), now);
+    t.apply(seen(mac(1), "fd00::1", ndp(0)), now);
+    t.apply(named("iphone", mdns(0), of("fe80::1", "fe80::1")), now);
+    t.apply(named("iphone", mdns(0), of("fe80::1", "fd00::1")), now);
+    // Renamed: goodbye to the old name's records, the new name's said.
+    for about in ["fe80::1", "fd00::1"] {
+        t.apply(
+            lasting("iphone", of("fe80::1", about), Duration::ZERO),
+            now + secs(5),
+        );
+    }
+    let effects = t.apply(
+        named("kitchen-iphone", mdns(0), of("fe80::1", "fe80::1")),
+        now + secs(5),
+    );
+    assert!(
+        matches!(&effects.notices[..], [Notice::Named { name, .. }] if name.as_str() == "kitchen-iphone")
+    );
+    assert_eq!(names(&mut t, mac(1)), ["kitchen-iphone"]);
+}
+
 #[test]
 fn a_name_lasts_as_long_as_its_claim_says() {
     let (mut t, now) = table();
