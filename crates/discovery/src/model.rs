@@ -504,9 +504,38 @@ pub struct Address {
     /// Whether it is a temporary address of this machine: one of the privacy extensions, which
     /// the system replaces after a while.
     pub temporary: bool,
+    /// How many times the host was asked whether it still has the address, of the probes
+    /// before it expires: none until most of its lifetime passed with nothing seen of it.
+    pub probes: usize,
 }
 
+/// How many times an address is asked for before it expires.
+pub const PROBES: usize = 3;
+
 impl Address {
+    /// How it was found, in a few words, each once and in the order each first was: the
+    /// protocol (`ndp`, `arp`, `ping`, `mdns`...), `dhcp` of a lease, `router` of a plugin's
+    /// neighbor table, `kernel` of this machine's, and `own` of this machine's own address.
+    pub fn found_by(&self) -> Vec<&'static str> {
+        let mut found = Vec::new();
+        for record in &self.records {
+            let word = match &record.origin {
+                Origin::Protocol { protocol, .. } => protocol.name(),
+                Origin::Reported {
+                    from: Listing::Leases,
+                    ..
+                } => "dhcp",
+                Origin::Reported { by, .. } if &*by.kind == "kernel" => "kernel",
+                Origin::Reported { .. } => "router",
+                Origin::Own { .. } => "own",
+            };
+            if !found.contains(&word) {
+                found.push(word);
+            }
+        }
+        found
+    }
+
     pub fn first_seen(&self) -> Instant {
         self.records
             .iter()

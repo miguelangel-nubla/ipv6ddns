@@ -831,9 +831,8 @@ fn discovery(state: &State, now: Instant) -> Line {
                             seen(address.first_seen(), address.expires),
                             pad = 48usize.saturating_sub(ip.len())
                         ),
-                    )
-                    .quiet_from(ip.len())
-                    .with(records);
+                    );
+                    let line = found_and_checking(line, ip.len(), address, now).with(records);
                     match &trace {
                         Some(trace) => {
                             crate::insight::with_taken(line, &trace.of(host.mac, address.ip))
@@ -869,6 +868,47 @@ fn host_line(mac: discovery::Mac) -> Line {
         Some(maker) => Line::named(&at, format!("  {maker}")).quiet_from(at.len()),
         None => Line::named(&at, ""),
     }
+}
+
+/// How soon before it expires an address not being asked for is marked as about to.
+const EXPIRES_SOON: Duration = Duration::from_secs(60);
+
+/// What an address's line says after its kinds: how it was found, in a few words, and, in the
+/// mood of what waits, that it is being asked for or is about to expire. The times and how it
+/// was found are a detail; the mark is not, so it shows in the mood's color.
+fn found_and_checking(
+    mut line: Line,
+    from: usize,
+    address: &discovery::Address,
+    now: Instant,
+) -> Line {
+    let found = address.found_by();
+    if !found.is_empty() {
+        line.text = format!("{}  via {}", line.text.trim_end(), found.join(", "));
+    }
+    let quiet_end = line.text.trim_end().len();
+    let mark = checking(address, now);
+    if let Some(mark) = &mark {
+        line.text = format!("{}  {mark}", line.text.trim_end());
+    }
+    let line = line.mark(from..quiet_end, Role::Quiet);
+    match mark {
+        Some(_) => line.mood(Mood::Waits),
+        None => line,
+    }
+}
+
+/// Whether an address is being asked for, or about to expire: what its line marks.
+fn checking(address: &discovery::Address, now: Instant) -> Option<String> {
+    if address.probes > 0 {
+        return Some(format!(
+            "! checking now, {} of {} asked",
+            address.probes,
+            discovery::PROBES
+        ));
+    }
+    let left = address.expires?.saturating_duration_since(now);
+    (left <= EXPIRES_SOON).then(|| format!("! expires in {}", lasting(left)))
 }
 
 /// What in the configuration runs, and does nothing: as the log said it, once.
@@ -1961,7 +2001,10 @@ blocklists:
             (10, "fd00::55", &["ula", "random"][..]),
         ] {
             assert_eq!(words(at)[..3], [ip, "0s", "59m59s"]);
-            assert_eq!(words(at)[3..], *kinds, "{drawn}");
+            let n = words(at).len();
+            assert_eq!(words(at)[3..n - 2], *kinds, "{drawn}");
+            // And how it was found, in a few words.
+            assert_eq!(words(at)[n - 2..], ["via", "ndp"], "{drawn}");
             assert_eq!(
                 words(at + 1),
                 ["ndp:answered", "on", "eth0", "0s", "59m59s"]
@@ -1983,19 +2026,92 @@ blocklists:
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|a| (a["address"].clone(), a["types"].clone()))
+                .map(|a| (
+                    a["address"].clone(),
+                    a["types"].clone(),
+                    a["found_by"].clone(),
+                    a["checking"].clone()
+                ))
                 .collect::<Vec<_>>(),
             [
                 (
                     serde_json::json!("192.168.1.55"),
-                    serde_json::json!(["private"])
+                    serde_json::json!(["private"]),
+                    serde_json::json!(["ndp"]),
+                    serde_json::Value::Null,
                 ),
                 (
                     serde_json::json!("fd00::55"),
-                    serde_json::json!(["ula", "random"])
+                    serde_json::json!(["ula", "random"]),
+                    serde_json::json!(["ndp"]),
+                    serde_json::Value::Null,
                 ),
             ]
         );
         stop.cancel();
+    }
+
+    fn address(probes: usize, expires_in: Option<u64>, now: Instant) -> discovery::Address {
+        let on = discovery::Interface::new("eth0");
+        let record = |origin| discovery::Record {
+            origin,
+            first_seen: now,
+            last_seen: now,
+            expires: expires_in.map(|s| now + Duration::from_secs(s)),
+        };
+        discovery::Address {
+            ip: "2001:db8::1".parse().unwrap(),
+            records: vec![
+                record(discovery::Origin::Protocol {
+                    protocol: discovery::Protocol::Ndp,
+                    way: discovery::Way::Answered,
+                    on: on.clone(),
+                }),
+                record(discovery::Origin::Protocol {
+                    protocol: discovery::Protocol::Mdns,
+                    way: discovery::Way::Announced,
+                    on,
+                }),
+            ],
+            expires: expires_in.map(|s| now + Duration::from_secs(s)),
+            own: false,
+            temporary: false,
+            probes,
+        }
+    }
+
+    #[test]
+    fn an_address_being_asked_for_or_about_to_expire_is_marked_in_the_mood_of_what_waits() {
+        let now = Instant::now();
+        let ip = "2001:db8::1";
+        let draw = |a: &discovery::Address| {
+            found_and_checking(Line::address(ip, "  0s"), ip.len(), a, now)
+        };
+        let asked = draw(&address(2, Some(600), now));
+        assert_eq!(
+            asked.text,
+            "2001:db8::1  0s  via ndp, mdns  ! checking now, 2 of 3 asked"
+        );
+        assert_eq!(asked.mood, Mood::Waits);
+        // The mark is in the mood's color; what is before it is a detail.
+        assert_eq!(
+            asked.pieces(),
+            [
+                (Paint::Role(Role::Address), ip),
+                (Paint::Role(Role::Quiet), "  0s  via ndp, mdns"),
+                (Paint::Mood(Mood::Waits), "  ! checking now, 2 of 3 asked"),
+            ]
+        );
+        let soon = draw(&address(0, Some(30), now));
+        assert_eq!(
+            soon.text,
+            "2001:db8::1  0s  via ndp, mdns  ! expires in 30s"
+        );
+        assert_eq!(soon.mood, Mood::Waits);
+        for calm in [address(0, Some(600), now), address(0, None, now)] {
+            let line = draw(&calm);
+            assert_eq!(line.text, "2001:db8::1  0s  via ndp, mdns");
+            assert_eq!(line.mood, Mood::Plain);
+        }
     }
 }

@@ -1355,3 +1355,41 @@ fn the_services_of_a_host_are_no_more_than_their_most() {
         "the one that ends first went"
     );
 }
+
+#[test]
+fn the_snapshot_tells_how_many_probes_were_asked_and_seeing_it_again_resets_them() {
+    let (mut t, now) = table();
+    let a = ip("2001:db8::1");
+    let probes_shown = |t: &mut Table| t.snapshot().hosts[&mac(1)].addresses[&a].probes;
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    assert_eq!(probes_shown(&mut t), 0);
+    run(&mut t, now + secs(2400));
+    assert_eq!(probes_shown(&mut t), 1);
+    run(&mut t, now + secs(2880));
+    assert_eq!(probes_shown(&mut t), crate::model::PROBES);
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(3000));
+    assert_eq!(probes_shown(&mut t), 0);
+}
+
+#[test]
+fn how_an_address_was_found_is_said_in_a_few_words_each_once() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
+    t.apply(seen(mac(1), "2001:db8::1", ndp(1)), now);
+    t.apply(seen(mac(1), "2001:db8::1", neighbors("router")), now);
+    t.apply(seen(mac(1), "2001:db8::1", lease("router")), now);
+    t.apply(
+        seen(
+            mac(1),
+            "2001:db8::1",
+            Origin::Reported {
+                by: Reporter::kernel(),
+                from: Listing::Neighbors,
+                on: Some(eth(0)),
+            },
+        ),
+        now,
+    );
+    let found = t.snapshot().hosts[&mac(1)].addresses[&ip("2001:db8::1")].found_by();
+    assert_eq!(found, ["ndp", "router", "dhcp", "kernel"]);
+}

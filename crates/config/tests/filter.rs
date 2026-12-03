@@ -249,6 +249,7 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
             expires: None,
             own: false,
             temporary: false,
+            probes: 0,
         };
         config::filter::is_kind(Kind::Private, mac(NAS), &address)
     };

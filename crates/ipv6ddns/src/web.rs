@@ -432,6 +432,8 @@ pub fn status(state: &State) -> Value {
                         "types": config::filter::kinds_of(host.mac, a),
                         "taken": crate::insight::taken_json(trace.as_ref(), host.mac, a.ip),
                         "seen": a.records.iter().map(|r| r.origin.to_string()).collect::<Vec<_>>(),
+                        "found_by": a.found_by(),
+                        "checking": (a.probes > 0).then(|| json!({"asked": a.probes, "of": discovery::PROBES})),
                         "first_seen_seconds_ago": since(a.first_seen()),
                         "expires_in_seconds": a.expires.map(until),
                     })

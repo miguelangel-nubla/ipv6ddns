@@ -55,7 +55,7 @@ const FLAPPING: Duration = Duration::from_secs(600);
 
 /// When an address is asked for before it expires: after these parts of its lifetime with
 /// nothing seen of it.
-const PROBES: [(u32, u32); 3] = [(2, 3), (3, 4), (4, 5)];
+const PROBES: [(u32, u32); crate::model::PROBES] = [(2, 3), (3, 4), (4, 5)];
 
 pub struct Table {
     config: Config,
@@ -168,6 +168,14 @@ impl AddressState {
             .iter()
             .filter(|r| r.origin.keeps() && r.expires.is_some())
             .max_by_key(|r| r.expires)
+    }
+
+    /// How many probes were asked of the record that keeps the address now.
+    fn asked(&self) -> usize {
+        match self.keeper() {
+            Some(keeper) if self.probed.0 == keeper.expires => self.probed.1,
+            _ => 0,
+        }
     }
 
     /// When the next probe is due, of those not asked yet.
@@ -1238,6 +1246,7 @@ impl Table {
                             expires: a.expires(),
                             own: a.own(),
                             temporary: a.temporary,
+                            probes: a.asked(),
                         },
                     )
                 })
