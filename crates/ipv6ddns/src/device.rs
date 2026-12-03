@@ -216,6 +216,25 @@ struct Of {
     failed: bool,
 }
 
+/// What each name is shown as in Home Assistant, which knows an entity by its name: the name, and
+/// of a name that is in more than one zone, the zone after it, so that no two are the same.
+fn shown(names: &[Of]) -> Vec<String> {
+    let mut zones: BTreeMap<&str, usize> = BTreeMap::new();
+    for of in names {
+        *zones.entry(of.name.as_str()).or_default() += 1;
+    }
+    names
+        .iter()
+        .map(|of| {
+            if zones.get(of.name.as_str()).is_some_and(|count| *count > 1) {
+                format!("{} ({})", of.name, of.zone)
+            } else {
+                of.name.clone()
+            }
+        })
+        .collect()
+}
+
 /// The entities of the state as it is now.
 pub fn entities(state: &State) -> Vec<(Entity, Now)> {
     let (now, wall) = (
@@ -272,7 +291,8 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
             .or_default() += 1;
     }
     let mut out = Vec::new();
-    for of in &names {
+    let labels = shown(&names);
+    for (of, label) in names.iter().zip(&labels) {
         let mut id = plain(&format!("{}_{}", of.zone, of.name));
         if ids.get(&id).is_some_and(|count| *count > 1) {
             let hash = Sha1::digest(format!("{}/{}", of.zone, of.name));
@@ -284,7 +304,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
         // What a name's update did is a diagnostic, beside its addresses, which are its state.
         let entity = |suffix: &str, shown: &str, kind: Kind, diagnostic: bool| Entity {
             id: format!("{id}_{suffix}"),
-            name: format!("{} {shown}", of.name),
+            name: format!("{label} {shown}"),
             kind,
             diagnostic,
             // One of each name: Home Assistant adds them off, and its user turns on those wanted.
@@ -583,6 +603,31 @@ mod tests {
         let read = tokio::time::timeout(Duration::from_secs(5), past.read(&mut [0; 1])).await;
         assert!(matches!(read, Ok(Ok(0))), "{read:?}");
         stop.cancel();
+    }
+
+    #[test]
+    fn a_name_in_two_zones_is_shown_with_its_zone() {
+        // Home Assistant makes an entity's unique id of its name: two alike, it keeps one.
+        let of = |zone: &str, name: &str| Of {
+            zone: zone.into(),
+            name: name.into(),
+            addresses: Vec::new(),
+            updated: None,
+            failed: false,
+        };
+        let names = [
+            of("lan", "nas.example.com"),
+            of("local", "nas.example.com"),
+            of("lan", "tv.example.com"),
+        ];
+        assert_eq!(
+            shown(&names),
+            [
+                "nas.example.com (lan)",
+                "nas.example.com (local)",
+                "tv.example.com"
+            ]
+        );
     }
 
     #[test]
