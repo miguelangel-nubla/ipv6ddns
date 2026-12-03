@@ -508,6 +508,7 @@ mod tests {
                     expires: None,
                     own,
                     temporary: false,
+                    probes: 0,
                 };
                 (ip, address)
             })

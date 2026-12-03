@@ -53,6 +53,10 @@ The web report and `--live` show a host's addresses under its MAC, each with how
 
 The web report and `--live` show after a host's MAC who made its network card, as the IEEE's registry of MAC blocks names the maker, as `b8:27:eb:12:34:56  Raspberry Pi Foundation`, or `locally administered` for a MAC that software gave rather than the maker: a phone's private address, a container's or a virtual machine's. A MAC of a block the registry doesn't list, or whose holder asked not to be named, shows alone. `/status.json` has them as the host's `maker`, `null` when there is none, and `locally_administered`, `true` or `false`. The registry is built into the program and changes with its releases; `cargo xtask oui` writes it from the IEEE's public lists.
 
+After its kinds, a line says how the address was found, in a few words, each once in the order each first was: the protocol that saw it (`ndp`, `arp`, `ping`, `mdns`, `dhcp`...), `dhcp` of a DHCP lease a plugin reported, `router` of a plugin's neighbor table, `kernel` of this machine's, and `own` of this machine's own address, as `via ndp, router`. The records under the address say each in full.
+
+An address nothing has seen for most of its lifetime is asked for, up to three times before it expires. While it is, its line ends with `! checking now, 2 of 3 asked`; an address within a minute of expiring that is not being asked for ends with `! expires in 40s`. Those lines are amber in the page and yellow in `--live`. `/status.json` has these as the address's `found_by`, a list of the same words, and `checking`, `null` or the probes asked and of how many, as `{"asked": 2, "of": 3}`.
+
 The web report and `--live` show a host's names under its MAC. Each name lists what said it. `/status.json` has them as the host's `names`, with what said each under `said_by`.
 
 Names are useful in two ways:
