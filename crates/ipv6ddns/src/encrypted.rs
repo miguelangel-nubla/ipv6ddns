@@ -218,6 +218,7 @@ async fn over_https(
                 "a query by POST is of the type application/dns-message",
             );
         }
+        // A body is a message at the most, and one longer is answered 413.
         match Limited::new(request.into_body(), 65535).collect().await {
             Ok(body) => body.to_bytes().to_vec(),
             Err(_) => {
@@ -270,6 +271,7 @@ pub async fn serve(
         let Ok(permit) = Arc::clone(&open).try_acquire_owned() else {
             continue;
         };
+        // The token is the socket's: when its address goes, its connections end with it.
         let (members, state, stop) = (Arc::clone(&members), state.clone(), stop.clone());
         let at = stream.local_addr().ok().map(|at| at.ip());
         tokio::spawn(async move {
@@ -295,7 +297,8 @@ pub async fn serve(
                 let ip: IpAddr = from.ip();
                 if scheme == Scheme::Tls {
                     let runtime = member.resolver.clone()?;
-                    // An update, or a signed query, is taken over TLS as over plain DNS.
+                    // An update, or a signed query, is taken over TLS as over plain DNS. A
+                    // client silent after its handshake is let go by `connection`'s IDLE.
                     let who = at.map(|at| crate::dns::Asked {
                         client: ip,
                         at,
@@ -345,7 +348,10 @@ pub async fn serve(
 async fn over_quic(connection: quinn::Connection, runtime: Arc<Runtime>, allowed: bool) {
     while let Ok((mut send, mut receive)) = connection.accept_bi().await {
         let runtime = Arc::clone(&runtime);
+        let connection = connection.clone();
         tokio::spawn(async move {
+            // A stream holds a message and its length at the most. quinn's defaults bound the
+            // streams of a connection at 100 at once, and end one quiet for 30 seconds.
             let Ok(framed) = receive.read_to_end(65537).await else {
                 return;
             };
@@ -353,6 +359,12 @@ async fn over_quic(connection: quinn::Connection, runtime: Arc<Runtime>, allowed
                 return;
             };
             if usize::from(u16::from_be_bytes(*length)) != query.len() {
+                return;
+            }
+            // RFC 9250 4.2.1: a query's id is 0, and one that is not ends its connection with
+            // DOQ_PROTOCOL_ERROR.
+            if query.get(..2).is_some_and(|id| id != [0, 0]) {
+                connection.close(quinn::VarInt::from_u32(2), b"");
                 return;
             }
             let Some(reply) = runtime.answer(query, allowed, false).await else {
@@ -1138,6 +1150,41 @@ mod tests {
         );
         let reply = over_quic_stream(&connection, &question("who.test.", RecordType::TXT)).await;
         assert_eq!(said(&reply), "lan");
+        stop.cancel();
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[tokio::test]
+    async fn a_quic_query_whose_id_is_not_0_is_not_answered_and_ends_its_connection() {
+        let folder = folder("quic-id");
+        let name = "dns.lan.example.com";
+        let members = vec![member(&folder, "lan", &[name], None)];
+        let stop = CancellationToken::new();
+        let [_, _, quic] = serve_all(&members, &stop).await;
+        let connection = quic_client(&client(&members, &[]))
+            .connect(quic, name)
+            .unwrap()
+            .await
+            .unwrap();
+        let mut query = question("who.test.", RecordType::TXT);
+        query.metadata.id = 7;
+        let bytes = query.to_vec().unwrap();
+        let (mut send, mut receive) = connection.open_bi().await.unwrap();
+        let mut framed = (bytes.len() as u16).to_be_bytes().to_vec();
+        framed.extend_from_slice(&bytes);
+        send.write_all(&framed).await.unwrap();
+        send.finish().unwrap();
+        let read = timeout(Duration::from_secs(5), receive.read_to_end(65537))
+            .await
+            .expect("the stream ends");
+        assert!(read.is_err(), "nothing is answered: {read:?}");
+        let closed = timeout(Duration::from_secs(5), connection.closed())
+            .await
+            .expect("the connection is closed");
+        assert!(
+            matches!(&closed, quinn::ConnectionError::ApplicationClosed(close) if close.error_code == quinn::VarInt::from_u32(2)),
+            "with DOQ_PROTOCOL_ERROR: {closed:?}"
+        );
         stop.cancel();
         let _ = std::fs::remove_dir_all(&folder);
     }

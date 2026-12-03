@@ -164,6 +164,22 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let log: LogSection = section(&mut top, "log", &mut problems).unwrap_or_default();
     let discovery: DiscoverySection =
         section(&mut top, "discovery", &mut problems).unwrap_or_default();
+    // A section whose settings are wrong still uses the listeners and the lists it names: they
+    // have no second problem for it.
+    let web_listeners = written_names(top.get("web"), "listeners");
+    let device_listeners = written_names(top.get("homeassistant"), "listeners");
+    let device_written = !matches!(top.get("homeassistant"), None | Some(Value::Null));
+    let (resolver_listeners, resolver_lists) = match top.get("resolvers") {
+        Some(Value::Object(map)) => (
+            map.values()
+                .flat_map(|resolver| written_names(Some(resolver), "listeners"))
+                .collect(),
+            map.values()
+                .flat_map(|resolver| written_names(resolver.get("block"), "lists"))
+                .collect(),
+        ),
+        _ => (Vec::new(), Vec::new()),
+    };
     let web: Option<WebSection> = section(&mut top, "web", &mut problems);
     // A filter that names a plugin whose settings are wrong has no second problem for it.
     let written_plugins: Vec<String> = match top.get("plugins") {
@@ -195,12 +211,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         &mut problems,
     );
     for name in blocklists.keys() {
-        if !resolvers.values().any(|resolver| {
-            resolver
-                .block
-                .as_ref()
-                .is_some_and(|block| block.lists.contains(name))
-        }) {
+        if !resolver_lists.contains(name) {
             problems.push(Problem::at(
                 &format!("blocklists.{name}"),
                 "no resolver uses it: name it in a resolver's block.lists, or leave it out",
@@ -281,7 +292,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let device: Option<HomeAssistantSection> = section(&mut top, "homeassistant", &mut problems);
     let device = device.and_then(|device| homeassistant(device, &listeners, &mut problems));
     // A source that reads an entity of Home Assistant's needs the device that asks for it.
-    if device.is_none() {
+    if !device_written {
         for (name, source) in &given {
             if matches!(source.settings, sources::Settings::HomeAssistant(_)) {
                 problems.push(Problem::at(&format!("sources.{name}"), "it reads an entity of Home Assistant's, and there is no device that asks for it: write the homeassistant: block, with its listeners and its key"));
@@ -290,9 +301,9 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     }
     crate::dns::check(
         &listeners,
-        &resolvers,
-        web.as_ref().map(|web| web.listeners.as_slice()),
-        device.as_ref().map(|device| device.listeners.as_slice()),
+        &resolver_listeners,
+        &web_listeners,
+        &device_listeners,
         &certificates,
         &written_certificates,
         &mut problems,
@@ -1060,6 +1071,19 @@ pub(crate) fn named(
             ));
             None
         }
+    }
+}
+
+/// The names a section's key gives, one or a list, as written, whether or not the rest of the
+/// section is right.
+fn written_names(section: Option<&Value>, key: &str) -> Vec<String> {
+    match section.and_then(|section| section.get(key)) {
+        Some(Value::String(name)) => vec![name.clone()],
+        Some(Value::Array(names)) => names
+            .iter()
+            .filter_map(|name| name.as_str().map(str::to_string))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 

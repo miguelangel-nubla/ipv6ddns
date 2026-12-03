@@ -13,7 +13,8 @@ arch:
   - aarch64
   - amd64
 init: false
-# Discovery listens to the network, and probes it, with raw sockets.
+# Discovery listens to the network, and probes it, with raw sockets. Binding port 53 needs
+# nothing added: the app runs as root, and Docker's default capabilities keep NET_BIND_SERVICE.
 host_network: true
 privileged:
   - NET_RAW

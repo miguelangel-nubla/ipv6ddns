@@ -245,6 +245,7 @@ impl Client {
         body: Option<&Value>,
     ) -> Result<Vec<u8>, String> {
         let site = self.access.site.as_deref().unwrap_or("default");
+        // The site is one segment, percent-encoded: a `/` or `?` in it stays in it.
         let site: String = reqwest::Url::parse("http://x/")
             .ok()
             .and_then(|mut url| {

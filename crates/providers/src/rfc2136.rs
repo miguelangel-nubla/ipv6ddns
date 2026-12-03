@@ -317,6 +317,8 @@ impl Provider for Rfc2136 {
                 };
                 let data =
                     data.ok_or_else(|| Error::new(format!("{value} is no {kind} record")))?;
+                // A time of the settings is ten years at the most, under 2^31 seconds, so the
+                // TTL is whole here and within what RFC 2181 lets a server keep.
                 update
                     .authorities
                     .push(Record::from_rdata(owner.clone(), ttl as u32, data));
@@ -604,6 +606,18 @@ mod tests {
         }))
         .unwrap();
         Rfc2136::new(settings).unwrap()
+    }
+
+    #[test]
+    fn a_ttl_is_never_more_than_a_record_can_have() {
+        let settings = |ttl: &str| {
+            serde_json::from_value::<Settings>(
+                json!({"server": "127.0.0.1", "zone": "example.com", "ttl": ttl}),
+            )
+        };
+        assert!(settings("30000d").is_err());
+        let longest = Rfc2136::new(settings("3650d").unwrap()).unwrap();
+        assert!(longest.ttl <= i32::MAX as u64);
     }
 
     fn addresses(list: &[&str]) -> Values {

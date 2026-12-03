@@ -66,7 +66,9 @@ pub enum Hit {
 }
 
 /// What tells one answer from another: the same name and type asked with the DO or CD bit,
-/// or without the RD bit, is another answer.
+/// or without the RD bit, is another answer. The AD bit is not: an answer with AD is served to a
+/// client that asked without it, which ignores it, and one without AD to a client that asked with
+/// it until it is asked again.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     name: Name,

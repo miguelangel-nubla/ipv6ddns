@@ -26,6 +26,7 @@ async fn main() {
         .next()
         .and_then(|port| port.parse().ok())
         .expect("a port");
+    // A tool of its own command line: a key that is not 64 hexadecimal digits stops it.
     let key = arguments.next().filter(|key| key != "none").map(|hex| {
         let bytes: Vec<u8> = (0..hex.len())
             .step_by(2)

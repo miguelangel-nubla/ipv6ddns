@@ -110,6 +110,20 @@ impl Source for Unifi {
                 self.client.base()
             ))
         })?;
+        // An object is an error or an envelope of a console or a proxy, said with 200: it is
+        // not a router with no clients, which would read as one that works.
+        if !json.is_array() {
+            let said = routers::unifi::said(&body);
+            let said = if said.is_empty() {
+                String::new()
+            } else {
+                format!(": {said}")
+            };
+            return Err(Error(format!(
+                "{} answered what is not the list of its clients{said}",
+                self.client.base()
+            )));
+        }
         Ok(clients(&json))
     }
 }
@@ -377,6 +391,31 @@ mod tests {
             format!(
                 "{at} refused the login of admin: a user with two-factor login can't be used. It said: api.err.Invalid"
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_no_list_is_an_error_and_not_a_router_with_no_clients() {
+        let (at, _) = controller(Arc::new(|_| {
+            (
+                200,
+                vec![],
+                r#"{"meta":{"rc":"error","msg":"api.err.Invalid"}}"#.into(),
+            )
+        }))
+        .await;
+        let error = Unifi::new(&Settings {
+            url: at.clone(),
+            ..settings()
+        })
+        .unwrap()
+        .read()
+        .await
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            error,
+            format!("{at} answered what is not the list of its clients: api.err.Invalid")
         );
     }
 

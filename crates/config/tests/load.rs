@@ -2305,3 +2305,35 @@ fn the_defaults_the_reference_states_are_the_loader_s() {
     assert_eq!(config.local_zones["home"].ttl, Duration::from_secs(60));
     assert_eq!(config.blocklists["pro"].every, Duration::from_secs(86400));
 }
+
+#[test]
+fn a_section_whose_settings_are_wrong_still_uses_what_it_names() {
+    // The key is all that is wrong: the listener and the list are in use.
+    assert_eq!(
+        problems(
+            "listeners:\n  lan:\n    listen: dns://192.168.1.2\nblocklists:\n  pro:\n    url: https://lists.example/pro.txt\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstreams: 1.1.1.1\n    block:\n      lists:\n        - pro\n"
+        )
+        .iter()
+        .map(|problem| problem.split(':').next().unwrap_or_default())
+        .collect::<Vec<_>>(),
+        ["resolvers.lan.upstreams"]
+    );
+    assert_eq!(
+        problems(
+            "listeners:\n  web:\n    listen: http://8053\nweb:\n  listeners:\n    - web\n  colour: red\n"
+        )
+        .iter()
+        .map(|problem| problem.split(':').next().unwrap_or_default())
+        .collect::<Vec<_>>(),
+        ["web.colour"]
+    );
+    assert_eq!(
+        problems(
+            "listeners:\n  device:\n    listen: esphome://192.168.1.0/24\nhomeassistant:\n  listeners:\n    - device\n  colour: red\nsources:\n  wan:\n    type: homeassistant\n    entity: sensor.router_wan_ip\n"
+        )
+        .iter()
+        .map(|problem| problem.split(':').next().unwrap_or_default())
+        .collect::<Vec<_>>(),
+        ["homeassistant.colour"]
+    );
+}

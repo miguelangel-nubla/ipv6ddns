@@ -31,6 +31,8 @@ const HINTS_EACH: usize = 32;
 /// How long a name said from an address waits for the address's MAC: the address may be on its
 /// way to the table.
 const CLAIM_WAIT: Duration = Duration::from_secs(30);
+/// How many claims, and how many offers, wait for a MAC at most: past that, the oldest goes.
+/// Those older than CLAIM_WAIT go when the queue is tried again.
 const CLAIMS_MOST: usize = 256;
 
 /// How many names the table keeps at most. Names said over the network can be made up by the
@@ -46,7 +48,8 @@ const SHORTEST_NAME: Duration = Duration::from_secs(60);
 const SHORTEST_SERVICE: Duration = Duration::from_secs(25 * 60);
 /// How long a service is kept when its records don't tell, without a lifetime of names.
 const SERVICE_DEFAULT: Duration = Duration::from_secs(3600);
-/// How many services a host keeps at most: past that, the one that ends first goes.
+/// How many services a host keeps at most: past that, the one that ends first goes. They live
+/// in the host's state, so they go with the host.
 const SERVICES_EACH: usize = 64;
 
 /// How soon after a move one back counts as the address going back and forth, and how often
@@ -283,6 +286,8 @@ impl Table {
     /// Does what is due at `now`: drops what ended, and asks for the addresses about to.
     pub fn expire(&mut self, now: Instant) -> Effects {
         let mut effects = Effects::default();
+        // This ends: each due function keeps only what ends after `now`, and counts every probe
+        // already due, so whatever it queues again is later than `now`.
         while let Some(Reverse((at, _))) = self.deadlines.peek() {
             if *at > now {
                 break;
@@ -357,6 +362,8 @@ impl Table {
         {
             return;
         }
+        // Only the kernel's neighbor table gives an age, bounded by the uptime, so `now` minus
+        // it is there; the others say zero.
         let at = now.checked_sub(age).unwrap_or(now);
         let expires = at + lifetime;
         if expires <= now {
@@ -684,6 +691,8 @@ impl Table {
     /// Keeps the move, and tells whether the log is to warn of it: the address went back to
     /// where it came from, soon after the move before, and the log wasn't told of it lately.
     fn note_move(&mut self, key: (Scope, IpAddr), from: Mac, to: Mac, at: Instant) -> bool {
+        // The moves kept are those of the last FLAPPING, so there are no more of them than the
+        // table has addresses.
         let recent = |then: Instant| at.saturating_duration_since(then) <= FLAPPING;
         self.moves
             .retain(|_, m| recent(m.at) || m.warned.is_some_and(recent));
@@ -1193,7 +1202,8 @@ impl Table {
         self.crowded(effects);
     }
 
-    /// Drops the names said longest ago while there are too many.
+    /// Drops the names said longest ago while there are too many. Every change to `names`
+    /// changes `said` with it: the old (last, holder, name) key goes before the new one comes.
     fn crowded(&mut self, effects: &mut Effects) {
         while self.said.len() > NAMES_MOST {
             let Some((_, holder, name)) = self.said.pop_first() else {

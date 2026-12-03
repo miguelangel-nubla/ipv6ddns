@@ -135,6 +135,8 @@ impl Cloudflare {
             } else {
                 format!("Cloudflare refused it: {}", said.join("; "))
             };
+            // A 429 without Retry-After has no hint: the update is then tried again after the
+            // zone's own wait, not at once.
             return Err(Error {
                 retry_after: answer.retry_after,
                 ..Error::new(message)

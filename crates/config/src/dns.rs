@@ -163,6 +163,37 @@ pub struct Upstream {
     pub written: String,
 }
 
+/// The servers as they are shown to whoever reads the report, `/status.json` or `/metrics`: a
+/// path of DNS over HTTPS other than `/dns-query` may be an account's own, as NextDNS's
+/// `https://dns.nextdns.io/<id>`, so it is hidden. Two that are then shown alike are numbered
+/// from the second, so that a metric's series is once.
+pub fn shown(servers: &[Upstream]) -> Vec<String> {
+    let mut shown: Vec<String> = Vec::new();
+    for server in servers {
+        let text = match &server.transport {
+            Transport::Https(path) if path != "/dns-query" => {
+                let host = server
+                    .written
+                    .split_once("://")
+                    .map_or("", |(_, rest)| rest);
+                let host = host.split_once('/').map_or(host, |(host, _)| host);
+                format!("https://{host}/<hidden>")
+            }
+            _ => server.written.clone(),
+        };
+        let alike = shown
+            .iter()
+            .filter(|other| other.split(" (").next() == Some(text.as_str()))
+            .count();
+        shown.push(if alike == 0 {
+            text
+        } else {
+            format!("{text} ({})", alike + 1)
+        });
+    }
+    shown
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UpstreamHost {
     Address(IpAddr),
@@ -494,6 +525,7 @@ pub(crate) struct BlockSection {
 pub(crate) struct CacheSection {
     /// How many answers it keeps, the stale with the rest: 0 for none. Default: 10000.
     #[serde(default)]
+    // Only compared with how many are kept: nothing is set aside for it, however large.
     size: Option<usize>,
     /// Whether an answer asked in the last tenth of its TTL, of 10 seconds or more, is asked
     /// again behind it, so that it doesn't end while it is used. Default: true.
@@ -1528,20 +1560,19 @@ pub(crate) fn permissions(
 /// What the listeners, the servers and each other say that the parts alone can't.
 pub(crate) fn check(
     listeners: &IndexMap<String, Listener>,
-    resolvers: &IndexMap<String, Resolver>,
-    web: Option<&[String]>,
-    device: Option<&[String]>,
+    // The listeners each server names, as written, also of a server whose settings are wrong.
+    resolvers: &[String],
+    web: &[String],
+    device: &[String],
     certificates: &IndexMap<String, Certificate>,
     // The certificates written, also those whose settings are wrong.
     written: &[String],
     problems: &mut Vec<Problem>,
 ) {
     for (name, listener) in listeners {
-        let of_resolver = resolvers
-            .values()
-            .any(|resolver| resolver.listeners.contains(name));
-        let of_web = web.is_some_and(|web| web.contains(name));
-        let of_device = device.is_some_and(|device| device.contains(name));
+        let of_resolver = resolvers.contains(name);
+        let of_web = web.contains(name);
+        let of_device = device.contains(name);
         if !of_resolver && !of_web && !of_device {
             problems.push(Problem::at(&format!("listeners.{name}"), "no server uses it: name it in a resolver's listeners, in web.listeners or in homeassistant.listeners, or leave it out"));
             continue;
@@ -1708,6 +1739,30 @@ mod tests {
         assert!(told("dns://[fd00::2]:65536").is_err());
 
         assert_eq!(told("dns://08053").unwrap(), "dns Every 8053");
+    }
+
+    #[test]
+    fn a_path_of_https_other_than_dns_query_is_not_shown() {
+        let servers: Vec<Upstream> = [
+            "https://dns.nextdns.io/abc123",
+            "https://dns.nextdns.io:443/def456",
+            "https://dns.nextdns.io/ghi789",
+            "https://dns.example.net/dns-query",
+            "tls://1.1.1.1",
+        ]
+        .iter()
+        .map(|text| upstream(text).unwrap())
+        .collect();
+        assert_eq!(
+            shown(&servers),
+            [
+                "https://dns.nextdns.io/<hidden>",
+                "https://dns.nextdns.io:443/<hidden>",
+                "https://dns.nextdns.io/<hidden> (2)",
+                "https://dns.example.net/dns-query",
+                "tls://1.1.1.1",
+            ]
+        );
     }
 
     #[test]

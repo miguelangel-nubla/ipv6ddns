@@ -78,6 +78,7 @@ pub fn metrics(state: &State) -> String {
                 ("result", result),
             ])
         };
+        // The reconciler counts an update each time, and a failure at most once of each.
         by_result.push((of("success"), (name.updates - name.failures).to_string()));
         by_result.push((of("failure"), name.failures.to_string()));
     }
@@ -133,6 +134,7 @@ pub fn metrics(state: &State) -> String {
     for (name, status) in &sources {
         runs.push((
             labels(&[("source", name), ("result", "success")]),
+            // A source counts a failure only of what it asked, and push sources only ask.
             (status.asked - status.failed).to_string(),
         ));
         runs.push((

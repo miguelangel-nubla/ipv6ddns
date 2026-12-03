@@ -29,6 +29,8 @@ struct Found {
     addresses: Vec<IpAddr>,
     /// When they are asked for again.
     until: Option<Instant>,
+    /// Whether the last look-up failed: a failure is warned of once, until one tells again.
+    failing: bool,
 }
 
 /// How long a connection kept open to a server may wait for the next question.
@@ -239,6 +241,8 @@ impl Forwarder {
             Ok(_) => Err("it answered another question".to_string()),
             Err(error) => Err(format!("what it answered is no message: {error}")),
         };
+        // The kept ones are at most as many as were asked at once at the most, and those older
+        // than KEPT_OPEN go at the next question of the server.
         let kept = {
             let mut idle = server.idle.lock().unwrap_or_else(PoisonError::into_inner);
             let now = Instant::now();
@@ -461,15 +465,19 @@ impl Forwarder {
             let found = server.found.lock().unwrap_or_else(PoisonError::into_inner);
             found.until.is_none_or(|until| until <= now)
         };
+        // `until` is set only once the look-up returns: one cancelled with its question leaves
+        // the addresses due, and the next question looks them up.
         if due {
             let (addresses, kept) = self.look_up(host).await;
             let mut found = server.found.lock().unwrap_or_else(PoisonError::into_inner);
             if addresses.is_empty() {
-                if found.until.is_none() || !found.addresses.is_empty() {
+                if !found.failing {
+                    found.failing = true;
                     warn!(upstream = %server.upstream.written, "the bootstrap servers did not tell the addresses of {host}: they are asked again every {} seconds, and what was found before is used meanwhile", ASK_AGAIN.as_secs());
                 }
             } else {
                 found.addresses = addresses;
+                found.failing = false;
             }
             found.until = Some(now + kept);
         }
@@ -512,15 +520,17 @@ impl Forwarder {
         None
     }
 
-    /// Each server as it is written, with how many questions it did not answer and the
+    /// Each server as it is shown, with how many questions it did not answer and the
     /// addresses found of one given by host name.
     pub fn status(&self) -> Vec<(String, u64, Vec<IpAddr>)> {
+        let upstream: Vec<Upstream> = self.servers.iter().map(|s| s.upstream.clone()).collect();
         self.servers
             .iter()
-            .map(|server| {
+            .zip(config::dns::shown(&upstream))
+            .map(|(server, shown)| {
                 let found = server.found.lock().unwrap_or_else(PoisonError::into_inner);
                 (
-                    server.upstream.written.clone(),
+                    shown,
                     server.failures.load(Ordering::Relaxed),
                     found.addresses.clone(),
                 )
@@ -1081,6 +1091,62 @@ mod tests {
             "{:?}",
             until()
         );
+    }
+
+    #[tokio::test]
+    async fn a_bootstrap_that_goes_on_failing_is_warned_of_once_until_it_tells_again() {
+        #[derive(Clone, Default)]
+        struct Buffer(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Buffer {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        // The test's runtime has one thread: what the forwarder logs is logged on it.
+        let _logging = tracing::subscriber::set_default(subscriber);
+        let warnings = || {
+            String::from_utf8(buffer.0.lock().unwrap().clone())
+                .unwrap()
+                .matches("did not tell the addresses of dns.example.net")
+                .count()
+        };
+
+        let server = serve("203.0.113.7", 0, ResponseCode::NoError).await;
+        let (bootstrap, _, failing) = counted(5).await;
+        let by_name = Upstream {
+            host: UpstreamHost::Name("dns.example.net".into()),
+            port: server.port(),
+            transport: config::Transport::Plain,
+            written: "dns.example.net".into(),
+        };
+        let forwarder = Forwarder::new(std::slice::from_ref(&by_name), &[bootstrap]);
+        let ask_when_due = || async {
+            forwarder.servers[0].found.lock().unwrap().until = Some(Instant::now());
+            forwarder
+                .ask(&question("www.example.org.", RecordType::A))
+                .await
+        };
+        assert!(ask_when_due().await.is_some());
+        failing.store(true, Ordering::Relaxed);
+        for _ in 0..3 {
+            assert!(ask_when_due().await.is_some(), "what was found is used");
+        }
+        assert_eq!(warnings(), 1, "once for the three failures");
+        failing.store(false, Ordering::Relaxed);
+        ask_when_due().await;
+        failing.store(true, Ordering::Relaxed);
+        ask_when_due().await;
+        assert_eq!(warnings(), 2, "again once it failed after telling");
     }
 
     #[tokio::test]

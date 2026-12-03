@@ -171,6 +171,7 @@ pub fn update(
     // changes nothing.
     let mut taking = Vec::new();
     for host in &hosts {
+        // Said before the password is checked: the sources' names are on the report anyway.
         let Some(push) = pushes.get(*host) else {
             return fail(
                 404,

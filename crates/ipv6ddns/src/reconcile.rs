@@ -278,10 +278,12 @@ impl Reconciler {
                 }
             }
             Err(error) => {
-                // As long as the provider asked, when it did and that is longer.
-                let wait = error
-                    .retry_after
-                    .map_or(self.retry, |asked| asked.max(self.retry));
+                // As long as the provider asked, when it did and that is longer, but no more
+                // than an hour (or the retry, if longer): a Retry-After of a year, from a proxy
+                // or a slip, would hold the name's every change back for that year.
+                let wait = error.retry_after.map_or(self.retry, |asked| {
+                    asked.min(ASKED_AT_MOST.max(self.retry)).max(self.retry)
+                });
                 let retry = later(now, wait);
                 state.retry_from = Some(retry);
                 state.error = Some(error.to_string());
@@ -317,6 +319,9 @@ impl Reconciler {
             .collect()
     }
 }
+
+/// The longest a provider's Retry-After holds a name back, when the retry is shorter.
+const ASKED_AT_MOST: Duration = Duration::from_secs(3600);
 
 /// `now` and `wait` after it. A wait past what an instant holds (a provider's Retry-After, or a
 /// debounce, of some billions of years) is taken as a century: `+` would panic the zone's task.
@@ -637,6 +642,17 @@ mod tests {
         brief.retry_after = Some(secs(2));
         r.done(&nas, Err(brief), now + secs(400));
         assert_eq!(r.next(), Some(now + secs(400) + RETRY));
+    }
+
+    #[test]
+    fn a_provider_that_asks_for_a_year_is_left_alone_for_an_hour() {
+        let (mut r, now) = reconciler();
+        r.want(&want(&[("nas", written(&["2001:db8::1"]))]), now);
+        let (nas, _) = r.take(now + DEBOUNCE).unwrap();
+        let mut limited = providers::Error::new("rate limited");
+        limited.retry_after = Some(secs(365 * 86_400));
+        r.done(&nas, Err(limited), now + DEBOUNCE);
+        assert_eq!(r.next(), Some(now + DEBOUNCE + secs(3600)));
     }
 
     #[test]

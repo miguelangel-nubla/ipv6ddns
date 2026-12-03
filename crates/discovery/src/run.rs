@@ -99,6 +99,8 @@ async fn own(
     let mut batch = Vec::with_capacity(EVENTS);
     loop {
         let deadline = table.next_deadline();
+        // Not biased: a deadline that is due is taken at random against a batch of events, so a
+        // flood of them can't keep the expiry from running.
         let mut effects = tokio::select! {
             () = stop.cancelled() => return,
             received = events.recv_many(&mut batch, EVENTS) => {

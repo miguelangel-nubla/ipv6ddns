@@ -19,6 +19,9 @@ pub struct YamlError {
 /// - A key written twice in a map is an error: one of the two would be lost without a word.
 /// - It is YAML 1.2: `yes`, `no`, `on` and `off` are words, not true and false.
 /// - The keys of a map stay in the order they are written in.
+///
+/// Aliases are expanded as the reader's defaults allow. The file is written by the owner of the
+/// machine, who could as well write it long, so it is not where a stranger fills the memory.
 pub fn tree(text: &str) -> Result<Value, YamlError> {
     let mut options = Options::default();
     options.duplicate_keys = DuplicateKeyPolicy::Error;

@@ -123,6 +123,8 @@ impl Provider for DuckDns {
         // The first of each family: Duck DNS keeps no more.
         let v4 = addresses.iter().find(|ip| ip.is_ipv4()).copied();
         let v6 = addresses.iter().find(|ip| ip.is_ipv6()).copied();
+        // Without `txt`, Duck DNS takes a clear for an update of the addresses, and clears them
+        // alone: a challenge's TXT stays.
         let clear = [("clear", "true".to_string())];
         if v4.is_none() && v6.is_none() {
             self.update(&subdomain, &clear).await.map_err(writing)?;

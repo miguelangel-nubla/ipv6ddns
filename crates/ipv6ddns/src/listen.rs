@@ -621,6 +621,8 @@ impl Bound {
         tasks.spawn(async move {
             let Self { mut plans, open: opened, .. } = self;
             let mut serving: BTreeMap<Key, CancellationToken> = BTreeMap::new();
+            // Those opened at bind and not served: no more than bind opened, used again if
+            // their address comes back, and closed with the task.
             let mut ready: BTreeMap<Key, Open> = opened.into_iter().collect();
             loop {
                 look_up_again(&mut plans, look_up).await;

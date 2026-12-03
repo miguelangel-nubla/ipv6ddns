@@ -40,6 +40,8 @@ printf '%s\n' "$targets" | while read -r rust; do
 	fi
 	echo "build: $rust" >&2
 	rustup target add "$rust" >/dev/null
+	# A build that fails ends the loop's subshell by set -e; the loop is the pipeline's last
+	# command, so the script ends with its status.
 	cargo zigbuild --locked --release -p ipv6ddns --target "$rust"
 	extension=
 	case $rust in *windows*) extension=.exe ;; esac

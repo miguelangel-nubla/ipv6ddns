@@ -92,6 +92,8 @@ impl Gravity {
         if let Some(body) = body {
             request = request.json(&body);
         }
+        // `send` reads at most `LONGEST` of the answer, so a server can't make it grow without
+        // end.
         let answer = send(request).await?;
         if answer.status.is_success() {
             return Ok(answer);

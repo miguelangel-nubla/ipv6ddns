@@ -90,6 +90,8 @@ pub fn read(packet: &[u8], id: u16) -> Answer {
         return Answer::Nothing;
     };
     names
+        // Whole entries only, and no more than there are whatever the count says: each is
+        // 18 bytes, so indexing within one is in bounds.
         .chunks_exact(18)
         .take(usize::from(count))
         .find_map(|entry| {

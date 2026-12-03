@@ -189,6 +189,7 @@ pub fn client6(packet: &[u8]) -> Option<Client6> {
         let code = u16::from_be_bytes([option[0], option[1]]);
         let length = usize::from(u16::from_be_bytes([option[2], option[3]]));
         let value = after.get(..length)?;
+        // In bounds: `get` above refused a length past the end.
         rest = &after[length..];
         if code == OPTION6_FQDN {
             let name = label(value.get(1..)?)?;

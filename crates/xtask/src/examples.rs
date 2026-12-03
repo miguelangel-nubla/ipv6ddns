@@ -263,3 +263,51 @@ fn every_link_of_the_documentation_leads_somewhere() {
         wrong.join("\n")
     );
 }
+
+/// The text of every Rust file under a directory.
+#[cfg(test)]
+fn sources(dir: &Path, into: &mut String) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            sources(&path, into);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            into.push_str(&std::fs::read_to_string(&path).unwrap_or_default());
+        }
+    }
+}
+
+#[test]
+fn every_metric_the_documentation_names_is_in_the_code() {
+    let mut code = String::new();
+    sources(&root().join("crates/ipv6ddns/src"), &mut code);
+    let mut wrong = Vec::new();
+    for page in pages() {
+        let text = std::fs::read_to_string(&page).unwrap_or_default();
+        let name = page
+            .strip_prefix(root())
+            .unwrap_or(&page)
+            .display()
+            .to_string();
+        for (at, _) in text.match_indices("ipv6ddns_") {
+            // A Home Assistant entity id, as sensor.ipv6ddns_www_example_com_addresses, is
+            // the device's name and a domain, not a metric.
+            if text[..at].ends_with('.') {
+                continue;
+            }
+            let metric: String = text[at..]
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+                .collect();
+            if !code.contains(&metric) {
+                wrong.push(format!("{name}: {metric}"));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} metrics the code has not:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}

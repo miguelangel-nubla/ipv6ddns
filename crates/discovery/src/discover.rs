@@ -78,6 +78,8 @@ impl Discovery {
 
     /// Waits for every task of the discovery to end, once its `stop` was cancelled.
     pub async fn stopped(mut self) {
+        // Every task returns once `stop` is cancelled, whatever senders of reports are left;
+        // this one goes first anyway.
         drop(self.reports);
         while self.tasks.join_next().await.is_some() {}
     }

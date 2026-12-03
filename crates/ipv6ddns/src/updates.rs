@@ -827,6 +827,8 @@ fn load_names(file: &Path, origin: &Name) -> Result<Names, String> {
                 .ok_or_else(|| wrong(&record))?;
             records.push(read);
         }
+        // A `sent` ahead of the clock (one set back since) counts as now: the name gets its
+        // whole lease again, and never more.
         let left = lease_of(kept.ttl)
             .checked_sub(Duration::from_secs(wall.saturating_sub(kept.sent)))
             .filter(|left| !left.is_zero());

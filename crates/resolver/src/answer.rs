@@ -70,6 +70,10 @@ pub struct Pending {
     pub question: Query,
     /// The reply so far: the local CNAMEs.
     reply: Message,
+    /// The client's AD bit, asked upstream: a validating server sets AD in its answer only
+    /// when the query has AD or DO (RFC 6840 5.7). It is not in the reply, as a local answer
+    /// is not verified.
+    authentic_data: bool,
 }
 
 impl Pending {
@@ -80,6 +84,7 @@ impl Pending {
         let mut message = Message::new(0, MessageType::Query, OpCode::Query);
         message.metadata.recursion_desired = self.reply.metadata.recursion_desired;
         message.metadata.checking_disabled = self.reply.metadata.checking_disabled;
+        message.metadata.authentic_data = self.authentic_data;
         message.add_query(self.question.clone());
         if let Some(edns) = &self.reply.edns {
             message.set_edns(edns.clone());
@@ -546,6 +551,7 @@ impl View {
                 route: self.route(question.name()),
                 question: question.clone(),
                 reply,
+                authentic_data: query.metadata.authentic_data,
             });
         }
         let mut current = question.name().clone();
@@ -598,6 +604,7 @@ impl View {
                     route,
                     question,
                     reply,
+                    authentic_data: query.metadata.authentic_data,
                 });
             };
             reply.metadata.authoritative = true;
@@ -883,6 +890,20 @@ mod tests {
     }
 
     #[test]
+    fn the_clients_ad_bit_is_asked_upstream_for_its_answer_to_have_it() {
+        // A validating upstream sets AD only when the query has AD or DO (RFC 6840 5.7).
+        let now = Instant::now();
+        for ad in [true, false] {
+            let mut asked = query("www.example.org.", RecordType::A);
+            asked.metadata.authentic_data = ad;
+            let Step::Ask(pending) = view(now).answer(&asked, true, now) else {
+                panic!()
+            };
+            assert_eq!(pending.upstream().metadata.authentic_data, ad);
+        }
+    }
+
+    #[test]
     fn a_cname_is_followed_among_the_local_names_and_asked_upstream_past_them() {
         assert_eq!(
             ask("files.lan.example.com.", RecordType::A),
@@ -891,6 +912,11 @@ mod tests {
         assert_eq!(
             ask("files.lan.example.com.", RecordType::CNAME),
             "Local aa NoError [files.lan.example.com. 60 CNAME nas.lan.example.com.] []"
+        );
+        assert_eq!(
+            ask("files.lan.example.com.", RecordType::ANY),
+            "Local aa NoError [files.lan.example.com. 60 CNAME nas.lan.example.com.] []",
+            "the CNAME is the answer to ANY, and not followed"
         );
         assert_eq!(
             ask("files.lan.example.com.", RecordType::MX),

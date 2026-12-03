@@ -254,6 +254,8 @@ fn frames(mut buffer: &[u8], index: u32, own: Mac) -> Vec<Frame> {
                 });
             }
         }
+        // Only the kernel writes these headers, and its header length is never below 18, so
+        // each record moves on; every slice above is taken with get, so none panics.
         let next = (header_length + captured).div_ceil(4) * 4;
         buffer = buffer.get(next..).unwrap_or_default();
     }
