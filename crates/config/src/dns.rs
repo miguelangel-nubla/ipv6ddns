@@ -175,7 +175,8 @@ pub struct Resolver {
     pub upstream: Vec<Upstream>,
     /// The servers that look up an upstream given by host name, and nothing else.
     pub bootstrap: Vec<SocketAddr>,
-    pub cache_size: usize,
+    /// How it keeps its upstream servers' answers.
+    pub cache: resolver::Policy,
     /// Its own records, of names outside its zones.
     pub records: BTreeMap<Name, Vec<Record>>,
     pub private_reverse: PrivateReverse,
@@ -324,9 +325,9 @@ pub(crate) struct ResolverSection {
     /// address.
     #[serde(default)]
     bootstrap: Option<OneOrMany>,
-    /// How many answers of its upstream servers it keeps. Default: 10000.
+    /// How it keeps the answers of its upstream servers.
     #[serde(default)]
-    cache_size: Option<usize>,
+    cache: Option<CacheSection>,
     /// Its own records, of names outside its zones, each written in full, as
     /// `www.example.com. CNAME nas.lan.example.com.`.
     #[serde(default)]
@@ -463,6 +464,82 @@ pub(crate) struct BlockSection {
     /// How long a client keeps a blocked answer, from a second to a day. Default: 1m.
     #[serde(default)]
     ttl: Option<Span>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+/// The cache of a resolver's upstream answers.
+pub(crate) struct CacheSection {
+    /// How many answers it keeps, the stale with the rest: 0 for none. Default: 10000.
+    #[serde(default)]
+    size: Option<usize>,
+    /// Whether an answer asked in the last tenth of its TTL, of 10 seconds or more, is asked
+    /// again behind it, so that it doesn't end while it is used. Default: true.
+    #[serde(default)]
+    prefetch: Option<bool>,
+    /// Answers kept after their TTL ends, to tell when upstream fails (RFC 8767).
+    #[serde(default)]
+    stale: Option<StaleSection>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+/// Answers kept stale: of records only, never that there is no such name or no data.
+pub(crate) struct StaleSection {
+    /// How long an answer is kept after it ends, up to 7d: 0 for not at all. Default: 1d.
+    #[serde(default)]
+    keep: Option<Span>,
+    /// When one is told, with a TTL of 30 seconds: `on_failure`, when upstream fails or is
+    /// slower than 1.8 seconds, or `at_once`, while upstream is asked behind it. Default:
+    /// on_failure.
+    #[serde(default)]
+    answer: Option<StaleAnswerSetting>,
+}
+
+#[derive(Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum StaleAnswerSetting {
+    OnFailure,
+    AtOnce,
+}
+
+/// The cache of a resolver, as it is written.
+fn cache(
+    section: Option<CacheSection>,
+    path: &str,
+    problems: &mut Vec<Problem>,
+) -> resolver::Policy {
+    let default = resolver::Policy::default();
+    let Some(section) = section else {
+        return default;
+    };
+    let stale = section.stale.unwrap_or(StaleSection {
+        keep: None,
+        answer: None,
+    });
+    let keep = stale.keep.map_or(default.keep, |span| span.0);
+    if keep > Duration::from_secs(7 * 86400) {
+        problems.push(Problem::at(
+            &format!("{path}.cache.stale.keep"),
+            "more than 7 days is longer than an answer that ended is any use: write a day or a few, as keep: 1d, or 0 for none",
+        ));
+    }
+    let answer = match stale.answer {
+        Some(StaleAnswerSetting::AtOnce) => resolver::StaleAnswer::AtOnce,
+        _ => resolver::StaleAnswer::OnFailure,
+    };
+    if keep.is_zero() && answer == resolver::StaleAnswer::AtOnce {
+        problems.push(Problem::at(
+            &format!("{path}.cache.stale.answer"),
+            "with keep: 0 nothing is kept stale to answer: leave answer out, or keep answers a while, as keep: 1d",
+        ));
+    }
+    resolver::Policy {
+        size: section.size.unwrap_or(default.size),
+        prefetch: section.prefetch.unwrap_or(default.prefetch),
+        keep,
+        answer,
+    }
 }
 
 #[derive(Clone, Copy, Deserialize, schemars::JsonSchema)]
@@ -1055,6 +1132,7 @@ pub(crate) fn resolvers(
             }
         };
         let allow = allow(section.allow, &format!("{path}.allow"), problems);
+        let cache = cache(section.cache, &path, problems);
         resolvers.insert(
             name,
             Resolver {
@@ -1062,7 +1140,7 @@ pub(crate) fn resolvers(
                 allow,
                 upstream: servers,
                 bootstrap,
-                cache_size: section.cache_size.unwrap_or(10000),
+                cache,
                 records,
                 private_reverse: match section.private_reverse {
                     Some(PrivateReverseSetting::Forward) => PrivateReverse::Forward,

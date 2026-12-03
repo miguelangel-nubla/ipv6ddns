@@ -1,5 +1,7 @@
 //! The cache of what upstream answered: each answer for as long as its records say, and
-//! never across a restart.
+//! never across a restart. An answer asked near its end is told to be asked again before it
+//! ends, and one that has ended may be kept a while longer, stale, for when upstream fails
+//! (RFC 8767).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -10,6 +12,55 @@ use hickory_proto::rr::{DNSClass, Name, RData, RecordType};
 /// The longest an answer with records is kept, and one without.
 const LONGEST: u32 = 86400;
 const LONGEST_WITHOUT: u32 = 3600;
+/// The TTL of a stale answer, as RFC 8767 recommends.
+pub const STALE_TTL: u32 = 30;
+/// An answer is asked again before it ends when it is asked in the last tenth of its TTL, and
+/// that TTL is this long at the least: of a shorter one, the asking would be most of it.
+const PREFETCH_LEAST: u32 = 10;
+
+/// When a stale answer is told.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum StaleAnswer {
+    /// When upstream fails, or is slower than the client's time.
+    #[default]
+    OnFailure,
+    /// At once, while upstream is asked again behind it.
+    AtOnce,
+}
+
+/// How a cache keeps its answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Policy {
+    /// How many answers it keeps, the stale with the rest: of none, it keeps nothing.
+    pub size: usize,
+    /// Whether an answer asked in the last tenth of its TTL is asked again before it ends.
+    pub prefetch: bool,
+    /// How long an answer with records is kept after it ends, stale: of none, not at all.
+    pub keep: Duration,
+    pub answer: StaleAnswer,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            size: 10000,
+            prefetch: true,
+            keep: Duration::from_secs(86400),
+            answer: StaleAnswer::OnFailure,
+        }
+    }
+}
+
+/// What the cache has of a question.
+#[derive(Debug)]
+pub enum Hit {
+    /// An answer that has not ended, with its TTLs less the time it was kept. `refresh`, when
+    /// it is to be asked again now, behind it: it is told once until it is put or let go.
+    Fresh { answer: Message, refresh: bool },
+    /// An answer that has ended and is kept stale, with its TTLs at 30 seconds. `refresh` as
+    /// above, of one told at once.
+    Stale { answer: Message, refresh: bool },
+}
 
 /// What tells one answer from another: the same name and type asked with the DO or CD bit,
 /// or without the RD bit, is another answer.
@@ -29,13 +80,31 @@ struct Kept {
     seconds: u32,
     /// When it was last asked for, in the order of the asking.
     used: u64,
+    /// What sets it apart among those that end at the same time.
+    serial: u64,
+    /// Whether it is being asked again.
+    refreshing: bool,
+}
+
+impl Kept {
+    fn end(&self) -> Instant {
+        self.since + Duration::from_secs(u64::from(self.seconds))
+    }
+
+    /// Whether it has records: an answer that there is no such name, or no data, is never
+    /// kept stale.
+    fn positive(&self) -> bool {
+        !self.answer.answers.is_empty()
+    }
 }
 
 pub struct Cache {
-    size: usize,
+    policy: Policy,
     kept: HashMap<Key, Kept>,
     /// By when each was last asked for: the first is the one to drop.
     order: BTreeMap<u64, Key>,
+    /// By when each ends: the first that has ended is dropped before any other.
+    ends: BTreeMap<(Instant, u64), Key>,
     uses: u64,
 }
 
@@ -73,22 +142,43 @@ fn lifetime(answer: &Message) -> Option<u32> {
 }
 
 impl Cache {
-    /// A cache of that many answers: of none, it keeps nothing.
+    /// A cache of that many answers, kept for their TTLs and no longer, and never asked
+    /// again before they end: of none, it keeps nothing.
     pub fn new(size: usize) -> Self {
-        Self {
+        Self::with(Policy {
             size,
+            prefetch: false,
+            keep: Duration::ZERO,
+            answer: StaleAnswer::OnFailure,
+        })
+    }
+
+    pub fn with(policy: Policy) -> Self {
+        Self {
+            policy,
             kept: HashMap::new(),
             order: BTreeMap::new(),
+            ends: BTreeMap::new(),
             uses: 0,
         }
     }
 
+    pub fn policy(&self) -> Policy {
+        self.policy
+    }
+
+    /// How many answers it keeps, stale or not.
     pub fn len(&self) -> usize {
         self.kept.len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.kept.is_empty()
+    }
+
+    /// How many of them have ended, and are kept stale.
+    pub fn stale(&self, now: Instant) -> usize {
+        self.ends.range(..=(now, u64::MAX)).count()
     }
 
     fn key(question: &Message) -> Option<Key> {
@@ -106,98 +196,157 @@ impl Cache {
         })
     }
 
+    /// How long one is kept after it ends.
+    fn keep(&self, kept: &Kept) -> Duration {
+        if kept.positive() {
+            self.policy.keep
+        } else {
+            Duration::ZERO
+        }
+    }
+
+    fn remove(&mut self, key: &Key) -> Option<Kept> {
+        let kept = self.kept.remove(key)?;
+        self.order.remove(&kept.used);
+        self.ends.remove(&(kept.end(), kept.serial));
+        Some(kept)
+    }
+
     /// The answer kept of a question, as upstream would answer it now: its TTLs less the
-    /// seconds it was kept, and never under one.
+    /// seconds it was kept, and never under one. None of one that has ended.
     pub fn get(&mut self, question: &Message, now: Instant) -> Option<Message> {
+        match self.lookup(question, now)? {
+            Hit::Fresh { answer, .. } => Some(answer),
+            Hit::Stale { .. } => None,
+        }
+    }
+
+    /// What is kept of a question: an answer that has not ended, or one kept stale. One kept
+    /// past its time is dropped.
+    pub fn lookup(&mut self, question: &Message, now: Instant) -> Option<Hit> {
         let key = Self::key(question)?;
-        let kept = self.kept.get_mut(&key)?;
-        let elapsed =
-            u32::try_from(now.saturating_duration_since(kept.since).as_secs()).unwrap_or(u32::MAX);
-        if elapsed >= kept.seconds {
-            let used = kept.used;
-            self.kept.remove(&key);
-            self.order.remove(&used);
+        let kept = self.kept.get(&key)?;
+        let fresh = kept.end() > now;
+        if !fresh && kept.end() + self.keep(kept) <= now {
+            self.remove(&key);
             return None;
         }
+        let policy = self.policy;
+        let kept = self.kept.get_mut(&key)?;
+        let elapsed = now.saturating_duration_since(kept.since);
         self.uses += 1;
         self.order.remove(&kept.used);
         kept.used = self.uses;
         self.order.insert(self.uses, key);
         let mut answer = kept.answer.clone();
-        for record in answer
-            .answers
-            .iter_mut()
-            .chain(&mut answer.authorities)
-            .chain(&mut answer.additionals)
-        {
-            record.ttl = record.ttl.saturating_sub(elapsed).max(1);
+        let records = |answer: &mut Message, ttl: &dyn Fn(u32) -> u32| {
+            for record in answer
+                .answers
+                .iter_mut()
+                .chain(&mut answer.authorities)
+                .chain(&mut answer.additionals)
+            {
+                record.ttl = ttl(record.ttl);
+            }
+        };
+        if !fresh {
+            let refresh = policy.answer == StaleAnswer::AtOnce && !kept.refreshing;
+            kept.refreshing |= refresh;
+            records(&mut answer, &|_| STALE_TTL);
+            return Some(Hit::Stale { answer, refresh });
         }
+        let elapsed = u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX);
+        let left = kept.seconds - elapsed.min(kept.seconds);
+        // In the last tenth of its time.
+        let refresh = policy.prefetch
+            && kept.seconds >= PREFETCH_LEAST
+            && u64::from(left) * 10 <= u64::from(kept.seconds)
+            && !kept.refreshing;
+        kept.refreshing |= refresh;
+        records(&mut answer, &|ttl| ttl.saturating_sub(elapsed).max(1));
         // No such name, or no data, is told for as long as it is kept, as its SOA says.
         if answer.answers.is_empty() {
-            let left = (kept.seconds - elapsed).max(1);
+            let left = left.max(1);
             for record in &mut answer.authorities {
                 if record.record_type() == RecordType::SOA {
                     record.ttl = left;
                 }
             }
         }
-        Some(answer)
+        Some(Hit::Fresh { answer, refresh })
+    }
+
+    /// That a question being asked again got no answer to keep: it may be asked again.
+    pub fn let_go(&mut self, question: &Message) {
+        if let Some(kept) = Self::key(question).and_then(|key| self.kept.get_mut(&key)) {
+            kept.refreshing = false;
+        }
     }
 
     /// Keeps what upstream answered to a question, when it may be kept. One that is full drops
-    /// the answer that was asked for longest ago.
+    /// a stale answer first, the one that ended longest ago, and otherwise the answer that was
+    /// asked for longest ago. A failure keeps what was there, stale or not.
     pub fn put(&mut self, question: &Message, answer: &Message, now: Instant) {
-        let (Some(key), Some(seconds)) = (Self::key(question), lifetime(answer)) else {
+        let Some(key) = Self::key(question) else {
             return;
         };
-        if self.size == 0 {
+        let Some(seconds) = lifetime(answer) else {
+            self.let_go(question);
+            return;
+        };
+        if self.policy.size == 0 {
             return;
         }
-        if let Some(before) = self.kept.remove(&key) {
-            self.order.remove(&before.used);
-        }
-        while self.kept.len() >= self.size {
-            let Some((_, oldest)) = self.order.pop_first() else {
+        self.remove(&key);
+        while self.kept.len() >= self.policy.size {
+            let ended = self
+                .ends
+                .first_key_value()
+                .filter(|((end, _), _)| *end <= now)
+                .map(|(_, key)| key.clone());
+            let Some(oldest) =
+                ended.or_else(|| self.order.first_key_value().map(|(_, key)| key.clone()))
+            else {
                 break;
             };
-            self.kept.remove(&oldest);
+            self.remove(&oldest);
         }
         self.uses += 1;
+        let kept = Kept {
+            answer: answer.clone(),
+            since: now,
+            seconds,
+            used: self.uses,
+            serial: self.uses,
+            refreshing: false,
+        };
         self.order.insert(self.uses, key.clone());
-        self.kept.insert(
-            key,
-            Kept {
-                answer: answer.clone(),
-                since: now,
-                seconds,
-                used: self.uses,
-            },
-        );
+        self.ends.insert((kept.end(), kept.serial), key.clone());
+        self.kept.insert(key, kept);
     }
 
-    /// Drops what is over, so that the count is of what would be answered. It returns when the
-    /// next ends: for whoever counts, not for the answers, which are checked when asked.
+    /// Drops what is over, and what is stale past its time, so that the count is of what is
+    /// kept. It returns when the next ends: for whoever counts, not for the answers, which are
+    /// checked when asked.
     pub fn sweep(&mut self, now: Instant) -> Option<Duration> {
         let over: Vec<Key> = self
-            .kept
-            .iter()
-            .filter(|(_, kept)| {
-                now.saturating_duration_since(kept.since).as_secs() >= u64::from(kept.seconds)
+            .ends
+            .range(..=(now, u64::MAX))
+            .filter_map(|(_, key)| {
+                let kept = self.kept.get(key)?;
+                (kept.end() + self.keep(kept) <= now).then(|| key.clone())
             })
-            .map(|(key, _)| key.clone())
             .collect();
         for key in over {
-            if let Some(kept) = self.kept.remove(&key) {
-                self.order.remove(&kept.used);
-            }
+            self.remove(&key);
         }
-        self.kept
-            .values()
-            .map(|kept| {
-                (kept.since + Duration::from_secs(u64::from(kept.seconds)))
-                    .saturating_duration_since(now)
-            })
-            .min()
+        self.ends
+            .range((
+                std::ops::Bound::Excluded((now, u64::MAX)),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .map(|((end, _), _)| end.saturating_duration_since(now))
     }
 }
 
@@ -392,5 +541,160 @@ mod tests {
         assert_eq!(soa_ttl("x.example.org.", 300), None);
         assert_eq!(soa_ttl("y.example.org.", 0), Some(60), "no data, as kept");
         assert_eq!(soa_ttl("y.example.org.", 59), Some(1));
+    }
+
+    fn kept_with(prefetch: bool, keep: u64, answer: StaleAnswer, size: usize) -> Cache {
+        Cache::with(Policy {
+            size,
+            prefetch,
+            keep: Duration::from_secs(keep),
+            answer,
+        })
+    }
+
+    fn told(hit: Option<Hit>) -> Option<(&'static str, u32, bool)> {
+        hit.map(|hit| match hit {
+            Hit::Fresh { answer, refresh } => ("fresh", answer.answers[0].ttl, refresh),
+            Hit::Stale { answer, refresh } => ("stale", answer.answers[0].ttl, refresh),
+        })
+    }
+
+    #[test]
+    fn an_answer_is_prefetched_in_its_last_tenth_once_until_put_or_let_go() {
+        let now = Instant::now();
+        let at = |seconds: u64| now + Duration::from_secs(seconds);
+        let mut cache = kept_with(true, 0, StaleAnswer::OnFailure, 10);
+        let asked = question("www.example.org.");
+        cache.put(&asked, &answer("www.example.org.", 100), now);
+        assert_eq!(
+            told(cache.lookup(&asked, at(89))),
+            Some(("fresh", 11, false))
+        );
+        assert_eq!(
+            told(cache.lookup(&asked, at(90))),
+            Some(("fresh", 10, true)),
+            "the last tenth"
+        );
+        assert_eq!(
+            told(cache.lookup(&asked, at(91))),
+            Some(("fresh", 9, false)),
+            "once while it is asked"
+        );
+        cache.let_go(&asked);
+        assert_eq!(
+            told(cache.lookup(&asked, at(92))),
+            Some(("fresh", 8, true)),
+            "again once let go"
+        );
+        // A failure upstream lets it go too, and keeps the answer.
+        cache.put(&asked, &nothing(ResponseCode::ServFail, None), at(92));
+        assert_eq!(told(cache.lookup(&asked, at(93))), Some(("fresh", 7, true)));
+        cache.put(&asked, &answer("www.example.org.", 100), at(94));
+        assert_eq!(
+            told(cache.lookup(&asked, at(95))),
+            Some(("fresh", 99, false)),
+            "the new answer"
+        );
+
+        // A TTL under ten seconds is never prefetched, nor anything without prefetch.
+        cache.put(&asked, &answer("www.example.org.", 9), now);
+        assert_eq!(told(cache.lookup(&asked, at(8))), Some(("fresh", 1, false)));
+        let mut off = kept_with(false, 0, StaleAnswer::OnFailure, 10);
+        off.put(&asked, &answer("www.example.org.", 100), now);
+        assert_eq!(told(off.lookup(&asked, at(95))), Some(("fresh", 5, false)));
+    }
+
+    #[test]
+    fn an_answer_that_ended_is_kept_stale_with_a_ttl_of_30_until_keep_is_over() {
+        let now = Instant::now();
+        let at = |seconds: u64| now + Duration::from_secs(seconds);
+        let asked = question("www.example.org.");
+        let mut cache = kept_with(true, 3600, StaleAnswer::OnFailure, 10);
+        cache.put(&asked, &answer("www.example.org.", 60), now);
+        assert_eq!(cache.get(&asked, at(60)), None, "get tells no stale answer");
+        assert_eq!(
+            told(cache.lookup(&asked, at(60))),
+            Some(("stale", 30, false)),
+            "on failure, the asker asks upstream itself"
+        );
+        assert_eq!(cache.stale(at(60)), 1);
+        assert_eq!(cache.sweep(at(3659)), None);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(
+            told(cache.lookup(&asked, at(3659))),
+            Some(("stale", 30, false))
+        );
+        assert_eq!(told(cache.lookup(&asked, at(3660))), None, "past keep");
+        assert!(cache.is_empty());
+        cache.put(&asked, &answer("www.example.org.", 60), now);
+        cache.sweep(at(3660));
+        assert!(cache.is_empty(), "a sweep drops it past keep too");
+
+        // Told at once, it is refreshed once.
+        let mut at_once = kept_with(true, 3600, StaleAnswer::AtOnce, 10);
+        at_once.put(&asked, &answer("www.example.org.", 60), now);
+        assert_eq!(
+            told(at_once.lookup(&asked, at(100))),
+            Some(("stale", 30, true))
+        );
+        assert_eq!(
+            told(at_once.lookup(&asked, at(101))),
+            Some(("stale", 30, false))
+        );
+
+        // Without keep, it ends with its TTL.
+        let mut none = kept_with(true, 0, StaleAnswer::AtOnce, 10);
+        none.put(&asked, &answer("www.example.org.", 60), now);
+        assert_eq!(told(none.lookup(&asked, at(60))), None);
+    }
+
+    #[test]
+    fn no_such_name_and_no_data_are_never_kept_stale() {
+        let now = Instant::now();
+        let mut cache = kept_with(true, 3600, StaleAnswer::AtOnce, 10);
+        let asked = question("x.example.org.");
+        cache.put(
+            &asked,
+            &nothing(ResponseCode::NXDomain, Some((300, 300))),
+            now,
+        );
+        assert!(
+            cache
+                .lookup(&asked, now + Duration::from_secs(299))
+                .is_some()
+        );
+        assert!(
+            cache
+                .lookup(&asked, now + Duration::from_secs(300))
+                .is_none()
+        );
+        assert!(cache.is_empty());
+        cache.put(&asked, &nothing(ResponseCode::NoError, Some((60, 60))), now);
+        assert_eq!(cache.sweep(now + Duration::from_secs(60)), None);
+        assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn a_full_cache_drops_a_stale_answer_before_any_other() {
+        let now = Instant::now();
+        let at = |seconds: u64| now + Duration::from_secs(seconds);
+        let mut cache = kept_with(true, 86400, StaleAnswer::OnFailure, 3);
+        let a = question("a.example.org.");
+        let b = question("b.example.org.");
+        let c = question("c.example.org.");
+        let d = question("d.example.org.");
+        cache.put(&a, &answer("a.example.org.", 1000), now);
+        cache.put(&b, &answer("b.example.org.", 10), now);
+        cache.put(&c, &answer("c.example.org.", 1000), now);
+        // b is the last asked, and stale.
+        assert!(matches!(cache.lookup(&b, at(20)), Some(Hit::Stale { .. })));
+        cache.put(&d, &answer("d.example.org.", 1000), at(20));
+        assert_eq!(cache.len(), 3);
+        assert!(cache.lookup(&b, at(20)).is_none(), "the stale one went");
+        assert!(cache.get(&a, at(20)).is_some(), "not the least asked");
+        // With none stale, the least asked goes.
+        cache.put(&b, &answer("b.example.org.", 1000), at(20));
+        assert!(cache.get(&c, at(20)).is_none());
+        assert_eq!(cache.len(), 3);
     }
 }

@@ -20,7 +20,7 @@ use std::time::Instant;
 
 pub use answer::{Kind, Pending, Reply, Route, Step, UDP_SIZE, udp_limit, wire};
 pub use blocklist::Blocklist;
-pub use cache::Cache;
+pub use cache::{Cache, Hit, Policy, STALE_TTL, StaleAnswer};
 pub use hickory_proto::op::Message;
 pub use hickory_proto::rr::{Name, RData, Record};
 pub use records::parse as parse_records;
