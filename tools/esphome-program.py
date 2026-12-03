@@ -30,6 +30,9 @@ async def main():
     by_id = {entity.object_id: entity for entity in entities}
     assert sorted(by_id) == ["discovered_hosts", "home_vpn_lan_example_com_addresses", "update_now"], sorted(by_id)
     assert by_id["home_vpn_lan_example_com_addresses"].name == "vpn.lan.example.com addresses"
+    # A name's entities are many: Home Assistant adds them off. The device's own are on.
+    disabled = {key: entity.disabled_by_default for key, entity in by_id.items()}
+    assert disabled == {"discovered_hosts": False, "home_vpn_lan_example_com_addresses": True, "update_now": False}, disabled
     states = {}
     client.subscribe_states(lambda state: states.__setitem__(state.key, state))
     asked = []

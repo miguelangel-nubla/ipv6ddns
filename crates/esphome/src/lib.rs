@@ -54,6 +54,9 @@ pub struct Entity {
     pub kind: Kind,
     /// Whether it tells of the device itself, and not of what it is for.
     pub diagnostic: bool,
+    /// Whether Home Assistant adds it turned off, for its user to turn on: of entities there
+    /// are many of, of which a user wants a few.
+    pub disabled_by_default: bool,
 }
 
 impl Entity {
@@ -126,6 +129,7 @@ mod tests {
             name: String::new(),
             kind: Kind::Problem,
             diagnostic: false,
+            disabled_by_default: false,
         };
         // FNV-1 of "addresses", as ESPHome's fnv1_hash gives it. Go's ipv6ddns took FNV-1a.
         assert_eq!(entity("addresses").key(), 0xb79c_71db);
