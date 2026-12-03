@@ -1,0 +1,572 @@
+//! `--explain`: why the tasks of a configuration take or leave each address of a host.
+//!
+//! The configuration is the one read, as it is on the disk now, which may be one not yet
+//! running. The hosts are those the running ipv6ddns knows: it is asked for its
+//! `/status.json`, at the first entry of its web server's listeners that answers, and the hosts
+//! are made again from it, with how each address was seen. Each filter of each task is then
+//! tried on each address by [`crate::desired::verdict`], the test the records are made by, and
+//! the names are those [`crate::desired::traced`] gives.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::net::IpAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use config::Config;
+use config::dns::{At, Scheme};
+use discovery::{
+    Address, Announced, Host, HostName, Interface, Listing, Mac, Name, Origin, Protocol, Record,
+    Reporter, Service, Snapshot, Way,
+};
+use serde_json::Value;
+use tokio::time::Instant;
+
+use crate::desired::{self, Given};
+
+/// How long the running ipv6ddns is waited for, at each address.
+const WAIT: Duration = Duration::from_secs(5);
+
+/// The addresses of `/status.json` of the configuration's web server, in the order its
+/// listeners' entries are written: one listening on every address is asked on the loopback.
+pub fn urls(config: &Config) -> Vec<String> {
+    let Some(web) = &config.web else {
+        return Vec::new();
+    };
+    let mut urls = Vec::new();
+    for listener in web
+        .listeners
+        .iter()
+        .filter_map(|name| config.listeners.get(name))
+    {
+        for entry in &listener.listen {
+            let scheme = match entry.scheme {
+                Scheme::Http => "http",
+                Scheme::Https => "https",
+                _ => continue,
+            };
+            let host = match &entry.at {
+                At::Every => "127.0.0.1".to_string(),
+                At::Address(IpAddr::V4(ip)) if ip.is_unspecified() => "127.0.0.1".to_string(),
+                At::Address(IpAddr::V6(ip)) if ip.is_unspecified() => "[::1]".to_string(),
+                At::Address(IpAddr::V4(ip)) => ip.to_string(),
+                At::Address(IpAddr::V6(ip)) => format!("[{ip}]"),
+                At::Host(name) => name.clone(),
+                // A network has no one address to ask at.
+                At::Network(_) => continue,
+            };
+            urls.push(format!("{scheme}://{host}:{}/status.json", entry.port));
+        }
+    }
+    urls
+}
+
+/// Asks the running ipv6ddns for its `/status.json`: at the first of [`urls`] that answers.
+pub async fn fetch(config: &Config) -> Result<Value, String> {
+    let urls = urls(config);
+    if urls.is_empty() {
+        return Err("the configuration has no web server to ask the running ipv6ddns at: --explain reads its hosts from /status.json, so write the web: block, with a listener of an http:// entry".to_string());
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Its own certificate is of a name, and it is asked at an address: what is read is the
+    // report, and nothing is sent.
+    let client = reqwest::Client::builder()
+        .timeout(WAIT)
+        .no_proxy()
+        .danger_accept_invalid_certs(true)
+        .build()
+        .map_err(|error| format!("no HTTP client: {error}"))?;
+    let mut failed = Vec::new();
+    for url in &urls {
+        let answer = async {
+            let response = client.get(url).send().await?.error_for_status()?;
+            response.json::<Value>().await
+        };
+        match answer.await {
+            Ok(status) => return Ok(status),
+            Err(error) => failed.push(format!("{url}: {error}")),
+        }
+    }
+    Err(format!(
+        "the running ipv6ddns can't be asked for its hosts: {}",
+        failed.join("; ")
+    ))
+}
+
+/// How an address was seen, as `/status.json` says it: `ndp:answered on eth0`, `reported by
+/// router from leases on bridge`, or `own on eth0`. A plugin's type is the configuration's.
+fn origin(text: &str, config: &Config) -> Option<Origin> {
+    if let Some(on) = text.strip_prefix("own on ") {
+        return Some(Origin::Own {
+            on: Interface::new(on),
+        });
+    }
+    if let Some(rest) = text.strip_prefix("reported by ") {
+        let (by, rest) = rest.rsplit_once(" from ")?;
+        let (from, on) = match rest.split_once(" on ") {
+            Some((from, on)) => (from, Some(Interface::new(on))),
+            None => (rest, None),
+        };
+        let from = [Listing::Neighbors, Listing::Leases]
+            .into_iter()
+            .find(|listing| listing.name() == from)?;
+        let by = if by == "kernel" {
+            Reporter::kernel()
+        } else {
+            let kind = config
+                .plugins
+                .get(by)
+                .map_or(by, |plugin| plugin.settings.kind());
+            Reporter::plugin(by, kind)
+        };
+        return Some(Origin::Reported { by, from, on });
+    }
+    let (how, on) = text.split_once(" on ")?;
+    let (protocol, way) = how.split_once(':')?;
+    let protocol = [
+        Protocol::Ndp,
+        Protocol::Ping,
+        Protocol::Arp,
+        Protocol::Mdns,
+        Protocol::Llmnr,
+        Protocol::Netbios,
+        Protocol::Dhcp,
+        Protocol::Lldp,
+        Protocol::Ssdp,
+        Protocol::Wsd,
+        Protocol::Dns,
+    ]
+    .into_iter()
+    .find(|known| known.name() == protocol)?;
+    let way = [Way::Announced, Way::Answered, Way::Heard]
+        .into_iter()
+        .find(|known| known.name() == way)?;
+    Some(Origin::Protocol {
+        protocol,
+        way,
+        on: Interface::new(on),
+    })
+}
+
+/// The hosts and what the sources give, made again of a `/status.json`: what a filter tests,
+/// with no time but now.
+pub fn read(status: &Value, config: &Config) -> Result<(Snapshot, Given), String> {
+    let wrong = |what: &str| {
+        format!("the running ipv6ddns's /status.json is not as this one reads it: {what}")
+    };
+    let now = Instant::now();
+    let later = now + Duration::from_secs(3600);
+    let strings = |value: &Value| -> Vec<String> {
+        value
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mut hosts = BTreeMap::new();
+    for host in status["hosts"]
+        .as_array()
+        .ok_or_else(|| wrong("no hosts"))?
+    {
+        let mac: Mac = host["mac"]
+            .as_str()
+            .and_then(|mac| mac.parse().ok())
+            .ok_or_else(|| wrong("a host with no MAC"))?;
+        let mut addresses = BTreeMap::new();
+        for address in host["addresses"].as_array().into_iter().flatten() {
+            let Some(ip) = address["address"]
+                .as_str()
+                .and_then(|ip| ip.parse::<IpAddr>().ok())
+            else {
+                continue;
+            };
+            let records = strings(&address["seen"])
+                .iter()
+                .filter_map(|seen| origin(seen, config))
+                .map(|origin| Record {
+                    origin,
+                    first_seen: now,
+                    last_seen: now,
+                    expires: Some(later),
+                })
+                .collect();
+            addresses.insert(
+                ip,
+                Address {
+                    ip,
+                    records,
+                    expires: Some(later),
+                    own: address["own"].as_bool().unwrap_or(false),
+                    temporary: address["temporary"].as_bool().unwrap_or(false),
+                },
+            );
+        }
+        let names = host["names"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|name| HostName::clean(name["name"].as_str()?))
+            .map(|name| {
+                let named = Name {
+                    name: name.clone(),
+                    said: Vec::new(),
+                    first_seen: now,
+                    expires: later,
+                };
+                (name, named)
+            })
+            .collect();
+        let services = host["services"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|service| Service {
+                service: Announced {
+                    kind: service["type"].as_str().unwrap_or_default().to_string(),
+                    instance: service["instance"].as_str().unwrap_or_default().to_string(),
+                    port: service["port"]
+                        .as_u64()
+                        .and_then(|port| u16::try_from(port).ok())
+                        .unwrap_or_default(),
+                    target: service["host"].as_str().unwrap_or_default().to_string(),
+                    txt: Vec::new(),
+                },
+                on: strings(&service["on"])
+                    .iter()
+                    .map(|on| Interface::new(on))
+                    .collect(),
+                first_seen: now,
+                last_seen: now,
+                expires: later,
+            })
+            .collect();
+        hosts.insert(
+            mac,
+            Arc::new(Host {
+                mac,
+                addresses,
+                names,
+                services,
+            }),
+        );
+    }
+    let mut given = Given::default();
+    for (name, source) in status["sources"].as_object().into_iter().flatten() {
+        let addresses = strings(&source["addresses"])
+            .iter()
+            .filter_map(|ip| ip.parse().ok())
+            .collect();
+        given.addresses.insert(name.clone(), addresses);
+        if let Some(prefix) = source["prefix"].as_str().and_then(|p| p.parse().ok()) {
+            given.prefixes.insert(name.clone(), prefix);
+        }
+    }
+    Ok((
+        Snapshot {
+            generation: 0,
+            hosts,
+        },
+        given,
+    ))
+}
+
+/// What each filter of each task says of each address of the hosts the query is: a MAC, an
+/// address, one of a host's names, or a name a task gives it.
+pub fn explain(
+    config: &Config,
+    snapshot: &Snapshot,
+    given: &Given,
+    query: &str,
+) -> Result<String, String> {
+    let (_, trace) = desired::traced(config, snapshot, given);
+    let query = query.trim();
+    let wanted: Vec<&Host> = if let Ok(mac) = query.parse::<Mac>() {
+        snapshot
+            .hosts
+            .get(&mac)
+            .map(|host| &**host)
+            .into_iter()
+            .collect()
+    } else if let Ok(ip) = query.parse::<IpAddr>() {
+        snapshot
+            .hosts
+            .values()
+            .filter(|host| host.addresses.contains_key(&ip))
+            .map(|host| &**host)
+            .collect()
+    } else {
+        let name = HostName::clean(query);
+        let full = query.trim_end_matches('.').to_ascii_lowercase();
+        snapshot
+            .hosts
+            .values()
+            .filter(|host| {
+                name.as_ref()
+                    .is_some_and(|name| host.names.contains_key(name))
+                    || host.addresses.keys().any(|ip| {
+                        trace
+                            .of(host.mac, *ip)
+                            .iter()
+                            .any(|taken| taken.name.trim_end_matches('.') == full)
+                    })
+            })
+            .map(|host| &**host)
+            .collect()
+    };
+    if wanted.is_empty() {
+        return Err(format!(
+            "no host is {query} among the {} the running ipv6ddns knows: give a MAC, an address, or a name of a host",
+            snapshot.hosts.len()
+        ));
+    }
+    let mut out = String::new();
+    for (i, host) in wanted.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let names: Vec<&str> = host.names.keys().map(HostName::as_str).collect();
+        let _ = writeln!(
+            out,
+            "{}{}: {} addresses",
+            host.mac,
+            if names.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", names.join(", "))
+            },
+            host.addresses.len()
+        );
+        let width = host
+            .addresses
+            .keys()
+            .map(|ip| ip.to_string().len())
+            .max()
+            .unwrap_or(0);
+        for (name, task) in &config.tasks {
+            if task.hosts.is_empty() {
+                let _ = writeln!(out, "    task {name}: no filter, so no host");
+                continue;
+            }
+            let _ = writeln!(out, "    task {name}:");
+            for (n, filter) in task.hosts.iter().enumerate() {
+                let _ = writeln!(out, "        filter {}:", n + 1);
+                for address in host.addresses.values() {
+                    let said = match desired::verdict(filter, host, address, given) {
+                        None => {
+                            let names: Vec<&str> = trace
+                                .of(host.mac, address.ip)
+                                .into_iter()
+                                .filter(|taken| taken.task == *name)
+                                .map(|taken| taken.name.as_str())
+                                .collect();
+                            if names.is_empty() {
+                                "takes".to_string()
+                            } else {
+                                format!("takes  → {}", names.join(", "))
+                            }
+                        }
+                        Some(why) => format!("leaves: {why}"),
+                    };
+                    let _ = writeln!(
+                        out,
+                        "            {:<width$}  {said}",
+                        address.ip.to_string()
+                    );
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// `--explain`: asks the running ipv6ddns for its hosts, and says what the configuration's
+/// tasks make of those the query is.
+pub async fn run(config: &Config, query: &str) -> Result<String, String> {
+    let status = fetch(config).await?;
+    let (snapshot, given) = read(&status, config)?;
+    explain(config, &snapshot, &given, query)
+}
+
+#[cfg(test)]
+mod tests {
+    use config::Sources;
+
+    use super::*;
+
+    const CONFIG: &str = r#"
+listeners:
+  web:
+    listen:
+      - http://0.0.0.0:8080
+      - http://192.168.1.2:8081
+  lan:
+    listen:
+      - http://[::]:9090
+web:
+  listeners:
+    - web
+    - lan
+plugins:
+  router:
+    type: mikrotik
+    address: 192.168.1.1
+    username: u
+    password: p
+zones:
+  lan:
+    provider: technitium
+    url: http://192.168.1.2:5380
+    token: t
+    zone: lan
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+      - mac: 00:11:22:33:44:55
+        address:
+          seen:
+            - reported:
+                by: mikrotik
+                from: leases
+    names:
+      lan:
+        - nas
+  everyone:
+    hosts:
+      - address:
+          type:
+            - ula
+    names:
+      lan:
+        - "{hostname}"
+"#;
+
+    fn config() -> Config {
+        config::load(CONFIG, &Sources::none()).unwrap()
+    }
+
+    #[test]
+    fn the_running_instance_is_asked_at_each_entry_of_its_web_server() {
+        assert_eq!(
+            urls(&config()),
+            [
+                "http://127.0.0.1:8080/status.json",
+                "http://192.168.1.2:8081/status.json",
+                "http://[::1]:9090/status.json",
+            ]
+        );
+    }
+
+    #[test]
+    fn how_an_address_was_seen_is_read_back_as_it_was_said() {
+        let config = config();
+        for origin in [
+            Origin::Protocol {
+                protocol: Protocol::Ndp,
+                way: Way::Answered,
+                on: Interface::new("eth0"),
+            },
+            Origin::Protocol {
+                protocol: Protocol::Mdns,
+                way: Way::Announced,
+                on: Interface::new("br-lan"),
+            },
+            Origin::Reported {
+                by: Reporter::plugin("router", "mikrotik"),
+                from: Listing::Leases,
+                on: Some(Interface::new("bridge")),
+            },
+            Origin::Reported {
+                by: Reporter::kernel(),
+                from: Listing::Neighbors,
+                on: None,
+            },
+            Origin::Own {
+                on: Interface::new("eth0"),
+            },
+        ] {
+            assert_eq!(
+                super::origin(&origin.to_string(), &config),
+                Some(origin.clone())
+            );
+        }
+        assert_eq!(super::origin("smoke:signals on hill", &config), None);
+    }
+
+    fn status() -> Value {
+        serde_json::json!({
+            "hosts": [
+                {
+                    "mac": "00:11:22:33:44:55",
+                    "names": [{"name": "macmini"}],
+                    "addresses": [
+                        {"address": "2001:db8::55", "own": false, "temporary": false, "seen": ["ndp:answered on eth0"]},
+                        {"address": "192.168.1.55", "own": false, "temporary": false, "seen": ["reported by router from leases"]},
+                        {"address": "fd00::55", "own": false, "temporary": false, "seen": ["ndp:answered on eth0"]},
+                        {"address": "fe80::55", "own": false, "temporary": false, "seen": ["ndp:answered on eth0"]},
+                    ],
+                    "services": [],
+                },
+                {
+                    "mac": "00:11:22:33:44:66",
+                    "names": [],
+                    "addresses": [
+                        {"address": "2001:db8::66", "own": false, "temporary": false, "seen": ["arp:answered on eth0"]},
+                    ],
+                    "services": [],
+                },
+            ],
+            "sources": {},
+        })
+    }
+
+    #[test]
+    fn each_filter_says_what_it_takes_and_why_it_leaves_the_rest() {
+        let config = config();
+        let (snapshot, given) = read(&status(), &config).unwrap();
+        let said = explain(&config, &snapshot, &given, "macmini").unwrap();
+        assert_eq!(
+            said,
+            "\
+00:11:22:33:44:55 macmini: 4 addresses
+    task nas:
+        filter 1:
+            192.168.1.55  leaves: it is not global: type global
+            2001:db8::55  takes  → nas.lan
+            fd00::55      leaves: it is not global: type global
+            fe80::55      leaves: it is link_local, which type doesn't ask for
+        filter 2:
+            192.168.1.55  takes  → nas.lan
+            2001:db8::55  leaves: it was never seen reported by mikrotik from leases: seen
+            fd00::55      leaves: it was never seen reported by mikrotik from leases: seen
+            fe80::55      leaves: it is link_local, which type doesn't ask for
+    task everyone:
+        filter 1:
+            192.168.1.55  leaves: it is not ula: type ula
+            2001:db8::55  leaves: it is not ula: type ula
+            fd00::55      takes  → macmini.lan
+            fe80::55      leaves: it is link_local, which type doesn't ask for
+"
+        );
+        // By its MAC, an address, or the name a task gives it, the same host.
+        for query in ["00:11:22:33:44:55", "fd00::55", "nas.lan", "MacMini.local"] {
+            assert_eq!(
+                explain(&config, &snapshot, &given, query).unwrap(),
+                said,
+                "{query}"
+            );
+        }
+        assert!(
+            explain(&config, &snapshot, &given, "printer")
+                .unwrap_err()
+                .starts_with("no host is printer among the 2")
+        );
+    }
+}

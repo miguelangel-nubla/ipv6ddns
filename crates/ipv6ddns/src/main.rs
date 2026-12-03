@@ -43,6 +43,9 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
+    if let Some(query) = flags.explain.as_deref() {
+        return explain(&config, query);
+    }
     if flags.live {
         return live(config);
     }
@@ -114,6 +117,31 @@ fn live(config: Config) -> ExitCode {
     });
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("ipv6ddns: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Says why the tasks take or leave each address of the host, of the hosts the running
+/// ipv6ddns knows.
+fn explain(config: &Config, query: &str) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("ipv6ddns: the program can't start its tasks: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(ipv6ddns::explain::run(config, query)) {
+        Ok(said) => {
+            print!("{said}");
+            ExitCode::SUCCESS
+        }
         Err(message) => {
             eprintln!("ipv6ddns: {message}");
             ExitCode::FAILURE
