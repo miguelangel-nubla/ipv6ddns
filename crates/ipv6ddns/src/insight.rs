@@ -283,11 +283,11 @@ tasks:
                 .to_string()
         };
         assert!(
-            line("2001:db8::55").ends_with("  global  random  → nas: nas.lan"),
+            line("2001:db8::55").ends_with("  global  random  via ndp  → nas: nas.lan"),
             "{drawn}"
         );
         assert!(
-            line("fd00::55").ends_with("random  taken by no task"),
+            line("fd00::55").ends_with("random  via ndp  taken by no task"),
             "{drawn}"
         );
         let tasks = &drawn[drawn.find("\nTasks:\n").unwrap() + 1..];
