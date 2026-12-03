@@ -16,6 +16,7 @@ fn entity(id: &str, name: &str, kind: Kind) -> Entity {
         name: name.to_string(),
         kind,
         diagnostic: false,
+        disabled_by_default: false,
     }
 }
 

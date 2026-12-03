@@ -103,6 +103,8 @@ pub struct ListEntitiesBinarySensor {
     pub name: String,
     #[prost(string, tag = "5")]
     pub device_class: String,
+    #[prost(bool, tag = "7")]
+    pub disabled_by_default: bool,
     #[prost(string, tag = "8")]
     pub icon: String,
     #[prost(int32, tag = "9")]
@@ -128,6 +130,8 @@ pub struct ListEntitiesSensor {
     /// 1 is a measurement.
     #[prost(int32, tag = "10")]
     pub state_class: i32,
+    #[prost(bool, tag = "12")]
+    pub disabled_by_default: bool,
     #[prost(int32, tag = "13")]
     pub entity_category: i32,
 }
@@ -142,6 +146,8 @@ pub struct ListEntitiesTextSensor {
     pub name: String,
     #[prost(string, tag = "5")]
     pub icon: String,
+    #[prost(bool, tag = "6")]
+    pub disabled_by_default: bool,
     #[prost(int32, tag = "7")]
     pub entity_category: i32,
     #[prost(string, tag = "8")]
@@ -158,6 +164,8 @@ pub struct ListEntitiesButton {
     pub name: String,
     #[prost(string, tag = "5")]
     pub icon: String,
+    #[prost(bool, tag = "6")]
+    pub disabled_by_default: bool,
     #[prost(int32, tag = "7")]
     pub entity_category: i32,
     #[prost(string, tag = "8")]
@@ -300,6 +308,7 @@ mod tests {
             name: "Nm".into(),
             icon: "mdi:x".into(),
             entity_category: DIAGNOSTIC,
+            disabled_by_default: false,
             device_class: "dc".into(),
         };
         assert_eq!(
@@ -312,6 +321,7 @@ mod tests {
             name: "Nm".into(),
             icon: "mdi:x".into(),
             entity_category: DIAGNOSTIC,
+            disabled_by_default: false,
             device_class: "dc".into(),
         };
         assert_eq!(
@@ -328,6 +338,7 @@ mod tests {
             device_class: "dc".into(),
             state_class: 1,
             entity_category: DIAGNOSTIC,
+            disabled_by_default: false,
         };
         assert_eq!(
             hex(&sensor),
@@ -340,6 +351,7 @@ mod tests {
             device_class: "dc".into(),
             icon: "mdi:x".into(),
             entity_category: DIAGNOSTIC,
+            disabled_by_default: false,
         };
         assert_eq!(hex(&binary), head + "2a026463" + "42056d64693a78" + "4802");
         let state = |state: &str, missing_state: bool| TextSensorState {

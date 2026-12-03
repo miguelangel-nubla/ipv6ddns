@@ -17,6 +17,11 @@ use crate::{Entities, Entity, Kind, Server, State, Told};
 /// device is there.
 const SILENT: Duration = Duration::from_secs(180);
 
+/// How long a client may say nothing before the device pings it. A client takes any message
+/// of the device's for its ping, as Home Assistant does, so one told states often never pings:
+/// the device asks, as ESPHome's own do, and the answer is what it hears.
+const QUIET: Duration = Duration::from_secs(60);
+
 /// How long a client may take to begin: before it has, nothing else ends its connection.
 const BEGINNING: Duration = Duration::from_secs(10);
 
@@ -42,6 +47,7 @@ fn listed(entity: &Entity) -> (u32, Vec<u8>) {
                 name,
                 icon: (*icon).to_string(),
                 entity_category: category,
+                disabled_by_default: entity.disabled_by_default,
                 device_class: (*device_class).to_string(),
             },
         ),
@@ -54,6 +60,7 @@ fn listed(entity: &Entity) -> (u32, Vec<u8>) {
                 device_class: "problem".to_string(),
                 icon: String::new(),
                 entity_category: category,
+                disabled_by_default: entity.disabled_by_default,
             },
         ),
         Kind::Count { unit, icon } => message(
@@ -68,6 +75,7 @@ fn listed(entity: &Entity) -> (u32, Vec<u8>) {
                 device_class: String::new(),
                 state_class: 1,
                 entity_category: category,
+                disabled_by_default: entity.disabled_by_default,
             },
         ),
         Kind::Button { icon } => message(
@@ -78,6 +86,7 @@ fn listed(entity: &Entity) -> (u32, Vec<u8>) {
                 name,
                 icon: (*icon).to_string(),
                 entity_category: category,
+                disabled_by_default: entity.disabled_by_default,
                 device_class: String::new(),
             },
         ),
@@ -199,6 +208,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut greeted = false;
     let mut counted = false;
     let mut heard = tokio::time::Instant::now();
+    let mut pinged = false;
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     loop {
         let mut out: Vec<(u32, Vec<u8>)> = Vec::new();
@@ -210,6 +220,10 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 if heard.elapsed() > SILENT {
                     break;
                 }
+                if greeted && !pinged && heard.elapsed() > QUIET {
+                    pinged = true;
+                    out.push(message(id::PING_REQUEST, &m::Empty {}));
+                }
                 if *server.key.read().unwrap_or_else(PoisonError::into_inner) != key {
                     break;
                 }
@@ -217,6 +231,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             raw = frames.recv() => {
                 let Some(raw) = raw else { break };
                 heard = tokio::time::Instant::now();
+                pinged = false;
                 let Ok((kind, data)) = frame::open(raw, &mut mode) else { break };
                 // A connection of a key that changed since is let go at the next tick: what it
                 // sends meanwhile is not taken.
@@ -405,6 +420,7 @@ mod tests {
             name: id.into(),
             kind,
             diagnostic: false,
+            disabled_by_default: false,
         }
     }
 
@@ -493,6 +509,16 @@ mod tests {
             .await
             .expect("the device said nothing")
             .ok()?;
+            frame::open(raw, &mut self.mode).ok()
+        }
+
+        /// The next message within that time: none, when the device let the client go.
+        async fn next_within(&mut self, within: Duration) -> Option<(u32, Vec<u8>)> {
+            let plain = matches!(self.mode, Mode::Plain);
+            let raw = tokio::time::timeout(within, frame::read(&mut self.stream, plain, false))
+                .await
+                .expect("the device said nothing")
+                .ok()?;
             frame::open(raw, &mut self.mode).ok()
         }
 
@@ -763,9 +789,13 @@ mod tests {
         client.hello().await;
         let start = tokio::time::Instant::now();
         let plain = true;
+        // It is pinged once after a while, and doesn't answer.
+        let (kind, _) = client.next_within(SILENT).await.unwrap();
+        assert_eq!(kind, id::PING_REQUEST);
+        assert!(start.elapsed() >= QUIET);
         assert!(
             tokio::time::timeout(
-                SILENT - Duration::from_secs(5),
+                SILENT - start.elapsed() - Duration::from_secs(5),
                 frame::read(&mut client.stream, plain, false)
             )
             .await
@@ -774,6 +804,44 @@ mod tests {
         );
         assert!(frame::read(&mut client.stream, plain, false).await.is_err());
         assert!(start.elapsed() >= SILENT);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_told_states_that_answers_the_device_pings_is_kept() {
+        // As Home Assistant: a message from the device stands for its ping, so it sends none
+        // of its own while states come, and only answers the device's pings.
+        let (server, _told, changes) = device(Some(KEY), true);
+        let mut client = Client::noise(&server, &KEY).await;
+        client.hello().await;
+        client
+            .send(id::SUBSCRIBE_STATES_REQUEST, &m::Empty {})
+            .await;
+        let start = tokio::time::Instant::now();
+        let mut n = 0.0;
+        let mut pinged = 0;
+        while start.elapsed() < SILENT * 3 {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            n += 1.0;
+            changes.send_replace(Arc::new(vec![
+                (text(), State::Text("a".into())),
+                (count(), State::Number(n)),
+                (button(), State::None),
+            ]));
+            loop {
+                let next = tokio::time::timeout(Duration::from_millis(100), async {
+                    let plain = matches!(client.mode, Mode::Plain);
+                    frame::read(&mut client.stream, plain, false).await
+                })
+                .await;
+                let Ok(raw) = next else { break };
+                let (kind, _) = frame::open(raw.expect("let go"), &mut client.mode).unwrap();
+                if kind == id::PING_REQUEST {
+                    pinged += 1;
+                    client.send(id::PING_RESPONSE, &m::Empty {}).await;
+                }
+            }
+        }
+        assert!(pinged > 0, "never pinged");
     }
 
     #[tokio::test(start_paused = true)]
