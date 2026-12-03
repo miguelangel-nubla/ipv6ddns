@@ -38,6 +38,15 @@ const CLIENT_TIME: std::time::Duration = std::time::Duration::from_millis(1800);
 /// Why a stale answer was told, as it is counted.
 const STALE_REASONS: [&str; 3] = ["failure", "timeout", "at_once"];
 
+/// Ends a task when it is dropped.
+struct Abort(tokio::task::AbortHandle);
+
+impl Drop for Abort {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Asks upstream in a test, in place of its servers.
 #[cfg(test)]
 type Upstream = Arc<
@@ -436,12 +445,21 @@ impl Runtime {
             }
             Some(Hit::Stale { answer: stale, .. }) => {
                 // Upstream is asked on its own, so that its answer is kept when it comes after
-                // the client's time.
+                // the client's time: with a place among the refreshes, so that what goes on
+                // past its client is bounded. Without one, it is asked as the client's, and let
+                // go with it.
                 let Some(me) = self.me.upgrade() else {
                     return pending.complete(Some(&stale), true);
                 };
                 let asked = question.clone();
-                let mut asking = tokio::spawn(async move { me.ask_and_keep(route, &asked).await });
+                let permit = self.refreshes.clone().try_acquire_owned().ok();
+                let tied = permit.is_none();
+                let mut asking = tokio::spawn(async move {
+                    let answer = me.ask_and_keep(route, &asked).await;
+                    drop(permit);
+                    answer
+                });
+                let _abort = tied.then(|| Abort(asking.abort_handle()));
                 tokio::select! {
                     answered = &mut asking => match answered.ok().flatten() {
                         Some(answer) if !failed(Some(&answer)) => pending.complete(Some(&answer), false),
