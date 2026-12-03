@@ -65,7 +65,7 @@ impl Line {
     }
 
     /// A line that starts with what something is called, and says the rest of it after.
-    fn named(name: &str, rest: impl AsRef<str>) -> Self {
+    pub(crate) fn named(name: &str, rest: impl AsRef<str>) -> Self {
         Self::new(format!("{name}{}", rest.as_ref())).mark(0..name.len(), Role::Name)
     }
 
@@ -75,7 +75,7 @@ impl Line {
     }
 
     /// A line that is all a detail.
-    fn quiet(text: impl Into<String>) -> Self {
+    pub(crate) fn quiet(text: impl Into<String>) -> Self {
         let line = Self::new(text);
         let all = 0..line.text.len();
         line.mark(all, Role::Quiet)
@@ -92,7 +92,7 @@ impl Line {
     }
 
     /// Gives a part of the text a role. A part out of the text, or over another, is not marked.
-    fn mark(mut self, part: std::ops::Range<usize>, role: Role) -> Self {
+    pub(crate) fn mark(mut self, part: std::ops::Range<usize>, role: Role) -> Self {
         let fits = part.start < part.end
             && part.end <= self.text.len()
             && self.text.is_char_boundary(part.start)
@@ -731,6 +731,8 @@ fn discovery(state: &State, now: Instant) -> Line {
         .values()
         .map(|host| host.addresses.len())
         .sum();
+    // The names each address went to, of the tasks: none, without a configuration.
+    let trace = crate::insight::trace(state, &snapshot);
     let seen = |first: Instant, expires: Option<Instant>| {
         let left = expires.map_or("this machine's".to_string(), |at| {
             lasting(at.saturating_duration_since(now))
@@ -821,7 +823,7 @@ fn discovery(state: &State, now: Instant) -> Line {
                         .iter()
                         .map(|kind| format!("  {kind}"))
                         .collect();
-                    Line::address(
+                    let line = Line::address(
                         &ip,
                         format!(
                             "{:<pad$} {}{kinds}",
@@ -831,7 +833,13 @@ fn discovery(state: &State, now: Instant) -> Line {
                         ),
                     )
                     .quiet_from(ip.len())
-                    .with(records)
+                    .with(records);
+                    match &trace {
+                        Some(trace) => {
+                            crate::insight::with_taken(line, &trace.of(host.mac, address.ip))
+                        }
+                        None => line,
+                    }
                 })
                 .collect();
             lines.push(Line::quiet("addresses:").with(of_host));
@@ -1127,6 +1135,7 @@ pub fn report(state: &State) -> Vec<Line> {
     sections.extend(blocklists(state));
     sections.extend(recent(state));
     sections.push(discovery(state, now));
+    sections.extend(crate::insight::tasks(state, &state.hosts.now()));
     sections.push(traffic(state));
     sections.extend(configuration(state));
     sections.push(process(state));

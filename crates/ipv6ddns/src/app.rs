@@ -13,7 +13,7 @@ use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::desired::{Desired, Given, desired};
+use crate::desired::{Desired, desired};
 use crate::dns::Runtime;
 use crate::zone::{Zone, ZoneStatus};
 
@@ -505,16 +505,7 @@ async fn follow(
             crate::events::names_changed(&state.events, &names, &named);
             names = named;
         }
-        let mut given = Given::default();
-        for (name, (_, status)) in &sources {
-            let status = status.borrow();
-            given
-                .addresses
-                .insert(name.clone(), status.addresses.clone());
-            if let Some(prefix) = status.prefix {
-                given.prefixes.insert(name.clone(), prefix);
-            }
-        }
+        let given = crate::desired::given_of(&sources);
         let now = desired(&config, &snapshot, &given);
         // The resolvers read the same records, with when each address ends: nothing is
         // written, so nothing waits and nothing fails.

@@ -1,10 +1,12 @@
 //! The records every name should have: a pure function of the hosts and the configuration.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::net::IpAddr;
 
-use config::{Config, Task};
-use discovery::{Host, Mac, Snapshot};
+use config::filter::Refusal;
+use config::{Config, Filter, Task};
+use discovery::{Address, Host, Mac, Snapshot};
 
 /// What the sources give now, each by its name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -50,6 +52,23 @@ pub struct Wanted {
 /// task of the zone writes as it is gets nothing from the template. It has its own tasks'
 /// addresses alone.
 pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
+    build(config, hosts, given, None)
+}
+
+/// The records every name should have, as [`desired`] makes them, with which names each
+/// address of each host went to: the report's and `--explain`'s, of the same code.
+pub fn traced(config: &Config, hosts: &Snapshot, given: &Given) -> (Desired, Trace) {
+    let mut trace = Trace::default();
+    let desired = build(config, hosts, given, Some(&mut trace));
+    (desired, trace)
+}
+
+fn build(
+    config: &Config,
+    hosts: &Snapshot,
+    given: &Given,
+    mut trace: Option<&mut Trace>,
+) -> Desired {
     let mut desired = Desired::default();
     for name in config.zones.keys().chain(config.local_zones.keys()) {
         desired.zones.insert(name.clone(), BTreeMap::new());
@@ -80,16 +99,24 @@ pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
             };
             let written_here = written.get(zone.as_str());
             for spec in specs {
+                // The name, in lower case, when it got the addresses: none, when one written
+                // shadows it.
                 let mut give = |name: String, addresses: &BTreeSet<IpAddr>, is_written: bool| {
                     let name = name.to_ascii_lowercase();
                     if !is_written && written_here.is_some_and(|names| names.contains(&name)) {
                         names.entry(name).or_default().shadowed = true;
-                        return;
+                        return None;
                     }
-                    let wanted = names.entry(name).or_default();
+                    let wanted = names.entry(name.clone()).or_default();
                     wanted.addresses.extend(addresses);
                     wanted.written |= is_written;
                     wanted.tasks.insert(task_name.clone());
+                    Some(name)
+                };
+                let mut record = |name: Option<String>, mac: Mac, addresses: &BTreeSet<IpAddr>| {
+                    if let (Some(trace), Some(name)) = (trace.as_deref_mut(), name) {
+                        trace.record(config, task_name, zone, &name, mac, addresses);
+                    }
                 };
                 if !spec.is_template() {
                     let all: BTreeSet<IpAddr> = taken
@@ -103,10 +130,14 @@ pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
                         )
                         .copied()
                         .collect();
-                    give(spec.as_str().to_string(), &all, true);
+                    let name = give(spec.as_str().to_string(), &all, true);
+                    for (host, addresses) in &taken {
+                        record(name.clone(), host.mac, addresses);
+                    }
                 } else if !spec.uses_hostname() {
                     for (host, addresses) in &taken {
-                        give(spec.expand(None, 1, host.mac), addresses, false);
+                        let name = give(spec.expand(None, 1, host.mac), addresses, false);
+                        record(name, host.mac, addresses);
                     }
                 } else {
                     // The hosts of each name, by MAC's order: a host's place among them is {n}.
@@ -121,7 +152,9 @@ pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
                     }
                     for (hostname, of) in called {
                         for (i, (mac, addresses)) in of.into_iter().enumerate() {
-                            give(spec.expand(Some(hostname), i + 1, mac), addresses, false);
+                            let name =
+                                give(spec.expand(Some(hostname), i + 1, mac), addresses, false);
+                            record(name, mac, addresses);
                         }
                     }
                 }
@@ -133,25 +166,194 @@ pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
 
 /// The addresses of the host that any filter of the task matches.
 fn matched(task: &Task, host: &Host, given: &Given) -> BTreeSet<IpAddr> {
-    // A filter with prefix_source takes only the IPv6 addresses in the prefix that source's
-    // router sent last: an IPv4 address passes, and every address until a prefix is sent.
-    let in_the_prefix = |filter: &config::Filter, ip: IpAddr| {
-        let sent = filter
-            .address
-            .prefix_source
-            .as_ref()
-            .and_then(|source| given.prefixes.get(source));
-        ip.is_ipv4() || sent.is_none_or(|prefix| prefix.contains(ip))
-    };
     host.addresses
         .values()
         .filter(|address| {
             task.hosts
                 .iter()
-                .any(|filter| filter.matches(host, address) && in_the_prefix(filter, address.ip))
+                .any(|filter| verdict(filter, host, address, given).is_none())
         })
         .map(|address| address.ip)
         .collect()
+}
+
+/// Why one filter of a task leaves an address of a host: none, when it takes it. What
+/// [`desired`] takes by, so the reason is always the one that left the address.
+pub fn verdict(filter: &Filter, host: &Host, address: &Address, given: &Given) -> Option<Why> {
+    if let Some(refusal) = filter.refusal(host, address) {
+        return Some(Why::Filter(refusal));
+    }
+    // A filter with prefix_source takes only the IPv6 addresses in the prefix that source's
+    // router sent last: an IPv4 address passes, and every address until a prefix is sent.
+    let source = filter.address.prefix_source.as_ref()?;
+    let prefix = given.prefixes.get(source)?;
+    (address.ip.is_ipv6() && !prefix.contains(address.ip)).then(|| Why::Prefix {
+        source: source.clone(),
+        prefix: *prefix,
+    })
+}
+
+/// Why a filter of a task leaves an address.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Why {
+    /// A rule of the filter doesn't hold.
+    Filter(Refusal),
+    /// The address is outside the IPv6 prefix that the router of the push source sent last.
+    Prefix {
+        source: String,
+        prefix: values::Prefix,
+    },
+}
+
+impl Why {
+    /// How near the filter came to taking the address: the higher, the nearer.
+    pub fn stage(&self) -> u8 {
+        match self {
+            Self::Filter(refusal) => refusal.stage(),
+            Self::Prefix { .. } => u8::MAX,
+        }
+    }
+}
+
+impl fmt::Display for Why {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Filter(refusal) => refusal.fmt(f),
+            Self::Prefix { source, prefix } => write!(
+                f,
+                "it is not in {prefix}, the prefix {source} sent: prefix_source"
+            ),
+        }
+    }
+}
+
+/// A name an address went to, of a task, in a zone.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+pub struct Taken {
+    pub task: String,
+    /// The zone as the configuration calls it.
+    pub zone: String,
+    /// In full where the configuration says the zone's name, else as the task spells it: in
+    /// lower case.
+    pub name: String,
+}
+
+/// Which names each address of each host went to, as [`desired`] gave them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trace {
+    taken: BTreeMap<(Mac, IpAddr), BTreeSet<Taken>>,
+}
+
+impl Trace {
+    fn record(
+        &mut self,
+        config: &Config,
+        task: &str,
+        zone: &str,
+        name: &str,
+        mac: Mac,
+        addresses: &BTreeSet<IpAddr>,
+    ) {
+        let taken = Taken {
+            task: task.to_string(),
+            zone: zone.to_string(),
+            name: full_name(config, zone, name),
+        };
+        for ip in addresses {
+            self.taken
+                .entry((mac, *ip))
+                .or_default()
+                .insert(taken.clone());
+        }
+    }
+
+    /// The names this address of the host of that MAC went to, by task, zone and name: none,
+    /// of one no task took, or whose names a name written shadows.
+    pub fn of(&self, mac: Mac, ip: IpAddr) -> Vec<&Taken> {
+        self.taken
+            .get(&(mac, ip))
+            .map(|taken| taken.iter().collect())
+            .unwrap_or_default()
+    }
+}
+
+/// The name in full, in the zone the configuration calls so, when the configuration says the
+/// zone's name: else as it is.
+fn full_name(config: &Config, zone: &str, name: &str) -> String {
+    let origin = config
+        .zones
+        .get(zone)
+        .and_then(|zone| zone.settings.zone())
+        .or_else(|| config.local_zones.get(zone).map(|zone| &zone.zone));
+    origin
+        .and_then(|origin| config::names::in_zone(name, origin).ok())
+        .map_or_else(|| name.to_string(), |full| full.to_string())
+}
+
+/// Which hosts each filter of a task takes, and those it takes none of, each with the reason
+/// of the filter that came nearest.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sorted {
+    /// By filter, in the task's order: the hosts of an address it is the first to take.
+    pub filters: Vec<BTreeSet<Mac>>,
+    /// The hosts the task takes no address of, by MAC's order, each with the filter, by its
+    /// place, and the reason, that came nearest: none, of a host with no address.
+    pub left: Vec<(Mac, Option<(usize, Why)>)>,
+}
+
+/// Sorts the hosts by the filters of the task, by the same test [`desired`] takes them by.
+pub fn sort(task: &Task, hosts: &Snapshot, given: &Given) -> Sorted {
+    let mut sorted = Sorted {
+        filters: vec![BTreeSet::new(); task.hosts.len()],
+        left: Vec::new(),
+    };
+    for host in hosts.hosts.values() {
+        let mut nearest: Option<(usize, Why)> = None;
+        let mut took = false;
+        for address in host.addresses.values() {
+            for (i, filter) in task.hosts.iter().enumerate() {
+                match verdict(filter, host, address, given) {
+                    None => {
+                        sorted.filters[i].insert(host.mac);
+                        took = true;
+                        break;
+                    }
+                    Some(why) => {
+                        if nearest
+                            .as_ref()
+                            .is_none_or(|(_, near)| why.stage() > near.stage())
+                        {
+                            nearest = Some((i, why));
+                        }
+                    }
+                }
+            }
+        }
+        if !took {
+            sorted.left.push((host.mac, nearest));
+        }
+    }
+    sorted
+}
+
+/// What the sources give now, of their states.
+pub fn given_of(
+    sources: &indexmap::IndexMap<
+        String,
+        (&'static str, tokio::sync::watch::Receiver<sources::Status>),
+    >,
+) -> Given {
+    let mut given = Given::default();
+    for (name, (_, status)) in sources {
+        let status = status.borrow();
+        given
+            .addresses
+            .insert(name.clone(), status.addresses.clone());
+        if let Some(prefix) = status.prefix {
+            given.prefixes.insert(name.clone(), prefix);
+        }
+    }
+    given
 }
 
 #[cfg(test)]
@@ -494,6 +696,134 @@ tasks:
         assert_eq!(
             of(&alone, "public"),
             ["vpn = 198.51.100.7 203.0.113.5", "www = 203.0.113.5"]
+        );
+    }
+
+    #[test]
+    fn the_trace_tells_the_names_each_address_went_to_as_the_records_have_them() {
+        let seen = [
+            (0x55, "2001:db8::55"),
+            (0x55, "fd00::55"),
+            (0x55, "fe80::55"),
+            (0x66, "fd00::66"),
+            (0x77, "2001:db8::77"),
+            (0x01, "fd00::1"),
+            (0x09, "fd00::9"),
+        ];
+        let named = [(0x01, "printer"), (0x09, "nas")];
+        let config = config();
+        let snapshot = hosts(&seen, &named);
+        let (traced, trace) = traced(&config, &snapshot, &Given::default());
+        assert_eq!(traced, desired(&config, &snapshot, &Given::default()));
+        let names = |last: u8, ip: &str| -> Vec<String> {
+            trace
+                .of(mac(last), ip.parse().unwrap())
+                .iter()
+                .map(|t| format!("{} {} {}", t.task, t.zone, t.name))
+                .collect()
+        };
+        assert_eq!(
+            names(0x55, "2001:db8::55"),
+            [
+                "nas lan *.nas.lan",
+                "nas lan nas.lan",
+                "nas public nas.example.com"
+            ]
+        );
+        assert_eq!(
+            names(0x55, "fd00::55"),
+            ["everyone lan dev-001122334455.lan"],
+            "a host with no name has none of {{hostname}}, and its ula is not the nas task's"
+        );
+        assert!(names(0x55, "fe80::55").is_empty(), "taken by no task");
+        assert_eq!(
+            names(0x01, "fd00::1"),
+            [
+                "everyone lan 1.printer.lan",
+                "everyone lan dev-001122334401.lan",
+                "everyone lan printer.lan"
+            ]
+        );
+        // A name written shadows the template's: the host's address goes to the others alone.
+        assert_eq!(
+            names(0x09, "fd00::9"),
+            [
+                "everyone lan 1.nas.lan",
+                "everyone lan dev-001122334409.lan"
+            ]
+        );
+        // Every address of every name, of the trace, is the name's in the records, and back.
+        for (zone, names) in &traced.zones {
+            for (name, wanted) in names {
+                let full = full_name(&config, zone, name);
+                let of_trace: BTreeSet<IpAddr> = snapshot
+                    .hosts
+                    .values()
+                    .flat_map(|host| host.addresses.keys().map(|ip| (host.mac, *ip)))
+                    .filter(|(mac, ip)| {
+                        trace
+                            .of(*mac, *ip)
+                            .iter()
+                            .any(|t| t.zone == *zone && t.name == full)
+                    })
+                    .map(|(_, ip)| ip)
+                    .collect();
+                assert_eq!(of_trace, wanted.addresses, "{zone} {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_task_sorts_its_hosts_by_the_filter_that_takes_them_and_the_nearest_reason() {
+        let seen = [
+            (0x55, "fd00::55"),
+            (0x66, "fd00::66"),
+            (0x66, "fe80::66"),
+            (0x77, "2001:db8::77"),
+        ];
+        let config = config();
+        let sorted = sort(&config.tasks["nas"], &hosts(&seen, &[]), &Given::default());
+        assert_eq!(
+            sorted.filters,
+            [BTreeSet::new(), BTreeSet::from([mac(0x66)])]
+        );
+        let left: Vec<(Mac, Option<(usize, String)>)> = sorted
+            .left
+            .iter()
+            .map(|(mac, near)| (*mac, near.as_ref().map(|(i, why)| (*i, why.to_string()))))
+            .collect();
+        assert_eq!(
+            left,
+            [
+                (
+                    mac(0x55),
+                    Some((0, "it is not global: type global".to_string()))
+                ),
+                (mac(0x77), Some((0, "its MAC is none of mac".to_string()))),
+            ]
+        );
+        // A prefix a push source sent leaves what is outside it, last of all.
+        let config = config::load(
+            &WITH_SOURCES
+                .replace(
+                    "      - mac: 00:11:22:33:44:55\n    sources: [wan]",
+                    "      - mac: 00:11:22:33:44:55\n        address:\n          prefix_source: wan\n    sources: [wan]",
+                )
+                .replace("type: dns", "type: push\n    password: x"),
+            &Sources::none(),
+        )
+        .unwrap();
+        let mut sent = Given::default();
+        sent.prefixes
+            .insert("wan".into(), "2001:db8:2::/64".parse().unwrap());
+        let sorted = sort(
+            &config.tasks["web"],
+            &hosts(&[(0x55, "2001:db8:1::55")], &[]),
+            &sent,
+        );
+        assert_eq!(
+            sorted.left[0].1.as_ref().map(|(_, why)| why.to_string()),
+            Some("it is not in 2001:db8:2::/64, the prefix wan sent: prefix_source".to_string())
         );
     }
 }

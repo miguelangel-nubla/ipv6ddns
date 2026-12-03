@@ -49,7 +49,7 @@ A name is kept by itself, for the MAC it is said of, or for the address, of reve
 
 A switch whose ports each have their own MAC sends LLDP from a port's MAC. Its name is then also given to the chassis MAC the frame tells, but only when that MAC has the same first three bytes, the maker's, as the port's. The chassis MAC is only the frame's claim, and this rule stops a host from naming any other host on the link with it.
 
-The web report and `--live` show a host's addresses under its MAC, each with how long ago it was first seen, how long it stays, and its [kinds](filtering.md#address), as a filter's `type` names them, as `2001:db8::5  3m10s  56m50s  global random`. `/status.json` has them as the host's `addresses`, each with its `types`, a list in the same order.
+The web report and `--live` show a host's addresses under its MAC, each with how long ago it was first seen, how long it stays, and its [kinds](filtering.md#address), as a filter's `type` names them, as `2001:db8::5  3m10s  56m50s  global random`. `/status.json` has them as the host's `addresses`, each with its `types`, a list in the same order. After the kinds is what the tasks made of the address: `→ nas: nas.lan`, or `taken by no task`; see [why an address is taken or left](filtering.md#why-an-address-is-taken-or-left).
 
 The web report and `--live` show a host's names under its MAC. Each name lists what said it. `/status.json` has them as the host's `names`, with what said each under `said_by`.
 

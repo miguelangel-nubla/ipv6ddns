@@ -18,6 +18,11 @@ pub struct Flags {
     /// ends it. It needs a terminal.
     #[arg(long)]
     pub live: bool,
+    /// Say why each task's filters take or leave each address of a host: its MAC, an address,
+    /// or a name. The hosts are those the running ipv6ddns knows, read from the /status.json
+    /// of the configuration's web server; the tasks are the configuration's, as it is now.
+    #[arg(long, value_name = "HOST")]
+    pub explain: Option<String>,
 }
 
 #[cfg(test)]
@@ -37,6 +42,9 @@ mod tests {
         assert!(flags.check && flags.live);
         let flags = parse(&[]).unwrap();
         assert!(flags.config.is_none() && !flags.check && !flags.live);
+        assert!(flags.explain.is_none());
+        let flags = parse(&["--explain", "nas.lan"]).unwrap();
+        assert_eq!(flags.explain.as_deref(), Some("nas.lan"));
         assert_eq!(
             parse(&["--version"]).err().unwrap().kind(),
             ErrorKind::DisplayVersion

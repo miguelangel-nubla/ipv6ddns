@@ -411,6 +411,7 @@ pub fn status(state: &State) -> Value {
         })
         .collect();
     let snapshot = state.hosts.now();
+    let trace = crate::insight::trace(state, &snapshot);
     let hosts: Vec<Value> = snapshot
         .hosts
         .values()
@@ -429,6 +430,7 @@ pub fn status(state: &State) -> Value {
                         "own": a.own,
                         "temporary": a.temporary,
                         "types": config::filter::kinds_of(host.mac, a),
+                        "taken": crate::insight::taken_json(trace.as_ref(), host.mac, a.ip),
                         "seen": a.records.iter().map(|r| r.origin.to_string()).collect::<Vec<_>>(),
                         "first_seen_seconds_ago": since(a.first_seen()),
                         "expires_in_seconds": a.expires.map(until),
@@ -497,6 +499,7 @@ pub fn status(state: &State) -> Value {
             "connected": state.home_assistant.as_ref().is_some_and(|connected| *connected.borrow()),
         })),
         "certificates": certificates,
+        "tasks": crate::insight::tasks_json(state, &snapshot),
         "traffic": traffic(state),
         "hosts": hosts,
     })

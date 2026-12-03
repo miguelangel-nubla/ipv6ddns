@@ -286,6 +286,39 @@ A lease is known only once the plugin has read it, at its next read after the ad
 
 Addresses without a MAC, such as the network's public IPv4, don't go through filters. A task gets them from the [sources](sources.md) it names in its `sources`.
 
+## Why an address is taken or left
+
+The report, `--live` and `/status.json` say what the tasks made of each address, and `--explain` says why. All of them ask the code that makes the records, so what they say is what is written.
+
+Under the hosts found, each address ends with the tasks that took it and the names it went to, as `→ nas: nas.lan, nas.example.com`, or with `taken by no task`. A name is in full where the configuration says its zone's name. When the line would be wider than 120 characters, the names go on a line of their own under the address. `/status.json` has them as each address's `taken`, a list of `task`, `zone`, as the configuration calls it, and `name`.
+
+The report's `Tasks:` section has, for each task, how many hosts each filter took, by the first filter that took one of their addresses, and the hosts it took nothing of, by reason. A host's reason is that of the filter that came nearest to taking one of its addresses: the one that got furthest through its rules, in the order a filter tests them: `mac`, `mac_type`, `self`, `service`, then the address's `family`, link-local, `type`, `prefix`, `mask`, `seen`, `not_seen`, and last `prefix_source`.
+
+```text
+Tasks:
+    nas: took 1 of 12 hosts
+        filter 1: took 1 host: macmini
+        left 11 hosts:
+            filter 1: its MAC is none of mac: 10 hosts: printer, tv, 02:42:ac:11:00:02, ...
+            filter 1: it is not global: type global: 1 host: laptop
+```
+
+`/status.json` has it as `tasks`: of each, its `filters`, each with the MACs of its `hosts`, in the order the task writes them, and the hosts `left`, each with its `mac`, the `filter` that came nearest, from 1, and the `reason`.
+
+`--explain` takes a host by its MAC, one of its addresses, one of its names, or a name a task gives it, and says, for each filter of each task, which of its addresses the filter takes, with the names they go to, and why it leaves each other one:
+
+```text
+$ ipv6ddns --explain macmini
+00:11:22:33:44:55 macmini: 3 addresses
+    task nas:
+        filter 1:
+            192.168.1.55  leaves: it is not global: type global
+            2001:db8::55  takes  → nas.lan
+            fe80::55      leaves: it is link_local, which type doesn't ask for
+```
+
+The tasks are those of the configuration as it is on the disk now, so a change can be tried before it is run. The hosts are those the running ipv6ddns knows: `--explain` reads its `/status.json` from the configuration's [web server](installation.md#what-it-serves), at the first entry of the `web` block's listeners that answers. An entry on every address, as `http://0.0.0.0:8080`, is asked on the loopback; one of a network is skipped. An `https://` entry's certificate is not checked, as it is asked by address: nothing is sent, and only the report is read. Without a web server, or when none answers within 5 seconds, `--explain` says so and ends with an error.
+
 ## Examples
 
 ### 1. One device, by its MAC

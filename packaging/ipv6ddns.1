@@ -9,7 +9,7 @@ ipv6ddns \- DNS names for every device on your network, wherever its addresses m
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBipv6ddns\fR [\fB\-\-config\fR] [\fB\-\-check\fR] [\fB\-\-live\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
+\fBipv6ddns\fR [\fB\-\-config\fR] [\fB\-\-check\fR] [\fB\-\-live\fR] [\fB\-\-explain\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
 .SH DESCRIPTION
 ipv6ddns discovers the hosts of the network, with their addresses and names, and keeps the addresses of those its configuration chooses, IPv6 and IPv4, in the records of a DNS provider, or answers them from its own DNS server. It updates a name when its addresses change.
 .PP
@@ -28,6 +28,9 @@ Read the configuration, tell what is wrong with it, and end without starting
 .TP
 \fB\-\-live\fR
 Show the report in the terminal, as it changes, instead of the log: q, Esc or Ctrl\-C ends it. It needs a terminal
+.TP
+\fB\-\-explain\fR \fI<HOST>\fR
+Say why each task\*(Aqs filters take or leave each address of a host: its MAC, an address, or a name. The hosts are those the running ipv6ddns knows, read from the /status.json of the configuration\*(Aqs web server; the tasks are the configuration\*(Aqs, as it is now
 .TP
 \fB\-h\fR, \fB\-\-help\fR
 Print help
