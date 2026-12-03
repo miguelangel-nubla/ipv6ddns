@@ -118,6 +118,9 @@ struct NameState {
     first_seen: Instant,
     /// When it was last said, by any: its place in [`Table::said`].
     last: Instant,
+    /// The addresses each origin said it is the name of, as mDNS says a name of each address
+    /// in a record of its own: a goodbye of one of them takes that address alone.
+    of: BTreeSet<(NameOrigin, IpAddr)>,
 }
 
 struct Waiting {
@@ -835,6 +838,7 @@ impl Table {
         };
         let before = state.said.len();
         state.said.retain(|said| said.origin != *origin);
+        state.of.retain(|(said, _)| said != origin);
         if state.said.len() == before {
             return;
         }
@@ -856,6 +860,42 @@ impl Table {
             name: name.clone(),
             origin: origin.clone(),
         });
+    }
+
+    /// Takes the address from those the origin said the name is of: the name goes from the
+    /// holder once the origin says it of none of the addresses the host still has. A host that
+    /// drops one of its addresses, as a phone its temporary one, says goodbye to that address's
+    /// record alone, and keeps its name on the others.
+    fn goodbye(
+        &mut self,
+        holder: Holder,
+        name: &HostName,
+        origin: &NameOrigin,
+        about: IpAddr,
+        effects: &mut Effects,
+    ) {
+        let Holder::Mac(mac) = holder else {
+            return self.withdraw(holder, name, origin, effects);
+        };
+        let Some(state) = self
+            .names
+            .get_mut(&holder)
+            .and_then(|names| names.names.get_mut(name))
+        else {
+            return;
+        };
+        let has = |ip: &IpAddr| {
+            self.hosts
+                .get(&mac)
+                .is_some_and(|host| host.addresses.contains_key(ip))
+        };
+        state
+            .of
+            .retain(|(said, ip)| said != origin || (*ip != about && has(ip)));
+        if state.of.iter().any(|(said, _)| said == origin) {
+            return;
+        }
+        self.withdraw(holder, name, origin, effects);
     }
 
     /// Tries the claims that wait again: an address came, which may tell whose they are.
@@ -883,6 +923,10 @@ impl Table {
     /// Keeps the name for the MAC or the address the claim is of. It gives the claim back when
     /// the table can't tell yet whose it is: of a sender whose MAC it doesn't have.
     fn settle(&mut self, claim: Claim, now: Instant, effects: &mut Effects) -> Option<Claim> {
+        let about = match &claim.whose {
+            Whose::Sender { about, .. } => Some(canonical(*about)),
+            Whose::Mac(_) | Whose::Address(_) => None,
+        };
         let holder = match &claim.whose {
             Whose::Mac(mac) => {
                 if mac.is_zero() || mac.is_multicast() {
@@ -926,8 +970,11 @@ impl Table {
         // No name: nothing to keep, nor to wait for.
         let name = HostName::clean(&claim.name)?;
         match claim.lifetime {
-            Some(Duration::ZERO) => self.withdraw(holder, &name, &claim.origin, effects),
-            lifetime => self.name(holder, name, claim.origin, lifetime, now, effects),
+            Some(Duration::ZERO) => match about {
+                Some(about) => self.goodbye(holder, &name, &claim.origin, about, effects),
+                None => self.withdraw(holder, &name, &claim.origin, effects),
+            },
+            _ => self.name(holder, name, claim, about, now, effects),
         }
         None
     }
@@ -1069,11 +1116,14 @@ impl Table {
         &mut self,
         holder: Holder,
         name: HostName,
-        origin: NameOrigin,
-        lifetime: Option<Duration>,
+        claim: Claim,
+        about: Option<IpAddr>,
         now: Instant,
         effects: &mut Effects,
     ) {
+        let Claim {
+            origin, lifetime, ..
+        } = claim;
         let Some(default) = self.config.names else {
             return;
         };
@@ -1092,7 +1142,11 @@ impl Table {
             said: Vec::new(),
             first_seen: now,
             last: now,
+            of: BTreeSet::new(),
         });
+        if let Some(about) = about {
+            state.of.insert((origin.clone(), about));
+        }
         self.said.remove(&(state.last, holder, name.clone()));
         state.last = state.last.max(now);
         self.said.insert((state.last, holder, name));
@@ -1170,6 +1224,10 @@ impl Table {
             let before = state.said.len();
             state.said.retain(|s| s.expires > now);
             changed |= state.said.len() != before;
+            let said = &state.said;
+            state
+                .of
+                .retain(|(origin, _)| said.iter().any(|s| s.origin == *origin));
             if state.said.is_empty() {
                 gone.push((state.last, name.clone()));
             }
