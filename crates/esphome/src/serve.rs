@@ -13,8 +13,8 @@ use crate::frame::{self, Mode, Raw, Refused};
 use crate::messages::{self as m, id};
 use crate::{Entities, Entity, Kind, Server, State, SubDevice, Told};
 
-/// How long a connection may say nothing: Home Assistant asks every minute whether the
-/// device is there.
+/// How long a connection may say nothing: a client that is there answers the device's ping,
+/// sent after `QUIET`, well before.
 const SILENT: Duration = Duration::from_secs(180);
 
 /// How long a client may say nothing before the device pings it. A client takes any message
