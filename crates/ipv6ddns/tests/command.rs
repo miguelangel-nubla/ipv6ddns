@@ -106,6 +106,7 @@ fn a_web_port_another_program_has_starts_nothing() {
     let output = run(&at, &[]);
     assert_eq!(output.status.code(), Some(1), "{}", said(&output));
     let said = said(&output).to_lowercase();
-    assert!(said.contains("in use"), "{said}");
+    // The system's words differ, the hint is the program's own.
+    assert!(said.contains("another program has it"), "{said}");
     assert!(!said.contains("ipv6ddns stopped"), "{said}");
 }
