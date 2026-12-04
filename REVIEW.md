@@ -409,6 +409,7 @@ The parts:
 - **A push file left by 0.31 stopped the start.** Now passed over with a warning. `a_file_of_0_31_is_passed_over` (`push.rs`).
 - **Of Kea, only the current lease file was read.** Now the older files first. `keas_files_are_read_oldest_first_as_kea_loads_them` (`plugins/src/parse/freebsd.rs`).
 - **The MikroTik plugin failed whole when one table trapped.** Now that table is empty, with a warning. `a_router_is_read_whole_and_a_table_it_refuses_is_none` (`mikrotik.rs`).
+- **Every command source failed when the configuration was given without its folder**, as `--config config.yaml`: its folder was the empty path, which no program can be run in ("No such file or directory"). It is now `.`. `a_configuration_given_without_its_folder_is_of_the_folder_ipv6ddns_runs_in` (`crates/ipv6ddns/src/main.rs`); found in the HAOS VM.
 - **What a command prints was read without bound.** Now 64 KiB, then it is ended. `a_program_is_run_and_one_that_fails_or_hangs_is_an_error` (`command.rs`).
 - **A UniFi answer of JSON that is not a list read as a router with no clients.** Now an error with what the console said. `an_answer_that_is_no_list_is_an_error_and_not_a_router_with_no_clients` (`plugins/src/unifi.rs`).
 - **A Kea lease released or deleted was read as live.** Kea writes the row again with `valid_lifetime` 0. Now such a row holds no lease. `kea_tells_its_columns_and_its_last_row_holds` (`plugins/src/parse/leases.rs`).
@@ -455,6 +456,7 @@ Nothing at present.
 - **A zone's sub-device was named "ipv6ddns", whatever `friendly_name` the device has**, so two instances with a zone of one key were two devices of one name. It is now named after the device. `each_zone_is_a_sub_device_of_its_own` (`device.rs`).
 - **Two zones whose keys hash to one id were one sub-device**, and a name in both one entity again. Each zone now has an id of its own: its key's, or of two that give the same, the next free one for the second by its key. `two_zones_whose_keys_give_one_id_are_two_sub_devices` (`device.rs`).
 - **A name's entities, one set for every name, were all added turned on.** They are listed `disabled_by_default`, for the user to turn on those wanted; the device's own stay on. `tools/esphome-program.py`, run by `tools/live-esphome.sh`, checks it against aioesphomeapi.
+- **A restart of ipv6ddns removed every zone's device from Home Assistant, with the entities a user had turned on, and their names came back only at Home Assistant's next connection.** Home Assistant connects again within seconds, before the names are known; its ESPHome integration removes a sub-device the device's information doesn't list, and the list didn't grow while it was connected. Every configured zone's sub-device is now listed from the start, and in the first minute the list grows while Home Assistant is connected, at most every 10 s. `every_configured_zone_is_a_sub_device_from_the_start`, `new_entities_wait_while_home_assistant_is_connected` (`device.rs`), `the_device_lists_its_own_sub_devices_with_entities_or_not` (`serve.rs`); found and checked in the HAOS VM, the entity turned on kept through a restart.
 - **No limit on connections per listener, and accept errors retried at once.** Now 32 places, as the Go had, past which a connection is dropped, and 100 ms after a failed accept. `a_listener_lets_go_a_connection_past_its_places` (`crates/ipv6ddns/src/device.rs`).
 
 #### What a user can notice
@@ -462,6 +464,7 @@ Nothing at present.
 - A frozen Home Assistant host no longer shows as connected for ever.
 - A name that appears while Home Assistant reconnects shows up there.
 - A device listener holds 32 connections at the most.
+- A restart of ipv6ddns no longer takes away a zone's device and the entities turned on there.
 - Home Assistant is no longer dropped every 3 minutes, nor every 10 for new names, which it gets at its next connection; and a name's entities are added to it turned off.
 
 ### The packages, the release, CI, the tools and the pages

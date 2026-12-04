@@ -161,11 +161,11 @@ fn stated(entity: &Entity, state: &State) -> Option<(u32, Vec<u8>)> {
     })
 }
 
-/// The sub-devices of the entities, once each.
-fn devices(all: &Entities) -> Vec<m::SubDeviceInfo> {
-    let mut devices: Vec<&SubDevice> = all
+/// The device's own sub-devices and those of the entities, once each.
+fn devices(always: &[SubDevice], all: &Entities) -> Vec<m::SubDeviceInfo> {
+    let mut devices: Vec<&SubDevice> = always
         .iter()
-        .filter_map(|(entity, _)| entity.device.as_ref())
+        .chain(all.iter().filter_map(|(entity, _)| entity.device.as_ref()))
         .collect();
     devices.sort();
     devices.dedup();
@@ -304,7 +304,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         manufacturer: "ipv6ddns".to_string(),
                         friendly_name: server.device.friendly_name.clone(),
                         api_encryption_supported: true,
-                        devices: devices(&now),
+                        devices: devices(&server.device.devices, &now),
                         api_encryption_provisionable: server.provisioning && server.key.read().unwrap_or_else(PoisonError::into_inner).is_none(),
                     }));
                     }
@@ -497,6 +497,7 @@ mod tests {
                 friendly_name: "ipv6ddns".into(),
                 mac: "02:11:22:33:44:55".into(),
                 version: "1.0".into(),
+                devices: Vec::new(),
             },
             entities,
             wanted: Vec::new(),
@@ -932,6 +933,27 @@ mod tests {
             .send(id::SUBSCRIBE_STATES_REQUEST, &m::Empty {})
             .await;
         assert!(client.let_go().await);
+    }
+
+    #[test]
+    fn the_device_lists_its_own_sub_devices_with_entities_or_not() {
+        // Home Assistant removes a sub-device not listed, and its entities with their settings.
+        let zone = |id: u32, name: &str| SubDevice {
+            id,
+            name: name.into(),
+        };
+        let mut of = entity("of", Kind::Problem);
+        of.device = Some(zone(3, "c"));
+        let also = entity("also", Kind::Problem);
+        let listed = devices(
+            &[zone(2, "b"), zone(3, "c")],
+            &Arc::new(vec![(of, State::None), (also, State::None)]),
+        );
+        let listed: Vec<(u32, &str)> = listed
+            .iter()
+            .map(|device| (device.device_id, device.name.as_str()))
+            .collect();
+        assert_eq!(listed, [(2, "b"), (3, "c")]);
     }
 
     #[tokio::test]

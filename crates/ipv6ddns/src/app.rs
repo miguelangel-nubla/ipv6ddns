@@ -278,8 +278,13 @@ pub async fn run_with(
                 .map(|source| (source.entity.clone(), source.attribute.clone()))
                 .collect();
             Some(
-                crate::device::make(settings, &config.state_dir, wanted)
-                    .map_err(|error| format!("homeassistant: {error}"))?,
+                crate::device::make(
+                    settings,
+                    &config.state_dir,
+                    wanted,
+                    &crate::device::configured_zones(&config),
+                )
+                .map_err(|error| format!("homeassistant: {error}"))?,
             )
         }
         None => None,
