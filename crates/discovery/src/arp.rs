@@ -110,8 +110,10 @@ pub(crate) struct Sweeping<T> {
     next: tokio::time::Instant,
 }
 
+// Not of `test` too, as the struct's: the tests of the other systems leave `clear`, which a
+// sweep alone calls.
 #[cfg_attr(
-    not(any(test, target_os = "linux", target_vendor = "apple")),
+    not(any(target_os = "linux", target_vendor = "apple")),
     allow(dead_code, reason = "only these systems sweep")
 )]
 impl<T> Sweeping<T> {

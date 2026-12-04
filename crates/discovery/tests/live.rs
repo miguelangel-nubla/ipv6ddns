@@ -1175,8 +1175,11 @@ async fn it_sends_within_its_budget_on_a_busy_network() {
         ]);
     }
     let stop = CancellationToken::new();
+    // A sweep is spread over a tenth of `rediscover`: of 30 s, the /24 is asked in 3 s, each
+    // question 12 ms after the last, which is within what is counted here.
     let settings = Settings {
         ipv4: true,
+        rediscover: Duration::from_secs(30),
         ..lan.settings()
     };
     let mut counts = vec![(Instant::now(), sent_by(&lan.ours))];
