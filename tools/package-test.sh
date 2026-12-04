@@ -129,7 +129,7 @@ inside='
 
 	# The service, with the configuration the package brings, and IPv4, which it leaves off. And
 	# with the state_dir the documentation gives, which the service must be let to make and write.
-	# A sweep of IPv4 is spread over a tenth of rediscover: of 30s, the peer's /24 is asked in 3s,
+	# A sweep of IPv4 is spread over a tenth of rediscover: of 30s, the /24 of the peer is asked in 3s,
 	# where of the default it takes two minutes, past the wait below.
 	printf "\ndiscovery:\n  ipv4: true\n  rediscover: 30s\nstate_dir: /var/lib/ipv6ddns\n" >>"$config"
 	service_start
