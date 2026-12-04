@@ -233,6 +233,9 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let mut sent: Option<Entities> = None;
     // The ids the client was listed last: it is let go if it subscribes to others.
     let mut listed_ids: Option<Vec<String>> = None;
+    // The entities the client was told the sub-devices of: its list is of the same ones, as an
+    // entity of a sub-device it was not told of would be of none.
+    let mut seen: Option<Entities> = None;
     let mut greeted = false;
     let mut counted = false;
     let mut heard = tokio::time::Instant::now();
@@ -287,7 +290,9 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         ends = true;
                     }
                     _ if !greeted => {}
-                    id::DEVICE_INFO_REQUEST => out.push(message(id::DEVICE_INFO_RESPONSE, &m::DeviceInfoResponse {
+                    id::DEVICE_INFO_REQUEST => {
+                        let now = Arc::clone(seen.insert(Arc::clone(&entities.borrow())));
+                        out.push(message(id::DEVICE_INFO_RESPONSE, &m::DeviceInfoResponse {
                         uses_password: false,
                         name: server.device.name.clone(),
                         mac_address: server.device.mac.to_ascii_uppercase(),
@@ -299,11 +304,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                         manufacturer: "ipv6ddns".to_string(),
                         friendly_name: server.device.friendly_name.clone(),
                         api_encryption_supported: true,
-                        devices: devices(&entities.borrow()),
+                        devices: devices(&now),
                         api_encryption_provisionable: server.provisioning && server.key.read().unwrap_or_else(PoisonError::into_inner).is_none(),
-                    })),
+                    }));
+                    }
                     id::LIST_ENTITIES_REQUEST => {
-                        let now = Arc::clone(&entities.borrow());
+                        // Those of the sub-devices told, if any were: what came since is
+                        // seen at the subscription, which lets the client go to ask again.
+                        let now = Arc::clone(seen.get_or_insert_with(|| Arc::clone(&entities.borrow())));
                         out.extend(now.iter().map(|(entity, _)| listed(entity)));
                         listed_ids = Some(ids(&now));
                         out.push(message(id::LIST_ENTITIES_DONE, &m::Empty {}));
@@ -920,6 +928,42 @@ mod tests {
             (button(), State::None),
             (entity("new", Kind::Problem), State::On(true)),
         ]));
+        client
+            .send(id::SUBSCRIBE_STATES_REQUEST, &m::Empty {})
+            .await;
+        assert!(client.let_go().await);
+    }
+
+    #[tokio::test]
+    async fn the_entities_listed_are_those_the_sub_devices_were_told_of() {
+        // An entity of a new sub-device comes between the device's information and the list:
+        // listed, it would be of a sub-device the client was never told of.
+        let (server, _told, changes) = device(Some(KEY), true);
+        let mut client = Client::noise(&server, &KEY).await;
+        client.hello().await;
+        client.send(id::DEVICE_INFO_REQUEST, &m::Empty {}).await;
+        let (kind, data) = client.next().await.unwrap();
+        assert_eq!(kind, id::DEVICE_INFO_RESPONSE);
+        let info = m::DeviceInfoResponse::decode(data.as_slice()).unwrap();
+        assert!(info.devices.is_empty());
+        let mut new = entity("new", Kind::Problem);
+        new.device = Some(SubDevice {
+            id: 5,
+            name: "zone".into(),
+        });
+        changes.send_replace(Arc::new(vec![
+            (text(), State::Text("a".into())),
+            (count(), State::Number(1.0)),
+            (button(), State::None),
+            (new, State::On(true)),
+        ]));
+        client.send(id::LIST_ENTITIES_REQUEST, &m::Empty {}).await;
+        let mut listed = 0;
+        while client.next().await.unwrap().0 != id::LIST_ENTITIES_DONE {
+            listed += 1;
+        }
+        assert_eq!(listed, 3);
+        // And it is let go at its subscription, to ask for both again.
         client
             .send(id::SUBSCRIBE_STATES_REQUEST, &m::Empty {})
             .await;
