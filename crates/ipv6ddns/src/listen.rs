@@ -99,7 +99,25 @@ pub fn machine() -> Vec<Local> {
 
 #[cfg(not(unix))]
 pub fn machine() -> Vec<Local> {
-    Vec::new()
+    let Ok(all) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+    all.into_iter()
+        .filter_map(|interface| {
+            let index = interface.index.unwrap_or(0);
+            let (ip, length) = match &interface.addr {
+                if_addrs::IfAddr::V4(v4) => (IpAddr::V4(v4.ip), v4.prefixlen),
+                if_addrs::IfAddr::V6(v6) => (IpAddr::V6(v6.ip), v6.prefixlen),
+            };
+            let local = matches!(ip, IpAddr::V6(v6) if v6.segments()[0] & 0xffc0 == 0xfe80);
+            Some(Local {
+                ip,
+                network: Prefix::new(ip, length)?,
+                scope: if local { index } else { 0 },
+                index,
+            })
+        })
+        .collect()
 }
 
 /// An entry of a listener, with its servers.

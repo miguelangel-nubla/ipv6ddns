@@ -50,6 +50,10 @@ mimalloc = "0.1"
 [target.'cfg(unix)'.dependencies]
 nix = { workspace = true, features = ["net", "resource"] }
 
+# Where nix's getifaddrs isn't, the machine's addresses for the listeners.
+[target.'cfg(not(unix))'.dependencies]
+if-addrs = "0.15"
+
 [dev-dependencies]
 rcgen = { workspace = true }
 async-trait = { workspace = true }
