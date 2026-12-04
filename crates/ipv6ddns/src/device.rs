@@ -218,14 +218,15 @@ struct Of {
 
 /// The sub-device of a zone's names, in Home Assistant. It knows an entity by its sub-device and
 /// its name, and a name is one of a zone: a name in two zones is two entities, each of its zone.
-/// Its id is of the zone's key, the same at every start, and never 0, the device's own.
-fn zone_device(zone: &str) -> SubDevice {
+/// Its id is of the zone's key, the same at every start, and never 0, the device's own. Its name
+/// is the device's with the zone's, as two instances with a zone of one key are two devices.
+fn zone_device(device: &str, zone: &str) -> SubDevice {
     let id = zone.bytes().fold(2_166_136_261u32, |hash, byte| {
         hash.wrapping_mul(16_777_619) ^ u32::from(byte)
     });
     SubDevice {
         id: id.max(1),
-        name: format!("ipv6ddns {zone}"),
+        name: format!("{device} {zone}"),
     }
 }
 
@@ -284,6 +285,12 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
         *ids.entry(plain(&format!("{}_{}", of.zone, of.name)))
             .or_default() += 1;
     }
+    // The device's name, as Home Assistant shows it.
+    let device = state
+        .config
+        .as_ref()
+        .and_then(|config| config.homeassistant.as_ref())
+        .map_or("ipv6ddns", |settings| settings.friendly_name.as_str());
     let mut out = Vec::new();
     for of in &names {
         let mut id = plain(&format!("{}_{}", of.zone, of.name));
@@ -302,7 +309,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
             diagnostic,
             // One of each name: Home Assistant adds them off, and its user turns on those wanted.
             disabled_by_default: true,
-            device: Some(zone_device(&of.zone)),
+            device: Some(zone_device(device, &of.zone)),
         };
         out.push((
             entity(
@@ -605,11 +612,22 @@ mod tests {
     fn each_zone_is_a_sub_device_of_its_own() {
         // Home Assistant makes an entity's unique id of its sub-device and its name: a name in
         // two zones is two entities only if the zones are two sub-devices.
-        let (lan, local) = (zone_device("lan"), zone_device("local"));
+        let (lan, local) = (
+            zone_device("ipv6ddns", "lan"),
+            zone_device("ipv6ddns", "local"),
+        );
         assert_ne!(lan.id, local.id);
         assert_ne!(lan.id, 0, "0 is the device itself");
-        assert_eq!(lan, zone_device("lan"), "the same at every start");
+        assert_eq!(
+            lan,
+            zone_device("ipv6ddns", "lan"),
+            "the same at every start"
+        );
         assert_eq!(lan.name, "ipv6ddns lan");
+        // Named after the device, as its user named it; its id is of the zone alone.
+        let home = zone_device("DDNS home", "lan");
+        assert_eq!(home.name, "DDNS home lan");
+        assert_eq!(home.id, lan.id);
     }
 
     #[test]
