@@ -216,16 +216,50 @@ struct Of {
     failed: bool,
 }
 
+/// The id a zone's sub-device has of its key alone: FNV-1, as an entity's key is.
+fn zone_hash(zone: &str) -> u32 {
+    zone.bytes().fold(2_166_136_261u32, |hash, byte| {
+        hash.wrapping_mul(16_777_619) ^ u32::from(byte)
+    })
+}
+
+/// The id of each zone's sub-device: of the zone's key, so the same at every start, never 0,
+/// which is the device's own, and of one zone alone. Of two zones whose keys give one id, the
+/// first by its key has it, and the other the next that is free: Home Assistant knows a
+/// sub-device by its id, and would make one device of the two.
+fn zone_ids<'a>(
+    zones: impl IntoIterator<Item = &'a str>,
+    hash: impl Fn(&str) -> u32,
+) -> BTreeMap<String, u32> {
+    let zones: std::collections::BTreeSet<&str> = zones.into_iter().collect();
+    // Each zone's own id first, so that the next free one is never another zone's own.
+    let mut taken = std::collections::BTreeSet::new();
+    let mut ids = BTreeMap::new();
+    let mut later = Vec::new();
+    for zone in zones {
+        let id = hash(zone).max(1);
+        if taken.insert(id) {
+            ids.insert(zone.to_string(), id);
+        } else {
+            later.push((zone, id));
+        }
+    }
+    for (zone, mut id) in later {
+        while !taken.insert(id) {
+            id = id.wrapping_add(1).max(1);
+        }
+        ids.insert(zone.to_string(), id);
+    }
+    ids
+}
+
 /// The sub-device of a zone's names, in Home Assistant. It knows an entity by its sub-device and
 /// its name, and a name is one of a zone: a name in two zones is two entities, each of its zone.
-/// Its id is of the zone's key, the same at every start, and never 0, the device's own. Its name
-/// is the device's with the zone's, as two instances with a zone of one key are two devices.
-fn zone_device(device: &str, zone: &str) -> SubDevice {
-    let id = zone.bytes().fold(2_166_136_261u32, |hash, byte| {
-        hash.wrapping_mul(16_777_619) ^ u32::from(byte)
-    });
+/// Its name is the device's with the zone's, as two instances with a zone of one key are two
+/// devices.
+fn zone_device(device: &str, zone: &str, id: u32) -> SubDevice {
     SubDevice {
-        id: id.max(1),
+        id,
         name: format!("{device} {zone}"),
     }
 }
@@ -291,6 +325,17 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
         .as_ref()
         .and_then(|config| config.homeassistant.as_ref())
         .map_or("ipv6ddns", |settings| settings.friendly_name.as_str());
+    // Every zone there is has its id, with a name or not, so that a zone's id does not depend
+    // on which zones have names now.
+    let zone_ids = zone_ids(
+        state
+            .zones
+            .keys()
+            .chain(locals.values())
+            .map(String::as_str)
+            .chain(names.iter().map(|of| of.zone.as_str())),
+        zone_hash,
+    );
     let mut out = Vec::new();
     for of in &names {
         let mut id = plain(&format!("{}_{}", of.zone, of.name));
@@ -309,7 +354,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
             diagnostic,
             // One of each name: Home Assistant adds them off, and its user turns on those wanted.
             disabled_by_default: true,
-            device: Some(zone_device(device, &of.zone)),
+            device: Some(zone_device(device, &of.zone, zone_ids[&of.zone])),
         };
         out.push((
             entity(
@@ -612,22 +657,36 @@ mod tests {
     fn each_zone_is_a_sub_device_of_its_own() {
         // Home Assistant makes an entity's unique id of its sub-device and its name: a name in
         // two zones is two entities only if the zones are two sub-devices.
-        let (lan, local) = (
-            zone_device("ipv6ddns", "lan"),
-            zone_device("ipv6ddns", "local"),
-        );
-        assert_ne!(lan.id, local.id);
-        assert_ne!(lan.id, 0, "0 is the device itself");
+        let ids = zone_ids(["lan", "local"], zone_hash);
+        assert_ne!(ids["lan"], ids["local"]);
+        assert_ne!(ids["lan"], 0, "0 is the device itself");
         assert_eq!(
-            lan,
-            zone_device("ipv6ddns", "lan"),
+            ids,
+            zone_ids(["local", "lan", "lan"], zone_hash),
             "the same at every start"
         );
-        assert_eq!(lan.name, "ipv6ddns lan");
-        // Named after the device, as its user named it; its id is of the zone alone.
-        let home = zone_device("DDNS home", "lan");
-        assert_eq!(home.name, "DDNS home lan");
-        assert_eq!(home.id, lan.id);
+        // A zone's id is its own, whatever other zones there are.
+        assert_eq!(zone_ids(["lan"], zone_hash)["lan"], ids["lan"]);
+        // Named after the device, as its user named it.
+        assert_eq!(zone_device("ipv6ddns", "lan", 5).name, "ipv6ddns lan");
+        assert_eq!(zone_device("DDNS home", "lan", 5).name, "DDNS home lan");
+    }
+
+    #[test]
+    fn two_zones_whose_keys_give_one_id_are_two_sub_devices() {
+        // Home Assistant knows a sub-device by its id: of one id, the two zones would be one
+        // device, and a name in both one entity.
+        let ids = zone_ids(["a", "b", "c"], |_| 7);
+        assert_eq!((ids["a"], ids["b"], ids["c"]), (7, 8, 9));
+        // The next that is free is not another zone's own.
+        let ids = zone_ids(["a", "b", "c"], |zone| if zone == "c" { 8 } else { 7 });
+        assert_eq!((ids["a"], ids["b"], ids["c"]), (7, 9, 8));
+        // Never 0, the device's own, though the id is 0 or the last there is.
+        let ids = zone_ids(
+            ["a", "b", "c"],
+            |zone| if zone == "a" { 0 } else { u32::MAX },
+        );
+        assert_eq!((ids["a"], ids["b"], ids["c"]), (1, u32::MAX, 2));
     }
 
     #[test]
