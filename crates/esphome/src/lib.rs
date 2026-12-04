@@ -22,6 +22,10 @@ pub struct Device {
     /// By which Home Assistant knows it for good, as `02:11:22:33:44:55`.
     pub mac: String,
     pub version: String,
+    /// The sub-devices it always has, with entities or not yet. Home Assistant removes a
+    /// sub-device its information doesn't list, and the entities of it with their settings: one
+    /// listed only while it has entities would be lost to a connection that came before them.
+    pub devices: Vec<SubDevice>,
 }
 
 /// What an entity is.

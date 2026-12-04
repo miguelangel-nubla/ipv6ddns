@@ -22,6 +22,12 @@ use crate::app::State;
 
 /// How often the entities are made again of the state.
 const AGAIN: Duration = Duration::from_secs(2);
+/// How long after the start the entities may grow while Home Assistant is connected: it
+/// connects again within seconds of a restart, before the names are known, and would otherwise
+/// have none of them until its next connection.
+const SETTLING: Duration = Duration::from_secs(60);
+/// How often the entities grow at the most while settling, as each time lets Home Assistant go.
+const SETTLING_EVERY: Duration = Duration::from_secs(10);
 /// The most a state of Home Assistant's holds.
 const LONGEST: usize = 255;
 /// How many connections a listener of the device holds at once: past them, one is let go as
@@ -264,6 +270,26 @@ fn zone_device(device: &str, zone: &str, id: u32) -> SubDevice {
     }
 }
 
+/// The zones that are configured: those of providers and those the resolvers answer.
+pub fn configured_zones(config: &config::Config) -> Vec<String> {
+    config
+        .zones
+        .keys()
+        .chain(config.local_zones.keys())
+        .cloned()
+        .collect()
+}
+
+/// The sub-device of every configured zone, as the device lists them from its start: Home
+/// Assistant removes one that isn't listed, with its entities and their settings, and a
+/// connection may come before a zone's names are known.
+fn zone_devices(friendly_name: &str, zones: &[String]) -> Vec<SubDevice> {
+    zone_ids(zones.iter().map(String::as_str), zone_hash)
+        .into_iter()
+        .map(|(zone, id)| zone_device(friendly_name, &zone, id))
+        .collect()
+}
+
 /// The entities of the state as it is now.
 pub fn entities(state: &State) -> Vec<(Entity, Now)> {
     let (now, wall) = (
@@ -437,6 +463,7 @@ pub fn make(
     settings: &config::HomeAssistant,
     state_dir: &Path,
     wanted: Vec<(String, String)>,
+    zones: &[String],
 ) -> Result<Made, String> {
     let identity = Identity::of(settings, state_dir)?;
     let (entities, entities_rx) = watch::channel(Entities::default());
@@ -447,6 +474,7 @@ pub fn make(
             friendly_name: settings.friendly_name.clone(),
             mac: identity.mac.clone(),
             version: env!("CARGO_PKG_VERSION").to_string(),
+            devices: zone_devices(&settings.friendly_name, zones),
         },
         entities: entities_rx,
         wanted,
@@ -491,12 +519,14 @@ fn kept(shown: &mut Vec<Entity>, now: Vec<(Entity, Now)>, may_grow: bool) -> Vec
     out
 }
 
-/// Whether the entities shown may take the new ones: only while no client that has the key is
+/// Whether the entities shown may take the new ones: while no client that has the key is
 /// connected. Home Assistant reads the list only when it connects, so a new entity while it is
 /// would mean letting it go; a name's entities wait instead for its next connection, as one
-/// after a restart of either.
-fn may_grow(new: bool, unseen: bool) -> bool {
-    new && unseen
+/// after a restart of either. But while `settling`, after the start, they are taken at most
+/// every [`SETTLING_EVERY`] since they last were: Home Assistant connects again within seconds
+/// of a restart, before the names are known.
+fn may_grow(new: bool, unseen: bool, settling: bool, grown: Option<Duration>) -> bool {
+    new && (unseen || settling && grown.is_none_or(|since| since >= SETTLING_EVERY))
 }
 
 /// Keeps the device's entities as the state is, and does what its clients tell it, until
@@ -515,13 +545,18 @@ pub async fn run(
         connected,
     } = made;
     let mut shown: Vec<Entity> = Vec::new();
+    let mut grown: Option<tokio::time::Instant> = None;
     loop {
         let all = self::entities(&state);
         let new = all
             .iter()
             .any(|(entity, _)| !shown.iter().any(|known| known.id == entity.id));
         let unseen = server.trusted.load(std::sync::atomic::Ordering::SeqCst) == 0;
-        let may_grow = may_grow(new, unseen);
+        let settling = state.started.elapsed() < SETTLING;
+        let may_grow = may_grow(new, unseen, settling, grown.map(|at| at.elapsed()));
+        if may_grow {
+            grown = Some(tokio::time::Instant::now());
+        }
         let now = Arc::new(kept(&mut shown, all, may_grow));
         entities.send_if_modified(|current| {
             let differs = *current != now;
@@ -630,6 +665,7 @@ mod tests {
                 friendly_name: "ipv6ddns".into(),
                 mac: "02:11:22:33:44:55".into(),
                 version: "0".into(),
+                devices: Vec::new(),
             },
             entities,
             wanted: Vec::new(),
@@ -691,9 +727,35 @@ mod tests {
 
     #[test]
     fn new_entities_wait_while_home_assistant_is_connected() {
-        assert!(may_grow(true, true));
-        assert!(!may_grow(true, false), "connected: it would be let go");
-        assert!(!may_grow(false, true));
+        assert!(may_grow(true, true, false, None));
+        assert!(
+            !may_grow(true, false, false, None),
+            "connected: it would be let go"
+        );
+        assert!(!may_grow(false, true, false, None));
+        // After a start, Home Assistant connects before the names are known: they are taken
+        // while it is, but not more often than every SETTLING_EVERY.
+        assert!(may_grow(true, false, true, None));
+        assert!(!may_grow(true, false, true, Some(SETTLING_EVERY / 2)));
+        assert!(may_grow(true, false, true, Some(SETTLING_EVERY)));
+        assert!(!may_grow(false, false, true, None));
+    }
+
+    #[test]
+    fn every_configured_zone_is_a_sub_device_from_the_start() {
+        // Home Assistant removes a sub-device not listed, with the entities a user turned on:
+        // the zones' are listed before their names are known.
+        let zones = ["office".to_string(), "home".to_string()];
+        let devices = zone_devices("DDNS", &zones);
+        let names: Vec<&str> = devices.iter().map(|device| device.name.as_str()).collect();
+        assert_eq!(names, ["DDNS home", "DDNS office"]);
+        // With the ids the zones' entities have.
+        let ids = zone_ids(zones.iter().map(String::as_str), zone_hash);
+        assert!(
+            devices
+                .iter()
+                .all(|device| ids.values().any(|id| *id == device.id))
+        );
     }
 
     #[test]

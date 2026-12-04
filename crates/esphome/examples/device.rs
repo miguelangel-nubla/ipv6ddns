@@ -93,6 +93,7 @@ async fn main() {
             friendly_name: "ipv6ddns test".into(),
             mac: "02:11:22:33:44:55".into(),
             version: "0.0.0".into(),
+            devices: Vec::new(),
         },
         entities: entities_rx,
         wanted: vec![
