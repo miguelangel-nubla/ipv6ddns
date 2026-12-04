@@ -192,6 +192,17 @@ homeassistant:
 
 `log_level` is `log.level`. `log.format` is new: `text`, `json`, or `auto`, which is text on a terminal and JSON otherwise.
 
+## From ipv6disc
+
+The ipv6disc command is retired, and its repository archived: its discovery is a part of ipv6ddns now. ipv6ddns with no tasks does what ipv6disc did: it discovers, and `--live` and the report show the hosts.
+
+- **The configuration.** ipv6disc's file is 0.31's `discovery` block, at the top: write it under `discovery:`, as [discovery](#discovery) above says, with `plugins` at the top. A configuration of nothing else is a whole one.
+- **The flags.** `--config`, `--live` and `--version` are as they were. ipv6ddns's own `config.yaml`, or `/etc/ipv6ddns/config.yaml`, is read without `--config`, and one of them must be there: an empty file discovers with the defaults.
+- **The log.** The events have their names, `host identified`, `host expired`, `host removed` and `host named`, and each its `ip` or `name` and its `mac`; what found it is `origin`, not `source`, and the text is `message`, not `msg`. ipv6disc's `host name expired` has no counterpart: a name that goes is in the report. In JSON, as `jq 'select(.message == "host identified") | .ip'`.
+- **The hosts as JSON** are at the web server's `/status.json`, with a `web` block: see [what it serves](installation.md#what-it-serves).
+- **The image** is `ghcr.io/miguelangel-nubla/ipv6ddns`, and the formula `miguelangel-nubla/tap/ipv6ddns`. The image and the formula of ipv6disc stay at its last version, 0.24.3.
+- **The Go library** has no successor: the discovery is a part of the program, and no crate of its own.
+
 ## What 0.32 doesn't have
 
 - **Solaris.** Its build of 0.31 has no successor: Rust's library for Solaris links what Solaris 11 has, and the builds are made on Linux, which has Solaris 10's.
