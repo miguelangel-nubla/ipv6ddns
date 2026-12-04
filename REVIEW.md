@@ -430,7 +430,7 @@ The parts:
 - **Two keys given at once.** One write lock. `of_two_keys_given_at_once_one_is_taken`.
 - **The reading task left when `serve` is dropped.** Comment at `reading.abort()` (`serve.rs`).
 - **A Noise frame said again or out of turn.** The receive nonce refuses it. `a_noise_frame_said_again_or_out_of_turn_is_an_error` (`frame.rs`).
-- **A silent client.** Pinged after 60 s, let go after 180 s without an answer. `a_client_is_let_go_after_it_says_nothing_for_a_while` (`serve.rs`).
+- **A silent client.** Pinged after 60 s of silence, let go after 180 s of it. `a_client_is_let_go_after_it_says_nothing_for_a_while` (`serve.rs`).
 - **The trusted count going below zero or leaking.** Added once, taken away only if added. `the_trusted_clients_are_counted_after_their_hello`.
 - **A key given while another is told, and a trusted client waiting on room.** Comment "Told after the lock is let go" at `NOISE_ENCRYPTION_SET_KEY_REQUEST` (`serve.rs`).
 - **A state longer than Home Assistant holds.** Cut to 255 characters. Comment at `stated`.
