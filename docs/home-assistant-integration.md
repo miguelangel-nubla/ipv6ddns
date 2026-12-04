@@ -451,7 +451,7 @@ The device's entities can drive automations. This example has two:
 - A notification when a name's update keeps failing.
 - An update of every name when the router comes back, instead of waiting for the next change that discovery sees. After a power cut ipv6ddns has just started too, and may not have found the hosts yet. The button leaves a name with no address found yet as it is, so pressing it then removes nothing.
 
-The entity ids come from the [names' domains](#the-entities), `home.example.com` here. Home Assistant lists them under *Settings → Devices & services → ESPHome → ipv6ddns*.
+The entity ids come from the [zone and the names' domains](#the-entities), `cloudflare` and `home.example.com` here. Home Assistant lists them under *Settings → Devices & services → ESPHome*, a name's on its zone's device, "ipv6ddns cloudflare". A name's entities are added turned off, so turn on the one the automation watches.
 
 <!-- not ipv6ddns -->
 ```yaml
@@ -460,7 +460,7 @@ automation:
   - alias: ipv6ddns update failing
     triggers:
       - trigger: state
-        entity_id: binary_sensor.ipv6ddns_home_example_com_update
+        entity_id: binary_sensor.ipv6ddns_cloudflare_home_example_com_update
         to: "on"
         for: "00:10:00"
     actions:
