@@ -82,6 +82,43 @@ pub struct NameStatus {
     pub writing: bool,
 }
 
+/// What a zone tells of the names it was given, once each: the log says it, and the report
+/// shows it with each name in its color.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Warning {
+    /// A name as a task spells it that is not of the zone, or not a name.
+    LeftOut { text: String, why: String },
+    /// A template gave a host the zone's own name.
+    TheZone { name: Fqdn },
+    /// A name written in a task, which a template gave a host too.
+    Written { name: Fqdn },
+}
+
+impl Warning {
+    /// The words after the name that a warning is of, of those that start with one.
+    pub const WRITTEN: &str = " is written in the configuration, so it keeps its own addresses: hosts with that name, from a template, are left out of it";
+}
+
+impl std::fmt::Display for Warning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::LeftOut { text, why } => write!(f, "the name {text:?} is left out: {why}"),
+            Self::TheZone { name } => write!(
+                f,
+                "a template gives a host the name {name}, which is the zone itself: the host is left out of it, and the zone's own records stay as they are. Only a name written in a task as it is can be the zone"
+            ),
+            Self::Written { name } => write!(f, "{name}{}", Self::WRITTEN),
+        }
+    }
+}
+
+/// A warning is what it says, to compare it.
+impl PartialEq<&str> for Warning {
+    fn eq(&self, other: &&str) -> bool {
+        *other == self.to_string().as_str()
+    }
+}
+
 /// Why a name's next pass is made when it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
@@ -117,16 +154,17 @@ impl Reconciler {
 
     /// Takes in what the zone should have, as the tasks spell its names. It returns what the
     /// log is to be told: each thing once.
-    pub fn want(&mut self, desired: &BTreeMap<String, Wanted>, now: Instant) -> Vec<String> {
+    pub fn want(&mut self, desired: &BTreeMap<String, Wanted>, now: Instant) -> Vec<Warning> {
         let mut warnings = Vec::new();
-        let mut once = |said: &mut BTreeSet<String>, text: String| {
+        let mut once = |said: &mut BTreeSet<String>, warning: Warning| {
+            let text = warning.to_string();
             // Host names are made up on the network at will, and each says a new text: past
             // SAID_MOST what was said is forgotten, and a warning still true is said again.
             if said.len() >= SAID_MOST && !said.contains(&text) {
                 said.clear();
             }
-            if said.insert(text.clone()) {
-                warnings.push(text);
+            if said.insert(text) {
+                warnings.push(warning);
             }
         };
         // Each name in full, with what every spelling of it gives. A name a task writes keeps
@@ -138,27 +176,20 @@ impl Reconciler {
                 Err(why) => {
                     once(
                         &mut self.said,
-                        format!("the name {text:?} is left out: {why}"),
+                        Warning::LeftOut {
+                            text: text.clone(),
+                            why: why.to_string(),
+                        },
                     );
                     continue;
                 }
             };
             if !wanted.written && name == self.zone {
-                once(
-                    &mut self.said,
-                    format!(
-                        "a template gives a host the name {name}, which is the zone itself: the host is left out of it, and the zone's own records stay as they are. Only a name written in a task as it is can be the zone"
-                    ),
-                );
+                once(&mut self.said, Warning::TheZone { name: name.clone() });
                 continue;
             }
             if wanted.written && wanted.shadowed {
-                once(
-                    &mut self.said,
-                    format!(
-                        "{name} is written in the configuration, so it keeps its own addresses: hosts with that name, from a template, are left out of it"
-                    ),
-                );
+                once(&mut self.said, Warning::Written { name: name.clone() });
             }
             match full.get_mut(&name) {
                 None => {
@@ -169,12 +200,7 @@ impl Reconciler {
                     entry.tasks.extend(wanted.tasks.iter().cloned());
                 }
                 Some(entry) => {
-                    once(
-                        &mut self.said,
-                        format!(
-                            "{name} is written in the configuration, so it keeps its own addresses: hosts with that name, from a template, are left out of it"
-                        ),
-                    );
+                    once(&mut self.said, Warning::Written { name: name.clone() });
                     if wanted.written {
                         *entry = wanted.clone();
                     }
@@ -815,7 +841,7 @@ mod tests {
         );
         assert_eq!(warnings.len(), 1);
         assert!(
-            warnings[0].starts_with(
+            warnings[0].to_string().starts_with(
                 "a template gives a host the name example.com, which is the zone itself"
             )
         );
@@ -846,7 +872,9 @@ mod tests {
         );
         assert_eq!(warnings.len(), 1);
         assert!(
-            warnings[0].contains("is not of the zone example.com"),
+            warnings[0]
+                .to_string()
+                .contains("is not of the zone example.com"),
             "{warnings:?}"
         );
         assert_eq!(
