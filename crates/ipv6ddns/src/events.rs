@@ -8,7 +8,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::State;
-use crate::report::Mood;
+use crate::report::{Line, Mood, Role};
 
 /// How many of the last events are kept.
 pub const KEPT: usize = 30;
@@ -21,7 +21,14 @@ const SHORT: usize = 120;
 pub struct Event {
     pub at: i64,
     pub mood: Mood,
-    pub text: String,
+    /// What happened, in its parts: each thing in its color.
+    pub said: Line,
+}
+
+impl Event {
+    pub fn text(&self) -> &str {
+        &self.said.text
+    }
 }
 
 /// Something of the configuration that runs, and does nothing: said once, from when it first
@@ -29,7 +36,14 @@ pub struct Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {
     pub at: i64,
-    pub text: String,
+    /// What it says, in its parts: each thing in its color.
+    pub said: Line,
+}
+
+impl Warning {
+    pub fn text(&self) -> &str {
+        &self.said.text
+    }
 }
 
 #[derive(Default)]
@@ -48,7 +62,7 @@ impl Events {
     }
 
     /// Keeps an event: the oldest goes past [`KEPT`].
-    pub fn push(&self, mood: Mood, text: impl Into<String>) {
+    pub fn push(&self, mood: Mood, said: impl Into<Line>) {
         let mut kept = self.kept();
         if kept.recent.len() == KEPT {
             kept.recent.pop_back();
@@ -56,16 +70,20 @@ impl Events {
         kept.recent.push_front(Event {
             at: seconds_now(),
             mood,
-            text: text.into(),
+            said: said.into(),
         });
     }
 
     /// Keeps a warning, once: it is an event too. The caller logs it.
-    pub fn warn(&self, text: impl Into<String>) {
-        let text = text.into();
+    pub fn warn(&self, said: impl Into<Line>) {
+        let said: Line = said.into();
         {
             let mut kept = self.kept();
-            if kept.warnings.iter().any(|warning| warning.text == text) {
+            if kept
+                .warnings
+                .iter()
+                .any(|warning| warning.said.text == said.text)
+            {
                 return;
             }
             // Some warnings carry a host's name, which the network makes up at will: past
@@ -75,10 +93,10 @@ impl Events {
             }
             kept.warnings.push(Warning {
                 at: seconds_now(),
-                text: text.clone(),
+                said: said.clone(),
             });
         }
-        self.push(Mood::Waits, format!("warning: {text}"));
+        self.push(Mood::Waits, Line::new("warning: ").then(said));
     }
 
     /// The last events, the newest first.
@@ -111,21 +129,16 @@ pub fn short(error: &str) -> String {
 
 /// The names of the hosts, each by its MAC, with what said it: to tell those given and those
 /// withdrawn.
-pub fn host_names(snapshot: &discovery::Snapshot) -> BTreeMap<(String, String), String> {
+pub fn host_names(
+    snapshot: &discovery::Snapshot,
+) -> BTreeMap<(String, String), Vec<discovery::NameOrigin>> {
     snapshot
         .hosts
         .values()
         .flat_map(|host| {
             host.names.values().map(|name| {
-                let by: Vec<String> = name
-                    .said
-                    .iter()
-                    .map(|said| said.origin.to_string())
-                    .collect();
-                (
-                    (host.mac.to_string(), name.name.as_str().to_string()),
-                    by.join(", "),
-                )
+                let by = name.said.iter().map(|said| said.origin.clone()).collect();
+                ((host.mac.to_string(), name.name.as_str().to_string()), by)
             })
         })
         .collect()
@@ -134,18 +147,36 @@ pub fn host_names(snapshot: &discovery::Snapshot) -> BTreeMap<(String, String), 
 /// Tells the names a host was given, and those it lost, from one snapshot to the next.
 pub fn names_changed(
     events: &Events,
-    before: &BTreeMap<(String, String), String>,
-    now: &BTreeMap<(String, String), String>,
+    before: &BTreeMap<(String, String), Vec<discovery::NameOrigin>>,
+    now: &BTreeMap<(String, String), Vec<discovery::NameOrigin>>,
 ) {
     // A name has no control character: the discovery made each one a '?' where it read it.
     for ((mac, name), by) in now {
         if !before.contains_key(&(mac.clone(), name.clone())) {
-            events.push(Mood::Plain, format!("host {mac} named {name}, by {by}"));
+            // What said it, as the report says it: `mdns on eth0`, `reported by router`.
+            let mut said = Line::new("host ")
+                .part(Role::Mac, mac)
+                .text(" named ")
+                .part(Role::Host, name)
+                .text(": ");
+            for (i, origin) in by.iter().enumerate() {
+                if i > 0 {
+                    said = said.text(", ");
+                }
+                said = said.then(crate::report::name_origin(origin));
+            }
+            events.push(Mood::Plain, said);
         }
     }
     for (mac, name) in before.keys() {
         if !now.contains_key(&(mac.clone(), name.clone())) {
-            events.push(Mood::Plain, format!("host {mac} no longer named {name}"));
+            events.push(
+                Mood::Plain,
+                Line::new("host ")
+                    .part(Role::Mac, mac)
+                    .text(" no longer named ")
+                    .part(Role::Host, name),
+            );
         }
     }
 }
@@ -243,29 +274,34 @@ fn compare(events: &Events, before: &Seen, now: &Seen) {
             .get(name)
             .map_or((None, None), |(had, failed)| (Some(had), failed.as_ref()));
         if had.is_none_or(|had| had != addresses) && (had.is_some() || !addresses.is_empty()) {
-            let told = if addresses.is_empty() {
-                "no address".to_string()
+            let said = Line::new("source ").part(Role::Object, name).text(": ");
+            let said = if addresses.is_empty() {
+                said.text("no address")
             } else {
-                addresses.join(", ")
+                said.list(Role::Address, addresses, ", ")
             };
-            events.push(Mood::Plain, format!("source {name}: {told}"));
+            events.push(Mood::Plain, said);
         }
+        let source = || Line::new("source ").part(Role::Object, name);
         match turned(failed, error.as_ref()) {
-            Some(Some(error)) => events.push(Mood::Fails, format!("source {name} failed: {error}")),
-            Some(None) => events.push(Mood::Works, format!("source {name} works again")),
+            Some(Some(error)) => {
+                events.push(Mood::Fails, source().text(format!(" failed: {error}")));
+            }
+            Some(None) => events.push(Mood::Works, source().text(" works again")),
             None => {}
         }
     }
     for (name, error) in &now.plugins {
         let failed = before.plugins.get(name).and_then(Option::as_ref);
+        let plugin = || Line::new("plugin ").part(Role::Object, name);
         match turned(failed, error.as_ref()) {
             Some(Some(error)) => {
                 events.push(
                     Mood::Fails,
-                    format!("plugin {name}: reading failed: {error}"),
+                    plugin().text(format!(": reading failed: {error}")),
                 );
             }
-            Some(None) => events.push(Mood::Works, format!("plugin {name} reads again")),
+            Some(None) => events.push(Mood::Works, plugin().text(" reads again")),
             None => {}
         }
     }
@@ -274,16 +310,17 @@ fn compare(events: &Events, before: &Seen, now: &Seen) {
             .blocklists
             .get(name)
             .map_or((None, None), |(had, _, failed)| (*had, failed.as_ref()));
+        let blocklist = || Line::new("blocklist ").part(Role::Object, name);
         if success.is_some() && *success != had {
             events.push(
                 Mood::Works,
-                format!("blocklist {name}: downloaded, {names} names"),
+                blocklist().text(format!(": downloaded, {names} names")),
             );
         }
         if let Some(Some(error)) = turned(failed, error.as_ref()) {
             events.push(
                 Mood::Fails,
-                format!("blocklist {name}: its download failed: {error}"),
+                blocklist().text(format!(": its download failed: {error}")),
             );
         }
     }
@@ -292,20 +329,21 @@ fn compare(events: &Events, before: &Seen, now: &Seen) {
             .certificates
             .get(name)
             .map_or((None, None), |(had, failed)| (*had, failed.as_ref()));
+        let certificate = || Line::new("certificate ").part(Role::Object, name);
         if let Some(until) = until
             && Some(*until) != had
         {
             events.push(
                 Mood::Works,
-                format!(
-                    "certificate {name}: {}, until {}",
+                certificate().text(format!(
+                    ": {}, until {}",
                     if had.is_some() { "renewed" } else { "got" },
                     crate::report::date(*until)
-                ),
+                )),
             );
         }
         if let Some(Some(error)) = turned(failed, error.as_ref()) {
-            events.push(Mood::Fails, format!("certificate {name}: {error}"));
+            events.push(Mood::Fails, certificate().text(format!(": {error}")));
         }
     }
     if let Some(connected) = now.home_assistant
@@ -388,8 +426,8 @@ mod tests {
         }
         let recent = events.recent();
         assert_eq!(recent.len(), KEPT);
-        assert_eq!(recent[0].text, format!("event {}", KEPT + 4));
-        assert_eq!(recent[KEPT - 1].text, "event 5", "the oldest went");
+        assert_eq!(recent[0].text(), format!("event {}", KEPT + 4));
+        assert_eq!(recent[KEPT - 1].text(), "event 5", "the oldest went");
     }
 
     #[test]
@@ -398,7 +436,11 @@ mod tests {
         events.warn("zone lan: the name \"a b\" is left out");
         events.warn("zone lan: the name \"a b\" is left out");
         events.warn("there is a push source, and no web server");
-        let warnings: Vec<String> = events.warnings().into_iter().map(|w| w.text).collect();
+        let warnings: Vec<String> = events
+            .warnings()
+            .into_iter()
+            .map(|w| w.text().to_string())
+            .collect();
         assert_eq!(
             warnings,
             [
@@ -442,7 +484,12 @@ mod tests {
         look(&state);
         tx.send_modify(|status| status.error = None);
         look(&state);
-        let told: Vec<String> = state.events.recent().into_iter().map(|e| e.text).collect();
+        let told: Vec<String> = state
+            .events
+            .recent()
+            .into_iter()
+            .map(|e| e.text().to_string())
+            .collect();
         assert_eq!(
             told,
             [
@@ -457,15 +504,30 @@ mod tests {
     fn a_name_given_and_withdrawn_is_told() {
         let events = Events::default();
         let key = |name: &str| ("00:11:22:33:44:55".to_string(), name.to_string());
-        let before = [(key("nas.local"), "mdns".to_string())].into();
-        let now = [(key("printer.local"), "dhcp".to_string())].into();
+        let mdns = discovery::NameOrigin::Protocol {
+            protocol: discovery::Protocol::Mdns,
+            on: Some(discovery::Interface::new("eth0")),
+        };
+        let dhcp = discovery::NameOrigin::Reported {
+            by: discovery::Reporter {
+                name: "dhcp".into(),
+                kind: "dhcp".into(),
+            },
+            from: None,
+        };
+        let before = [(key("nas.local"), vec![mdns])].into();
+        let now = [(key("printer.local"), vec![dhcp])].into();
         names_changed(&events, &before, &now);
-        let told: Vec<String> = events.recent().into_iter().map(|e| e.text).collect();
+        let told: Vec<String> = events
+            .recent()
+            .into_iter()
+            .map(|e| e.text().to_string())
+            .collect();
         assert_eq!(
             told,
             [
                 "host 00:11:22:33:44:55 no longer named nas.local",
-                "host 00:11:22:33:44:55 named printer.local, by dhcp"
+                "host 00:11:22:33:44:55 named printer.local: reported by dhcp"
             ]
         );
     }
