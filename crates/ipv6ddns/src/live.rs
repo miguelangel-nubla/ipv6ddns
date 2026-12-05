@@ -131,8 +131,15 @@ fn styled(paint: Paint, text: &str) -> String {
         Paint::Mood(Mood::Waits) => text.with(Color::Yellow).to_string(),
         Paint::Mood(Mood::Fails) => text.with(Color::Red).bold().to_string(),
         Paint::Role(Role::Heading) => text.bold().to_string(),
-        Paint::Role(Role::Name) => text.with(Color::Blue).to_string(),
-        Paint::Role(Role::Address) => text.with(Color::Magenta).to_string(),
+        Paint::Role(Role::Zone) => text.with(Color::Magenta).to_string(),
+        Paint::Role(Role::Task) => text.with(Color::DarkMagenta).to_string(),
+        Paint::Role(Role::Host) => text.with(Color::Green).to_string(),
+        Paint::Role(Role::Mac) => text.with(Color::DarkYellow).to_string(),
+        Paint::Role(Role::Interface) => text.with(Color::Blue).to_string(),
+        Paint::Role(Role::Object) => text.with(Color::DarkBlue).to_string(),
+        Paint::Role(Role::Address) => text.with(Color::Cyan).to_string(),
+        // Drawn in its line's mood: pieces never gives it as a role.
+        Paint::Role(Role::Status) => text,
         Paint::Role(Role::Quiet) => text.with(Color::DarkGrey).to_string(),
     }
 }
@@ -284,7 +291,8 @@ mod tests {
         );
         assert_eq!(
             (from, paint(&shown[2]), paint(&shown[3])),
-            (0, Paint::Mood(Mood::Works), Paint::Mood(Mood::Waits))
+            // A line that works is plain past its name, one that waits says so.
+            (0, Paint::Mood(Mood::Plain), Paint::Mood(Mood::Waits))
         );
 
         // Further down, and never past the end.

@@ -486,7 +486,7 @@ pub fn status(state: &State) -> Value {
         .events
         .warnings()
         .iter()
-        .map(|warning| json!({"text": warning.text, "since": crate::report::date(warning.at)}))
+        .map(|warning| json!({"text": warning.text(), "since": crate::report::date(warning.at)}))
         .collect();
     let events: Vec<Value> = state
         .events
@@ -499,7 +499,7 @@ pub fn status(state: &State) -> Value {
                 crate::report::Mood::Waits => "waits",
                 crate::report::Mood::Fails => "fails",
             };
-            json!({"at": crate::report::date(event.at), "mood": mood, "text": event.text})
+            json!({"at": crate::report::date(event.at), "mood": mood, "text": event.text()})
         })
         .collect();
     json!({

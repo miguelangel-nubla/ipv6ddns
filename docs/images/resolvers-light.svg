@@ -1,17 +1,29 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 742 254" width="742" height="254" role="img" aria-label="The report of ipv6ddns, with its colors">
 <rect x="0.5" y="0.5" width="741" height="253" rx="6" fill="#ffffff" stroke="#d0d7de"/>
-<g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#1f2328" xml:space="preserve">
-<text x="16.0" y="29" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#1f2328" font-weight="600">Resolvers:</text>
-<text x="101.8" y="29" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#cf222e" font-weight="600">2, 1 serving</text>
-<text x="47.2" y="48" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#1a7f37">lan: serving</text>
-<text x="78.4" y="67" textLength="241.8" lengthAdjust="spacingAndGlyphs">Listening: dns://192.168.1.2:53</text>
-<text x="78.4" y="86" textLength="405.6" lengthAdjust="spacingAndGlyphs">Zones: lan.example.com (2 names, 0 records, TTL 60s)</text>
-<text x="78.4" y="105" textLength="218.4" lengthAdjust="spacingAndGlyphs">Upstream: 9.9.9.9 (0 failed)</text>
+<g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#1e293b" xml:space="preserve">
+<text x="16.0" y="29" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#0f172a" font-weight="600">Resolvers:</text>
+<text x="101.8" y="29" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#dc2626" font-weight="600">2, 1 serving</text>
+<text x="47.2" y="48" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#4338ca">lan</text>
+<text x="70.6" y="48" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="86.2" y="48" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#15803d">serving</text>
+<text x="78.4" y="67" textLength="78.0" lengthAdjust="spacingAndGlyphs">Listening:</text>
+<text x="164.2" y="67" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#0e7490">dns://192.168.1.2:53</text>
+<text x="78.4" y="86" textLength="46.8" lengthAdjust="spacingAndGlyphs">Zones:</text>
+<text x="133.0" y="86" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#7e22ce">lan.example.com</text>
+<text x="257.8" y="86" textLength="226.2" lengthAdjust="spacingAndGlyphs">(2 names, 0 records, TTL 60s)</text>
+<text x="78.4" y="105" textLength="70.2" lengthAdjust="spacingAndGlyphs">Upstream:</text>
+<text x="156.4" y="105" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#0e7490">9.9.9.9</text>
+<text x="218.8" y="105" textLength="78.0" lengthAdjust="spacingAndGlyphs">(0 failed)</text>
 <text x="78.4" y="124" textLength="647.4" lengthAdjust="spacingAndGlyphs">Queries: local 2, nodata 0, forwarded 2, cached 1, blocked 0, refused 0, servfail 0</text>
 <text x="78.4" y="143" textLength="132.6" lengthAdjust="spacingAndGlyphs">Cache: 2 of 10000</text>
-<text x="47.2" y="162" textLength="444.6" lengthAdjust="spacingAndGlyphs" fill="#cf222e" font-weight="600">guests: not serving: none of its addresses is listened on</text>
-<text x="78.4" y="181" textLength="405.6" lengthAdjust="spacingAndGlyphs">Zones: lan.example.com (2 names, 0 records, TTL 60s)</text>
-<text x="78.4" y="200" textLength="218.4" lengthAdjust="spacingAndGlyphs">Upstream: 9.9.9.9 (0 failed)</text>
+<text x="47.2" y="162" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4338ca">guests</text>
+<text x="94.0" y="162" textLength="397.8" lengthAdjust="spacingAndGlyphs" fill="#dc2626" font-weight="600">: not serving: none of its addresses is listened on</text>
+<text x="78.4" y="181" textLength="46.8" lengthAdjust="spacingAndGlyphs">Zones:</text>
+<text x="133.0" y="181" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#7e22ce">lan.example.com</text>
+<text x="257.8" y="181" textLength="226.2" lengthAdjust="spacingAndGlyphs">(2 names, 0 records, TTL 60s)</text>
+<text x="78.4" y="200" textLength="70.2" lengthAdjust="spacingAndGlyphs">Upstream:</text>
+<text x="156.4" y="200" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#0e7490">9.9.9.9</text>
+<text x="218.8" y="200" textLength="78.0" lengthAdjust="spacingAndGlyphs">(0 failed)</text>
 <text x="78.4" y="219" textLength="647.4" lengthAdjust="spacingAndGlyphs">Queries: local 0, nodata 0, forwarded 0, cached 0, blocked 0, refused 0, servfail 0</text>
 <text x="78.4" y="238" textLength="132.6" lengthAdjust="spacingAndGlyphs">Cache: 0 of 10000</text>
 </g>

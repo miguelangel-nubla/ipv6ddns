@@ -1,67 +1,67 @@
 <span class="heading">DNS:</span> 2 names, 2 with addresses, 0 without; 0 failing
-    <span class="name">lan.example.com</span>, answered by the resolver lan
-        <span class="works">laptop.lan.example.com:</span>
+    <span class="zone">lan.example.com</span>, answered by the resolver <span class="object">lan</span>
+        <span class="host">laptop.lan.example.com</span>:
             <span class="address">192.168.1.60</span>
             <span class="address">fd12:3456:789a::60</span>
-        <span class="works">nas.lan.example.com:</span>
+        <span class="host">nas.lan.example.com</span>:
             <span class="address">192.168.1.50</span>
             <span class="address">fd12:3456:789a::50</span>
 
 <span class="heading">Resolvers:</span> 1, 1 serving
-    <span class="works">lan: serving</span>
-        Listening: dns://192.168.1.2:53
-        Zones: lan.example.com (2 names, 0 records, TTL 60s)
-        Upstream: 9.9.9.9 (0 failed)
+    <span class="object">lan</span>: <span class="works">serving</span>
+        Listening: <span class="address">dns://192.168.1.2:53</span>
+        Zones: <span class="zone">lan.example.com</span> (2 names, 0 records, TTL 60s)
+        Upstream: <span class="address">9.9.9.9</span> (0 failed)
         Queries: local 2, nodata 0, forwarded 2, cached 1, blocked 0, refused 0, servfail 0
         Cache: 2 of 10000
 
 <span class="heading">Listeners:</span>
-    <span class="name">lan</span>:
+    <span class="object">lan</span>:
         <span class="address">dns://192.168.1.2:53</span>
-    <span class="name">web</span>:
+    <span class="object">web</span>:
         <span class="address">http://127.0.0.1:8053</span>
 
 <span class="heading">Discovery:</span> 3 hosts, 2 named, 7 addresses
-    <span class="name">00:11:22:33:44:55</span>
+    <span class="mac">00:11:22:33:44:55</span>
         <span class="quiet">names:</span>
-            <span class="name">nas</span><span class="quiet">                                                      2s     59m59s</span>
-                <span class="quiet">mdns on lan0                                         2s     59m59s</span>
+            <span class="host">nas</span><span class="quiet">                                                      2s     59m59s</span>
+                <span class="quiet">mdns on </span><span class="interface">lan0</span><span class="quiet">                                         2s     59m59s</span>
         <span class="quiet">addresses:</span>
             <span class="address">192.168.1.50</span><span class="quiet">                                             2s     59m59s</span>
-                <span class="quiet">arp:answered on lan0                                 2s     59m57s</span>
-                <span class="quiet">mdns:heard on lan0                                   2s     59m59s</span>
+                <span class="quiet">arp:answered on </span><span class="interface">lan0</span><span class="quiet">                                 2s     59m57s</span>
+                <span class="quiet">mdns:heard on </span><span class="interface">lan0</span><span class="quiet">                                   2s     59m59s</span>
             <span class="address">fd12:3456:789a::50</span><span class="quiet">                                     1m3s     59m59s</span>
-                <span class="quiet">ndp:heard on lan0                                    3s     59m58s</span>
-                <span class="quiet">ping:answered on lan0                                3s     59m58s</span>
-                <span class="quiet">reported by kernel from neighbors on lan0          1m3s     58m56s</span>
-                <span class="quiet">mdns:heard on lan0                                   2s     59m59s</span>
-                <span class="quiet">mdns:announced on lan0                               2s     59m59s</span>
-    <span class="name">00:11:22:33:44:66</span>
+                <span class="quiet">ndp:heard on </span><span class="interface">lan0</span><span class="quiet">                                    3s     59m58s</span>
+                <span class="quiet">ping:answered on </span><span class="interface">lan0</span><span class="quiet">                                3s     59m58s</span>
+                <span class="quiet">reported by </span><span class="object">kernel</span><span class="quiet"> from neighbors on </span><span class="interface">lan0</span><span class="quiet">          1m3s     58m56s</span>
+                <span class="quiet">mdns:heard on </span><span class="interface">lan0</span><span class="quiet">                                   2s     59m59s</span>
+                <span class="quiet">mdns:announced on </span><span class="interface">lan0</span><span class="quiet">                               2s     59m59s</span>
+    <span class="mac">00:11:22:33:44:66</span>
         <span class="quiet">names:</span>
-            <span class="name">laptop</span><span class="quiet">                                                   2s     59m58s</span>
-                <span class="quiet">mdns on lan0                                         2s     59m58s</span>
+            <span class="host">laptop</span><span class="quiet">                                                   2s     59m58s</span>
+                <span class="quiet">mdns on </span><span class="interface">lan0</span><span class="quiet">                                         2s     59m58s</span>
         <span class="quiet">addresses:</span>
             <span class="address">192.168.1.60</span><span class="quiet">                                             2s     59m58s</span>
-                <span class="quiet">arp:answered on lan0                                 2s     59m57s</span>
-                <span class="quiet">mdns:heard on lan0                                   2s     59m58s</span>
-                <span class="quiet">reported by kernel from neighbors on lan0            2s     59m57s</span>
+                <span class="quiet">arp:answered on </span><span class="interface">lan0</span><span class="quiet">                                 2s     59m57s</span>
+                <span class="quiet">mdns:heard on </span><span class="interface">lan0</span><span class="quiet">                                   2s     59m58s</span>
+                <span class="quiet">reported by </span><span class="object">kernel</span><span class="quiet"> from neighbors on </span><span class="interface">lan0</span><span class="quiet">            2s     59m57s</span>
             <span class="address">fd12:3456:789a::60</span><span class="quiet">                                     1m3s     59m58s</span>
-                <span class="quiet">reported by kernel from neighbors on lan0          1m3s     58m56s</span>
-                <span class="quiet">ndp:heard on lan0                                    3s     59m58s</span>
-                <span class="quiet">ping:answered on lan0                                3s     59m58s</span>
-                <span class="quiet">mdns:heard on lan0                                   2s     59m58s</span>
-                <span class="quiet">mdns:announced on lan0                               2s     59m58s</span>
-    <span class="name">46:5b:1c:f2:bf:9e</span>
+                <span class="quiet">reported by </span><span class="object">kernel</span><span class="quiet"> from neighbors on </span><span class="interface">lan0</span><span class="quiet">          1m3s     58m56s</span>
+                <span class="quiet">ndp:heard on </span><span class="interface">lan0</span><span class="quiet">                                    3s     59m58s</span>
+                <span class="quiet">ping:answered on </span><span class="interface">lan0</span><span class="quiet">                                3s     59m58s</span>
+                <span class="quiet">mdns:heard on </span><span class="interface">lan0</span><span class="quiet">                                   2s     59m58s</span>
+                <span class="quiet">mdns:announced on </span><span class="interface">lan0</span><span class="quiet">                               2s     59m58s</span>
+    <span class="mac">46:5b:1c:f2:bf:9e</span>
         <span class="quiet">addresses:</span>
             <span class="address">192.168.1.2</span><span class="quiet">                                              3s this machine's</span>
-                <span class="quiet">own on lan0                                          3s this machine's</span>
+                <span class="quiet">own on </span><span class="interface">lan0</span><span class="quiet">                                          3s this machine's</span>
             <span class="address">fd12:3456:789a::2</span><span class="quiet">                                        3s this machine's</span>
-                <span class="quiet">own on lan0                                          3s this machine's</span>
+                <span class="quiet">own on </span><span class="interface">lan0</span><span class="quiet">                                          3s this machine's</span>
             <span class="address">fe80::80b1:beff:fe69:7bbe</span><span class="quiet">                                1s this machine's</span>
-                <span class="quiet">own on lan0                                          1s this machine's</span>
+                <span class="quiet">own on </span><span class="interface">lan0</span><span class="quiet">                                          1s this machine's</span>
 
 <span class="heading">Traffic:</span> sent 261, received 33; 261 sent in the last minute; at most 105 in one second
-    <span class="name">lan0</span>:
+    <span class="interface">lan0</span>:
         <span class="quiet">             sent  received  last minute  busiest second</span>
         ndp             0         4            0               0
         ping            2         4            2               1
@@ -75,19 +75,19 @@
     State folder: /tmp/state
     Log level: info
     Discovery:
-        Interfaces: lan0
+        Interfaces: <span class="interface">lan0</span>
         IPv6 addresses: kept 1h0m after they were last seen
         IPv4 addresses: kept 1h0m after they were last seen; looked for over ARP
         Names: kept 1h0m after they were last seen
         Every host asked for again every 20m0s
     Tasks:
-        <span class="name">nas</span>:
+        <span class="task">nas</span>:
             hosts: 1 filters
-            names in home: nas
-        <span class="name">laptop</span>:
+            names in <span class="zone">home</span>: <span class="host">nas</span>
+        <span class="task">laptop</span>:
             hosts: 1 filters
-            names in home: laptop
+            names in <span class="zone">home</span>: <span class="host">laptop</span>
     Zones:
-        <span class="name">home</span>: lan.example.com, answered by the resolvers lan; TTL 1m0s, 0 records written
+        <span class="zone">home</span>: <span class="zone">lan.example.com</span>, answered by the resolvers <span class="object">lan</span>; TTL 1m0s, 0 records written
 
 <span class="heading">ipv6ddns 0.32.0:</span> up 3s, 11 MiB of memory, 30 files open

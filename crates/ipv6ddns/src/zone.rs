@@ -14,7 +14,7 @@ use values::Fqdn;
 use crate::desired::Desired;
 use crate::events::short;
 use crate::reconcile::{NameStatus, Reconciler};
-use crate::report::Mood;
+use crate::report::{Line, Mood, Role};
 
 /// How long a whole update of a name may take, whatever its requests' own timeouts.
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -63,10 +63,10 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                 if !failing {
                     zone.events.push(
                         Mood::Fails,
-                        format!(
-                            "zone {key}: its name can't be asked of its provider: {}",
+                        Line::new("zone ").part(Role::Zone, &key).text(format!(
+                            ": its name can't be asked of its provider: {}",
                             short(&error.to_string())
-                        ),
+                        )),
                     );
                     failing = true;
                 }
@@ -84,8 +84,13 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
         }
     };
     if failing {
-        zone.events
-            .push(Mood::Works, format!("zone {key}: its name is {origin}"));
+        zone.events.push(
+            Mood::Works,
+            Line::new("zone ")
+                .part(Role::Zone, &key)
+                .text(": its name is ")
+                .part(Role::Zone, origin.to_string()),
+        );
     }
     let mut reconciler = Reconciler::new(origin.clone(), zone.debounce, zone.retry);
     let publish = |reconciler: &Reconciler| {
@@ -100,7 +105,7 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
         if let Some(wanted) = desired.zones.get(&key) {
             for warning in reconciler.want(wanted, Instant::now()) {
                 warn!(zone = %key, "{warning}");
-                events.warn(format!("zone {key}: {warning}"));
+                events.warn(crate::report::zone_warning(&key, &warning));
             }
         }
     };
@@ -151,12 +156,13 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                     Ok(()) => {
                         let list: Vec<String> = addresses.iter().map(ToString::to_string).collect();
                         info!(zone = %key, %name, addresses = %list.join(" "), "updated");
-                        let told = if list.is_empty() { "no address, its records removed".to_string() } else { list.join(", ") };
-                        zone.events.push(Mood::Works, format!("{name} written in {key}: {told}"));
+                        let said = Line::empty().part(Role::Host, name.to_string()).text(" written in ").part(Role::Zone, &key).text(": ");
+                        let said = if list.is_empty() { said.text("no address, its records removed") } else { said.list(Role::Address, &list, ", ") };
+                        zone.events.push(Mood::Works, said);
                     }
                     Err(error) => {
                         error!(zone = %key, %name, %error, "the update failed");
-                        zone.events.push(Mood::Fails, format!("writing {name} in {key} failed: {}", short(&error.to_string())));
+                        zone.events.push(Mood::Fails, Line::new("writing ").part(Role::Host, name.to_string()).text(" in ").part(Role::Zone, &key).text(format!(" failed: {}", short(&error.to_string()))));
                     }
                 }
                 reconciler.done(&name, result, Instant::now());
@@ -391,7 +397,7 @@ mod tests {
             Some(crate::reconcile::Why::Retry)
         );
         assert_eq!(
-            running.events.recent()[0].text,
+            running.events.recent()[0].text(),
             "writing nas.example.com in public failed: the server can't be reached"
         );
         sleep(Duration::from_secs(50)).await;
@@ -408,7 +414,7 @@ mod tests {
             "asked for: past the retry"
         );
         assert_eq!(
-            running.events.recent()[0].text,
+            running.events.recent()[0].text(),
             "nas.example.com written in public: 2001:db8::1"
         );
         assert_eq!(

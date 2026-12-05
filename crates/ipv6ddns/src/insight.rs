@@ -24,66 +24,77 @@ pub fn trace(state: &State, snapshot: &Snapshot) -> Option<Trace> {
     Some(desired::traced(config, snapshot, &given).1)
 }
 
-/// What an address went to, in a few words: `→ nas: nas.lan, *.nas.lan; also: nas.lan`, by
-/// task, or `taken by no task`.
-pub fn taken_text(taken: &[&Taken]) -> String {
+/// What an address went to, in a few words, as a detail with each task and name in its color:
+/// `→ nas: nas.lan, *.nas.lan; also: nas.lan`, by task, or `taken by no task`. A name two zones
+/// have is said once.
+pub fn taken_line(taken: &[&Taken]) -> Line {
     if taken.is_empty() {
-        return "taken by no task".to_string();
+        return Line::quiet("taken by no task");
     }
     // In the trace's order, by task first: each task once.
     let mut by_task: Vec<(&str, Vec<&str>)> = Vec::new();
     for one in taken {
         match by_task.last_mut() {
-            Some((task, names)) if *task == one.task => names.push(&one.name),
+            Some((task, names)) if *task == one.task => {
+                if !names.contains(&one.name.as_str()) {
+                    names.push(&one.name);
+                }
+            }
             _ => by_task.push((&one.task, vec![&one.name])),
         }
     }
-    let said: Vec<String> = by_task
-        .iter()
-        .map(|(task, names)| format!("{task}: {}", names.join(", ")))
-        .collect();
-    format!("→ {}", said.join("; "))
+    let mut line = Line::quiet("→ ");
+    for (i, (task, names)) in by_task.iter().enumerate() {
+        if i > 0 {
+            line = line.part(Role::Quiet, "; ");
+        }
+        line = line.part(Role::Task, task).part(Role::Quiet, ": ");
+        for (j, name) in names.iter().enumerate() {
+            if j > 0 {
+                line = line.part(Role::Quiet, ", ");
+            }
+            line = line.part(Role::Host, name);
+        }
+    }
+    line
 }
 
 /// An address's line with what it went to: at its end, or, when that would be wider than
 /// [`WIDE`], on a line of its own first under it.
 pub fn with_taken(mut line: Line, taken: &[&Taken]) -> Line {
-    let text = taken_text(taken);
-    let end = line.text.trim_end().len();
-    if line.text[..end].chars().count() + 2 + text.chars().count() <= WIDE {
-        line.text.truncate(end);
-        line.text.push_str("  ");
-        let start = line.text.len();
-        line.text.push_str(&text);
-        let all = start..line.text.len();
-        line.mark(all, Role::Quiet)
+    let said = taken_line(taken);
+    if line.text.trim_end().chars().count() + 2 + said.text.chars().count() <= WIDE {
+        line.trimmed().text("  ").then(said)
     } else {
-        line.under.insert(0, Line::quiet(text));
+        line.under.insert(0, said);
         line
     }
 }
 
-/// How a host is called in a list: by its first name, or else by its MAC.
-fn label(snapshot: &Snapshot, mac: Mac) -> String {
+/// How a host is called in a list: by its first name, or else by its MAC, each as what it is.
+fn label(snapshot: &Snapshot, mac: Mac) -> (Role, String) {
     snapshot
         .hosts
         .get(&mac)
         .and_then(|host: &std::sync::Arc<Host>| host.names.keys().next())
-        .map_or_else(|| mac.to_string(), ToString::to_string)
+        .map_or_else(
+            || (Role::Mac, mac.to_string()),
+            |name| (Role::Host, name.to_string()),
+        )
 }
 
 /// Some of the hosts, by name, and how many more.
-fn listed(labels: &[String]) -> String {
-    let mut said = labels
-        .iter()
-        .take(LISTED)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(", ");
-    if labels.len() > LISTED {
-        said.push_str(&format!(", and {} more", labels.len() - LISTED));
+fn listed(mut line: Line, labels: &[(Role, String)]) -> Line {
+    for (i, (role, label)) in labels.iter().take(LISTED).enumerate() {
+        if i > 0 {
+            line = line.text(", ");
+        }
+        line = line.part(*role, label);
     }
-    said
+    if labels.len() > LISTED {
+        line = line.text(format!(", and {} more", labels.len() - LISTED));
+    }
+    line
 }
 
 fn hosts(n: usize) -> String {
@@ -107,10 +118,9 @@ pub fn tasks(state: &State, snapshot: &Snapshot) -> Option<Line> {
         .iter()
         .map(|(name, task)| {
             if task.hosts.is_empty() {
-                return Line::named(
-                    name,
-                    ": no filter, so no host: its sources' addresses alone",
-                );
+                return Line::empty()
+                    .part(Role::Task, name)
+                    .text(": no filter, so no host: its sources' addresses alone");
             }
             let sorted = desired::sort(task, snapshot, &given);
             let taken = snapshot.hosts.len() - sorted.left.len();
@@ -119,20 +129,18 @@ pub fn tasks(state: &State, snapshot: &Snapshot) -> Option<Line> {
                 .iter()
                 .enumerate()
                 .map(|(i, macs)| {
-                    let labels: Vec<String> =
+                    let labels: Vec<(Role, String)> =
                         macs.iter().map(|mac| label(snapshot, *mac)).collect();
-                    let head = format!("filter {}: took {}", i + 1, hosts(macs.len()));
+                    let head = Line::new(format!("filter {}: took {}", i + 1, hosts(macs.len())));
                     if labels.is_empty() {
-                        Line::new(head)
+                        head
                     } else {
-                        let at = head.len() + 2;
-                        Line::new(format!("{head}: {}", listed(&labels)))
-                            .mark(at..at + listed(&labels).len(), Role::Name)
+                        listed(head.text(": "), &labels)
                     }
                 })
                 .collect();
             // The hosts left, by the filter and the reason that came nearest, the most first.
-            let mut reasons: Vec<(String, Vec<String>)> = Vec::new();
+            let mut reasons: Vec<(String, Vec<(Role, String)>)> = Vec::new();
             for (mac, near) in &sorted.left {
                 let why = near.as_ref().map_or_else(
                     || "it has no address".to_string(),
@@ -149,19 +157,19 @@ pub fn tasks(state: &State, snapshot: &Snapshot) -> Option<Line> {
                 let left = reasons
                     .iter()
                     .map(|(why, of)| {
-                        Line::quiet(format!("{why}: {}: {}", hosts(of.len()), listed(of)))
+                        // The hosts in their colors, among the detail.
+                        listed(Line::quiet(format!("{why}: {}: ", hosts(of.len()))), of)
                     })
                     .collect();
                 lines.push(Line::new(format!("left {}:", hosts(sorted.left.len()))).with(left));
             }
-            Line::named(
-                name,
-                format!(": took {taken} of {}", hosts(snapshot.hosts.len())),
-            )
-            .with(lines)
+            Line::empty()
+                .part(Role::Task, name)
+                .text(format!(": took {taken} of {}", hosts(snapshot.hosts.len())))
+                .with(lines)
         })
         .collect();
-    Some(Line::new("Tasks:").with(under))
+    Some(Line::section("Tasks").with(under))
 }
 
 /// An address's names, for `/status.json`: each `{"task", "zone", "name"}`.
@@ -341,6 +349,6 @@ Tasks:
             format!("→ everyone: nas.lan, {}.lan", "a".repeat(100))
         );
         assert_eq!(under.under[1].text, "ndp");
-        assert_eq!(taken_text(&[]), "taken by no task");
+        assert_eq!(taken_line(&[]).text, "taken by no task");
     }
 }

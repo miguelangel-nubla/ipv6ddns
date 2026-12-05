@@ -20,17 +20,31 @@ pub enum Mood {
     Fails,
 }
 
-/// What a part of a line is, which its color shows: the rest of the line is in its mood's.
+/// What a part of a line is, which its color shows, each kind of thing in its own: the rest
+/// of the line is plain, or in its mood's when it waits or fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
     /// The title of a section.
     Heading,
-    /// What the configuration or the network calls something: a zone, a host, a MAC.
-    Name,
+    /// A zone, or the domain of one.
+    Zone,
+    /// A task.
+    Task,
+    /// A host: a name in DNS, or one a host is found by.
+    Host,
+    /// A host's MAC.
+    Mac,
+    /// An interface, or where discovery's packets go, as the DNS servers.
+    Interface,
+    /// Another part of the configuration: a listener, a resolver, a source, a plugin, a
+    /// blocklist, a certificate, the device of Home Assistant.
+    Object,
     /// An address, or where something listens.
     Address,
     /// A detail: a time, how something was seen, a label.
     Quiet,
+    /// How something is doing, in its line's mood: `serving`.
+    Status,
 }
 
 /// How a part of a line is drawn: in the color of a role, or of the line's mood.
@@ -46,8 +60,9 @@ pub struct Line {
     pub text: String,
     pub mood: Mood,
     pub under: Vec<Line>,
-    /// The parts of the text that have a role, by their bytes: in order, and apart.
-    pub marks: Vec<(std::ops::Range<usize>, Role)>,
+    /// The parts of the text that have a role, by their bytes: in order, and apart. Only the
+    /// builder writes them, as it adds each part: no text is searched for what it is.
+    marks: Vec<(std::ops::Range<usize>, Role)>,
     /// Whether a screen narrower than it shows it on several lines, rather than cut: an
     /// error, which is read whole.
     pub wraps: bool,
@@ -68,21 +83,96 @@ impl Line {
         }
     }
 
-    /// A line that starts with what something is called, and says the rest of it after.
-    pub(crate) fn named(name: &str, rest: impl AsRef<str>) -> Self {
-        Self::new(format!("{name}{}", rest.as_ref())).mark(0..name.len(), Role::Name)
+    /// The line of a section: its title, then what it says of all of it.
+    pub fn section(title: &str) -> Self {
+        Self::empty().part(Role::Heading, format!("{title}:"))
     }
 
-    /// A line that is an address, or that starts with one.
-    fn address(address: &str, rest: impl AsRef<str>) -> Self {
-        Self::new(format!("{address}{}", rest.as_ref())).mark(0..address.len(), Role::Address)
+    /// A line of no text yet, which its parts make.
+    pub fn empty() -> Self {
+        Self::new("")
     }
 
     /// A line that is all a detail.
     pub(crate) fn quiet(text: impl Into<String>) -> Self {
-        let line = Self::new(text);
-        let all = 0..line.text.len();
-        line.mark(all, Role::Quiet)
+        Self::empty().part(Role::Quiet, text.into())
+    }
+
+    /// Adds plain text: of no role, in the line's mood when it waits or fails.
+    pub fn text(mut self, text: impl AsRef<str>) -> Self {
+        self.text.push_str(text.as_ref());
+        self
+    }
+
+    /// Adds a part of a role: what it is gives its color.
+    pub fn part(mut self, role: Role, text: impl AsRef<str>) -> Self {
+        let start = self.text.len();
+        self.text.push_str(text.as_ref());
+        if self.text.len() > start {
+            self.marks.push((start..self.text.len(), role));
+        }
+        self
+    }
+
+    /// Adds the parts of a list, each of the role, with `between` between them.
+    pub fn list<T: AsRef<str>>(
+        self,
+        role: Role,
+        items: impl IntoIterator<Item = T>,
+        between: &str,
+    ) -> Self {
+        self.list_in(role, items, between, None)
+    }
+
+    /// Adds a list as [`Line::list`], with what is between its parts of a role too: a detail,
+    /// in a list among details.
+    pub fn list_in<T: AsRef<str>>(
+        mut self,
+        role: Role,
+        items: impl IntoIterator<Item = T>,
+        between: &str,
+        between_role: Option<Role>,
+    ) -> Self {
+        for (i, item) in items.into_iter().enumerate() {
+            if i > 0 {
+                self = match between_role {
+                    Some(of) => self.part(of, between),
+                    None => self.text(between),
+                };
+            }
+            self = self.part(role, item);
+        }
+        self
+    }
+
+    /// Adds the text and parts of another line, as they are: what is said of a thing, made once.
+    pub fn then(mut self, other: Line) -> Self {
+        let at = self.text.len();
+        self.text.push_str(&other.text);
+        self.marks.extend(
+            other
+                .marks
+                .into_iter()
+                .map(|(part, role)| (part.start + at..part.end + at, role)),
+        );
+        self
+    }
+
+    /// Adds spaces up to the column `at`, if it is not past it: what lines up times in columns.
+    pub fn pad(self, at: usize) -> Self {
+        let wide = self.text.chars().count();
+        self.text(" ".repeat(at.saturating_sub(wide)))
+    }
+
+    /// Without the spaces at its end, as the line shows: to add more after.
+    pub fn trimmed(mut self) -> Self {
+        let end = self.text.trim_end().len();
+        self.text.truncate(end);
+        self.marks.retain_mut(|(part, _)| {
+            part.end = part.end.min(end);
+            part.start < part.end
+        });
+        self
     }
 
     pub fn mood(mut self, mood: Mood) -> Self {
@@ -95,34 +185,16 @@ impl Line {
         self
     }
 
-    /// Gives a part of the text a role. A part out of the text, or over another, is not marked.
-    pub(crate) fn mark(mut self, part: std::ops::Range<usize>, role: Role) -> Self {
-        let fits = part.start < part.end
-            && part.end <= self.text.len()
-            && self.text.is_char_boundary(part.start)
-            && self.text.is_char_boundary(part.end)
-            && self
-                .marks
-                .iter()
-                .all(|(other, _)| part.end <= other.start || other.end <= part.start);
-        if fits {
-            self.marks.push((part, role));
-            self.marks.sort_by_key(|(part, _)| part.start);
-        }
-        self
-    }
-
-    /// Marks all from `at` to the end as a detail: the times after an address.
-    fn quiet_from(self, at: usize) -> Self {
-        let end = self.text.trim_end().len();
-        self.mark(at..end, Role::Quiet)
-    }
-
     /// The line's text, without the spaces at its end, in parts, each with how it is drawn. A
-    /// name is in its line's mood when the line has one: it says how that name is doing.
+    /// part with a role is in its role's color, a status in the line's mood; the rest is in the
+    /// mood of a line that waits or fails, which it says, and plain in one that works.
     pub fn pieces(&self) -> Vec<(Paint, &str)> {
         let text = self.text.trim_end();
         let mood = Paint::Mood(self.mood);
+        let rest = match self.mood {
+            Mood::Works => Paint::Mood(Mood::Plain),
+            _ => mood,
+        };
         let mut ranges: Vec<(Paint, std::ops::Range<usize>)> = Vec::new();
         let mut push = |paint: Paint, range: std::ops::Range<usize>| {
             if range.is_empty() {
@@ -141,19 +213,52 @@ impl Line {
             if start >= end {
                 continue;
             }
-            push(mood, at..start);
+            push(rest, at..start);
             let paint = match role {
-                Role::Name if self.mood != Mood::Plain => mood,
+                Role::Status => mood,
                 role => Paint::Role(*role),
             };
             push(paint, start..end);
             at = end;
         }
-        push(mood, at..text.len());
+        push(rest, at..text.len());
         ranges
             .into_iter()
             .map(|(paint, range)| (paint, &text[range]))
             .collect()
+    }
+}
+
+/// A zone's warning, as the report shows it: `zone home: nas.lan.example.com is written in the
+/// configuration, ...`, each name in its color.
+pub(crate) fn zone_warning(key: &str, warning: &crate::reconcile::Warning) -> Line {
+    use crate::reconcile::Warning;
+    let line = Line::new("zone ").part(Role::Zone, key).text(": ");
+    match warning {
+        Warning::LeftOut { text, why } => line
+            .text("the name ")
+            .part(Role::Host, format!("{text:?}"))
+            .text(format!(" is left out: {why}")),
+        Warning::TheZone { name } => line
+            .text("a template gives a host the name ")
+            .part(Role::Zone, name.to_string())
+            .text(", which is the zone itself: the host is left out of it, and the zone's own records stay as they are. Only a name written in a task as it is can be the zone"),
+        Warning::Written { name } => line
+            .part(Role::Host, name.to_string())
+            .text(Warning::WRITTEN),
+    }
+}
+
+/// Plain text, as a line: what has no part of a role.
+impl From<String> for Line {
+    fn from(text: String) -> Self {
+        Self::new(text)
+    }
+}
+
+impl From<&str> for Line {
+    fn from(text: &str) -> Self {
+        Self::new(text)
     }
 }
 
@@ -221,11 +326,13 @@ fn zones(state: &State, now: Instant) -> Line {
     let mut under = Vec::new();
     for (key, (provider, status)) in &state.zones {
         let status = status.borrow().clone();
-        let told = match (&status.zone, &status.error) {
-            (Some(zone), _) => zone.to_string(),
-            (None, Some(_)) => "its name is not known yet: asking for it failed".to_string(),
-            (None, None) => "its name is not known yet".to_string(),
+        let head = Line::empty().part(Role::Zone, key).text(": ");
+        let head = match (&status.zone, &status.error) {
+            (Some(zone), _) => head.part(Role::Zone, zone.to_string()),
+            (None, Some(_)) => head.text("its name is not known yet: asking for it failed"),
+            (None, None) => head.text("its name is not known yet"),
         };
+        let head = head.text(format!(", at {provider}"));
         let mood = if status.zone.is_none() && status.error.is_some() {
             Mood::Fails
         } else {
@@ -248,12 +355,6 @@ fn zones(state: &State, now: Instant) -> Line {
                 ),
                 (false, None, _, None) => "never written".to_string(),
             };
-            // The tasks that give it, before when.
-            let when = match name.tasks.len() {
-                0 => when,
-                1 => format!("task {}; {when}", name.tasks[0]),
-                _ => format!("tasks {}; {when}", name.tasks.join(", ")),
-            };
             let (said, mood) = if name.error.is_some() {
                 failing += 1;
                 (": it failed ".to_string(), Mood::Fails)
@@ -268,9 +369,19 @@ fn zones(state: &State, now: Instant) -> Line {
                 };
                 (": ".to_string(), mood)
             };
-            let line = Line::named(name.name.as_str(), format!("{said}({when})"));
-            // The text ends with `when` in its two parentheses.
-            let when_at = line.text.len() - when.len() - 2;
+            // In its parentheses, the tasks that give it, then when.
+            let line = Line::empty()
+                .part(Role::Host, name.name.as_str())
+                .text(said)
+                .part(Role::Quiet, "(");
+            let line = match name.tasks.len() {
+                0 => line,
+                n => line
+                    .part(Role::Quiet, if n == 1 { "task " } else { "tasks " })
+                    .list_in(Role::Task, &name.tasks, ", ", Some(Role::Quiet))
+                    .part(Role::Quiet, "; "),
+            }
+            .part(Role::Quiet, format!("{when})"));
             let addresses = name
                 .error
                 .iter()
@@ -278,10 +389,10 @@ fn zones(state: &State, now: Instant) -> Line {
                 .chain(
                     name.wanted
                         .iter()
-                        .map(|ip| Line::address(&ip.to_string(), "")),
+                        .map(|ip| Line::empty().part(Role::Address, ip.to_string())),
                 )
                 .collect();
-            names.push(line.quiet_from(when_at).mood(mood).with(addresses));
+            names.push(line.mood(mood).with(addresses));
         }
         // Why its name is not known, before its names.
         if status.zone.is_none()
@@ -289,11 +400,7 @@ fn zones(state: &State, now: Instant) -> Line {
         {
             names.insert(0, why(error));
         }
-        under.push(
-            Line::named(key, format!(": {told}, at {provider}"))
-                .mood(mood)
-                .with(names),
-        );
+        under.push(head.mood(mood).with(names));
     }
     // The zones the resolvers answer have no update: what they have is what is answered.
     for (name, runtime) in &state.resolvers {
@@ -308,20 +415,24 @@ fn zones(state: &State, now: Instant) -> Line {
                 };
                 with += usize::from(!addresses.is_empty());
                 names.push(
-                    Line::named(&host.to_string(), said).mood(mood).with(
-                        addresses
-                            .iter()
-                            .map(|ip| Line::address(&ip.to_string(), ""))
-                            .collect(),
-                    ),
+                    Line::empty()
+                        .part(Role::Host, &host)
+                        .text(said)
+                        .mood(mood)
+                        .with(
+                            addresses
+                                .iter()
+                                .map(|ip| Line::empty().part(Role::Address, ip.to_string()))
+                                .collect(),
+                        ),
                 );
             }
             under.push(
-                Line::named(
-                    &zone.0.to_string(),
-                    format!(", answered by the resolver {name}"),
-                )
-                .with(names),
+                Line::empty()
+                    .part(Role::Zone, &zone.0)
+                    .text(", answered by the resolver ")
+                    .part(Role::Object, name)
+                    .with(names),
             );
         }
     }
@@ -330,12 +441,13 @@ fn zones(state: &State, now: Instant) -> Line {
     } else {
         Mood::Plain
     };
-    Line::new(format!(
-        "DNS: {all} names, {with} with addresses, {} without; {failing} failing",
-        all - with - failing
-    ))
-    .mood(mood)
-    .with(under)
+    Line::section("DNS")
+        .text(format!(
+            " {all} names, {with} with addresses, {} without; {failing} failing",
+            all - with - failing
+        ))
+        .mood(mood)
+        .with(under)
 }
 
 fn resolvers(state: &State) -> Option<Line> {
@@ -349,9 +461,15 @@ fn resolvers(state: &State) -> Option<Line> {
         let sockets = runtime.sockets();
         serving += usize::from(sockets > 0);
         let head = if sockets > 0 {
-            Line::named(name, ": serving").mood(Mood::Works)
+            Line::empty()
+                .part(Role::Object, name)
+                .text(": ")
+                .part(Role::Status, "serving")
+                .mood(Mood::Works)
         } else {
-            Line::named(name, ": not serving: none of its addresses is listened on")
+            Line::empty()
+                .part(Role::Object, name)
+                .text(": not serving: none of its addresses is listened on")
                 .mood(Mood::Fails)
         };
         let mut lines = Vec::new();
@@ -362,81 +480,73 @@ fn resolvers(state: &State) -> Option<Line> {
             .map(|socket| socket.told())
             .collect();
         if !listening.is_empty() {
-            lines.push(Line::new(format!("Listening: {}", listening.join(", "))));
+            lines.push(Line::new("Listening: ").list(Role::Address, &listening, ", "));
         }
         let of = |key: &str| status[key].as_array().cloned().unwrap_or_default();
-        let zones: Vec<String> = of("zones")
-            .iter()
-            .map(|zone| {
-                format!(
-                    "{} ({} names, {} records, TTL {}s)",
-                    zone["zone"].as_str().unwrap_or_default(),
-                    zone["names"],
-                    zone["records"],
-                    zone["ttl"]
-                )
-            })
-            .collect();
+        let zones = of("zones");
         if !zones.is_empty() {
-            lines.push(Line::new(format!("Zones: {}", zones.join(", "))));
+            let mut line = Line::new("Zones: ");
+            for (i, zone) in zones.iter().enumerate() {
+                if i > 0 {
+                    line = line.text(", ");
+                }
+                line = line
+                    .part(Role::Zone, zone["zone"].as_str().unwrap_or_default())
+                    .text(format!(
+                        " ({} names, {} records, TTL {}s)",
+                        zone["names"], zone["records"], zone["ttl"]
+                    ));
+            }
+            lines.push(line);
         }
-        let servers = |list: &[serde_json::Value]| -> (String, bool) {
-            let told: Vec<String> = list
-                .iter()
-                .map(|server| {
-                    format!(
-                        "{} ({} failed)",
-                        server["server"].as_str().unwrap_or_default(),
-                        server["failures"]
-                    )
-                })
-                .collect();
-            (
-                told.join(", "),
-                list.iter()
-                    .any(|server| server["failures"].as_u64().unwrap_or(0) > 0),
-            )
+        // Each server, with how often it failed; the line waits when one failed.
+        let servers = |line: Line, list: &[serde_json::Value]| -> Line {
+            let mut line = line;
+            let mut failed = false;
+            for (i, server) in list.iter().enumerate() {
+                if i > 0 {
+                    line = line.text(", ");
+                }
+                failed |= server["failures"].as_u64().unwrap_or(0) > 0;
+                line = line
+                    .part(Role::Address, server["server"].as_str().unwrap_or_default())
+                    .text(format!(" ({} failed)", server["failures"]));
+            }
+            line.mood(if failed { Mood::Waits } else { Mood::Plain })
         };
-        let (upstream, failed) = servers(&of("upstream"));
-        lines.push(Line::new(format!("Upstream: {upstream}")).mood(if failed {
-            Mood::Waits
-        } else {
-            Mood::Plain
-        }));
+        lines.push(servers(Line::new("Upstream: "), &of("upstream")));
         for forward in of("forward") {
-            let (told, failed) = servers(
+            let head = Line::new("Forward: ")
+                .part(Role::Zone, forward["domain"].as_str().unwrap_or_default())
+                .text(": ");
+            lines.push(servers(
+                head,
                 forward["upstream"]
                     .as_array()
                     .map_or(&[][..], Vec::as_slice),
-            );
-            lines.push(
-                Line::new(format!(
-                    "Forward: {}: {told}",
-                    forward["domain"].as_str().unwrap_or_default()
-                ))
-                .mood(if failed { Mood::Waits } else { Mood::Plain }),
-            );
+            ));
         }
         if let Some(block) = status["block"].as_object() {
-            let list = |key: &str| {
+            let list = |key: &str| -> Vec<String> {
                 block[key]
                     .as_array()
                     .map(|all| {
                         all.iter()
-                            .filter_map(|one| one.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
+                            .filter_map(|one| one.as_str().map(str::to_string))
+                            .collect()
                     })
                     .unwrap_or_default()
             };
-            lines.push(Line::new(format!(
-                "Block: the lists {}; never {}; answered {}, TTL {}s",
-                list("lists"),
-                if list("allow").is_empty() {
-                    "nothing".to_string()
-                } else {
-                    list("allow")
-                },
+            let line = Line::new("Block: the lists ")
+                .list(Role::Object, list("lists"), ", ")
+                .text("; never ");
+            let line = if list("allow").is_empty() {
+                line.text("nothing")
+            } else {
+                line.list(Role::Host, list("allow"), ", ")
+            };
+            lines.push(line.text(format!(
+                "; answered {}, TTL {}s",
                 block["answer"].as_str().unwrap_or_default(),
                 block["ttl"]
             )));
@@ -477,8 +587,8 @@ fn resolvers(state: &State) -> Option<Line> {
                     .flatten()
                     .filter_map(|one| one.as_str())
                     .collect();
-                lines.push(Line::new(format!(
-                    "Key {key}: {}; {} updates applied, {} refused",
+                lines.push(Line::new("Key ").part(Role::Object, key).text(format!(
+                    ": {}; {} updates applied, {} refused",
                     permissions.join(", "),
                     of["applied"],
                     of["refused"]
@@ -493,12 +603,10 @@ fn resolvers(state: &State) -> Option<Line> {
         Mood::Plain
     };
     Some(
-        Line::new(format!(
-            "Resolvers: {}, {serving} serving",
-            state.resolvers.len()
-        ))
-        .mood(mood)
-        .with(under),
+        Line::section("Resolvers")
+            .text(format!(" {}, {serving} serving", state.resolvers.len()))
+            .mood(mood)
+            .with(under),
     )
 }
 
@@ -536,12 +644,13 @@ fn certificates(state: &State) -> Option<Line> {
                 } else {
                     Mood::Waits
                 };
-                return Line::named(
-                    &certificate.name,
-                    format!(": for {}; none yet{said}", certificate.names().join(", ")),
-                )
-                .mood(mood)
-                .with(getting.error.iter().map(|error| why(error)).collect());
+                return Line::empty()
+                    .part(Role::Object, &certificate.name)
+                    .text(": for ")
+                    .list(Role::Host, certificate.names(), ", ")
+                    .text(format!("; none yet{said}"))
+                    .mood(mood)
+                    .with(getting.error.iter().map(|error| why(error)).collect());
             };
             let left = shown.not_after - now;
             // Amber two weeks before it ends, and red once it has.
@@ -557,11 +666,12 @@ fn certificates(state: &State) -> Option<Line> {
             } else {
                 format!("until {}", date(shown.not_after))
             };
-            let mut line = Line::named(
-                &certificate.name,
-                format!(": for {}; {ends}", shown.names.join(", ")),
-            )
-            .mood(mood);
+            let mut line = Line::empty()
+                .part(Role::Object, &certificate.name)
+                .text(": for ")
+                .list(Role::Host, &shown.names, ", ")
+                .text(format!("; {ends}"))
+                .mood(mood);
             if let Some(error) = certificate
                 .error
                 .lock()
@@ -588,7 +698,7 @@ fn certificates(state: &State) -> Option<Line> {
             line
         })
         .collect();
-    Some(Line::new("Certificates:").with(under))
+    Some(Line::section("Certificates").with(under))
 }
 
 fn listeners(state: &State) -> Option<Line> {
@@ -631,35 +741,35 @@ fn listeners(state: &State) -> Option<Line> {
             });
             let lines = of.iter().map(listening).map(|(told, names)| {
                 let pad = wide.saturating_sub(told.chars().count());
+                let line = Line::empty().part(Role::Address, &told);
                 match names {
-                    None => Line::address(&told, ""),
+                    None => line,
                     Some(names) => {
-                        let mut line = Line::address(&told, format!("{:pad$}    as ", ""));
-                        let mut first = true;
-                        for (name, covered) in names {
-                            if !first {
-                                line.text.push_str(", ");
+                        let mut line = line.text(format!("{:pad$}    as ", ""));
+                        for (i, (name, covered)) in names.into_iter().enumerate() {
+                            if i > 0 {
+                                line = line.text(", ");
                             }
-                            first = false;
-                            let start = line.text.len();
-                            line.text.push_str(&name);
-                            if name != "or no name" {
-                                let end = line.text.len();
-                                line = line.mark(start..end, Role::Name);
-                            }
+                            line = if name == "or no name" {
+                                line.text(name)
+                            } else {
+                                line.part(Role::Host, name)
+                            };
                             if !covered {
-                                line.text.push_str(" (not in its certificate)");
-                                line = line.mood(Mood::Waits);
+                                line = line.text(" (not in its certificate)").mood(Mood::Waits);
                             }
                         }
                         line
                     }
                 }
             });
-            Line::named(&name, ":").with(lines.collect())
+            Line::empty()
+                .part(Role::Object, &name)
+                .text(":")
+                .with(lines.collect())
         })
         .collect();
-    Some(Line::new("Listeners:").with(under))
+    Some(Line::section("Listeners").with(under))
 }
 
 /// A socket as it is told: where, and of an encrypted one, the names it is reached by.
@@ -686,10 +796,6 @@ fn sources(state: &State) -> Option<Line> {
         .map(|(name, (kind, status))| {
             let status = status.borrow().clone();
             let addresses: Vec<String> = status.addresses.iter().map(ToString::to_string).collect();
-            let prefix = status
-                .prefix
-                .map(|prefix| format!(", and the prefix {prefix}"))
-                .unwrap_or_default();
             let waiting = status.waiting.as_ref().map_or(String::new(), |waiting| {
                 format!(
                     "waiting for {}, for {}; ",
@@ -703,23 +809,29 @@ fn sources(state: &State) -> Option<Line> {
                 (None, true) => (Mood::Waits, String::new()),
                 (None, false) => (Mood::Works, String::new()),
             };
-            let has = if addresses.is_empty() {
-                "no address".to_string()
+            let line = Line::empty()
+                .part(Role::Object, name)
+                .text(format!(" ({kind}): {told}"));
+            let line = if addresses.is_empty() {
+                line.text("no address")
             } else {
-                addresses.join(", ")
+                line.list(Role::Address, &addresses, ", ")
             };
-            Line::named(
-                name,
-                format!(
-                    " ({kind}): {told}{has}{prefix}; asked {}, failed {}",
-                    status.asked, status.failed
-                ),
-            )
+            let line = match status.prefix {
+                Some(prefix) => line
+                    .text(", and the prefix ")
+                    .part(Role::Address, prefix.to_string()),
+                None => line,
+            };
+            line.text(format!(
+                "; asked {}, failed {}",
+                status.asked, status.failed
+            ))
             .mood(mood)
             .with(status.error.iter().map(|error| why(error)).collect())
         })
         .collect();
-    Some(Line::new("Sources:").with(under))
+    Some(Line::section("Sources").with(under))
 }
 
 fn plugins(state: &State) -> Option<Line> {
@@ -732,28 +844,29 @@ fn plugins(state: &State) -> Option<Line> {
         .map(|(name, (kind, status))| {
             let status = status.borrow().clone();
             match &status.error {
-                Some(error) => Line::named(
-                    name,
-                    format!(" ({kind}): it failed; read {} times", status.readings),
-                )
-                .mood(Mood::Fails)
-                .with(vec![why(error)]),
-                None => Line::named(
-                    name,
-                    format!(
+                Some(error) => Line::empty()
+                    .part(Role::Object, name)
+                    .text(format!(
+                        " ({kind}): it failed; read {} times",
+                        status.readings
+                    ))
+                    .mood(Mood::Fails)
+                    .with(vec![why(error)]),
+                None => Line::empty()
+                    .part(Role::Object, name)
+                    .text(format!(
                         " ({kind}): {} neighbors, {} leases; read {} times",
                         status.neighbors, status.leases, status.readings
-                    ),
-                )
-                .mood(if status.readings == 0 {
-                    Mood::Waits
-                } else {
-                    Mood::Works
-                }),
+                    ))
+                    .mood(if status.readings == 0 {
+                        Mood::Waits
+                    } else {
+                        Mood::Works
+                    }),
             }
         })
         .collect();
-    Some(Line::new("Plugins:").with(under))
+    Some(Line::section("Plugins").with(under))
 }
 
 fn blocklists(state: &State) -> Option<Line> {
@@ -792,7 +905,7 @@ fn blocklists(state: &State) -> Option<Line> {
                         lasting(Duration::from_secs(at.saturating_sub(now)))
                     )
                 });
-                Line::named(name, format!(
+                Line::empty().part(Role::Object, name).text(format!(
                 ": {} names, {} KiB, {} lines it could not read; last success {}{failed}{next}",
                 loaded.list.len(),
                 loaded.list.bytes() / 1024,
@@ -803,7 +916,7 @@ fn blocklists(state: &State) -> Option<Line> {
             .with(loaded.last_error.iter().map(|error| why(error)).collect())
             })
             .collect();
-    Some(Line::new("Blocklists:").with(under))
+    Some(Line::section("Blocklists").with(under))
 }
 
 fn discovery(state: &State, now: Instant) -> Line {
@@ -826,11 +939,12 @@ fn discovery(state: &State, now: Instant) -> Line {
         .into_iter()
         .map(|host| host_report(host, now, trace.as_ref()))
         .collect();
-    Line::new(format!(
-        "Discovery: {} hosts, {named} named, {addresses} addresses",
-        snapshot.hosts.len()
-    ))
-    .with(under)
+    Line::section("Discovery")
+        .text(format!(
+            " {} hosts, {named} named, {addresses} addresses",
+            snapshot.hosts.len()
+        ))
+        .with(under)
 }
 
 /// Who made a MAC's card, as the IEEE's registry says, or that software gave it: a phone's
@@ -853,6 +967,55 @@ fn seen_at(now: Instant) -> impl Fn(Instant, Option<Instant>) -> String {
             lasting(now.saturating_duration_since(first)),
             left
         )
+    }
+}
+
+/// How an address was seen, as a detail, of what it was seen by and on in their colors:
+/// `ndp:answered on eth0`, `reported by router from neighbors on eth0`.
+pub(crate) fn origin(origin: &discovery::Origin) -> Line {
+    let on = |line: Line, on: &discovery::Interface| {
+        line.part(Role::Quiet, " on ")
+            .part(Role::Interface, on.name())
+    };
+    match origin {
+        discovery::Origin::Protocol {
+            protocol,
+            way,
+            on: at,
+        } => on(Line::quiet(format!("{protocol}:{way}")), at),
+        discovery::Origin::Reported { by, from, on: at } => {
+            let line = Line::quiet("reported by ")
+                .part(Role::Object, &*by.name)
+                .part(Role::Quiet, format!(" from {}", from.name()));
+            match at {
+                Some(at) => on(line, at),
+                None => line,
+            }
+        }
+        discovery::Origin::Own { on: at } => on(Line::quiet("own"), at),
+    }
+}
+
+/// What said a host's name, as a detail, in the same way: `mdns on eth0`, `reported by router
+/// from leases`.
+pub(crate) fn name_origin(origin: &discovery::NameOrigin) -> Line {
+    match origin {
+        discovery::NameOrigin::Protocol { protocol, on } => {
+            let line = Line::quiet(protocol.to_string());
+            match on {
+                Some(on) => line
+                    .part(Role::Quiet, " on ")
+                    .part(Role::Interface, on.name()),
+                None => line,
+            }
+        }
+        discovery::NameOrigin::Reported { by, from } => {
+            let line = Line::quiet("reported by ").part(Role::Object, &*by.name);
+            match from {
+                Some(from) => line.part(Role::Quiet, format!(" from {}", from.name())),
+                None => line,
+            }
+        }
     }
 }
 
@@ -885,19 +1048,16 @@ fn host_report(
                     .iter()
                     .map(|said| {
                         let times = unless(seen(said.first_seen, Some(said.expires)), &own);
-                        Line::quiet(format!("{:<44} {times}", said.origin.to_string()))
+                        name_origin(&said.origin)
+                            .pad(44)
+                            .part(Role::Quiet, format!(" {times}"))
                     })
                     .collect();
-                Line::named(
-                    name.name.as_str(),
-                    format!(
-                        "{:<pad$} {own}",
-                        "",
-                        pad = 48usize.saturating_sub(name.name.as_str().len())
-                    ),
-                )
-                .quiet_from(name.name.as_str().len())
-                .with(said)
+                Line::empty()
+                    .part(Role::Host, name.name.as_str())
+                    .pad(48)
+                    .part(Role::Quiet, format!(" {own}"))
+                    .with(said)
             })
             .collect();
         lines.push(Line::quiet("names:").with(names));
@@ -915,7 +1075,9 @@ fn host_report(
                 .iter()
                 .map(|record| {
                     let times = unless(seen(record.first_seen, record.expires), &own);
-                    Line::quiet(format!("{:<44} {times}", record.origin.to_string()))
+                    origin(&record.origin)
+                        .pad(44)
+                        .part(Role::Quiet, format!(" {times}"))
                 })
                 .collect();
             let ip = address.ip.to_string();
@@ -923,15 +1085,9 @@ fn host_report(
             // None, as of an IPv4-mapped address, leaves no space after the times.
             let of_kinds = config::filter::kinds_of(host.mac, address);
             let kinds: String = of_kinds.iter().map(|kind| format!("  {kind}")).collect();
-            let line = Line::address(
-                &ip,
-                format!(
-                    "{:<pad$} {own}{kinds}",
-                    "",
-                    pad = 48usize.saturating_sub(ip.len())
-                ),
-            );
-            let mut line = found_and_checking(line, ip.len(), address, now).with(records);
+            let line = Line::empty().part(Role::Address, &ip).pad(48);
+            let mut line =
+                found_and_checking(line, format!(" {own}{kinds}"), address, now).with(records);
             if of_kinds.contains(&"link_local") {
                 line.hides = Some("link-local");
             }
@@ -997,13 +1153,22 @@ fn services(
                     } else {
                         times
                     };
-                    let head = format!("{:<kind$} {:<place$}", service.service.kind, at(service));
+                    // Where it is: of another host, that host's name, in its color.
+                    let said = &service.service;
+                    let line = Line::quiet(format!("{:<kind$} ", said.kind));
+                    let line = match own(&said.target) {
+                        true => line.part(Role::Quiet, format!(":{}", said.port)),
+                        false => line
+                            .part(Role::Host, &said.target)
+                            .part(Role::Quiet, format!(":{}", said.port)),
+                    };
                     // Its times end in the column of the names' and the addresses'.
-                    let pad = 44usize.saturating_sub(head.chars().count());
-                    Line::quiet(format!("{head}{:<pad$} {times}", ""))
+                    line.pad(kind + 1 + place)
+                        .pad(44)
+                        .part(Role::Quiet, format!(" {times}"))
                 })
                 .collect();
-            Line::named(instance, "").with(under)
+            Line::empty().part(Role::Host, instance).with(under)
         })
         .collect()
 }
@@ -1063,8 +1228,10 @@ fn host_order(a: &discovery::Host, b: &discovery::Host) -> std::cmp::Ordering {
 fn host_line(host: &discovery::Host) -> Line {
     let at = host.mac.to_string();
     match maker(host.mac) {
-        Some(maker) => Line::address(&at, format!(" {maker}")).quiet_from(at.len()),
-        None => Line::address(&at, ""),
+        Some(maker) => Line::empty()
+            .part(Role::Mac, &at)
+            .part(Role::Quiet, format!(" {maker}")),
+        None => Line::empty().part(Role::Mac, &at),
     }
 }
 
@@ -1075,23 +1242,19 @@ const EXPIRES_SOON: Duration = Duration::from_secs(60);
 /// mood of what waits, that it is being asked for or is about to expire. The times and how it
 /// was found are a detail; the mark is not, so it shows in the mood's color.
 fn found_and_checking(
-    mut line: Line,
-    from: usize,
+    line: Line,
+    times: String,
     address: &discovery::Address,
     now: Instant,
 ) -> Line {
+    let mut quiet = times.trim_end().to_string();
     let found = address.found_by();
     if !found.is_empty() {
-        line.text = format!("{}  via {}", line.text.trim_end(), found.join(", "));
+        quiet = format!("{quiet}  via {}", found.join(", "));
     }
-    let quiet_end = line.text.trim_end().len();
-    let mark = checking(address, now);
-    if let Some(mark) = &mark {
-        line.text = format!("{}  {mark}", line.text.trim_end());
-    }
-    let line = line.mark(from..quiet_end, Role::Quiet);
-    match mark {
-        Some(_) => line.mood(Mood::Waits),
+    let line = line.part(Role::Quiet, quiet);
+    match checking(address, now) {
+        Some(mark) => line.text(format!("  {mark}")).mood(Mood::Waits),
         None => line,
     }
 }
@@ -1118,16 +1281,18 @@ fn warnings(state: &State) -> Option<Line> {
     let under = warnings
         .iter()
         .map(|warning| {
-            let since = format!(" (since {})", date(warning.at));
-            let mut line = Line::new(format!("{}{since}", warning.text))
-                .mood(Mood::Waits)
-                .quiet_from(warning.text.len() + 1);
+            let mut line = warning
+                .said
+                .clone()
+                .part(Role::Quiet, format!(" (since {})", date(warning.at)))
+                .mood(Mood::Waits);
             line.wraps = true;
             line
         })
         .collect();
     Some(
-        Line::new(format!("Warnings: {}", warnings.len()))
+        Line::section("Warnings")
+            .text(format!(" {}", warnings.len()))
             .mood(Mood::Waits)
             .with(under),
     )
@@ -1142,13 +1307,13 @@ fn recent(state: &State) -> Option<Line> {
     let under = events
         .iter()
         .map(|event| {
-            let at = date(event.at);
-            Line::new(format!("{at} {}", event.text))
-                .mark(0..at.len(), Role::Quiet)
+            Line::quiet(date(event.at))
+                .text(" ")
+                .then(event.said.clone())
                 .mood(event.mood)
         })
         .collect();
-    Some(Line::new("Recent:").with(under))
+    Some(Line::section("Recent").with(under))
 }
 
 /// The configuration as it was read, with nothing of it that is a secret: what each task
@@ -1171,13 +1336,17 @@ fn configuration(state: &State) -> Option<Line> {
                 lines.push(Line::new(format!("hosts: {} filters", task.hosts.len())));
             }
             if !task.sources.is_empty() {
-                lines.push(Line::new(format!("sources: {}", task.sources.join(", "))));
+                lines.push(Line::new("sources: ").list(Role::Object, &task.sources, ", "));
             }
             for (zone, names) in &task.names {
-                let names: Vec<&str> = names.iter().map(config::NameSpec::as_str).collect();
-                lines.push(Line::new(format!("names in {zone}: {}", names.join(", "))));
+                lines.push(
+                    Line::new("names in ")
+                        .part(Role::Zone, zone)
+                        .text(": ")
+                        .list(Role::Host, names.iter().map(config::NameSpec::as_str), ", "),
+                );
             }
-            Line::named(name, ":").with(lines)
+            Line::empty().part(Role::Task, name).text(":").with(lines)
         })
         .collect();
     under.push(discovery_settings(&config.discovery));
@@ -1186,43 +1355,47 @@ fn configuration(state: &State) -> Option<Line> {
         .zones
         .iter()
         .map(|(name, zone)| {
-            Line::named(
-                name,
-                format!(
-                    ": at {}, written {} after a change, tried again {} after a failure",
-                    zone.settings.provider(),
-                    lasting(zone.debounce),
-                    lasting(zone.retry)
-                ),
-            )
+            Line::empty().part(Role::Zone, name).text(format!(
+                ": at {}, written {} after a change, tried again {} after a failure",
+                zone.settings.provider(),
+                lasting(zone.debounce),
+                lasting(zone.retry)
+            ))
         })
         .collect();
     zones.extend(config.local_zones.iter().map(|(name, zone)| {
-        Line::named(
-            name,
-            format!(
-                ": {}, answered by the resolvers {}; TTL {}, {} records written",
-                zone.zone,
-                zone.resolvers.join(", "),
+        Line::empty()
+            .part(Role::Zone, name)
+            .text(": ")
+            .part(Role::Zone, zone.zone.to_string())
+            .text(", answered by the resolvers ")
+            .list(Role::Object, &zone.resolvers, ", ")
+            .text(format!(
+                "; TTL {}, {} records written",
                 lasting(zone.ttl),
                 zone.records.values().map(Vec::len).sum::<usize>()
-            ),
-        )
+            ))
     }));
     under.push(Line::new("Zones:").with(zones));
-    Some(Line::new("Config:").with(under))
+    Some(Line::section("Config").with(under))
 }
 
 /// What the discovery was told to do.
 fn discovery_settings(settings: &discovery::Settings) -> Line {
+    let interfaces = Line::new("Interfaces: ");
     let interfaces = match (
         &settings.interfaces.only[..],
         &settings.interfaces.except[..],
     ) {
-        ([], []) => "all".to_string(),
-        ([], except) => format!("all but {}", except.join(", ")),
-        (only, []) => only.join(", "),
-        (only, except) => format!("{}, but not {}", only.join(", "), except.join(", ")),
+        ([], []) => interfaces.text("all"),
+        ([], except) => interfaces
+            .text("all but ")
+            .list(Role::Interface, except, ", "),
+        (only, []) => interfaces.list(Role::Interface, only, ", "),
+        (only, except) => interfaces
+            .list(Role::Interface, only, ", ")
+            .text(", but not ")
+            .list(Role::Interface, except, ", "),
     };
     let kept = |lifetime: Option<Duration>, off: &str| {
         lifetime.map_or(off.to_string(), |lifetime| {
@@ -1230,7 +1403,7 @@ fn discovery_settings(settings: &discovery::Settings) -> Line {
         })
     };
     let mut under = vec![
-        Line::new(format!("Interfaces: {interfaces}")),
+        interfaces,
         Line::new(format!(
             "IPv6 addresses: {}",
             kept(settings.table.ipv6, "not kept")
@@ -1259,7 +1432,7 @@ fn discovery_settings(settings: &discovery::Settings) -> Line {
             .iter()
             .map(ToString::to_string)
             .collect();
-        under.push(Line::new(format!("Name servers: {}", servers.join(", "))));
+        under.push(Line::new("Name servers: ").list(Role::Address, &servers, ", "));
     }
     if !settings.solicit.is_empty() {
         under.push(Line::new(format!(
@@ -1297,12 +1470,19 @@ fn traffic(state: &State) -> Line {
             counts.last_minute,
             counts.busiest_second
         ));
+        // "DNS servers" are where the discovery's questions of names go: a place, as an
+        // interface is.
         match under
             .iter_mut()
             .find(|line| line.text == format!("{place}:"))
         {
             Some(head) => head.under.push(line),
-            None => under.push(Line::named(&place, ":").with(vec![columns.clone(), line])),
+            None => under.push(
+                Line::empty()
+                    .part(Role::Interface, &place)
+                    .text(":")
+                    .with(vec![columns.clone(), line]),
+            ),
         }
     }
     under.push(Line::quiet(format!(
@@ -1311,18 +1491,17 @@ fn traffic(state: &State) -> Line {
         1000 / discovery::pace::PACE.as_millis(),
         discovery::names::EACH_SECOND,
     )));
-    Line::new(format!("Traffic: {}", told(&report.all))).with(under)
+    Line::section("Traffic")
+        .text(format!(" {}", told(&report.all)))
+        .with(under)
 }
 
 /// The program itself: its version, how long it runs, and what the system tells of it.
 fn process(state: &State) -> Line {
     let mut told = vec![format!("up {}", lasting(state.started.elapsed()))];
     told.extend(system());
-    Line::new(format!(
-        "ipv6ddns {}: {}",
-        env!("CARGO_PKG_VERSION"),
-        told.join(", ")
-    ))
+    Line::section(&format!("ipv6ddns {}", env!("CARGO_PKG_VERSION")))
+        .text(format!(" {}", told.join(", ")))
 }
 
 /// What the system tells of the program: Linux, its memory and its open files.
@@ -1364,14 +1543,15 @@ fn device(state: &State) -> Option<Line> {
         (true, false) => (Mood::Waits, "Home Assistant is not connected"),
         (true, true) => (Mood::Works, "Home Assistant is connected"),
     };
-    let head = Line::new(format!(
-        "Home Assistant: {} ({}): {told}",
-        server.device.name, server.device.mac
-    ))
-    .mood(mood);
-    let start = "Home Assistant: ".len();
-    let head = head.mark(start..start + server.device.name.len(), Role::Name);
-    Some(head)
+    Some(
+        Line::section("Home Assistant")
+            .text(" ")
+            .part(Role::Object, &server.device.name)
+            .text(" (")
+            .part(Role::Mac, &server.device.mac)
+            .text(format!("): {told}"))
+            .mood(mood),
+    )
 }
 
 /// The report of the state as it is now: its sections, each with what is under it.
@@ -1392,14 +1572,6 @@ pub fn report(state: &State) -> Vec<Line> {
     sections.push(traffic(state));
     sections.extend(configuration(state));
     sections.push(process(state));
-    // The title of each section, to its colon.
-    for section in &mut sections {
-        let end = section
-            .text
-            .find(':')
-            .map_or(section.text.len(), |colon| colon + 1);
-        *section = std::mem::replace(section, Line::new("")).mark(0..end, Role::Heading);
-    }
     sections
 }
 
@@ -1436,8 +1608,15 @@ pub fn class(paint: Paint) -> Option<&'static str> {
         Paint::Mood(Mood::Waits) => Some("waits"),
         Paint::Mood(Mood::Fails) => Some("fails"),
         Paint::Role(Role::Heading) => Some("heading"),
-        Paint::Role(Role::Name) => Some("name"),
+        Paint::Role(Role::Zone) => Some("zone"),
+        Paint::Role(Role::Task) => Some("task"),
+        Paint::Role(Role::Host) => Some("host"),
+        Paint::Role(Role::Mac) => Some("mac"),
+        Paint::Role(Role::Interface) => Some("interface"),
+        Paint::Role(Role::Object) => Some("object"),
         Paint::Role(Role::Address) => Some("address"),
+        // A status is drawn in its line's mood, never as a role.
+        Paint::Role(Role::Status) => None,
         Paint::Role(Role::Quiet) => Some("quiet"),
     }
 }
@@ -1445,15 +1624,20 @@ pub fn class(paint: Paint) -> Option<&'static str> {
 /// The colors of the page, in the light theme and the dark one, of each class: the pictures
 /// of the documentation are drawn in them too.
 pub const COLORS: &[(&str, &str, &str)] = &[
-    ("background", "#ffffff", "#0d1117"),
-    ("text", "#1f2328", "#e6edf3"),
-    ("works", "#1a7f37", "#3fb950"),
-    ("waits", "#9a6700", "#d29922"),
-    ("fails", "#cf222e", "#f85149"),
-    ("heading", "#1f2328", "#f0f6fc"),
-    ("name", "#0550ae", "#79c0ff"),
-    ("address", "#8250df", "#d2a8ff"),
-    ("quiet", "#59636e", "#9198a1"),
+    ("background", "#ffffff", "#0b0e14"),
+    ("text", "#1e293b", "#e2e8f0"),
+    ("works", "#15803d", "#4ade80"),
+    ("waits", "#b45309", "#fbbf24"),
+    ("fails", "#dc2626", "#f87171"),
+    ("heading", "#0f172a", "#f8fafc"),
+    ("zone", "#7e22ce", "#c084fc"),
+    ("task", "#be185d", "#f472b6"),
+    ("host", "#15803d", "#4ade80"),
+    ("mac", "#c2410c", "#fb923c"),
+    ("interface", "#0369a1", "#7dd3fc"),
+    ("object", "#4338ca", "#818cf8"),
+    ("address", "#0e7490", "#22d3ee"),
+    ("quiet", "#64748b", "#94a3b8"),
 ];
 
 /// How the page draws itself again: every five seconds, it asks for itself, and puts the new
@@ -1501,9 +1685,10 @@ pub const TOGGLES: &str = r#"<div class="toggles"><label><input type="checkbox" 
 })();
 </script>"#;
 
-/// The report as a page: the same lines, with red for what fails, amber for what waits or
-/// has no address, and green for what works; the titles in bold, the names in blue, the
-/// addresses in purple and the details in grey; in the browser's light or dark theme.
+/// The report as a page: the same lines, each kind of thing in a color of its own, zones in
+/// violet, tasks in pink, hosts in green, MACs in orange, interfaces in blue, the rest of the
+/// configuration in indigo and addresses in cyan, the details in grey and the titles in bold;
+/// what fails in red and what waits in amber; in the browser's light or dark theme.
 pub fn page(sections: &[Line]) -> String {
     fn draw(line: &Line, depth: usize, out: &mut String) {
         if let Some(hides) = line.hides {
@@ -1541,8 +1726,21 @@ pub fn page(sections: &[Line]) -> String {
             .join(" ")
     };
     let (light, dark) = (variables(false), variables(true));
+    // A class of each color but the ground's and the text's: the bold ones weigh more.
+    let classes: String = COLORS
+        .iter()
+        .filter(|(name, _, _)| !matches!(*name, "background" | "text"))
+        .map(|(name, _, _)| {
+            let weight = if matches!(*name, "fails" | "heading") {
+                " font-weight: 600;"
+            } else {
+                ""
+            };
+            format!(".{name} {{ color: var(--{name});{weight} }}\n")
+        })
+        .collect();
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\n.works {{ color: var(--works); }}\n.waits {{ color: var(--waits); }}\n.fails {{ color: var(--fails); font-weight: 600; }}\n.heading {{ color: var(--heading); font-weight: 600; }}\n.name {{ color: var(--name); }}\n.address {{ color: var(--address); }}\n.quiet {{ color: var(--quiet); }}\n.toggles {{ padding: 8px 16px 0; font: 13px ui-sans-serif, system-ui, sans-serif; color: var(--quiet); }}\nbody:has(#hide-link-local:checked) .link-local {{ display: none; }}\n</style>\n</head>\n<body>\n{TOGGLES}\n<pre>{body}</pre>\n{REFRESH}\n</body>\n</html>\n"
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\n{classes}.toggles {{ padding: 8px 16px 0; font: 13px ui-sans-serif, system-ui, sans-serif; color: var(--quiet); }}\nbody:has(#hide-link-local:checked) .link-local {{ display: none; }}\n</style>\n</head>\n<body>\n{TOGGLES}\n<pre>{body}</pre>\n{REFRESH}\n</body>\n</html>\n"
     )
 }
 
@@ -1566,16 +1764,23 @@ mod tests {
     #[test]
     fn the_text_and_the_page_draw_the_same_lines() {
         let sections = vec![
-            Line::new("DNS: 1 names")
-                .mark(0..4, Role::Heading)
-                .with(vec![Line::named("lan", ": lan.example.com").with(vec![
-                        Line::named("nas", ": <ok> & more")
+            Line::section("DNS").text(" 1 names").with(vec![
+                Line::empty()
+                    .part(Role::Zone, "lan")
+                    .text(": lan.example.com")
+                    .with(vec![
+                        Line::empty()
+                            .part(Role::Host, "nas")
+                            .text(": <ok> & more")
                             .mood(Mood::Works)
-                            .with(vec![Line::address("2001:db8::1", "")]),
-                        Line::named("gone", ": no address (a while)")
-                            .quiet_from(17)
+                            .with(vec![Line::empty().part(Role::Address, "2001:db8::1")]),
+                        Line::empty()
+                            .part(Role::Host, "gone")
+                            .text(": no address ")
+                            .part(Role::Quiet, "(a while)")
                             .mood(Mood::Waits),
-                    ])]),
+                    ]),
+            ]),
             Line::new("Resolvers: 1, 0 serving").mood(Mood::Fails),
         ];
         assert_eq!(
@@ -1585,10 +1790,12 @@ mod tests {
         let page = page(&sections);
         for drawn in [
             "<span class=\"heading\">DNS:</span> 1 names\n",
-            "    <span class=\"name\">lan</span>: lan.example.com\n",
-            "        <span class=\"works\">nas: &lt;ok&gt; &amp; more</span>\n",
+            "    <span class=\"zone\">lan</span>: lan.example.com\n",
+            // A line that works is plain past its parts: the host's color says it.
+            "        <span class=\"host\">nas</span>: &lt;ok&gt; &amp; more\n",
             "            <span class=\"address\">2001:db8::1</span>\n",
-            "        <span class=\"waits\">gone: no address </span><span class=\"quiet\">(a while)</span>\n",
+            // One that waits says so in its mood, past its parts.
+            "        <span class=\"host\">gone</span><span class=\"waits\">: no address </span><span class=\"quiet\">(a while)</span>\n",
             "\n<span class=\"fails\">Resolvers: 1, 0 serving</span>",
         ] {
             assert!(page.contains(drawn), "{drawn} in {page}");
@@ -1623,19 +1830,71 @@ mod tests {
         );
     }
 
+    /// A line is made of its parts: each keeps its role, the text between them none, and an
+    /// empty part is no part.
     #[test]
-    fn a_mark_out_of_the_text_or_over_another_is_not_made() {
-        let line = Line::named("nas", ": up")
-            .mark(1..3, Role::Quiet)
-            .mark(5..9, Role::Quiet);
-        assert_eq!(line.marks, [(0..3, Role::Name)]);
+    fn a_line_is_its_parts_each_with_its_role() {
+        let line = Line::new("host ")
+            .part(Role::Mac, "00:11:22:33:44:55")
+            .text(" named ")
+            .part(Role::Host, "nas")
+            .part(Role::Quiet, "")
+            .text(": ")
+            .then(Line::quiet("mdns on ").part(Role::Interface, "eth0"));
+        assert_eq!(line.text, "host 00:11:22:33:44:55 named nas: mdns on eth0");
         assert_eq!(
             line.pieces(),
             [
-                (Paint::Role(Role::Name), "nas"),
-                (Paint::Mood(Mood::Plain), ": up")
+                (Paint::Mood(Mood::Plain), "host "),
+                (Paint::Role(Role::Mac), "00:11:22:33:44:55"),
+                (Paint::Mood(Mood::Plain), " named "),
+                (Paint::Role(Role::Host), "nas"),
+                (Paint::Mood(Mood::Plain), ": "),
+                (Paint::Role(Role::Quiet), "mdns on "),
+                (Paint::Role(Role::Interface), "eth0"),
             ]
         );
+        // A list, and what is padded to a column.
+        let line = Line::empty()
+            .list(Role::Zone, ["a", "b"], ", ")
+            .pad(8)
+            .text("|");
+        assert_eq!(line.text, "a, b    |");
+        assert_eq!(
+            line.pieces()[..3],
+            [
+                (Paint::Role(Role::Zone), "a"),
+                (Paint::Mood(Mood::Plain), ", "),
+                (Paint::Role(Role::Zone), "b"),
+            ]
+        );
+    }
+
+    /// Every class a part is drawn in has its color in the page.
+    #[test]
+    fn every_class_of_the_page_has_its_color() {
+        let page = page(&[]);
+        let paints = [
+            Paint::Mood(Mood::Works),
+            Paint::Mood(Mood::Waits),
+            Paint::Mood(Mood::Fails),
+            Paint::Role(Role::Heading),
+            Paint::Role(Role::Zone),
+            Paint::Role(Role::Task),
+            Paint::Role(Role::Host),
+            Paint::Role(Role::Mac),
+            Paint::Role(Role::Interface),
+            Paint::Role(Role::Object),
+            Paint::Role(Role::Address),
+            Paint::Role(Role::Quiet),
+        ];
+        for paint in paints {
+            let class = class(paint).unwrap();
+            assert!(
+                page.contains(&format!(".{class} {{ color: var(--{class});")),
+                "{class}"
+            );
+        }
     }
 
     /// Each color of the page can be read on its ground: 4.5 to 1 at least, as WCAG asks of
@@ -1795,7 +2054,13 @@ mod tests {
             "lan".into(),
             ("technitium", watch::channel(Arc::new(zone)).1),
         );
-        state.events.warn("zone lan: the name \"a b\" is left out");
+        state.events.warn(zone_warning(
+            "lan",
+            &crate::reconcile::Warning::LeftOut {
+                text: "a b".to_string(),
+                why: "it is not a name".to_string(),
+            },
+        ));
         state
             .events
             .push(Mood::Works, "a.lan.example.com written in lan: 2001:db8::1");
@@ -1807,23 +2072,23 @@ mod tests {
             "b.lan.example.com: (tasks lan, nas; next update in 8s, after a change)\n",
             "c.lan.example.com: (tasks lan, nas; next update now, as asked)\n",
             "d.lan.example.com: (tasks lan, nas; last update 0s ago)\n",
-            "Warnings: 1\n    zone lan: the name \"a b\" is left out (since ",
+            "Warnings: 1\n    zone lan: the name \"a b\" is left out: it is not a name (since ",
             "Recent:\n    ",
             "Z a.lan.example.com written in lan: 2001:db8::1\n",
-            "Z warning: zone lan: the name \"a b\" is left out\n",
+            "Z warning: zone lan: the name \"a b\" is left out: it is not a name\n",
         ] {
             assert!(drawn.contains(said), "{said}\nin\n{drawn}");
         }
         // The newest first.
         assert!(drawn.find("written in lan").unwrap() < drawn.find("Z warning:").unwrap());
-        // The tasks and the time are details; the warning's time too.
+        // The time is a detail, the tasks in their own color; the warning's time a detail too.
         let page = page(&sections);
         assert!(
-            page.contains("<span class=\"quiet\">(tasks lan, nas; writing now)</span>"),
+            page.contains("<span class=\"quiet\">(tasks </span><span class=\"task\">lan</span><span class=\"quiet\">, </span><span class=\"task\">nas</span><span class=\"quiet\">; writing now)</span>"),
             "{page}"
         );
         assert!(
-            page.contains("<span class=\"waits\">zone lan: the name \"a b\" is left out </span><span class=\"quiet\">(since "),
+            page.contains("<span class=\"waits\">zone </span><span class=\"zone\">lan</span><span class=\"waits\">: the name </span><span class=\"host\">\"a b\"</span><span class=\"waits\"> is left out: it is not a name</span><span class=\"quiet\"> (since "),
             "{page}");
     }
 
@@ -2027,7 +2292,9 @@ blocklists:
             "{page}"
         );
         assert!(
-            page.contains("<span class=\"works\">lan: serving"),
+            page.contains(
+                "<span class=\"object\">lan</span>: <span class=\"works\">serving</span>"
+            ),
             "{page}"
         );
         stop.cancel();
@@ -2104,10 +2371,10 @@ blocklists:
         }
         let page = page(&report(&state));
         for drawn in [
-            "<span class=\"works\">fine: for",
-            "<span class=\"waits\">soon: for",
-            "<span class=\"fails\">ended: for",
-            "<span class=\"fails\">none: for",
+            "<span class=\"object\">fine</span>: for",
+            "<span class=\"object\">soon</span><span class=\"waits\">: for",
+            "<span class=\"object\">ended</span><span class=\"fails\">: for",
+            "<span class=\"object\">none</span><span class=\"fails\">: for",
             "<span class=\"fails\">its files changed",
         ] {
             assert!(page.contains(drawn), "{drawn} in {page}");
@@ -2162,7 +2429,7 @@ blocklists:
         );
         let page = page(&report(&state));
         assert!(
-            page.contains("<span class=\"fails\">ads: 0 names"),
+            page.contains("<span class=\"object\">ads</span><span class=\"fails\">: 0 names"),
             "{page}"
         );
     }
@@ -2283,7 +2550,7 @@ blocklists:
             let paints: Vec<_> = line.pieces();
             let mac = mac.map(|b| format!("{b:02x}")).join(":");
             assert!(
-                paints.contains(&(Paint::Role(Role::Address), mac.as_str())),
+                paints.contains(&(Paint::Role(Role::Mac), mac.as_str())),
                 "{paints:?}"
             );
             assert!(names.iter().all(|name| !line.text.contains(name)));
@@ -2571,7 +2838,12 @@ blocklists:
         let now = Instant::now();
         let ip = "2001:db8::1";
         let draw = |a: &discovery::Address| {
-            found_and_checking(Line::address(ip, "  0s"), ip.len(), a, now)
+            found_and_checking(
+                Line::empty().part(Role::Address, ip),
+                "  0s".to_string(),
+                a,
+                now,
+            )
         };
         let asked = draw(&address(2, Some(600), now));
         assert_eq!(
