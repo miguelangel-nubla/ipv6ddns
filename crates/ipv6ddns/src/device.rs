@@ -45,6 +45,12 @@ struct Kept {
     key: Option<String>,
 }
 
+/// Whether a state file is as 0.31 wrote it: an identity, and the key, with no MAC.
+fn of_0_31(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .is_ok_and(|kept| kept.get("identity").is_some() && kept.get("mac").is_none())
+}
+
 /// A MAC of a device of one's own, of those bytes: one no maker has, and of no group.
 fn mac_of(bytes: &[u8]) -> String {
     let mut mac = [0u8; 6];
@@ -142,14 +148,37 @@ impl Identity {
                 return Err(format!("{} can't be locked: {error}", lock_file.display()));
             }
         }
+        let made = || -> Result<Kept, String> {
+            let made = Kept {
+                mac: mac_of(&random()),
+                key: None,
+            };
+            let text = serde_json::to_string(&made).map_err(|error| error.to_string())?;
+            write_whole(&file, &text).map_err(|error| {
+                format!(
+                    "{} can't be written: {error}. Is state_dir a folder ipv6ddns can write?",
+                    file.display()
+                )
+            })?;
+            Ok(made)
+        };
         let kept: Kept = match std::fs::read_to_string(&file) {
-            Ok(text) => serde_json::from_str(&text).map_err(|error| format!("{} is not as ipv6ddns writes it: {error}. Remove it, and the device is a new one, which Home Assistant adds again", file.display()))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let made = Kept { mac: mac_of(&random()), key: None };
-                let text = serde_json::to_string(&made).map_err(|error| error.to_string())?;
-                write_whole(&file, &text).map_err(|error| format!("{} can't be written: {error}. Is state_dir a folder ipv6ddns can write?", file.display()))?;
-                made
-            }
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(kept) => kept,
+                // 0.31 kept an identity, of which its MAC was: the device of 0.32 is a new one
+                // to Home Assistant anyway, and is made as at a first start.
+                Err(_) if of_0_31(&text) => {
+                    tracing::warn!(file = %file.display(), "the state file is of ipv6ddns 0.31: the device is a new one, which Home Assistant adds again");
+                    made()?
+                }
+                Err(error) => {
+                    return Err(format!(
+                        "{} is not as ipv6ddns writes it: {error}. Remove it, and the device is a new one, which Home Assistant adds again",
+                        file.display()
+                    ));
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => made()?,
             Err(error) => return Err(format!("{} can't be read: {error}", file.display())),
         };
         let key = kept
@@ -960,6 +989,22 @@ mod tests {
             std::fs::read_to_string(folder.join(STATE_FILE)).unwrap(),
             short
         );
+
+        // 0.31's file, an identity and the key Home Assistant gave, is replaced: the device is a
+        // new one, with no key yet.
+        std::fs::write(
+            folder.join(STATE_FILE),
+            r#"{"identity":"NeOz+SyXL3FmBhfU2rnS7ms68pyAReQNz5mslraoue4=","key":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk="}"#,
+        )
+        .unwrap();
+        let new = Identity::of(&settings(None), &folder).unwrap();
+        assert_eq!(new.key, None);
+        let text = std::fs::read_to_string(folder.join(STATE_FILE)).unwrap();
+        assert!(
+            text.contains(&new.mac) && !text.contains("identity"),
+            "{text}"
+        );
+        drop(new);
         let _ = std::fs::remove_dir_all(&folder);
     }
 }
