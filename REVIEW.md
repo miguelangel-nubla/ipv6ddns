@@ -495,7 +495,7 @@ Nothing at present.
 - **The manual page said Linux runs without raw sockets.** It doesn't start without them. The xtask test of the made manual page.
 - **`filtering.md` gave `http://0.0.0.0:8080` for every address.** Now `http://8080`.
 - **`resolver.md` described a `Shared:` line and a `shared` key that no longer exist.** It now names the `Listeners:` section and each socket's `names` and `default` in `/status.json`. `every_link_of_the_documentation_leads_somewhere` (the new anchor).
-- **The release took any one green CI run of the commit.** Now every run must have ended in success, cancelled or skipped, and one passed. No test; `.github/workflows/release.yaml`.
+- **The release took any one green CI run of the commit.** Now the tag runs all of CI itself, and publishes what that run built and tested. No test; `.github/workflows/release.yaml`.
 - **`release.sh`'s tar pipes hid failures, and made empty archives on macOS.** Now through files, and it stops without GNU tar. No test; `tools/release.sh: files`.
 - **`report-pictures.sh` wrote an empty report over the tracked one.** Now it stops when the program doesn't answer, and copies only a report that is not empty. No test; `tools/report-pictures.sh`.
 - **`resolver.md`'s list of cache keys left out `stale.ttl`.** Now listed, and in the example. `cargo test -p xtask`.

@@ -8,12 +8,10 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
-  actions: read
+  contents: read
 
 jobs:
-  release:
+  version:
     runs-on: ubuntu-latest
     steps:
       -
@@ -27,7 +25,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
       -
         # The version is in the source, so that a build from it says it too, as Homebrew's and
         # Nix's: the tag is to be the same.
@@ -38,29 +35,43 @@ jobs:
             echo "::error::The tag is $GITHUB_REF_NAME, and Cargo.toml's version $version: tag v$version, or set the version in Cargo.toml and tag that commit."
             exit 1
           fi
+  # All of CI, once, on the tag: nothing is published unless it passes. A job that failed by
+  # chance, as a server that did not answer, can be run again alone: Re-run failed jobs.
+  ci:
+    needs: version
+    uses: ./.github/workflows/ci.yaml
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
       -
-        # The tests are not run again here: CI ran them on this commit. Run again under this
-        # runner's load, a test once failed where CI had passed, and that tag was never released.
-        name: CI passed on this commit
-        env:
-          GH_TOKEN: ${{ github.token }}
-        # Every run of the commit counts, not one: the push to main runs jobs the push to dev
-        # doesn't, and a weekly run may fail on a new advisory. A cancelled run says nothing.
-        run: |
-          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yaml --commit "$GITHUB_SHA" --json status,conclusion)
-          passed=$(echo "$runs" | jq '[.[] | select(.conclusion == "success")] | length')
-          other=$(echo "$runs" | jq '[.[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "cancelled" and .conclusion != "skipped"))] | length')
-          if [ "$passed" = 0 ] || [ "$other" != 0 ]; then
-            echo "::error::CI has not passed on every run of $GITHUB_SHA: wait for those still running, run again those that failed, and then run this again on the tag."
-            exit 1
-          fi
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       -
-        # In the image CI's job targets builds in: zig, cargo-zigbuild, and macOS's SDK.
-        name: The binaries, of every target
-        run: |
-          docker run --rm -v "$PWD":/src -w /src -e CARGO_TARGET_DIR=/src/target \
-            ghcr.io/rust-cross/cargo-zigbuild:0.24.1@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a tools/build.sh
-          sudo chown -R "$(id -u):$(id -g)" binaries target
+        # What CI built and tested, above: nothing is built again.
+        name: The binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          path: artifacts
+      -
+        name: In their folders
+        run: tools/ci-binaries.sh artifacts
+      -
+        name: The archives, the packages and the checksums
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      -
+        name: They are whole
+        run: cd dist && sha256sum --check --quiet checksums.txt
       -
         name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -74,9 +85,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      -
-        name: The archives, the packages and the checksums
-        run: tools/release.sh files
       -
         name: The images
         run: tools/release.sh images push
