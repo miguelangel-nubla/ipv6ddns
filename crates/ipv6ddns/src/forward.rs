@@ -572,13 +572,26 @@ pub(crate) mod testing {
 
     use super::*;
 
+    /// A UDP socket and a TCP one of the same port. The system gives a port that is free for UDP,
+    /// and another test may have it for TCP: then another is asked for.
+    pub async fn udp_and_tcp() -> (UdpSocket, TcpListener, SocketAddr) {
+        for _ in 0..100 {
+            let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            let at = udp.local_addr().unwrap();
+            match TcpListener::bind(at).await {
+                Ok(tcp) => return (udp, tcp, at),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {}
+                Err(error) => panic!("{at}: {error}"),
+            }
+        }
+        panic!("no port is free for both UDP and TCP");
+    }
+
     /// A server that answers every A question with that address, and a TXT one with a text of
     /// each of those lengths: over UDP cut short when they don't fit 512 bytes, and whole over
     /// TCP. `code` is what it answers with.
     pub async fn serve(address: &'static str, texts: usize, code: ResponseCode) -> SocketAddr {
-        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let at = udp.local_addr().unwrap();
-        let tcp = TcpListener::bind(at).await.unwrap();
+        let (udp, tcp, at) = udp_and_tcp().await;
         let answer = move |bytes: &[u8], limit: Option<usize>| -> Vec<u8> {
             let question = Message::from_vec(bytes).unwrap();
             let asked = question.queries[0].clone();
