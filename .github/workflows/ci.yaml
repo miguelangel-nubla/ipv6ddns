@@ -242,6 +242,48 @@ jobs:
       -
         name: Live plugins
         run: tools/live-plugins.sh
+  # A certificate got by ACME from Pebble, Let's Encrypt's test server, with BIND.
+  acme:
+    runs-on: ubuntu-latest
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      -
+        name: Set up Rust
+        run: rustup toolchain install
+      -
+        name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # No other run reads a tag's.
+          save-if: ${{ github.ref_type != 'tag' }}
+      -
+        name: Live ACME
+        run: tools/live-acme.sh
+  # Home Assistant's device against the library Home Assistant speaks to it with.
+  esphome:
+    runs-on: ubuntu-latest
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      -
+        name: Set up Rust
+        run: rustup toolchain install
+      -
+        name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # No other run reads a tag's.
+          save-if: ${{ github.ref_type != 'tag' }}
+      -
+        name: Live ESPHome
+        run: tools/live-esphome.sh
   # The discovery against a real macOS kernel: a runner's user has sudo without a password.
   live-macos:
     runs-on: macos-latest
