@@ -3,6 +3,7 @@
 # binaries/<target>/ipv6ddns, which tools/release.sh packages.
 #
 #   tools/build.sh [target ...]       every target of the release, without one
+#   tools/build.sh --list [packages]  only says the targets: all, or those that have packages
 #
 # It runs in cargo-zigbuild's image, ghcr.io/rust-cross/cargo-zigbuild, as CI and the release
 # run it: zig, cargo-zigbuild, and macOS's SDK, whose frameworks macOS's binaries link. Each
@@ -31,6 +32,19 @@ x86_64-unknown-freebsd
 i686-unknown-freebsd
 x86_64-unknown-netbsd
 "
+# Those tools/release.sh makes packages of.
+packages="
+x86_64-unknown-linux-musl
+aarch64-unknown-linux-musl
+arm-unknown-linux-musleabihf
+armv7-unknown-linux-musleabihf
+riscv64gc-unknown-linux-musl
+"
+if [ "${1:-}" = --list ]; then
+	[ "${2:-}" != packages ] || targets=$packages
+	printf '%s\n' "$targets" | sed '/^$/d'
+	exit
+fi
 wanted=" $* "
 target_dir=${CARGO_TARGET_DIR:-target}
 printf '%s\n' "$targets" | while read -r rust; do

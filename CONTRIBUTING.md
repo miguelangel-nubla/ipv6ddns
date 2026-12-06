@@ -15,8 +15,10 @@ cargo test --workspace
 CI runs the three on Linux, macOS and Windows. It also runs:
 
 - `cargo deny check`: the licences, the advisories and the sources of the crates, as [`deny.toml`](deny.toml) allows them;
-- the build of every target of the release, and each Linux one's start under QEMU's emulation of its processor;
-- the live tests described below, the package test, and the Nix check.
+- the lints of what differs by system, for every target of the release;
+- the live tests described below.
+
+What is slow runs for a release, weekly, and by hand (*Actions*, *ci*, *Run workflow*): the build of every target, each Linux one's start under QEMU's emulation of its processor, the package test, the Nix check, and UniFi OS. A push to `dev` or a pull request runs, of it, only what its files change, as [`tools/ci-plan.sh`](tools/ci-plan.sh) says: the packages for `packaging/`, the Nix check for `nix/`, and the crates' hash for `Cargo.lock`. Run it by hand before a release whose change may build on one system and not on another, as a new crate with C code.
 
 The code is a workspace of crates, in [`crates/`](crates/): `discovery`, the host table and the protocols; `config`, the configuration's types and its loader; `providers`, `plugins` and `sources`; `resolver`, the DNS server's answers, with no socket; `esphome`, Home Assistant's protocol; and `ipv6ddns`, the program, which puts them together. [REWRITE.md](REWRITE.md) has the design, and why each part is as it is.
 
@@ -34,7 +36,7 @@ The live tests check what only a real socket, a real kernel or a real server can
 - `tools/live-test-macos.sh`: the discovery on macOS's own kernel, on a pair of fake Ethernet interfaces. It needs root, and asks for the password.
 - `tools/live-providers.sh`: each provider against its real server. Technitium DNS Server, Gravity, AdGuard Home, Pi-hole, BIND and OpenWrt; MikroTik RouterOS with `ROUTEROS=1`, a machine under QEMU; and the UniFi Network Application with `UNIFI=1`. Each provider writes, and the server's own DNS is asked what it answers. UniFi has no DNS without a gateway, so its records are read back by its API.
 - `tools/live-plugins.sh`: the plugins against a Linux router over SSH and the UniFi Network Application.
-- `tools/unifi-os-server.sh <file>`: UniFi OS Server, which no container runs, installed on a Linux machine with Podman, set up offline with a local admin, and its settings written to the file. Source it, and run `cargo test -p providers --test live_unifi` and `cargo test -p plugins --test live_unifi` against it. On macOS, `tools/unifi-os-vm.sh up` does it in a Debian VM under QEMU. CI runs it on `main`, weekly and by hand, as its installer is large and it takes minutes to start.
+- `tools/unifi-os-server.sh <file>`: UniFi OS Server, which no container runs, installed on a Linux machine with Podman, set up offline with a local admin, and its settings written to the file. Source it, and run `cargo test -p providers --test live_unifi` and `cargo test -p plugins --test live_unifi` against it. On macOS, `tools/unifi-os-vm.sh up` does it in a Debian VM under QEMU. CI runs it for a release, weekly and by hand, as its installer is large and it takes minutes to start.
 - `tools/live-acme.sh`: a certificate got by ACME from Pebble, Let's Encrypt's own test server, with BIND as the zone's provider.
 - `tools/live-esphome.sh`: Home Assistant's device against aioesphomeapi, the library Home Assistant speaks to it with.
 
@@ -152,7 +154,7 @@ It runs as `main` has it, so a change to it takes effect once it is merged there
 A tag makes a release. Work goes to `dev`, where CI runs on every push. It reaches `main` when it is released.
 
 - **The version is in the source**: set it in `Cargo.toml`'s `[workspace.package]`, and tag that commit `v` and the version, as `v0.32.0`. The release fails when the tag and `Cargo.toml` differ, so that a build from the source says the same version as the release.
-- **The release runs no tests**: it checks that CI passed on the tagged commit, so wait for CI before tagging.
+- **The tag runs all of CI, once**, and publishes the very binaries and packages it tested. Nothing is published when a job fails: one that failed by chance is run again with *Re-run failed jobs*; a real failure needs a fix, and the next patch version's tag. `main` has no run of its own.
 - **It is made by scripts**: [`tools/build.sh`](tools/build.sh) builds every target with cargo-zigbuild, and [`tools/release.sh`](tools/release.sh) makes of them the archives, the packages, `checksums.txt` and the images. `SNAPSHOT=1 tools/release.sh files` makes the files of a release without one. It needs GNU tar.
 - **A prerelease** is a tag on `dev` with a prerelease part: `v0.33.0-rc.1`, `-rc.2`, `-beta.1`.
   - GitHub marks it as a prerelease, not as the latest release.
