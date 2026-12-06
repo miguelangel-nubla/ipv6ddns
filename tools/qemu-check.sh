@@ -4,16 +4,21 @@
 # on the oldest processor of its target: ARMv5 as an ARM926, ARMv6 as a Raspberry Pi Zero's.
 # --version runs little: what it catches is a binary that can't start.
 #
-#   tools/qemu-check.sh      after cargo zigbuild --release of each target; it needs QEMU's
+#   tools/qemu-check.sh      of the binaries tools/build.sh built; it needs QEMU's
 #                                 emulation of programs, Debian's and Ubuntu's qemu-user
 #
-# TARGET_DIR is cargo's target folder: target, without it.
+# A target binaries/ has none of is left out: CI builds only some for a change of the packages.
 set -u
+cd "$(dirname "$0")/.." || exit 1
 failed=0
 check() {
 	target=$1
 	shift
-	binary=${TARGET_DIR:-target}/$target/release/ipv6ddns
+	binary=binaries/$target/ipv6ddns
+	[ -f "$binary" ] || {
+		echo "RESULT $target: not built"
+		return
+	}
 	if output=$("$@" "$binary" --version 2>&1); then
 		echo "RESULT $target: runs: $output"
 	else

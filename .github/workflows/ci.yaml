@@ -1,22 +1,51 @@
 name: ci
 
+# A push to dev and a pull request run what is quick: the tests, the lints and the live tests,
+# and, of what is slow, what their files change. A tag's release, the weekly run and one by hand
+# run all of it. main has no run of its own: it gets commits dev ran, and the tag runs the rest.
+
 on:
   pull_request:
   push:
     branches:
-      - main
-      # Where the prereleases are made from.
       - dev
   # Weekly too: new advisories of the crates, and the servers of the live tests, come without
   # a commit.
   schedule:
     - cron: '47 4 * * 1'
   workflow_dispatch:
+  # The release: what it publishes is what this built and tested, the artifacts of the run.
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
+  # What to run beside the quick jobs.
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      full: ${{ steps.plan.outputs.full }}
+      targets: ${{ steps.plan.outputs.targets }}
+      hash: ${{ steps.plan.outputs.hash }}
+      nix: ${{ steps.plan.outputs.nix }}
+      addon: ${{ steps.plan.outputs.addon }}
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      -
+        name: Plan
+        id: plan
+        env:
+          # A called workflow has its caller's event: a release's is the push of a tag.
+          FULL: ${{ github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: tools/ci-plan.sh "$FULL" "$BEFORE" | tee -a "$GITHUB_OUTPUT"
+
   check:
     strategy:
       fail-fast: false
@@ -39,6 +68,9 @@ jobs:
       -
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # No other run reads a tag's.
+          save-if: ${{ github.ref_type != 'tag' }}
       -
         name: Formatting
         run: cargo fmt --all --check
@@ -50,14 +82,9 @@ jobs:
         run: cargo test --workspace --locked --no-fail-fast
   # What differs by system compiles for every target of the release, in each system's form: the
   # discovery, and the values. It links nothing, so it needs no linker of any. The crates above
-  # them have ring, which needs a C compiler for each target: that is the release's to set up.
+  # them have ring, which needs a C compiler for each target: the job build has it.
   targets:
     runs-on: ubuntu-latest
-    # zig is the C compiler and the linker of every target, macOS's and Windows' among them:
-    # ring builds C for each, and macOS's frameworks are linked from the SDK this image has.
-    # The release builds in it too.
-    container:
-      image: ghcr.io/rust-cross/cargo-zigbuild:0.24.1@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a
     steps:
       -
         name: Checkout
@@ -68,57 +95,99 @@ jobs:
         name: Set up Rust
         run: |
           rustup toolchain install
-          rustup target add $TARGETS
+          tools/build.sh --list | xargs rustup target add
       -
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # No other run reads a tag's.
+          save-if: ${{ github.ref_type != 'tag' }}
       -
         name: Lints of what differs by system, for each target
         run: |
-          for target in $TARGETS; do
+          for target in $(tools/build.sh --list); do
             echo "::group::$target"
             cargo clippy -p discovery -p values --all-targets --locked --target "$target" -- -D warnings
             echo "::endgroup::"
           done
+  # The program as a release has it, each target's in a job of its own: every one of them, or
+  # those of the packages alone when only the packages changed.
+  build:
+    needs: plan
+    if: needs.plan.outputs.targets != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    runs-on: ubuntu-latest
+    # zig is the C compiler and the linker of every target, macOS's and Windows' among them:
+    # ring builds C for each, and macOS's frameworks are linked from the SDK this image has.
+    container:
+      image: ghcr.io/rust-cross/cargo-zigbuild:0.24.1@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a
+    steps:
       -
-        name: The program, whole, for each target
-        run: |
-          for target in $TARGETS; do
-            echo "::group::$target"
-            cargo zigbuild --locked --release -p ipv6ddns --target "$target"
-            echo "::endgroup::"
-          done
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      -
+        name: Set up Rust
+        run: rustup toolchain install
+      -
+        name: Build
+        run: tools/build.sh "$TARGET"
+        env:
+          TARGET: ${{ matrix.target }}
+      -
+        name: Keep the binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-${{ matrix.target }}
+          path: binaries/${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 5
+  # The archives, the packages and the checksums, of those binaries: a release's as published.
+  files:
+    needs:
+      - plan
+      - build
+    runs-on: ubuntu-latest
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      -
+        name: The binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: binary-*
+          path: artifacts
+      -
+        # An artifact keeps no mode: each is made executable again.
+        name: In their folders
+        run: tools/ci-binaries.sh artifacts
       -
         name: Each Linux binary starts, on its own processor
         run: |
-          apt-get update -q
-          apt-get install -y -q qemu-user
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-user
           tools/qemu-check.sh
-    env:
-      # Built as a release is, but faster: the binaries are not kept.
-      CARGO_PROFILE_RELEASE_LTO: "false"
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-      # REWRITE.md's release targets. Solaris is not one: cross's image of it has the system
-      # library of Solaris 10, and Rust's libc crate links what Solaris 11's has.
-      TARGETS: >-
-        x86_64-unknown-linux-musl
-        i686-unknown-linux-musl
-        aarch64-unknown-linux-musl
-        armv5te-unknown-linux-musleabi
-        arm-unknown-linux-musleabihf
-        armv7-unknown-linux-musleabihf
-        riscv64gc-unknown-linux-musl
-        powerpc64-unknown-linux-musl
-        powerpc64le-unknown-linux-musl
-        loongarch64-unknown-linux-musl
-        aarch64-apple-darwin
-        x86_64-apple-darwin
-        x86_64-pc-windows-gnu
-        i686-pc-windows-gnu
-        aarch64-pc-windows-gnullvm
-        x86_64-unknown-freebsd
-        i686-unknown-freebsd
-        x86_64-unknown-netbsd
+      -
+        name: The archives, the packages and the checksums
+        run: tools/release.sh files
+        env:
+          # Without every target's binary it is no release.
+          SNAPSHOT: ${{ needs.plan.outputs.full != 'true' && '1' || '' }}
+      -
+        name: Keep them
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+          retention-days: 5
   # The discovery against a real kernel, in network namespaces: as root, in a container.
   live:
     runs-on: ubuntu-latest
@@ -146,6 +215,9 @@ jobs:
       -
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # No other run reads a tag's.
+          save-if: ${{ github.ref_type != 'tag' }}
       -
         name: Live providers
         run: tools/live-providers.sh
@@ -164,6 +236,9 @@ jobs:
       -
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # No other run reads a tag's.
+          save-if: ${{ github.ref_type != 'tag' }}
       -
         name: Live plugins
         run: tools/live-plugins.sh
@@ -182,6 +257,9 @@ jobs:
       -
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # No other run reads a tag's.
+          save-if: ${{ github.ref_type != 'tag' }}
       -
         name: Live tests
         run: tools/live-test-macos.sh
@@ -201,6 +279,7 @@ jobs:
   # The packages, as the release makes them, installed in their systems: the service starts,
   # discovers a host, and stops.
   packages:
+    needs: files
     runs-on: ubuntu-latest
     steps:
       -
@@ -213,12 +292,22 @@ jobs:
         name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       -
+        name: The packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      -
         name: Test
         run: tools/package-test.sh
+        env:
+          PACKAGES_BUILT: 1
 
   # The flake: the package for Nix builds, with the hash of the crates it has, and the service
   # of the NixOS module runs in a virtual machine, and discovers another.
   nix:
+    needs: plan
+    if: needs.plan.outputs.hash == 'true'
     runs-on: ubuntu-latest
     steps:
       -
@@ -237,10 +326,13 @@ jobs:
           fi
       -
         name: Test
+        if: needs.plan.outputs.nix == 'true'
         run: tools/nix-test.sh
 
   # The Home Assistant app's manifest, as the Supervisor reads it.
   addon:
+    needs: plan
+    if: needs.plan.outputs.addon == 'true'
     runs-on: ubuntu-latest
     steps:
       -
@@ -260,10 +352,11 @@ jobs:
           sh -n homeassistant/run.sh
           test "$(git ls-files -s homeassistant/run.sh | cut -d' ' -f1)" = 100755
 
-  # The UniFi provider and plugin against UniFi OS, which no container runs: on main, weekly
-  # and by hand, as its installer is large and its server takes minutes to start.
+  # The UniFi provider and plugin against UniFi OS, which no container runs: for a release,
+  # weekly and by hand, as its installer is large and its server takes minutes to start.
   unifi-os:
-    if: github.ref == 'refs/heads/main' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
