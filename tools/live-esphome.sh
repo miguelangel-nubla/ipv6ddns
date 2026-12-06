@@ -9,8 +9,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-PYTHON_IMAGE=${PYTHON_IMAGE:-python:3.13-slim}
-AIOESPHOMEAPI=${AIOESPHOMEAPI:-aioesphomeapi}
+PYTHON_IMAGE=${PYTHON_IMAGE:-python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7}
+AIOESPHOMEAPI=${AIOESPHOMEAPI:-aioesphomeapi==46.33.0}
 work=$(mktemp -d)
 keyed=0
 bare=0

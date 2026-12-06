@@ -484,9 +484,7 @@ Nothing at present.
 
 #### Open questions
 
-- **CI runs no ACME or ESPHome live test,** though CONTRIBUTING.md says it does.
-- **`dist-rust/` binaries are tracked in git.** 373 MB.
-- **Unpinned test images and `aioesphomeapi`** (`live-plugins.sh`, `live-esphome.sh`, `live-test.sh`, `unifi-os-vm.sh`, `report-pictures.sh`). Settled by pinning each by digest, then a run of each.
+- **Unpinned test images and `aioesphomeapi`** (`live-plugins.sh`, `live-test.sh`, `unifi-os-vm.sh`, `report-pictures.sh`). Settled by pinning each by digest, then a run of each.
 - **The UniFi API-key path is never run against the real server.** `tools/unifi-os-server.sh` exports a key no test reads.
 
 #### Fixed
@@ -495,6 +493,8 @@ Nothing at present.
 - **The manual page said Linux runs without raw sockets.** It doesn't start without them. The xtask test of the made manual page.
 - **`filtering.md` gave `http://0.0.0.0:8080` for every address.** Now `http://8080`.
 - **`resolver.md` described a `Shared:` line and a `shared` key that no longer exist.** It now names the `Listeners:` section and each socket's `names` and `default` in `/status.json`. `every_link_of_the_documentation_leads_somewhere` (the new anchor).
+- **CI ran no ACME or ESPHome live test,** though CONTRIBUTING.md said it did. Now each is a job, `acme` and `esphome`, of `.github/workflows/ci.yaml`.
+- **`dist-rust/` binaries were tracked in git,** 373 MB. Removed; the history still has them.
 - **The release took any one green CI run of the commit.** Now the tag runs all of CI itself, and publishes what that run built and tested. No test; `.github/workflows/release.yaml`.
 - **`release.sh`'s tar pipes hid failures, and made empty archives on macOS.** Now through files, and it stops without GNU tar. No test; `tools/release.sh: files`.
 - **`report-pictures.sh` wrote an empty report over the tracked one.** Now it stops when the program doesn't answer, and copies only a report that is not empty. No test; `tools/report-pictures.sh`.
