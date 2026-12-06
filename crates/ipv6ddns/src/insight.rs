@@ -9,12 +9,7 @@ use crate::app::State;
 use crate::desired::{self, Taken, Trace};
 use crate::report::{Line, Role};
 
-/// Past this many characters, an address's line has the names it went to on a line of their own
-/// under it: with the 12 of its indent, the line fits a screen of 100 columns, as `--live` cuts
-/// a line at the screen's width and the names, last on it, would be what it cut.
-pub const WIDE: usize = 88;
-
-/// How many hosts a line lists before it says how many more.
+/// How many hosts a list has before it says how many more.
 const LISTED: usize = 6;
 
 /// Which names each address went to now: none, of a state with no configuration.
@@ -24,13 +19,9 @@ pub fn trace(state: &State, snapshot: &Snapshot) -> Option<Trace> {
     Some(desired::traced(config, snapshot, &given).1)
 }
 
-/// What an address went to, in a few words, as a detail with each task and name in its color:
-/// `→ nas: nas.lan, *.nas.lan; also: nas.lan`, by task, or `taken by no task`. A name two zones
-/// have is said once.
-pub fn taken_line(taken: &[&Taken]) -> Line {
-    if taken.is_empty() {
-        return Line::quiet("taken by no task");
-    }
+/// What an address went to: `task nas:`, with each name on a line of its own under it, each task
+/// and name in its color. A name two zones have is said once.
+fn taken_lines(taken: &[&Taken]) -> Vec<Line> {
     // In the trace's order, by task first: each task once.
     let mut by_task: Vec<(&str, Vec<&str>)> = Vec::new();
     for one in taken {
@@ -43,32 +34,25 @@ pub fn taken_line(taken: &[&Taken]) -> Line {
             _ => by_task.push((&one.task, vec![&one.name])),
         }
     }
-    let mut line = Line::quiet("→ ");
-    for (i, (task, names)) in by_task.iter().enumerate() {
-        if i > 0 {
-            line = line.part(Role::Quiet, "; ");
-        }
-        line = line.part(Role::Task, task).part(Role::Quiet, ": ");
-        for (j, name) in names.iter().enumerate() {
-            if j > 0 {
-                line = line.part(Role::Quiet, ", ");
-            }
-            line = line.part(Role::Host, name);
-        }
-    }
-    line
+    by_task
+        .into_iter()
+        .map(|(task, names)| {
+            Line::quiet("task ")
+                .part(Role::Task, task)
+                .part(Role::Quiet, ":")
+                .each_of(Role::Host, names)
+        })
+        .collect()
 }
 
-/// An address's line with what it went to: at its end, or, when that would be wider than
-/// [`WIDE`], on a line of its own first under it.
+/// An address's line with what it went to, or that no task took it, first under it.
 pub fn with_taken(mut line: Line, taken: &[&Taken]) -> Line {
-    let said = taken_line(taken);
-    if line.text.trim_end().chars().count() + 2 + said.text.chars().count() <= WIDE {
-        line.trimmed().text("  ").then(said)
-    } else {
-        line.under.insert(0, said);
-        line
+    let mut said = taken_lines(taken);
+    if said.is_empty() {
+        said.push(Line::quiet("taken by no task"));
     }
+    line.under.splice(0..0, said);
+    line
 }
 
 /// How a host is called in a list: by its first name, or else by its MAC, each as what it is.
@@ -83,18 +67,17 @@ fn label(snapshot: &Snapshot, mac: Mac) -> (Role, String) {
         )
 }
 
-/// Some of the hosts, by name, and how many more.
-fn listed(mut line: Line, labels: &[(Role, String)]) -> Line {
-    for (i, (role, label)) in labels.iter().take(LISTED).enumerate() {
-        if i > 0 {
-            line = line.text(", ");
-        }
-        line = line.part(*role, label);
-    }
+/// Some of the hosts, by name, and how many more, each on a line of its own.
+fn listed(line: Line, labels: &[(Role, String)]) -> Line {
+    let mut items: Vec<Line> = labels
+        .iter()
+        .take(LISTED)
+        .map(|(role, label)| Line::empty().part(*role, label))
+        .collect();
     if labels.len() > LISTED {
-        line = line.text(format!(", and {} more", labels.len() - LISTED));
+        items.push(Line::quiet(format!("and {} more", labels.len() - LISTED)));
     }
-    line
+    line.each(items)
 }
 
 fn hosts(n: usize) -> String {
@@ -135,7 +118,7 @@ pub fn tasks(state: &State, snapshot: &Snapshot) -> Option<Line> {
                     if labels.is_empty() {
                         head
                     } else {
-                        listed(head.text(": "), &labels)
+                        listed(head.text(":"), &labels)
                     }
                 })
                 .collect();
@@ -158,7 +141,7 @@ pub fn tasks(state: &State, snapshot: &Snapshot) -> Option<Line> {
                     .iter()
                     .map(|(why, of)| {
                         // The hosts in their colors, among the detail.
-                        listed(Line::quiet(format!("{why}: {}: ", hosts(of.len()))), of)
+                        listed(Line::quiet(format!("{why} ({}):", hosts(of.len()))), of)
                     })
                     .collect();
                 lines.push(Line::new(format!("left {}:", hosts(sorted.left.len()))).with(left));
@@ -293,11 +276,13 @@ tasks:
                 .unwrap_or_else(|| panic!("no {starting}: {drawn}"));
             (lines[at].to_string(), lines[at + 1].trim().to_string())
         };
-        // Too wide for a screen of 100 columns beside the address: on a line of their own, where
-        // --live, which cuts a line at the screen's width, still shows them.
         let (global, names) = line("2001:db8::55");
         assert!(global.ends_with("  global  random  via ndp"), "{drawn}");
-        assert_eq!(names, "→ nas: nas.lan", "{drawn}");
+        assert_eq!(names, "task nas:", "{drawn}");
+        assert!(
+            drawn.contains("task nas:\n                    nas.lan\n"),
+            "{drawn}"
+        );
         let (ula, names) = line("fd00::55");
         assert!(ula.ends_with("random  via ndp"), "{drawn}");
         assert_eq!(names, "taken by no task", "{drawn}");
@@ -308,9 +293,11 @@ tasks:
             "\
 Tasks:
     nas: took 1 of 2 hosts
-        filter 1: took 1 host: 00:11:22:33:44:55
+        filter 1: took 1 host:
+            00:11:22:33:44:55
         left 1 host:
-            filter 1: its MAC is none of mac: 1 host: 00:11:22:33:44:66"
+            filter 1: its MAC is none of mac (1 host):
+                00:11:22:33:44:66"
         );
         let json = crate::web::status(&state);
         let nas = &json["hosts"][0]["addresses"];
@@ -330,25 +317,29 @@ Tasks:
     }
 
     #[test]
-    fn names_too_wide_for_the_address_s_line_go_on_one_of_their_own_under_it() {
-        let taken = |name: &str| Taken {
-            task: "everyone".into(),
+    fn the_names_go_under_the_address_by_task_each_on_its_own_line() {
+        let taken = |task: &str, name: &str| Taken {
+            task: task.into(),
             zone: "lan".into(),
             name: name.into(),
         };
-        let line = Line::new(format!("{:<60}", "2001:db8::55   1m   59m"));
-        let short = taken("nas.lan");
-        let beside = with_taken(line.clone(), &[&short]);
-        assert_eq!(beside.text, "2001:db8::55   1m   59m  → everyone: nas.lan");
-        assert!(beside.under.is_empty());
-        let long = taken(&format!("{}.lan", "a".repeat(100)));
-        let under = with_taken(line.clone().with(vec![Line::new("ndp")]), &[&short, &long]);
-        assert_eq!(under.text, line.text, "the address's line is as it was");
-        assert_eq!(
-            under.under[0].text,
-            format!("→ everyone: nas.lan, {}.lan", "a".repeat(100))
+        let line = Line::new("2001:db8::55   1m   59m   ").with(vec![Line::new("ndp")]);
+        let (a, b, c) = (
+            taken("everyone", "nas.lan"),
+            taken("everyone", "x.lan"),
+            taken("nas", "nas.lan"),
         );
-        assert_eq!(under.under[1].text, "ndp");
-        assert_eq!(taken_line(&[]).text, "taken by no task");
+        assert_eq!(
+            text(&[with_taken(line.clone(), &[&a, &a, &b, &c])]).trim_end(),
+            "\
+2001:db8::55   1m   59m
+    task everyone:
+        nas.lan
+        x.lan
+    task nas:
+        nas.lan
+    ndp"
+        );
+        assert_eq!(with_taken(line, &[]).under[0].text, "taken by no task");
     }
 }

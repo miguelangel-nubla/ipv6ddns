@@ -164,17 +164,6 @@ impl Line {
         self.text(" ".repeat(at.saturating_sub(wide)))
     }
 
-    /// Without the spaces at its end, as the line shows: to add more after.
-    pub fn trimmed(mut self) -> Self {
-        let end = self.text.trim_end().len();
-        self.text.truncate(end);
-        self.marks.retain_mut(|(part, _)| {
-            part.end = part.end.min(end);
-            part.start < part.end
-        });
-        self
-    }
-
     pub fn mood(mut self, mood: Mood) -> Self {
         self.mood = mood;
         self
@@ -183,6 +172,23 @@ impl Line {
     pub fn with(mut self, under: Vec<Line>) -> Self {
         self.under = under;
         self
+    }
+
+    /// Adds a list, each item on a line of its own under this one, even when it is the only one:
+    /// `--live` cuts a line at the screen's width.
+    pub fn each(mut self, items: Vec<Line>) -> Self {
+        self.under.extend(items);
+        self
+    }
+
+    /// Adds a list as [`Line::each`], each item all of the role.
+    pub fn each_of<T: AsRef<str>>(self, role: Role, items: impl IntoIterator<Item = T>) -> Self {
+        self.each(
+            items
+                .into_iter()
+                .map(|item| Line::empty().part(role, item))
+                .collect(),
+        )
     }
 
     /// The line's text, without the spaces at its end, in parts, each with how it is drawn. A
@@ -480,45 +486,37 @@ fn resolvers(state: &State) -> Option<Line> {
             .map(|socket| socket.told())
             .collect();
         if !listening.is_empty() {
-            lines.push(Line::new("Listening: ").list(Role::Address, &listening, ", "));
+            lines.push(Line::new("Listening:").each_of(Role::Address, &listening));
         }
         let of = |key: &str| status[key].as_array().cloned().unwrap_or_default();
         let zones = of("zones");
         if !zones.is_empty() {
-            let mut line = Line::new("Zones: ");
-            for (i, zone) in zones.iter().enumerate() {
-                if i > 0 {
-                    line = line.text(", ");
-                }
-                line = line
+            let zones = zones.iter().map(|zone| {
+                Line::empty()
                     .part(Role::Zone, zone["zone"].as_str().unwrap_or_default())
                     .text(format!(
                         " ({} names, {} records, TTL {}s)",
                         zone["names"], zone["records"], zone["ttl"]
-                    ));
-            }
-            lines.push(line);
+                    ))
+            });
+            lines.push(Line::new("Zones:").each(zones.collect()));
         }
-        // Each server, with how often it failed; the line waits when one failed.
+        // Each server, with how often it failed: one that failed waits.
         let servers = |line: Line, list: &[serde_json::Value]| -> Line {
-            let mut line = line;
-            let mut failed = false;
-            for (i, server) in list.iter().enumerate() {
-                if i > 0 {
-                    line = line.text(", ");
-                }
-                failed |= server["failures"].as_u64().unwrap_or(0) > 0;
-                line = line
+            let servers = list.iter().map(|server| {
+                let failed = server["failures"].as_u64().unwrap_or(0) > 0;
+                Line::empty()
                     .part(Role::Address, server["server"].as_str().unwrap_or_default())
-                    .text(format!(" ({} failed)", server["failures"]));
-            }
-            line.mood(if failed { Mood::Waits } else { Mood::Plain })
+                    .text(format!(" ({} failed)", server["failures"]))
+                    .mood(if failed { Mood::Waits } else { Mood::Plain })
+            });
+            line.each(servers.collect())
         };
-        lines.push(servers(Line::new("Upstream: "), &of("upstream")));
+        lines.push(servers(Line::new("Upstream:"), &of("upstream")));
         for forward in of("forward") {
             let head = Line::new("Forward: ")
                 .part(Role::Zone, forward["domain"].as_str().unwrap_or_default())
-                .text(": ");
+                .text(":");
             lines.push(servers(
                 head,
                 forward["upstream"]
@@ -537,19 +535,19 @@ fn resolvers(state: &State) -> Option<Line> {
                     })
                     .unwrap_or_default()
             };
-            let line = Line::new("Block: the lists ")
-                .list(Role::Object, list("lists"), ", ")
-                .text("; never ");
-            let line = if list("allow").is_empty() {
-                line.text("nothing")
-            } else {
-                line.list(Role::Host, list("allow"), ", ")
-            };
-            lines.push(line.text(format!(
-                "; answered {}, TTL {}s",
-                block["answer"].as_str().unwrap_or_default(),
-                block["ttl"]
-            )));
+            let mut of_block = vec![Line::new("lists:").each_of(Role::Object, list("lists"))];
+            let allow = list("allow");
+            if !allow.is_empty() {
+                of_block.push(Line::new("never blocked:").each_of(Role::Host, allow));
+            }
+            lines.push(
+                Line::new(format!(
+                    "Block: answered {}, TTL {}s",
+                    block["answer"].as_str().unwrap_or_default(),
+                    block["ttl"]
+                ))
+                .with(of_block),
+            );
         }
         let queries: Vec<String> = status["queries"]
             .as_object()
@@ -581,18 +579,22 @@ fn resolvers(state: &State) -> Option<Line> {
         lines.push(Line::new(cache));
         if let Some(keys) = status["keys"].as_object() {
             for (key, of) in keys {
-                let permissions: Vec<&str> = of["permissions"]
+                let permissions = of["permissions"]
                     .as_array()
                     .into_iter()
                     .flatten()
                     .filter_map(|one| one.as_str())
+                    .map(Line::new)
                     .collect();
-                lines.push(Line::new("Key ").part(Role::Object, key).text(format!(
-                    ": {}; {} updates applied, {} refused",
-                    permissions.join(", "),
-                    of["applied"],
-                    of["refused"]
-                )));
+                lines.push(
+                    Line::new("Key ")
+                        .part(Role::Object, key)
+                        .text(format!(
+                            ": {} updates applied, {} refused; it may update:",
+                            of["applied"], of["refused"]
+                        ))
+                        .each(permissions),
+                );
             }
         }
         under.push(head.with(lines));
@@ -646,11 +648,10 @@ fn certificates(state: &State) -> Option<Line> {
                 };
                 return Line::empty()
                     .part(Role::Object, &certificate.name)
-                    .text(": for ")
-                    .list(Role::Host, certificate.names(), ", ")
-                    .text(format!("; none yet{said}"))
+                    .text(format!(": none yet{said}; for:"))
                     .mood(mood)
-                    .with(getting.error.iter().map(|error| why(error)).collect());
+                    .with(getting.error.iter().map(|error| why(error)).collect())
+                    .each_of(Role::Host, certificate.names());
             };
             let left = shown.not_after - now;
             // Amber two weeks before it ends, and red once it has.
@@ -668,9 +669,7 @@ fn certificates(state: &State) -> Option<Line> {
             };
             let mut line = Line::empty()
                 .part(Role::Object, &certificate.name)
-                .text(": for ")
-                .list(Role::Host, &shown.names, ", ")
-                .text(format!("; {ends}"))
+                .text(format!(": {ends}; for:"))
                 .mood(mood);
             if let Some(error) = certificate
                 .error
@@ -695,7 +694,8 @@ fn certificates(state: &State) -> Option<Line> {
                     .with(vec![why(error)]),
                 );
             }
-            line
+            // What failed first, then the names.
+            line.each_of(Role::Host, &shown.names)
         })
         .collect();
     Some(Line::section("Certificates").with(under))
@@ -745,21 +745,19 @@ fn listeners(state: &State) -> Option<Line> {
                 match names {
                     None => line,
                     Some(names) => {
-                        let mut line = line.text(format!("{:pad$}    as ", ""));
-                        for (i, (name, covered)) in names.into_iter().enumerate() {
-                            if i > 0 {
-                                line = line.text(", ");
-                            }
-                            line = if name == "or no name" {
-                                line.text(name)
-                            } else {
-                                line.part(Role::Host, name)
+                        let names = names.into_iter().map(|(name, covered)| {
+                            let line = match name {
+                                Some(name) => Line::empty().part(Role::Host, name),
+                                None => Line::new("no name"),
                             };
-                            if !covered {
-                                line = line.text(" (not in its certificate)").mood(Mood::Waits);
+                            if covered {
+                                line
+                            } else {
+                                line.text(" (not in its certificate)").mood(Mood::Waits)
                             }
-                        }
-                        line
+                        });
+                        line.text(format!("{:pad$}    as:", ""))
+                            .each(names.collect())
                     }
                 }
             });
@@ -772,15 +770,19 @@ fn listeners(state: &State) -> Option<Line> {
     Some(Line::section("Listeners").with(under))
 }
 
-/// A socket as it is told: where, and of an encrypted one, the names it is reached by.
-fn listening(socket: &crate::app::Socket) -> (String, Option<Vec<(String, bool)>>) {
+/// A socket as it is told: where, and of an encrypted one, the names it is reached by, each with
+/// whether its certificate has it, and none for a client that gives no name.
+type Told = (String, Option<Vec<(Option<String>, bool)>>);
+
+fn listening(socket: &crate::app::Socket) -> Told {
     let told = socket.told();
     if socket.names.is_empty() && !socket.default {
         return (told, None);
     }
-    let mut names = socket.names.clone();
+    let names = socket.names.iter().cloned();
+    let mut names: Vec<_> = names.map(|(name, covered)| (Some(name), covered)).collect();
     if socket.default {
-        names.push(("or no name".to_string(), true));
+        names.push((None, true));
     }
     (told, Some(names))
 }
@@ -795,7 +797,11 @@ fn sources(state: &State) -> Option<Line> {
         .iter()
         .map(|(name, (kind, status))| {
             let status = status.borrow().clone();
-            let addresses: Vec<String> = status.addresses.iter().map(ToString::to_string).collect();
+            let mut addresses: Vec<Line> = status
+                .addresses
+                .iter()
+                .map(|ip| Line::empty().part(Role::Address, ip.to_string()))
+                .collect();
             let waiting = status.waiting.as_ref().map_or(String::new(), |waiting| {
                 format!(
                     "waiting for {}, for {}; ",
@@ -809,26 +815,24 @@ fn sources(state: &State) -> Option<Line> {
                 (None, true) => (Mood::Waits, String::new()),
                 (None, false) => (Mood::Works, String::new()),
             };
-            let line = Line::empty()
-                .part(Role::Object, name)
-                .text(format!(" ({kind}): {told}"));
-            let line = if addresses.is_empty() {
-                line.text("no address")
+            let none = if addresses.is_empty() {
+                "no address; "
             } else {
-                line.list(Role::Address, &addresses, ", ")
+                ""
             };
-            let line = match status.prefix {
-                Some(prefix) => line
-                    .text(", and the prefix ")
-                    .part(Role::Address, prefix.to_string()),
-                None => line,
-            };
-            line.text(format!(
-                "; asked {}, failed {}",
-                status.asked, status.failed
-            ))
-            .mood(mood)
-            .with(status.error.iter().map(|error| why(error)).collect())
+            if let Some(prefix) = status.prefix {
+                addresses.push(Line::new("the prefix ").part(Role::Address, prefix.to_string()));
+            }
+            let given = if addresses.is_empty() { "" } else { "; gives:" };
+            Line::empty()
+                .part(Role::Object, name)
+                .text(format!(
+                    " ({kind}): {told}{none}asked {}, failed {}{given}",
+                    status.asked, status.failed
+                ))
+                .mood(mood)
+                .with(status.error.iter().map(|error| why(error)).collect())
+                .each(addresses)
         })
         .collect();
     Some(Line::section("Sources").with(under))
@@ -1336,14 +1340,14 @@ fn configuration(state: &State) -> Option<Line> {
                 lines.push(Line::new(format!("hosts: {} filters", task.hosts.len())));
             }
             if !task.sources.is_empty() {
-                lines.push(Line::new("sources: ").list(Role::Object, &task.sources, ", "));
+                lines.push(Line::new("sources:").each_of(Role::Object, &task.sources));
             }
             for (zone, names) in &task.names {
                 lines.push(
                     Line::new("names in ")
                         .part(Role::Zone, zone)
-                        .text(": ")
-                        .list(Role::Host, names.iter().map(config::NameSpec::as_str), ", "),
+                        .text(":")
+                        .each_of(Role::Host, names.iter().map(config::NameSpec::as_str)),
                 );
             }
             Line::empty().part(Role::Task, name).text(":").with(lines)
@@ -1368,13 +1372,12 @@ fn configuration(state: &State) -> Option<Line> {
             .part(Role::Zone, name)
             .text(": ")
             .part(Role::Zone, zone.zone.to_string())
-            .text(", answered by the resolvers ")
-            .list(Role::Object, &zone.resolvers, ", ")
             .text(format!(
-                "; TTL {}, {} records written",
+                "; TTL {}, {} records written; answered by:",
                 lasting(zone.ttl),
                 zone.records.values().map(Vec::len).sum::<usize>()
             ))
+            .each_of(Role::Object, &zone.resolvers)
     }));
     under.push(Line::new("Zones:").with(zones));
     Some(Line::section("Config").with(under))
@@ -1382,28 +1385,22 @@ fn configuration(state: &State) -> Option<Line> {
 
 /// What the discovery was told to do.
 fn discovery_settings(settings: &discovery::Settings) -> Line {
-    let interfaces = Line::new("Interfaces: ");
-    let interfaces = match (
-        &settings.interfaces.only[..],
-        &settings.interfaces.except[..],
-    ) {
-        ([], []) => interfaces.text("all"),
-        ([], except) => interfaces
-            .text("all but ")
-            .list(Role::Interface, except, ", "),
-        (only, []) => interfaces.list(Role::Interface, only, ", "),
-        (only, except) => interfaces
-            .list(Role::Interface, only, ", ")
-            .text(", but not ")
-            .list(Role::Interface, except, ", "),
+    let (only, except) = (&settings.interfaces.only, &settings.interfaces.except);
+    let interfaces = if only.is_empty() {
+        Line::new("Interfaces: all")
+    } else {
+        Line::new("Interfaces:").each_of(Role::Interface, only)
     };
     let kept = |lifetime: Option<Duration>, off: &str| {
         lifetime.map_or(off.to_string(), |lifetime| {
             format!("kept {} after they were last seen", lasting(lifetime))
         })
     };
-    let mut under = vec![
-        interfaces,
+    let mut under = vec![interfaces];
+    if !except.is_empty() {
+        under.push(Line::new("Interfaces left out:").each_of(Role::Interface, except));
+    }
+    under.extend([
         Line::new(format!(
             "IPv6 addresses: {}",
             kept(settings.table.ipv6, "not kept")
@@ -1425,14 +1422,14 @@ fn discovery_settings(settings: &discovery::Settings) -> Line {
             "Every host asked for again every {}",
             lasting(settings.rediscover)
         )),
-    ];
+    ]);
     if !settings.name_servers.is_empty() {
         let servers: Vec<String> = settings
             .name_servers
             .iter()
             .map(ToString::to_string)
             .collect();
-        under.push(Line::new("Name servers: ").list(Role::Address, &servers, ", "));
+        under.push(Line::new("Name servers:").each_of(Role::Address, &servers));
     }
     if !settings.solicit.is_empty() {
         under.push(Line::new(format!(
@@ -2002,8 +1999,8 @@ mod tests {
         for said in [
             "    lan: lan.example.com, at technitium\n        nas.lan.example.com: it failed (task lan; retry in 1m0s, after an error)\n            the provider answered 403: the token may not write\n            2001:db8::1\n",
             "    public: its name is not known yet: asking for it failed, at cloudflare\n        no answer from 192.0.2.1\n",
-            "    wan (http): it failed; 203.0.113.5; asked 3, failed 1\n        api.ipify.org: the connection timed out\n",
-            "    ha (homeassistant): waiting for Home Assistant to connect, for 0s; 203.0.113.7; asked 0, failed 0\n",
+            "    wan (http): it failed; asked 3, failed 1; gives:\n        api.ipify.org: the connection timed out\n        203.0.113.5\n",
+            "    ha (homeassistant): waiting for Home Assistant to connect, for 0s; asked 0, failed 0; gives:\n        203.0.113.7\n",
             "    router (openwrt): it failed; read 2 times\n        ssh: the host key differs\n",
             "; its last download failed\n        the server answered 404\n",
         ] {
@@ -2221,12 +2218,19 @@ blocklists:
                 "    lan:",
                 "        dns://10.0.0.1:53",
                 "        dns://[fd00::1]:53",
-                "        tls://10.0.0.1:853      as dns.example, or no name",
-                "        tls://[fd00::1]:853     as dns.example, or no name",
-                "        https://10.0.0.1:443    as dns.example, or no name",
+                "        tls://10.0.0.1:853      as:",
+                "            dns.example",
+                "            no name",
+                "        tls://[fd00::1]:853     as:",
+                "            dns.example",
+                "            no name",
+                "        https://10.0.0.1:443    as:",
+                "            dns.example",
+                "            no name",
                 "    kids:",
                 "        dns://10.0.0.1:5300",
-                "        tls://10.0.0.1:853      as kids.example (not in its certificate)",
+                "        tls://10.0.0.1:853      as:",
+                "            kids.example (not in its certificate)",
             ],
             "{drawn}"
         );
@@ -2277,11 +2281,11 @@ blocklists:
         let drawn = text(&report(&state));
         for said in [
             "Resolvers: 2, 1 serving\n",
-            "    lan: serving\n        Listening: dns://192.168.1.2:53\n",
-            "        Upstream: 127.0.0.1:1 (0 failed)\n        Forward: corp.example.net: 127.0.0.1:2 (0 failed)\n",
-            "        Key kea: names; 0 updates applied, 0 refused\n",
-            "    guest: not serving: none of its addresses is listened on\n        Listening: dns://192.168.2.2:53\n",
-            "        Block: the lists pro; never ok.example.org; answered nxdomain, TTL 60s\n",
+            "    lan: serving\n        Listening:\n            dns://192.168.1.2:53\n",
+            "        Upstream:\n            127.0.0.1:1 (0 failed)\n        Forward: corp.example.net:\n            127.0.0.1:2 (0 failed)\n",
+            "        Key kea: 0 updates applied, 0 refused; it may update:\n            names\n",
+            "    guest: not serving: none of its addresses is listened on\n        Listening:\n            dns://192.168.2.2:53\n",
+            "        Block: answered nxdomain, TTL 60s\n            lists:\n                pro\n            never blocked:\n                ok.example.org\n",
             "Listeners:\n    lan:\n        dns://192.168.1.2:53\n        https://192.168.1.2:443\n    guest:\n        dns://192.168.2.2:53\n",
         ] {
             assert!(drawn.contains(said), "{said}\nin\n{drawn}");
@@ -2360,21 +2364,22 @@ blocklists:
         state.certificates = vec![fine, soon, ended, none];
         let drawn = text(&report(&state));
         for said in [
-            "Certificates:\n    fine: for fine.example.com; until ",
+            "Certificates:\n    fine: until ",
             "        its files changed, and don't read: the one before is shown meanwhile\n            no key in key.pem\n",
-            "    soon: for soon.example.com; until ",
+            "    soon: until ",
             "        its renewal failed, and is tried again: the one it has is shown meanwhile\n            the authority answered 429\n",
-            "    ended: for ended.example.com; ended ",
-            "    none: for none; none yet: getting it failed, and is tried again in 1h0m\n        no answer from the authority\n",
+            "    ended: ended ",
+            "; for:\n        ended.example.com\n",
+            "    none: none yet: getting it failed, and is tried again in 1h0m; for:\n        no answer from the authority\n        none\n",
         ] {
             assert!(drawn.contains(said), "{said}\nin\n{drawn}");
         }
         let page = page(&report(&state));
         for drawn in [
-            "<span class=\"object\">fine</span>: for",
-            "<span class=\"object\">soon</span><span class=\"waits\">: for",
-            "<span class=\"object\">ended</span><span class=\"fails\">: for",
-            "<span class=\"object\">none</span><span class=\"fails\">: for",
+            "<span class=\"object\">fine</span>: until",
+            "<span class=\"object\">soon</span><span class=\"waits\">: until",
+            "<span class=\"object\">ended</span><span class=\"fails\">: ended",
+            "<span class=\"object\">none</span><span class=\"fails\">: none yet",
             "<span class=\"fails\">its files changed",
         ] {
             assert!(page.contains(drawn), "{drawn} in {page}");
