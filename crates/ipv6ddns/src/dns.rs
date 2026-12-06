@@ -1133,9 +1133,7 @@ zones:
         let server = serve("203.0.113.9", 20, ResponseCode::NoError).await;
         let runtime = runtime(server);
         let stop = CancellationToken::new();
-        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let at = udp.local_addr().unwrap();
-        let tcp = TcpListener::bind(at).await.unwrap();
+        let (udp, tcp, at) = crate::forward::testing::udp_and_tcp().await;
         let allow: Allow = Arc::new(vec!["127.0.0.0/8".parse().unwrap()]);
         tokio::spawn(serve_udp(
             udp,
@@ -1495,9 +1493,7 @@ zones:
         allow: &[&str],
         stop: &CancellationToken,
     ) -> std::net::SocketAddr {
-        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let at = udp.local_addr().unwrap();
-        let tcp = TcpListener::bind(at).await.unwrap();
+        let (udp, tcp, at) = crate::forward::testing::udp_and_tcp().await;
         let allow: Allow = Arc::new(allow.iter().map(|net| net.parse().unwrap()).collect());
         tokio::spawn(serve_udp(
             udp,
