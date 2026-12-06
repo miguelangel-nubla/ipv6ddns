@@ -92,12 +92,13 @@ state_dir: /tmp/state
 		printf "%s\n%s" "$2" "$common" >/tmp/config.yaml
 		ipv6ddns --config /tmp/config.yaml >/tmp/log 2>&1 &
 		pid=$!
+		# Not /healthz, which fails while a resolver does not serve, as one of these.
 		for _ in $(seq 30); do
-			curl -fsS http://127.0.0.1:8053/healthz >/dev/null 2>&1 && break
+			curl -fsS http://127.0.0.1:8053/status.txt >/dev/null 2>&1 && break
 			sleep 1
 		done
 		# A program that never started would leave an empty report over the one there is.
-		curl -fsS http://127.0.0.1:8053/healthz >/dev/null 2>&1 || {
+		curl -fsS http://127.0.0.1:8053/status.txt >/dev/null 2>&1 || {
 			echo "report-pictures: ipv6ddns did not start:" >&2
 			tail -20 /tmp/log >&2
 			exit 1
@@ -118,8 +119,11 @@ state_dir: /tmp/state
 			tail -20 /tmp/log >&2
 			exit 1
 		}
+		# Without what the page wraps the link-local addresses in, to hide them: a picture has no
+		# toggle.
 		# Written in /out only when there is a report, so that a failure keeps the one there is.
-		sed -n "/<pre>/,/<\/pre>/p" /tmp/page | sed "1s/.*<pre>//; \$s/<\/pre>.*//" >/tmp/report
+		sed -n "/<pre>/,/<\/pre>/p" /tmp/page | sed "1s/.*<pre>//; \$s/<\/pre>.*//" |
+			sed "s/^\(<\/span>\)*//; s/^<span class=\"link-local\">//" >/tmp/report
 		[ -s /tmp/report ] || {
 			echo "report-pictures: the page has no report" >&2
 			exit 1
@@ -172,7 +176,7 @@ resolvers:
       - 9.9.9.9
 "
 	# The README shows the report but its summary of the configuration.
-	sed "/^<span>Config:<\/span>/,\$d" /out/report.report | sed -e :a -e "/^\n*\$/{\$d;N;ba" -e "}" >/tmp/report
+	sed "/^<span[^>]*>Config:<\/span>/,\$d" /out/report.report | sed -e :a -e "/^\n*\$/{\$d;N;ba" -e "}" >/tmp/report
 	cat /tmp/report >/out/report.report
 	# The resolver page shows the resolvers alone.
 	sed -n "/^<span[^>]*>Resolvers:/,/^\$/p" /out/resolvers.report | sed "\${/^\$/d}" >/tmp/resolvers
