@@ -290,17 +290,22 @@ Addresses without a MAC, such as the network's public IPv4, don't go through fil
 
 The report, `--live` and `/status.json` say what the tasks made of each address, and `--explain` says why. All of them ask the code that makes the records, so what they say is what is written.
 
-Under the hosts found, each address ends with the tasks that took it and the names it went to, as `→ nas: nas.lan, nas.example.com`, or with `taken by no task`. A name is in full where the configuration says its zone's name. When the line would be wider than 100 columns with its indent, the names go on a line of their own under the address, so that `--live`, which cuts a line at the screen's width, still shows them. `/status.json` has them as each address's `taken`, a list of `task`, `zone`, as the configuration calls it, and `name`.
+Under each address of the hosts found are the tasks that took it, as `task nas:`, each with the names the address went to under it, one on each line. Under one that no task took is `taken by no task`. A name is in full where the configuration says its zone's name. `/status.json` has them as each address's `taken`, a list of `task`, `zone`, as the configuration calls it, and `name`.
 
 The report's `Tasks:` section has, for each task, how many hosts each filter took, by the first filter that took one of their addresses, and the hosts it took nothing of, by reason. A host's reason is that of the filter that came nearest to taking one of its addresses: the one that got furthest through its rules, in the order a filter tests them: `mac`, `mac_type`, `self`, `service`, then the address's `family`, link-local, `type`, `prefix`, `mask`, `seen`, `not_seen`, and last `prefix_source`.
 
 ```text
 Tasks:
-    nas: took 1 of 12 hosts
-        filter 1: took 1 host: macmini
-        left 11 hosts:
-            filter 1: its MAC is none of mac: 10 hosts: printer, tv, 02:42:ac:11:00:02, ...
-            filter 1: it is not global: type global: 1 host: laptop
+    nas: took 1 of 5 hosts
+        filter 1: took 1 host:
+            macmini
+        left 4 hosts:
+            filter 1: its MAC is none of mac (3 hosts):
+                printer
+                tv
+                02:42:ac:11:00:02
+            filter 1: it is not global: type global (1 host):
+                laptop
 ```
 
 `/status.json` has it as `tasks`: of each, its `filters`, each with the MACs of its `hosts`, in the order the task writes them, and the hosts `left`, each with its `mac`, the `filter` that came nearest, from 1, and the `reason`.
