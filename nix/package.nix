@@ -23,7 +23,7 @@ rustPlatform.buildRustPackage {
 
   # The dependencies' hash, of Cargo.lock: tools/nix-test.sh --update writes the one it is, after
   # a change of the lock file.
-  cargoHash = "sha256-ovs44oXmSjLEzRFY05PAJgamxcD4oe+KWZFUtpQ4SMU=";
+  cargoHash = "sha256-VxUxu5Vo46eQI5tQbFTRyEfU//HmH0nwaqpEISmTKgo=";
 
   cargoBuildFlags = [
     "--package"
