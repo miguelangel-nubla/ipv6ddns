@@ -1,7 +1,8 @@
 #!/bin/sh
 # The flake, checked as nix flake check does, from any system with Docker: in a container of
 # Nix's, thrown away, with its store kept in a volume. The package builds, and on Linux the
-# module's service runs in a machine of NixOS, and discovers another on its network.
+# module's service runs in a machine of NixOS, and discovers another on its network, and one
+# behind a NixOS router, by the router module.
 #
 # The package has the hash of the crates of Cargo.lock, which is behind after any change of it:
 # the check fails then, and this writes the one that is:
@@ -23,6 +24,9 @@ nix() {
 	docker run --rm --privileged $kvm -v "$PWD":/src -w /src -v ipv6ddns-nix:/nix nixos/nix:latest sh -euc '
 		# The checkout is another user'"'"'s than the container'"'"'s, which git minds.
 		git config --global --add safe.directory /src
+		# The builds run as Nix'"'"'s build users, who can open /dev/kvm only where everyone can, as
+		# on CI: a host'"'"'s may be its group'"'"'s alone. This /dev is the container'"'"'s own.
+		[ ! -e /dev/kvm ] || chmod 666 /dev/kvm
 		exec nix --extra-experimental-features "nix-command flakes" --option system-features "kvm nixos-test benchmark big-parallel" "$@"
 	' sh "$@"
 }
