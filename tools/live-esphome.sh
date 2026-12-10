@@ -5,7 +5,7 @@
 #
 #   tools/live-esphome.sh
 #
-# It needs Docker, xxd, dig and cargo.
+# It needs Docker, xxd, dig and cargo, and on Linux, unless run as root, sudo and setcap.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -75,9 +75,19 @@ web:
   listeners:
     - ha
 CONF
+# On Linux, discovery's raw sockets need root or CAP_NET_RAW, without which ipv6ddns doesn't
+# start: a user's binary gets the capability, as CI's runner can with sudo.
+if [ "$(uname -s)" = Linux ] && [ "$(id -u)" != 0 ]; then
+	sudo setcap cap_net_raw+ep target/debug/ipv6ddns
+fi
 target/debug/ipv6ddns --config "$work/config.yaml" >"$work/program.log" 2>&1 &
 program=$!
 sleep 2
+if ! kill -0 "$program" 2>/dev/null; then
+	echo "live-esphome: ipv6ddns ended at its start:" >&2
+	cat "$work/program.log" >&2
+	exit 1
+fi
 
 docker run --rm --add-host host.docker.internal:host-gateway -v "$PWD/tools:/tools:ro" "$PYTHON_IMAGE" sh -c "
 	pip install -q --root-user-action=ignore '$AIOESPHOMEAPI' && pip show aioesphomeapi | sed -n 's/^Version: /live-esphome: aioesphomeapi /p' &&
