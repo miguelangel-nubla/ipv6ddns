@@ -27,10 +27,12 @@
 
       # services.ipv6ddns, for NixOS.
       nixosModules.default = import ./nix/module.nix self;
+      # services.ipv6ddns-router, for a NixOS router that the linux plugin reads.
+      nixosModules.router = import ./nix/router.nix;
 
       # nix flake check: the package builds, which tells a hash of the crates that is behind
       # Cargo.lock, and on Linux the service of the module runs in a machine of NixOS, and discovers
-      # another on its network.
+      # another on its network, and one behind a NixOS router, by the router module.
       checks = forEachSystem (
         pkgs:
         {
@@ -38,6 +40,7 @@
         }
         // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           module = import ./nix/test.nix { inherit pkgs self; };
+          router = import ./nix/test-router.nix { inherit pkgs self; };
         }
       );
 
