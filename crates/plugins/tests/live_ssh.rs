@@ -66,7 +66,10 @@ async fn it_reads_the_neighbors_and_the_leases_of_a_router() {
     );
     assert_eq!(
         leases,
-        [r#"Some("02:00:00:00:00:09") Some(192.0.2.9) Some("laptop")"#]
+        [
+            r#"Some("02:00:00:00:00:09") Some(192.0.2.9) Some("laptop")"#,
+            r#"Some("02:00:00:00:00:14") Some(192.0.2.20) Some("printer")"#,
+        ]
     );
 }
 
