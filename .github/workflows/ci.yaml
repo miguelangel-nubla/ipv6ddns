@@ -412,11 +412,18 @@ jobs:
         name: Set up Rust
         run: rustup toolchain install
       -
-        name: UniFi OS Server
-        run: tools/unifi-os-server.sh "$RUNNER_TEMP/unifi-os.env"
-      -
-        name: Live tests against it
+        # In one step: since the runner image of 2026-11-29, the server set up in a step no longer
+        # answers in the next one.
+        name: UniFi OS Server, and the live tests against it
         run: |
+          tools/unifi-os-server.sh "$RUNNER_TEMP/unifi-os.env"
           . "$RUNNER_TEMP/unifi-os.env"
           cargo test --locked -p providers --test live_unifi -- --nocapture
           cargo test --locked -p plugins --test live_unifi -- --nocapture
+      -
+        name: The server's state, after a failure
+        if: failure()
+        run: |
+          sudo podman ps -a || true
+          systemctl --no-pager status 'uosserver*' || true
+          sudo journalctl --no-pager -n 60 -u 'uosserver*' || true
