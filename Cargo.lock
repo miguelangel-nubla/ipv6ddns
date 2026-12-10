@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "base64 0.23.1",
  "discovery",
@@ -953,7 +953,7 @@ dependencies = [
 
 [[package]]
 name = "discovery"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "etherparse",
  "futures",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "esphome"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "base64 0.23.1",
  "prost",
@@ -1787,7 +1787,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "ipv6ddns"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -2537,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "plugins"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "async-trait",
  "discovery",
@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "providers"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "async-trait",
  "aws-credential-types",
@@ -2928,7 +2928,7 @@ dependencies = [
 
 [[package]]
 name = "resolver"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "hickory-proto",
 ]
@@ -2965,7 +2965,7 @@ checksum = "323c417e1d9665a65b263ec744ba09030cfb277e9daa0b018a4ab62e57bc8189"
 
 [[package]]
 name = "routers"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "rcgen",
  "reqwest",
@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "sources"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "async-trait",
  "hickory-proto",
@@ -4126,7 +4126,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "values"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "schemars",
  "serde",
@@ -4530,7 +4530,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.32.2"
+version = "0.32.3"
 dependencies = [
  "clap",
  "clap_mangen",
