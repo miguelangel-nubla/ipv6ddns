@@ -281,7 +281,7 @@ A plugin reads the tables of a router every `every`, one minute by default. Use 
 
 | Type | Reads | Over |
 |---|---|---|
-| `linux` | `ip neigh`, and the leases of dnsmasq and odhcpd: [OpenWrt](openwrt.md#discovery-plugin) | SSH |
+| `linux` | `ip neigh`, and the leases of dnsmasq, odhcpd and Kea: [OpenWrt](openwrt.md#discovery-plugin), [NixOS](nixos.md) | SSH |
 | `freebsd` | `ndp -an`, `arp -an`, and the leases of ISC dhcpd, Kea and dnsmasq: [pfSense](pfsense.md#discovery-plugin), [OPNsense](opnsense.md#discovery-plugin) | SSH |
 | `mikrotik` | Its IPv6 neighbors, its ARP table and its DHCP server's leases | The API: see [MikroTik](mikrotik.md#discovery-plugin) |
 | `unifi` | The clients a UniFi gateway has connected now, with their names: see [UniFi](unifi.md#discovery-plugin) | The UniFi Network API |

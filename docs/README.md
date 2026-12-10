@@ -29,6 +29,7 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 ## Platforms
 
 - [MikroTik](mikrotik.md): RouterOS as a DNS provider, a discovery plugin, and a container host.
+- [NixOS](nixos.md): a NixOS router's neighbor table and leases as a discovery plugin, with a module for the router's login.
 - [OpenWrt](openwrt.md): the router's dnsmasq as a DNS provider, and its neighbor table and leases as a discovery plugin.
 - [OPNsense](opnsense.md): Unbound's host overrides as a DNS provider, and the firewall's neighbor tables and leases as a discovery plugin.
 - [pfSense](pfsense.md): the DNS Resolver's host overrides as a DNS provider, and the firewall's neighbor tables and leases as a discovery plugin.

@@ -133,6 +133,7 @@ Add the flake to your system's, and enable the service:
 - **Keep secrets out of `settings`.** It is written to the Nix store, which every user can read. Name a secret as `${NAME}` and put it in `environmentFile`, as above, or as `${file:/run/secrets/name}`. In Nix, write `''${NAME}` so that Nix leaves it alone.
 - **What ipv6ddns [writes](configuration.md#state)** goes to `/var/lib/ipv6ddns`, the service's state directory: `settings` has it as its `state_dir`. A `configFile` of your own must set `state_dir: /var/lib/ipv6ddns` itself, because the service can't write beside it.
 - **The flake follows `main`**, which is the latest release. To stay on a version, name its tag: `github:miguelangel-nubla/ipv6ddns/v0.32.0`.
+- **On a NixOS router** that ipv6ddns reads, `nixosModules.router` makes the plugin's login: see [a NixOS router](nixos.md).
 - **Without NixOS**, `nix run github:miguelangel-nubla/ipv6ddns -- --version` runs the command, and `nix profile install github:miguelangel-nubla/ipv6ddns` installs it.
 
 ## With Docker Compose

@@ -57,11 +57,15 @@ port=$(docker port "$prefix-ssh" 22/tcp | sed -n 's/.*:\([0-9]*\)$/\1/p' | head 
 
 ssh-keygen -q -t ed25519 -N '' -f "$work/id"
 docker exec -i "$prefix-ssh" sh -c "echo 'root:$password' | chpasswd 2>/dev/null; mkdir -p /root/.ssh && cat > /root/.ssh/authorized_keys" <"$work/id.pub"
-# What the router knows: a neighbor it confirmed, one it did not, and a lease.
+# What the router knows: a neighbor it confirmed, one it did not, a lease of dnsmasq, and one of
+# Kea, in its memfile as NixOS names it.
 docker exec "$prefix-ssh" sh -c "
 	ip neigh add 192.0.2.9 lladdr 02:00:00:00:00:09 dev eth0 nud permanent
 	ip neigh add 192.0.2.10 lladdr 02:00:00:00:00:0a dev eth0 nud stale
-	echo '1700003600 02:00:00:00:00:09 192.0.2.9 laptop *' > /tmp/dhcp.leases"
+	echo '1700003600 02:00:00:00:00:09 192.0.2.9 laptop *' > /tmp/dhcp.leases
+	mkdir -p /var/lib/kea
+	printf '%s\\n' address,hwaddr,client_id,valid_lifetime,expire,subnet_id,fqdn_fwd,fqdn_rev,hostname,state \\
+		192.0.2.20,02:00:00:00:00:14,,86400,1800000000,1,0,0,printer,0 > /var/lib/kea/dhcp4.leases"
 
 fingerprint() {
 	docker exec "$prefix-ssh" ssh-keygen -lf "/etc/ssh/ssh_host_$1_key.pub" | cut -d' ' -f2
