@@ -77,6 +77,11 @@ if ! curl -fsk -o /dev/null "$console/api/system"; then
 		exit 1
 	}
 fi
+# Its updater installs a newer UniFi OS within minutes of the first start, and removes the
+# container the tests speak to while it does: the version written here stays.
+if systemctl list-unit-files uosserver-updater.service >/dev/null 2>&1; then
+	$sudo systemctl disable --now uosserver-updater.service >/dev/null 2>&1 || true
+fi
 wait_for 'UniFi OS Server' 300 curl -fsk "$console/api/system"
 
 # Set up offline, with a local admin: no Ubiquiti account. Its password stays in the file.
