@@ -479,9 +479,96 @@ plugins:
             "plugins.b.type: \"cisco\" is no type of plugin: write one of linux, freebsd, mikrotik, unifi",
             "plugins.c.password: it is missing, and so is identity_file: write one of the two, or both",
             "plugins.d.host_key: \"aa:bb\" is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:...",
-            "plugins.e.port: there is no such key here: the keys are address, username, password, identity_file, host_key",
+            "plugins.e.port: there is no such key here: the keys are address, username, password, identity_file, host_key, own_addresses",
             "plugins.kernel: kernel is the name, in reported.by, of this machine's own neighbors: name the plugin otherwise, as router",
             "plugins.mikrotik: mikrotik is the name, in reported.by, of every plugin of type mikrotik: name the plugin otherwise, as router",
+        ]
+    );
+}
+
+#[test]
+fn a_plugin_reads_its_routers_own_addresses_with_virtual_macs_of_its_own() {
+    let text = r#"
+plugins:
+  router:
+    type: mikrotik
+    address: 192.168.1.1
+    username: api
+    password: x
+    own_addresses:
+      enabled: true
+      virtual_macs:
+        wireguard1: 02:00:00:00:00:01
+  nixos:
+    type: linux
+    address: 192.168.1.2
+    username: root
+    password: x
+    own_addresses:
+      enabled: true
+"#;
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert_eq!(
+        config.plugins["router"].settings.virtual_macs(),
+        [discovery::Mac::new([2, 0, 0, 0, 0, 1])]
+    );
+    let text = r#"
+plugins:
+  a:
+    type: mikrotik
+    address: 192.168.1.1
+    username: api
+    password: x
+    own_addresses:
+      enabled: true
+      virtual_macs:
+        wireguard1: 02:00:00:00:00:01
+  b:
+    type: linux
+    address: 192.168.1.2
+    username: root
+    password: x
+    own_addresses:
+      enabled: true
+      virtual_macs:
+        wg0: 02:00:00:00:00:01
+  c:
+    type: linux
+    address: 192.168.1.3
+    username: root
+    password: x
+    own_addresses:
+      virtual_macs:
+        wg0: 02:00:00:00:00:03
+  d:
+    type: freebsd
+    address: 192.168.1.4
+    username: root
+    password: x
+    own_addresses:
+      enabled: true
+      virtual_macs:
+        wg0: 00:11:22:33:44:55
+  e:
+    type: unifi
+    url: https://unifi.lan
+    username: admin
+    password: x
+    own_addresses:
+      enabled: true
+"#;
+    let problems: Vec<String> = load(text, &sources())
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        problems,
+        [
+            "plugins.b.own_addresses.virtual_macs: 02:00:00:00:00:01 is a virtual MAC of plugin a too: the addresses of two routers would be one host's. Give each its own",
+            "plugins.c.own_addresses.enabled: it is missing",
+            "plugins.d.own_addresses.virtual_macs.wg0: 00:11:22:33:44:55 is a MAC a maker gives, which a device may have: write a locally administered one, whose first byte has the bit 0x02, as 02:00:00:00:00:01",
+            "plugins.e.own_addresses: a plugin of type unifi can't read its router's own addresses: it reads a controller, not its gateway. Those of type linux, freebsd, mikrotik can",
         ]
     );
 }

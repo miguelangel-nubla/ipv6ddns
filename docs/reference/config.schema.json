@@ -71,6 +71,17 @@
                   "null"
                 ],
                 "default": null
+              },
+              "own_addresses": {
+                "description": "The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and\n`ifconfig -a` on FreeBSD, each at the MAC of its interface.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/OwnAddresses"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "additionalProperties": false,
@@ -133,6 +144,17 @@
                   "null"
                 ],
                 "default": null
+              },
+              "own_addresses": {
+                "description": "The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and\n`ifconfig -a` on FreeBSD, each at the MAC of its interface.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/OwnAddresses"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "additionalProperties": false,
@@ -185,6 +207,17 @@
                   "null"
                 ],
                 "default": null
+              },
+              "own_addresses": {
+                "description": "The router's own addresses: read too with `enabled: true`, from `/ip/address` and\n`/ipv6/address`, each at the MAC of its interface.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/OwnAddresses"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "additionalProperties": false,
@@ -2166,6 +2199,17 @@
           ],
           "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
           "default": null
+        },
+        "own_addresses": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OwnAddresses"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and\n`ifconfig -a` on FreeBSD, each at the MAC of its interface."
         }
       },
       "required": [
@@ -2177,6 +2221,28 @@
     "Secret": {
       "description": "A secret, never shown: best as `${NAME}`, of the environment, or `${file:PATH}`, of a file.",
       "type": "string"
+    },
+    "OwnAddresses": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether the router's own addresses are read too, each at the MAC of its interface. An\naddress the router no longer lists leaves at once."
+        },
+        "virtual_macs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "A MAC for each interface that has none, as WireGuard and PPPoE, by the interface's name:\nits addresses are at that MAC. Each locally administered, as `02:00:00:00:00:01`, so it\nis no device's. An interface that has a MAC of its own needs none.",
+          "default": {}
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "description": "The router's own addresses, read beside its neighbors: each a host's at the MAC of its\ninterface, which a task takes as any host's, by `mac`."
     },
     "Settings2": {
       "type": "object",
@@ -2206,6 +2272,17 @@
           ],
           "description": "The SHA-256 fingerprint of the router's certificate: no other is spoken with. Without\nit the certificate must be one the system trusts.",
           "default": null
+        },
+        "own_addresses": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OwnAddresses"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The router's own addresses: read too with `enabled: true`, from `/ip/address` and\n`/ipv6/address`, each at the MAC of its interface."
         }
       },
       "required": [
@@ -4276,16 +4353,25 @@
               }
             }
           ],
-          "description": "From one of these tables: `neighbors` or `leases`."
+          "description": "From one of these tables: `neighbors`, `leases`, or `addresses`, the router's own."
         }
       },
       "description": "A table an address was reported from, by a plugin's router or by this machine's kernel."
     },
     "TableName": {
-      "type": "string",
-      "enum": [
-        "neighbors",
-        "leases"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "neighbors",
+            "leases"
+          ]
+        },
+        {
+          "type": "string",
+          "const": "addresses",
+          "description": "The router's own addresses, of a plugin with `own_addresses`."
+        }
       ]
     },
     "ServiceFilter": {

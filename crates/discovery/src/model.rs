@@ -144,6 +144,9 @@ pub enum Listing {
     /// whether its host is there or not, so it finds nobody: it says more of an address that
     /// something else found, and keeps it no longer.
     Leases,
+    /// The router's own addresses, each at the MAC of its interface: it knows them for certain,
+    /// so one it no longer lists goes at once ([`Event::Unlisted`]).
+    Addresses,
 }
 
 impl Listing {
@@ -151,6 +154,7 @@ impl Listing {
         match self {
             Self::Neighbors => "neighbors",
             Self::Leases => "leases",
+            Self::Addresses => "addresses",
         }
     }
 }
@@ -203,6 +207,13 @@ impl Origin {
                 from: Listing::Leases,
                 ..
             } => None,
+            // A router has an address at one interface: its list, not its neighbors', which may
+            // show the same address elsewhere while it moves.
+            Self::Reported {
+                by,
+                from: Listing::Addresses,
+                ..
+            } => Some(Scope::Addresses(by.name.clone())),
             Self::Protocol { on, .. } | Self::Reported { on: Some(on), .. } => {
                 Some(Scope::Link(on.clone()))
             }
@@ -236,6 +247,8 @@ impl fmt::Display for Origin {
 pub enum Scope {
     Link(Interface),
     Neighbors(Arc<str>),
+    /// The own addresses of one reporter, a router.
+    Addresses(Arc<str>),
 }
 
 impl fmt::Display for Scope {
@@ -243,6 +256,7 @@ impl fmt::Display for Scope {
         match self {
             Self::Link(on) => write!(f, "{on}"),
             Self::Neighbors(by) => write!(f, "{by} neighbors"),
+            Self::Addresses(by) => write!(f, "{by} addresses"),
         }
     }
 }
@@ -291,6 +305,9 @@ pub enum Event {
     },
     /// The interface no longer has the address.
     OwnGone { ip: IpAddr, on: Interface },
+    /// A router no longer lists the address as its own, at that MAC: what it told of it goes
+    /// at once, and the address with it unless another router lists it there still.
+    Unlisted { mac: Mac, ip: IpAddr, by: Reporter },
     /// A protocol saw something of an address without telling whose it is.
     Hint(Hint),
     /// Something said a host's name.

@@ -29,6 +29,7 @@ fn settings(server: &Value) -> Settings {
         password: Some(Secret::new(server["password"].as_str().unwrap())),
         identity_file: None,
         host_key: None,
+        own_addresses: None,
     }
 }
 
@@ -69,6 +70,48 @@ async fn it_reads_the_neighbors_and_the_leases_of_a_router() {
         [
             r#"Some("02:00:00:00:00:09") Some(192.0.2.9) Some("laptop")"#,
             r#"Some("02:00:00:00:00:14") Some(192.0.2.20) Some("printer")"#,
+        ]
+    );
+}
+
+#[tokio::test]
+async fn it_reads_the_routers_own_addresses_at_their_macs() {
+    let Some(server) = server() else { return };
+    let mut settings = settings(&server);
+    assert!(
+        read(&settings).await.unwrap().own.is_none(),
+        "only when asked"
+    );
+    settings.own_addresses = Some(
+        serde_json::from_value(serde_json::json!({
+            "enabled": true,
+            "virtual_macs": { "wg0": "02:00:00:00:00:99" },
+        }))
+        .unwrap(),
+    );
+    settings.check().unwrap();
+    let report = read(&settings).await.unwrap();
+    let mut own: Vec<String> = report
+        .own
+        .unwrap()
+        .iter()
+        // The container's own address, of Docker's network, is whatever Docker gave.
+        .filter(|n| !n.ip.to_string().starts_with("172."))
+        .map(|n| format!("{} {}", n.ip, n.mac))
+        .collect();
+    own.sort();
+    assert_eq!(
+        own,
+        [
+            "192.0.2.1 02:00:00:00:00:01",
+            "2001:db8:9::1 02:00:00:00:00:01",
+            "fd00:9::1 02:00:00:00:00:99",
+        ]
+    );
+    assert_eq!(
+        report.notes,
+        [
+            "interface wan0 has no MAC, so its addresses are left out (198.51.100.7): give it one in own_addresses.virtual_macs to tell them"
         ]
     );
 }

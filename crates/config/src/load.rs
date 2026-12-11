@@ -678,6 +678,19 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
             problems.push(Problem::at(&path, format!("{name} is the name, in reported.by, of {}: name the plugin otherwise, as router", if name == "kernel" { "this machine's own neighbors".to_string() } else { format!("every plugin of type {name}") })));
             continue;
         }
+        if settings.contains_key("own_addresses")
+            && plugins::TYPES.contains(&kind.as_str())
+            && !plugins::OWN_ADDRESSES.contains(&kind.as_str())
+        {
+            problems.push(Problem::at(
+                &format!("{path}.own_addresses"),
+                format!(
+                    "a plugin of type {kind} can't read its router's own addresses: it reads a controller, not its gateway. Those of type {} can",
+                    plugins::OWN_ADDRESSES.join(", ")
+                ),
+            ));
+            continue;
+        }
         let mut track = serde_path_to_error::Track::new();
         let reader = serde_path_to_error::Deserializer::new(Value::Object(settings), &mut track);
         let read = match plugins::Settings::read(&kind, reader) {
@@ -711,6 +724,20 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
         let every = common.every.map_or(EVERY, |span| span.0);
         if every < Duration::from_secs(5) {
             problems.push(Problem::at(&format!("{path}.every"), "less than 5 seconds logs in to the router again and again without a pause: write 5s at the least, as every: 1m"));
+        }
+        for virtual_mac in read.virtual_macs() {
+            let other = plugins
+                .iter()
+                .find(|(_, plugin): &(&String, &Plugin)| {
+                    plugin.settings.virtual_macs().contains(&virtual_mac)
+                })
+                .map(|(other, _)| other.clone());
+            if let Some(other) = other {
+                problems.push(Problem::at(
+                    &format!("{path}.own_addresses.virtual_macs"),
+                    format!("{virtual_mac} is a virtual MAC of plugin {other} too: the addresses of two routers would be one host's. Give each its own"),
+                ));
+            }
         }
         plugins.insert(
             name,

@@ -281,9 +281,9 @@ A plugin reads the tables of a router every `every`, one minute by default. Use 
 
 | Type | Reads | Over |
 |---|---|---|
-| `linux` | `ip neigh`, and the leases of dnsmasq, odhcpd and Kea: [OpenWrt](openwrt.md#discovery-plugin), [NixOS](nixos.md) | SSH |
-| `freebsd` | `ndp -an`, `arp -an`, and the leases of ISC dhcpd, Kea and dnsmasq: [pfSense](pfsense.md#discovery-plugin), [OPNsense](opnsense.md#discovery-plugin) | SSH |
-| `mikrotik` | Its IPv6 neighbors, its ARP table and its DHCP server's leases | The API: see [MikroTik](mikrotik.md#discovery-plugin) |
+| `linux` | `ip neigh`, the leases of dnsmasq, odhcpd and Kea, and its [own addresses](#the-routers-own-addresses): [OpenWrt](openwrt.md#discovery-plugin), [NixOS](nixos.md) | SSH |
+| `freebsd` | `ndp -an`, `arp -an`, the leases of ISC dhcpd, Kea and dnsmasq, and its [own addresses](#the-routers-own-addresses): [pfSense](pfsense.md#discovery-plugin), [OPNsense](opnsense.md#discovery-plugin) | SSH |
+| `mikrotik` | Its IPv6 neighbors, its ARP table, its DHCP server's leases, and its [own addresses](#the-routers-own-addresses) | The API: see [MikroTik](mikrotik.md#discovery-plugin) |
 | `unifi` | The clients a UniFi gateway has connected now, with their names: see [UniFi](unifi.md#discovery-plugin) | The UniFi Network API |
 
 <!-- part -->
@@ -301,6 +301,46 @@ plugins:
 Each type's keys are in the [reference](reference/configuration.md#plugins). Give an SSH plugin its `host_key`: without it any host is believed, and the log tells the fingerprint to write there.
 
 A plugin takes only the neighbors the router confirmed lately, so the addresses of hosts that left do expire. A lease finds nobody by itself, as a router keeps the lease of a host that left: it names the host of an address something else found.
+
+### The router's own addresses
+
+With `own_addresses`, a `linux`, `freebsd` or `mikrotik` plugin reads the router's own addresses too, at each reading. Each is a host's address at the MAC of its interface, so a task takes it by `mac` like any other: the address of a WAN port that discovery never sees, such as a public IPv6 address for a WireGuard endpoint.
+
+<!-- part -->
+```yaml
+plugins:
+  router:
+    type: mikrotik
+    address: 192.168.88.1:8729
+    username: ipv6ddns
+    password: "{{secret:router_password}}"
+    tls: true
+    own_addresses:
+      enabled: true
+      virtual_macs:
+        wireguard1: 02:00:00:00:00:01
+tasks:
+  vpn:
+    hosts:
+    - mac: 48:a9:8a:1c:02:5f
+      address:
+        type:
+        - global
+        family:
+        - 6
+    names:
+      example:
+      - vpn
+```
+
+- **What is read:** `/ip/address` and `/ipv6/address` on RouterOS, `ip -o addr` on Linux, `ifconfig -a` on FreeBSD, with each interface's MAC.
+- **Interfaces without a MAC**, such as WireGuard and PPPoE, take one from `virtual_macs`, by the interface's name. Write a locally administered MAC, one whose first byte has the bit `0x02`, as `02:00:00:00:00:01`, and give each interface and each plugin its own. An interface with a MAC of its own needs none. The addresses of an interface with neither are left out, and the plugin's status says which.
+- **Left out:** what the router doesn't use. That is an address RouterOS marks invalid or disabled, one Linux marks `tentative` or `dadfailed`, and one FreeBSD marks `tentative`, `duplicated` or `detached`. The link-local addresses and the loopback's are left out too.
+- **VRRP and CARP:** a RouterOS backup marks the group's address invalid, so only the master's counts, at the group's virtual MAC. On FreeBSD a CARP address counts while the router is the master of its `vhid`, at CARP's MAC, `00:00:5e:00:01:` and the vhid. With keepalived on Linux the address is on its own interface, at the virtual MAC keepalived gives it.
+- **An address the router no longer lists goes at once,** at the next reading, and not a lifetime later: the router knows it gone. If another router lists it at the same MAC, as the next master of a VRRP group does, it stays. A reading that fails removes nothing.
+- **`reported.from: addresses`** in a filter takes only what routers listed as their own.
+
+`own_addresses` needs a `linux` router's read to print them: a NixOS router reads them with the [module](nixos.md) of the same release, and the plugin's status says when a router's read is older.
 
 ### A UniFi gateway
 

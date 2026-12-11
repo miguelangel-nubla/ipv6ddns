@@ -125,7 +125,7 @@ fn origin(text: &str, config: &Config) -> Option<Origin> {
             Some((from, on)) => (from, Some(Interface::new(on))),
             None => (rest, None),
         };
-        let from = [Listing::Neighbors, Listing::Leases]
+        let from = [Listing::Neighbors, Listing::Leases, Listing::Addresses]
             .into_iter()
             .find(|listing| listing.name() == from)?;
         let by = if by == "kernel" {

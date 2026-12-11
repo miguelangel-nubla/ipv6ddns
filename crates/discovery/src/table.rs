@@ -14,9 +14,9 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::model::{
-    Address, Claim, Config, Effects, Event, Hint, Holder, Host, Interface, Name, NameOrigin,
-    Notice, Offer, Origin, Protocol, Record, Request, Said, Scope, Service, Sighting, Snapshot,
-    Way, Whose,
+    Address, Claim, Config, Effects, Event, Hint, Holder, Host, Interface, Listing, Name,
+    NameOrigin, Notice, Offer, Origin, Protocol, Record, Reporter, Request, Said, Scope, Service,
+    Sighting, Snapshot, Way, Whose,
 };
 use crate::{HostName, Mac};
 
@@ -271,6 +271,7 @@ impl Table {
                 temporary,
             } => self.own(mac, ip, on, temporary, now, &mut effects),
             Event::OwnGone { ip, on } => self.own_gone(ip, &on, &mut effects),
+            Event::Unlisted { mac, ip, by } => self.unlisted(mac, ip, &by, &mut effects),
             Event::Hint(hint) => self.hint(hint, now, &mut effects),
             Event::Name(claim) => self.claim(claim, now, &mut effects),
             Event::Unnamed { name, origin } => self.unname(&name, &origin, &mut effects),
@@ -577,6 +578,44 @@ impl Table {
         }
         // The machine knows it gone, which no neighbor's address ever is: whatever else saw it,
         // saw it while it was there.
+        self.remove(mac, ip, effects);
+        effects.notices.push(Notice::Removed { mac, ip });
+    }
+
+    fn unlisted(&mut self, mac: Mac, ip: IpAddr, by: &Reporter, effects: &mut Effects) {
+        let ip = canonical(ip);
+        let Some(address) = self
+            .hosts
+            .get_mut(&mac)
+            .and_then(|h| h.addresses.get_mut(&ip))
+        else {
+            return;
+        };
+        let listed = |r: &Record| {
+            matches!(
+                &r.origin,
+                Origin::Reported {
+                    from: Listing::Addresses,
+                    ..
+                }
+            )
+        };
+        let before = address.records.len();
+        address.records.retain(|r| {
+            !matches!(&r.origin, Origin::Reported { by: of, from: Listing::Addresses, .. } if of == by)
+        });
+        if address.records.len() == before {
+            return;
+        }
+        effects.changed = true;
+        if address.own() || address.records.iter().any(listed) {
+            // This machine, or another router, has it there still: as a virtual MAC of VRRP
+            // that the next master took.
+            self.touched(mac, ip);
+            return;
+        }
+        // The router knows it gone, as this machine knows its own: whatever else saw it, saw
+        // it while it was there.
         self.remove(mac, ip, effects);
         effects.notices.push(Notice::Removed { mac, ip });
     }

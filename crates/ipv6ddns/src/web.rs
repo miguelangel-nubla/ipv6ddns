@@ -352,6 +352,8 @@ pub fn status(state: &State) -> Value {
                 "readings": status.readings,
                 "neighbors": status.neighbors,
                 "leases": status.leases,
+                "addresses": status.addresses,
+                "notes": status.notes,
                 "error": status.error,
             });
             (name.clone(), value)

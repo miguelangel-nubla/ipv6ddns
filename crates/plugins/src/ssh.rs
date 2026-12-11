@@ -8,6 +8,7 @@ use serde::Deserialize;
 use tracing::warn;
 use values::Secret;
 
+use crate::own::{OwnAddresses, assign};
 use crate::parse::{freebsd, linux};
 use crate::{Error, Report, Source};
 
@@ -31,11 +32,18 @@ pub struct Settings {
     /// fingerprint to write here.
     #[serde(default)]
     pub host_key: Option<String>,
+    /// The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and
+    /// `ifconfig -a` on FreeBSD, each at the MAC of its interface.
+    #[serde(default)]
+    pub own_addresses: Option<OwnAddresses>,
 }
 
 impl Settings {
     /// What the types can't say: said at its key.
     pub fn check(&self) -> Result<(), String> {
+        if let Some(own) = &self.own_addresses {
+            own.check()?;
+        }
         if self.password.is_none() && self.identity_file.is_none() {
             return Err(
                 "password: it is missing, and so is identity_file: write one of the two, or both"
@@ -73,6 +81,8 @@ pub struct OverSsh {
     name: String,
     system: System,
     ssh: Ssh,
+    /// What `own_addresses` says, when it is on.
+    own: Option<OwnAddresses>,
     /// Whether the log already told the fingerprint of a host that is not pinned.
     told: bool,
 }
@@ -89,6 +99,7 @@ impl OverSsh {
                 settings.identity_file.clone(),
                 settings.host_key.clone(),
             ),
+            own: settings.own_addresses.clone().filter(|own| own.enabled),
             told: false,
         }
     }
@@ -110,10 +121,25 @@ impl Source for OverSsh {
                 self.name, self.ssh.address, output.fingerprint, output.fingerprint
             );
         }
-        Ok(match self.system {
-            System::Linux => linux::read(&output.text),
-            System::Freebsd => freebsd::read(&output.text),
-        })
+        let (mut report, listed) = match self.system {
+            System::Linux => (linux::read(&output.text), linux::own(&output.text)),
+            System::Freebsd => (freebsd::read(&output.text), freebsd::own(&output.text)),
+        };
+        if let Some(settings) = &self.own {
+            match listed {
+                Some(listed) => {
+                    let (addresses, notes) = assign(listed, settings);
+                    report.own = Some(addresses);
+                    report.notes.extend(notes);
+                }
+                // The forced command of a login that runs a read of its own, as the NixOS
+                // module's, of an ipv6ddns of before them.
+                None => report.notes.push(
+                    "own_addresses: the router printed none, as a command of an older ipv6ddns does: update the router's read, as the NixOS module nixosModules.router".into(),
+                ),
+            }
+        }
+        Ok(report)
     }
 }
 
@@ -128,6 +154,7 @@ mod tests {
             password: Some(Secret::new("x")),
             identity_file: None,
             host_key: None,
+            own_addresses: None,
         }
     }
 
