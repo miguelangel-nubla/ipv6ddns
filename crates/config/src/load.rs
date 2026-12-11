@@ -858,6 +858,11 @@ fn zones(
             local.push((name, settings));
             continue;
         }
+        // Records of its own are a resolver zone's: one at a provider gets a name of fixed
+        // addresses from a static source, which is said here, where it is looked for.
+        if settings.remove("records").is_some() {
+            problems.push(Problem::at(&format!("{path}.records"), "a zone at a provider has no records of its own, as a zone of the resolver has: a name with fixed addresses there is a task's, whose source is of type static, with the addresses"));
+        }
         // What every zone has, taken out of what its provider reads.
         let common = Value::Object(
             settings

@@ -146,7 +146,8 @@ pub struct HomeAssistant {
     pub attribute: Option<String>,
 }
 
-/// Addresses written here.
+/// Addresses written here: with a task that takes them, a name of fixed addresses, at a
+/// provider or in a zone of the resolver.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Static {

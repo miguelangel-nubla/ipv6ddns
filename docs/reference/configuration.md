@@ -158,7 +158,7 @@ Addresses that come from elsewhere than a host, as the network's public IPv4: by
 
 ### type: static
 
-Addresses written here.
+Addresses written here: with a task that takes them, a name of fixed addresses, at a provider or in a zone of the resolver.
 
 | Key | Takes | |
 |---|---|---|

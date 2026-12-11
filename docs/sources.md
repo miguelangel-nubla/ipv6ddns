@@ -53,6 +53,47 @@ For `dns` and `http`, `family` is `4` alone by default. Both, `4` and `6`, also 
 
 Each type takes its own keys alone. A key of another type, such as `addresses` in an `http` source, is an error, so a source never gives something other than what its keys say.
 
+## A name with fixed addresses
+
+A `static` source and a task that takes it make a name of addresses you write, as a service's, at a provider or in a zone of the resolver. It is kept as any task's name: at a provider, it has exactly these addresses after each update, its other types of record are left alone, and ipv6ddns writes it again at each start. This is how a router's or a DNS server's zone gets names of your own: a zone at a provider has no `records`, which are a zone of the resolver's.
+
+<!-- part -->
+```yaml
+sources:
+  printer-4:
+    type: static
+    addresses:
+      - 192.168.1.20
+  printer-6:
+    type: static
+    addresses:
+      - fd00::20
+
+tasks:
+  printer:
+    sources:
+      - printer-4
+      - printer-6
+    names:
+      home:
+        - printer
+      lan:
+        - printer
+  printer-ipv4:
+    sources:
+      - printer-4
+    names:
+      home:
+        - 4.printer
+```
+
+- **A task takes every address of its sources.** So a name of one family alone, as `4.printer`, has a source of that family alone, and at a provider its records of the other family are removed.
+- **One task gives a name in several zones,** as `home` and `lan` above: the same records at a provider and in a zone of the resolver, written once.
+- **`*` and `@` are names as any other,** of a wildcard and of the zone itself.
+- **A name you take out stays at the provider.** ipv6ddns keeps no list of what it wrote: remove it there.
+
+A zone of the resolver also takes records written as lines of a zone file, of every type, as a CNAME: see [its records](resolver.md#records).
+
 ## Runs
 
 A source runs at start, and then every `every`, five minutes by default. A `homeassistant` source isn't run: Home Assistant gives it the entity's state when it connects, and each time the state changes. A `push` source isn't run either: it is sent its addresses.
