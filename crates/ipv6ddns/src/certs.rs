@@ -107,6 +107,7 @@ fn read(files: &config::Certificate) -> Result<Shown, String> {
             }
         }
     }
+    in_order(&mut names);
     let (not_before, not_after) = (
         parsed.validity().not_before.timestamp(),
         parsed.validity().not_after.timestamp(),
@@ -170,15 +171,20 @@ impl Cert {
             .clone()
     }
 
-    /// The names it is for: of one that is not got yet, those it will be for, as written.
+    /// The names it is for, in the order of [`in_order`]: of one that is not got yet, those it
+    /// will be for.
     pub fn names(&self) -> Vec<String> {
         match self.shown() {
             Some(shown) => shown.names.clone(),
-            None => self
-                .declared
-                .iter()
-                .map(|name| name.to_ascii_lowercase())
-                .collect(),
+            None => {
+                let mut names: Vec<String> = self
+                    .declared
+                    .iter()
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect();
+                in_order(&mut names);
+                names
+            }
         }
     }
 
@@ -265,6 +271,19 @@ pub(crate) mod testing {
     }
 }
 
+/// A certificate's names in the order they are shown: its DNS names as a zone has them, in the
+/// order of [`values::name_order`], then its addresses.
+fn in_order(names: &mut [String]) {
+    names.sort_by(
+        |a, b| match (a.parse::<IpAddr>().ok(), b.parse::<IpAddr>().ok()) {
+            (Some(x), Some(y)) => x.cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Greater,
+            (None, Some(_)) => std::cmp::Ordering::Less,
+            (None, None) => values::name_order(a, b),
+        },
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::testing::{folder, write};
@@ -286,13 +305,14 @@ mod tests {
             &folder,
             "home",
             &[
-                "dns.lan.example.com",
-                "*.dns.lan.example.com",
                 "192.168.1.2",
+                "*.dns.lan.example.com",
+                "dns.lan.example.com",
             ],
         );
         let certificate = Cert::new("home", &files).unwrap();
         let shown = certificate.shown().unwrap();
+        // A name before those under it, and the addresses after the names.
         assert_eq!(
             shown.names,
             [
@@ -420,9 +440,10 @@ mod tests {
         };
         let certificate = Cert::new("home", &files).unwrap();
         assert!(certificate.shown().is_none());
+        // In the order of a zone: the wildcard of lan.example.com before its other names.
         assert_eq!(
             certificate.names(),
-            ["dns.lan.example.com", "*.lan.example.com"]
+            ["*.lan.example.com", "dns.lan.example.com"]
         );
         std::fs::write(&files.certificate, "not yet").unwrap();
         let said = logged(|| certificate.renew());

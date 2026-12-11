@@ -227,8 +227,9 @@ impl fmt::Display for Why {
     }
 }
 
-/// A name an address went to, of a task, in a zone.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+/// A name an address went to, of a task, in a zone: by task, then zone, then name, in the order
+/// of [`values::name_order`].
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Taken {
     pub task: String,
     /// The zone as the configuration calls it.
@@ -236,6 +237,20 @@ pub struct Taken {
     /// In full where the configuration says the zone's name, else as the task spells it: in
     /// lower case.
     pub name: String,
+}
+
+impl Ord for Taken {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.task.cmp(&other.task))
+            .then_with(|| self.zone.cmp(&other.zone))
+            .then_with(|| values::name_order(&self.name, &other.name))
+    }
+}
+
+impl PartialOrd for Taken {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// Which names each address of each host went to, as [`desired`] gave them.
@@ -722,11 +737,12 @@ tasks:
                 .map(|t| format!("{} {} {}", t.task, t.zone, t.name))
                 .collect()
         };
+        // A name before the names under it, its wildcard among them.
         assert_eq!(
             names(0x55, "2001:db8::55"),
             [
-                "nas lan *.nas.lan",
                 "nas lan nas.lan",
+                "nas lan *.nas.lan",
                 "nas public nas.example.com"
             ]
         );
@@ -739,17 +755,17 @@ tasks:
         assert_eq!(
             names(0x01, "fd00::1"),
             [
-                "everyone lan 1.printer.lan",
                 "everyone lan dev-001122334401.lan",
-                "everyone lan printer.lan"
+                "everyone lan printer.lan",
+                "everyone lan 1.printer.lan"
             ]
         );
         // A name written shadows the template's: the host's address goes to the others alone.
         assert_eq!(
             names(0x09, "fd00::9"),
             [
-                "everyone lan 1.nas.lan",
-                "everyone lan dev-001122334409.lan"
+                "everyone lan dev-001122334409.lan",
+                "everyone lan 1.nas.lan"
             ]
         );
         // Every address of every name, of the trace, is the name's in the records, and back.

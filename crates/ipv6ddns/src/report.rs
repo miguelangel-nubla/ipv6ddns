@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use tokio::time::Instant;
+use values::natural;
 
 use crate::app::State;
 use crate::reconcile::Why;
@@ -1183,36 +1184,6 @@ fn services(
             Line::empty().part(Role::Host, instance).with(under)
         })
         .collect()
-}
-
-/// The order of two texts, A to Z whatever the case, and the numbers in them by their value:
-/// `host2` before `host10`.
-fn natural(a: &str, b: &str) -> std::cmp::Ordering {
-    fn runs(text: &str) -> Vec<(bool, String)> {
-        let mut runs: Vec<(bool, String)> = Vec::new();
-        for c in text.chars().flat_map(char::to_lowercase) {
-            let digit = c.is_ascii_digit();
-            match runs.last_mut() {
-                Some((was, run)) if *was == digit => run.push(c),
-                _ => runs.push((digit, c.to_string())),
-            }
-        }
-        runs
-    }
-    let (x, y) = (runs(a), runs(b));
-    for (p, q) in x.iter().zip(&y) {
-        let order = match (p, q) {
-            ((true, p), (true, q)) => {
-                let (p, q) = (p.trim_start_matches('0'), q.trim_start_matches('0'));
-                p.len().cmp(&q.len()).then_with(|| p.cmp(q))
-            }
-            ((_, p), (_, q)) => p.cmp(q),
-        };
-        if order.is_ne() {
-            return order;
-        }
-    }
-    x.len().cmp(&y.len()).then_with(|| a.cmp(b))
 }
 
 /// The order of the hosts, the same from one refresh to the next: those with a name first, by
