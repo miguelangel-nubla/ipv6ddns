@@ -1189,7 +1189,7 @@ fn services(
 /// The order of the hosts, the same from one refresh to the next: those with a name first, by
 /// their first name in the order of [`natural`]; then those without, by their first address,
 /// an IPv4 one before IPv6 and each by its value; then by MAC.
-fn host_order(a: &discovery::Host, b: &discovery::Host) -> std::cmp::Ordering {
+pub fn host_order(a: &discovery::Host, b: &discovery::Host) -> std::cmp::Ordering {
     use std::cmp::Ordering::{Greater, Less};
     let name = |host: &discovery::Host| host.names.keys().next().map(|n| n.as_str().to_string());
     let first = |host: &discovery::Host| host.addresses.keys().next().copied();
