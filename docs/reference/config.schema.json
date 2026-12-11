@@ -314,7 +314,7 @@
         "oneOf": [
           {
             "title": "static",
-            "description": "Addresses written here.",
+            "description": "Addresses written here: with a task that takes them, a name of fixed addresses, at a\nprovider or in a zone of the resolver.",
             "type": "object",
             "properties": {
               "type": {
@@ -2367,7 +2367,7 @@
       "required": [
         "addresses"
       ],
-      "description": "Addresses written here."
+      "description": "Addresses written here: with a task that takes them, a name of fixed addresses, at a\nprovider or in a zone of the resolver."
     },
     "Http": {
       "type": "object",

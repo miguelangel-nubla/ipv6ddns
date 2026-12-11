@@ -645,6 +645,8 @@ Two things to know with a domain of your own:
 
 Write each record as a line of a zone file: a name, an optional TTL, an optional class `IN`, a type, and its data.
 
+These are a zone of the resolver's alone. A zone at a provider has none: a name with fixed addresses there is a task's, of a [static source](sources.md#a-name-with-fixed-addresses), which can give the same name to a zone of the resolver too.
+
 ```yaml
 listeners:
   lan:

@@ -2424,3 +2424,23 @@ fn a_section_whose_settings_are_wrong_still_uses_what_it_names() {
         ["homeassistant.colour"]
     );
 }
+
+#[test]
+fn records_at_a_provider_say_that_a_static_source_gives_them() {
+    let text = r#"
+zones:
+  lan:
+    provider: technitium
+    url: http://192.168.1.2:5380
+    token: ${TECHNITIUM_TOKEN}
+    zone: lan.example.com
+    records:
+      - printer A 192.168.1.20
+"#;
+    assert_eq!(
+        problems(text),
+        [
+            "zones.lan.records: a zone at a provider has no records of its own, as a zone of the resolver has: a name with fixed addresses there is a task's, whose source is of type static, with the addresses"
+        ]
+    );
+}
