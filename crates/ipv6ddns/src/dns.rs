@@ -231,13 +231,14 @@ impl Runtime {
         self.sockets.store(open, Ordering::Relaxed);
     }
 
-    /// Its zones, each with the names the tasks publish there and the addresses each has now.
+    /// Its zones, each with the names the tasks publish there and the addresses each has now:
+    /// the names in the order of [`values::name_order`], as a zone at a provider has them.
     pub fn zones(&self, now: std::time::Instant) -> Vec<(String, Vec<Published>)> {
         let view = Arc::clone(&self.view.read().unwrap_or_else(PoisonError::into_inner));
         view.zones
             .iter()
             .map(|zone| {
-                let hosts = zone
+                let mut hosts: Vec<Published> = zone
                     .hosts
                     .iter()
                     .map(|(name, addresses)| {
@@ -249,6 +250,7 @@ impl Runtime {
                         (name.to_ascii().trim_end_matches('.').to_string(), live)
                     })
                     .collect();
+                hosts.sort_by(|a, b| values::name_order(&a.0, &b.0));
                 (
                     zone.origin.to_ascii().trim_end_matches('.').to_string(),
                     hosts,
@@ -908,6 +910,37 @@ tasks:
         }
         runtime.set_view(view_of(&config, "lan", &desired, &lists, &|_| None));
         runtime
+    }
+
+    #[test]
+    fn a_zones_names_are_told_a_name_before_those_under_it_and_numbers_by_their_value() {
+        let config = config::load(CONFIG, &config::Sources::none()).unwrap();
+        let runtime = Runtime::new("lan", &config.resolvers["lan"]);
+        let mut desired = Desired::default();
+        let names = desired.zones.entry("home".into()).or_default();
+        for spelled in ["nas-2", "10", "x.9", "nas", "9", "*"] {
+            names
+                .entry(spelled.into())
+                .or_default()
+                .addresses
+                .insert("2001:db8::55".parse().unwrap());
+        }
+        runtime.set_view(view_of(&config, "lan", &desired, &BTreeMap::new(), &|_| {
+            None
+        }));
+        let zones = runtime.zones(std::time::Instant::now());
+        let told: Vec<&str> = zones[0].1.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            told,
+            [
+                "*.lan.example.com",
+                "9.lan.example.com",
+                "x.9.lan.example.com",
+                "10.lan.example.com",
+                "nas.lan.example.com",
+                "nas-2.lan.example.com",
+            ]
+        );
     }
 
     #[test]

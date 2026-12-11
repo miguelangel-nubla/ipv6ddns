@@ -1,5 +1,6 @@
 //! A DNS name in full.
 
+use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -7,9 +8,42 @@ use std::sync::Arc;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A DNS name in full, as `nas.example.com`: in lower case, as DNS tells no case apart, and
-/// without the dot at its end. Its first label can be `*`, of a wildcard.
-#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+/// without the dot at its end. Its first label can be `*`, of a wildcard. Names are in the order
+/// of [`order`]: a name before the names under it.
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Fqdn(Arc<str>);
+
+/// Two DNS names in the order of their tree: label by label from the last, as DNSSEC's
+/// canonical order (RFC 4034, 6.1), so that a name comes before the names under it, and the
+/// names under one come together. Each label is in [`natural`](crate::natural) order, a
+/// number by its value: `example.com`, `2.a.example.com`, `10.a.example.com`, `b.example.com`.
+/// A wildcard, `*`, comes before the other names at its level. Only the same text is equal.
+pub fn order(a: &str, b: &str) -> Ordering {
+    let (mut x, mut y) = (a.rsplit('.'), b.rsplit('.'));
+    loop {
+        match (x.next(), y.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) => match crate::natural(p, q) {
+                Ordering::Equal => {}
+                order => return order,
+            },
+        }
+    }
+}
+
+impl Ord for Fqdn {
+    fn cmp(&self, other: &Self) -> Ordering {
+        order(&self.0, &other.0)
+    }
+}
+
+impl PartialOrd for Fqdn {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
 
 /// Why a text is not a DNS name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,6 +260,53 @@ mod tests {
         assert_eq!(zone.child("*.nas").unwrap(), name("*.nas.example.com"));
         assert_eq!(zone.child("").unwrap(), zone);
         assert!(zone.child("a b").is_err());
+    }
+
+    #[test]
+    fn a_name_comes_before_the_names_under_it_and_numbers_by_their_value() {
+        let mut names: Vec<Fqdn> = [
+            "v.ip4h.cc",
+            "154.a.ip4h.cc",
+            "r.ip4h.cc",
+            "2.a.ip4h.cc",
+            "ip4h.cc",
+            "4.r.ip4h.cc",
+            "57.a.ip4h.cc",
+            "6.ip4h.cc",
+            "4.ip4h.cc",
+            "9.a.ip4h.cc",
+            "ca-203.lan.example.com",
+            "ca.lan.example.com",
+            "*.lan.example.com",
+            "lan.example.com",
+            "ip4h.com",
+        ]
+        .iter()
+        .map(|text| name(text))
+        .collect();
+        names.sort();
+        let names: Vec<String> = names.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            names,
+            [
+                "ip4h.cc",
+                "4.ip4h.cc",
+                "6.ip4h.cc",
+                "2.a.ip4h.cc",
+                "9.a.ip4h.cc",
+                "57.a.ip4h.cc",
+                "154.a.ip4h.cc",
+                "r.ip4h.cc",
+                "4.r.ip4h.cc",
+                "v.ip4h.cc",
+                "lan.example.com",
+                "*.lan.example.com",
+                "ca.lan.example.com",
+                "ca-203.lan.example.com",
+                "ip4h.com",
+            ]
+        );
+        assert_eq!(order("a.example.com", "a.example.com"), Ordering::Equal);
     }
 
     #[test]
