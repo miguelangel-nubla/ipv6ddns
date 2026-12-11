@@ -48,6 +48,22 @@ fn lease(by: &str) -> Origin {
     }
 }
 
+fn addresses(by: &str) -> Origin {
+    Origin::Reported {
+        by: Reporter::plugin(by, "mikrotik"),
+        from: Listing::Addresses,
+        on: None,
+    }
+}
+
+fn unlisted(m: Mac, address: &str, by: &str) -> Event {
+    Event::Unlisted {
+        mac: m,
+        ip: ip(address),
+        by: Reporter::plugin(by, "mikrotik"),
+    }
+}
+
 fn seen(m: Mac, address: &str, origin: Origin) -> Event {
     Event::Seen(Sighting::now(m, ip(address), origin))
 }
@@ -446,6 +462,72 @@ fn an_own_address_goes_with_its_interface_whatever_else_saw_it() {
         now + secs(5),
     );
     assert!(t.snapshot().hosts.is_empty());
+}
+
+#[test]
+fn an_address_a_router_no_longer_lists_goes_at_once_whatever_else_saw_it() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(9), "2001:db8::9", addresses("router")), now);
+    t.apply(seen(mac(9), "2001:db8::9", ndp(0)), now);
+    assert_eq!(
+        origins(&mut t, mac(9), "2001:db8::9"),
+        ["reported by router from addresses", "ndp:answered on eth0"]
+    );
+    // Another router's word, or the listing of another MAC, changes nothing.
+    assert!(
+        !t.apply(unlisted(mac(9), "2001:db8::9", "other"), now)
+            .changed
+    );
+    assert!(
+        !t.apply(unlisted(mac(8), "2001:db8::9", "router"), now)
+            .changed
+    );
+    let effects = t.apply(unlisted(mac(9), "2001:db8::9", "router"), now + secs(5));
+    assert_eq!(
+        effects.notices,
+        [Notice::Removed {
+            mac: mac(9),
+            ip: ip("2001:db8::9")
+        }]
+    );
+    assert!(t.snapshot().hosts.is_empty());
+}
+
+#[test]
+fn an_address_another_router_lists_at_the_same_mac_stays() {
+    // A virtual MAC of VRRP: the old master no longer lists the address, the new one does.
+    let (mut t, now) = table();
+    t.apply(seen(mac(11), "2001:db8::1", addresses("old")), now);
+    t.apply(
+        seen(mac(11), "2001:db8::1", addresses("new")),
+        now + secs(1),
+    );
+    let effects = t.apply(unlisted(mac(11), "2001:db8::1", "old"), now + secs(2));
+    assert!(effects.changed && effects.notices.is_empty());
+    assert_eq!(
+        origins(&mut t, mac(11), "2001:db8::1"),
+        ["reported by new from addresses"]
+    );
+}
+
+#[test]
+fn a_router_lists_an_address_at_one_interface() {
+    let (mut t, now) = table();
+    t.apply(seen(mac(1), "2001:db8::1", addresses("router")), now);
+    t.apply(seen(mac(1), "2001:db8::1", neighbors("other")), now);
+    t.apply(
+        seen(mac(2), "2001:db8::1", addresses("router")),
+        now + secs(1),
+    );
+    assert_eq!(
+        origins(&mut t, mac(1), "2001:db8::1"),
+        ["reported by other from neighbors"],
+        "what others saw stays where they saw it"
+    );
+    assert_eq!(
+        origins(&mut t, mac(2), "2001:db8::1"),
+        ["reported by router from addresses"]
+    );
 }
 
 #[test]

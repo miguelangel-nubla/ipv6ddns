@@ -859,14 +859,22 @@ fn plugins(state: &State) -> Option<Line> {
                 None => Line::empty()
                     .part(Role::Object, name)
                     .text(format!(
-                        " ({kind}): {} neighbors, {} leases; read {} times",
-                        status.neighbors, status.leases, status.readings
+                        " ({kind}): {} neighbors, {} leases{}; read {} times",
+                        status.neighbors,
+                        status.leases,
+                        if status.addresses > 0 {
+                            format!(", {} own addresses", status.addresses)
+                        } else {
+                            String::new()
+                        },
+                        status.readings
                     ))
                     .mood(if status.readings == 0 {
                         Mood::Waits
                     } else {
                         Mood::Works
-                    }),
+                    })
+                    .with(status.notes.iter().map(|note| why(note)).collect()),
             }
         })
         .collect();

@@ -73,6 +73,7 @@ ssh-keyscan 192.168.1.1 | ssh-keygen -lf -
 What it reads:
 
 - **The neighbor table**, `ip neigh`: the hosts of every network the router is on, its VLANs included. A router that holds a VRRP address of a network, with keepalived, has that network's hosts in its table while it is the master: read each router of the group, so that the hosts are found whichever is.
+- **The router's own addresses**, `ip -o addr`, each at its interface's MAC: told only to a plugin with [`own_addresses`](discovery.md#the-routers-own-addresses). A WireGuard or PPPoE interface has no MAC: give it a virtual one there.
 - **The DHCP leases**: dnsmasq's, `/var/lib/dnsmasq/dnsmasq.leases`, and Kea's, `/var/lib/kea/dhcp4.leases` and `dhcp6.leases`, where NixOS keeps them. Their names become the hosts' [names](discovery.md#names). A file that isn't there is no error. systemd-networkd's DHCP server keeps no file that the plugin reads.
 
 A router has in its table only the hosts that sent through it lately: a host that speaks only within its own network, as a switch on a network for management, may not be there. The plugin takes only the neighbors the router confirmed lately, so a host is found while it speaks through the router.

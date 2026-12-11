@@ -1,5 +1,5 @@
-//! A MikroTik router, by its API: its IPv6 neighbors, its ARP table, and the leases of its
-//! DHCP server.
+//! A MikroTik router, by its API: its IPv6 neighbors, its ARP table, the leases of its DHCP
+//! server, and with `own_addresses` its own addresses.
 
 use routers::routeros::{RouterOs, Row};
 use routers::tls;
@@ -7,6 +7,8 @@ use serde::Deserialize;
 use tracing::warn;
 use values::Secret;
 
+use crate::own::{Listed, OwnAddresses, assign};
+use crate::parse::linux::link_local;
 use crate::{Error, Lease, Neighbor, Report, Source, address, host_and_port, mac};
 
 /// How a MikroTik router is reached.
@@ -28,11 +30,18 @@ pub struct Settings {
     /// it the certificate must be one the system trusts.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
+    /// The router's own addresses: read too with `enabled: true`, from `/ip/address` and
+    /// `/ipv6/address`, each at the MAC of its interface.
+    #[serde(default)]
+    pub own_addresses: Option<OwnAddresses>,
 }
 
 impl Settings {
     /// What the types can't say: said at its key.
     pub fn check(&self) -> Result<(), String> {
+        if let Some(own) = &self.own_addresses {
+            own.check()?;
+        }
         if let Some(fingerprint) = &self.tls_fingerprint {
             tls::fingerprint(fingerprint).map_err(|error| format!("tls_fingerprint: {error}"))?;
             if !self.tls {
@@ -98,6 +107,45 @@ pub fn leases(rows: &[Row]) -> Vec<Lease> {
         .collect()
 }
 
+/// The router's own addresses, of the rows of `/interface/print`, `/ip/address/print` and
+/// `/ipv6/address/print`: each at the MAC of its interface, which an interface of WireGuard or
+/// PPPoE has none of. Left out: what the router marks `invalid`, as an address of VRRP on a
+/// backup, or `disabled`, a loopback's, and the link-local ones, which each link has the same of.
+pub fn own(interfaces: &[Row], addresses: &[Row]) -> Vec<Listed> {
+    let interface = |name: &str| {
+        interfaces
+            .iter()
+            .find(|row| row.get("name").is_some_and(|n| n == name))
+    };
+    addresses
+        .iter()
+        .filter(|row| {
+            ["invalid", "disabled"]
+                .iter()
+                .all(|flag| row.get(*flag).is_none_or(|value| value != "true"))
+        })
+        .filter_map(|row| {
+            let name = row.get("interface")?;
+            let of = interface(name);
+            if of.is_some_and(|of| of.get("type").is_some_and(|kind| kind == "loopback")) {
+                return None;
+            }
+            let ip = address(row.get("address")?.split('/').next()?)?;
+            if link_local(ip) {
+                return None;
+            }
+            Some(Listed {
+                interface: name.clone(),
+                mac: of
+                    .and_then(|of| of.get("mac-address"))
+                    .and_then(|text| mac(text))
+                    .filter(|m| !m.is_zero()),
+                ip,
+            })
+        })
+        .collect()
+}
+
 /// What is read of a router: its neighbors of each family, and the leases of its DHCP server.
 const TABLES: [&str; 3] = [
     "/ipv6/neighbor/print",
@@ -105,9 +153,18 @@ const TABLES: [&str; 3] = [
     "/ip/dhcp-server/lease/print",
 ];
 
+/// What is read of it too with `own_addresses`.
+const OWN: [&str; 3] = [
+    "/interface/print",
+    "/ip/address/print",
+    "/ipv6/address/print",
+];
+
 /// A MikroTik router, read by its API.
 pub struct Mikrotik {
     client: RouterOs,
+    /// What `own_addresses` says, when it is on.
+    own: Option<OwnAddresses>,
     /// The tables the router refused at the last reading, said already.
     refused: std::collections::BTreeSet<&'static str>,
 }
@@ -116,6 +173,7 @@ impl Mikrotik {
     pub fn new(settings: &Settings) -> Self {
         Self {
             client: settings.client(),
+            own: settings.own_addresses.clone().filter(|own| own.enabled),
             refused: std::collections::BTreeSet::new(),
         }
     }
@@ -154,10 +212,35 @@ impl Source for Mikrotik {
             .collect();
         let mut neighbors = self::neighbors(&tables[0]);
         neighbors.extend(self::neighbors(&tables[1]));
-        Ok(Report {
+        let mut report = Report {
             neighbors,
             leases: leases(&tables[2]),
-        })
+            ..Report::default()
+        };
+        if let Some(settings) = &self.own {
+            // A table of these refused is said in the status: the router's user may lack it.
+            let mut own = Vec::new();
+            for command in OWN {
+                match connection.ask(&[command]).await {
+                    Ok(rows) => own.push(rows),
+                    Err(error) => {
+                        report.notes.push(format!(
+                            "own_addresses: {command} could not be read, so no own address is told: {error}"
+                        ));
+                        own.clear();
+                        break;
+                    }
+                }
+            }
+            if let [interfaces, ip, ipv6] = own.as_slice() {
+                let mut listed = self::own(interfaces, ip);
+                listed.extend(self::own(interfaces, ipv6));
+                let (addresses, notes) = assign(listed, settings);
+                report.own = Some(addresses);
+                report.notes.extend(notes);
+            }
+        }
+        Ok(report)
     }
 }
 
@@ -252,6 +335,7 @@ mod tests {
             password: Secret::new("x"),
             tls: false,
             tls_fingerprint: Some("ab".repeat(32)),
+            own_addresses: None,
         };
         assert!(
             settings
@@ -327,6 +411,7 @@ mod tests {
                 password: Secret::new("x"),
                 tls: false,
                 tls_fingerprint: None,
+                own_addresses: None,
             };
             let read = Mikrotik::new(&settings).read().await;
             match refused {
