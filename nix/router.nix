@@ -19,7 +19,10 @@ let
     }
     ${builtins.readFile ../crates/plugins/src/parse/linux.sh}
   '';
-  keys = map (key: ''command="${read}",restrict ${key}'') cfg.authorizedKeys;
+  # OpenSSH's from=: the addresses or networks a key is taken from, one list for all. (A name
+  # would match only with sshd's UseDNS, which is off.)
+  from = lib.optionalString (cfg.from != [ ]) '',from="${lib.concatStringsSep "," cfg.from}"'';
+  keys = map (key: ''command="${read}",restrict${from} ${key}'') cfg.authorizedKeys;
 in
 {
   options.services.ipv6ddns-router = {
@@ -32,6 +35,20 @@ in
         The public keys of the ipv6ddns instances that read this router: the public half of
         each plugin's `identity_file`. Each can run only the plugin's read, with no shell,
         terminal or forwarding.
+      '';
+    };
+
+    from = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [
+        "192.168.1.10"
+        "fd00::10"
+      ];
+      description = ''
+        Where the keys are taken from: the addresses of the ipv6ddns instances, or networks of
+        them, as `192.168.1.0/24`, OpenSSH's `from=`. A key used from anywhere else is
+        refused before it runs anything. An empty list, the default, takes them from anywhere.
       '';
     };
 
@@ -48,6 +65,16 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        # One entry, one pattern: a comma or a quote in it would be read as another, or end the option.
+        assertion = lib.all (
+          entry: entry != "" && builtins.match ''.*[,"[:space:]].*'' entry == null
+        ) cfg.from;
+        message = "services.ipv6ddns-router.from: each entry is one address or network, without commas, quotes or spaces";
+      }
+    ];
+
     services.openssh.enable = lib.mkDefault true;
 
     users.users.${cfg.user} = lib.mkMerge [

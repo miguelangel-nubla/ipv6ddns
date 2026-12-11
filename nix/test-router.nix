@@ -8,21 +8,33 @@ in
 pkgs.testers.runNixOSTest {
   name = "ipv6ddns-router";
 
-  nodes.router = {
-    imports = [ self.nixosModules.router ];
-    virtualisation.vlans = [
-      1
-      2
-    ];
-    services.ipv6ddns-router = {
-      enable = true;
-      authorizedKeys = [ keys.snakeOilEd25519PublicKey ];
+  nodes.router =
+    { nodes, ... }:
+    {
+      imports = [ self.nixosModules.router ];
+      virtualisation.vlans = [
+        1
+        2
+      ];
+      services.ipv6ddns-router = {
+        enable = true;
+        authorizedKeys = [ keys.snakeOilEd25519PublicKey ];
+        # ipv6ddns's machine alone, by both its addresses ("router" resolves to IPv6 first): the
+        # client has the same key, from another network.
+        from = [
+          nodes.machine.networking.primaryIPAddress
+          nodes.machine.networking.primaryIPv6Address
+        ];
+      };
     };
-  };
 
   # Behind the router: on the network that ipv6ddns isn't on.
   nodes.client = {
     virtualisation.vlans = [ 2 ];
+    environment.etc."ipv6ddns/router_key" = {
+      source = keys.snakeOilEd25519PrivateKey;
+      mode = "0400";
+    };
   };
 
   nodes.machine = {
@@ -84,5 +96,11 @@ pkgs.testers.runNixOSTest {
     assert "printer" in out, out
     # A forward is refused when its channel is asked for, as -W asks at once.
     machine.fail(f"{ssh} -W 127.0.0.1:22 </dev/null")
+
+    # The same key from elsewhere than the machine's address is refused before it runs anything.
+    out = client.fail(
+        f"ssh -i /etc/ipv6ddns/router_key -o StrictHostKeyChecking=no -o BatchMode=yes ipv6ddns-router@{gateway} id 2>&1"
+    )
+    assert "Permission denied" in out and "--- ipv6ddns leases ---" not in out, out
   '';
 }

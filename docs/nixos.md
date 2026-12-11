@@ -29,6 +29,7 @@ ssh-keygen -t ed25519 -N '' -C ipv6ddns -f router_key
             services.ipv6ddns-router = {
               enable = true;
               authorizedKeys = [ "ssh-ed25519 AAAA... ipv6ddns" ];
+              from = [ "192.168.1.10" ];
             };
           }
         ];
@@ -41,9 +42,11 @@ ssh-keygen -t ed25519 -N '' -C ipv6ddns -f router_key
 |---|---|
 | `enable` | Make the login, and turn on OpenSSH's server, unless it is turned off elsewhere |
 | `authorizedKeys` | The public keys of the ipv6ddns instances that read the router |
+| `from` | The addresses, or networks as `192.168.1.0/24`, the keys are taken from: of the machines ipv6ddns runs on. Default: any |
 | `user` | The user they log in as. Default: `ipv6ddns-router`, which the module makes |
 
 - **The login can only read.** Each key runs the plugin's read, whatever command it sends, with no shell, terminal or forwarding: OpenSSH's `command=` and `restrict`.
+- **`from` keeps a key to the machines of ipv6ddns**, OpenSSH's `from=`: a key copied elsewhere is refused before it runs anything. Write addresses or networks: a host name would match only with sshd's `UseDNS`, which is off. When the plugin's `address` is a name that resolves to IPv6 too, list the machine's IPv6 address as well: ipv6ddns then connects over IPv6 first.
 - **Kea's leases need root.** NixOS runs Kea as a dynamic user, whose files only root reads. The user of the module reads the neighbors and dnsmasq's leases. To read Kea's too, set `user = "root"`: root's key can then still run only the read.
 - **The flake follows `main`**, the latest release, as on [NixOS](installation.md#on-nixos). The lock pins a commit until you update it.
 - **The firewall** must let the machine of ipv6ddns reach the router's SSH port.
