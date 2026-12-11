@@ -104,7 +104,7 @@ A name template has no placeholder of a host's services: `{hostname}`, `{mac}` a
 | `mask` | A list of `VALUE/MASK` | An address that matches every one of them |
 | `seen`, `not_seen` | Lists of ways | An address by how it was seen: see [`seen`](#seen-and-not_seen) |
 
-**`family`** is both by default: a filter that names a device's MAC takes its IPv4 addresses and its IPv6 ones. For a public zone, take `type` `global`, which keeps only the addresses the internet reaches, and drops a private IPv4, a ULA and a link-local address. Give `4` or `6` for one family alone. For example, `family` `4` with `type` `private` takes a device's `192.168.x.x` address, for a local DNS.
+**`family`** is both by default: a filter that names a device's MAC takes its IPv4 addresses and its IPv6 ones. For a public zone, take `type` `global`, which keeps only the addresses the internet reaches, and drops a private IPv4, a CGNAT one, a ULA and a link-local address. Give `4` or `6` for one family alone. For example, `family` `4` with `type` `private` takes a device's `192.168.x.x` address, for a local DNS.
 
 **`prefix`** is a network, for example `2001:db8::/32`. The address must be inside it.
 
@@ -165,7 +165,7 @@ There are two kinds of way.
 **A `reported` one** matches an address that something other than the host reported, from one of its tables:
 
 - `by`: who reported it, one or a list: a plugin, by name or by type, or `kernel` for this machine's own kernel. A name, such as `router`, is the plugin of that name under `plugins:` alone. A type, such as `mikrotik`, is every plugin of that type. Leave it out for anyone. A word that is none of these is refused.
-- `from`: the table it came from, one or a list: `neighbors`, a neighbor or ARP table, or `leases`, the DHCP leases. Leave it out for any table.
+- `from`: the table it came from, one or a list: `neighbors`, a neighbor or ARP table, `leases`, the DHCP leases, or `addresses`, the router's own addresses, which a plugin reads with [`own_addresses`](discovery.md#the-routers-own-addresses). Leave it out for any table.
 
 A lease never finds an address on its own. A lease is attached to an address that something else found at the lease's MAC, for as long as the plugin reads the lease. The lease keeps the address no longer than whatever found it does. The reason is that a server keeps the lease of a host that left until the lease ends.
 
