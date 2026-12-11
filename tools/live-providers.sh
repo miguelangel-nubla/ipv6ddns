@@ -349,6 +349,20 @@ if [ -n "${ROUTEROS:-}" ]; then
 	routeros_api certificate/sign -d '{".id":"live"}' >/dev/null
 	routeros_api ip/service/set -d '{".id":"api-ssl","certificate":"live"}' >/dev/null
 	routeros_fingerprint=$(routeros_api 'certificate?name=live' | json_field fingerprint)
+	# Its own addresses, for the plugin: on a bridge with a MAC, one disabled, one on a bridge
+	# that is off, which RouterOS marks invalid, and on two WireGuard interfaces, which have no
+	# MAC: the test gives the first a virtual one.
+	routeros_api interface/bridge/add -d '{"name":"lan","auto-mac":"no","admin-mac":"02:00:00:00:00:01"}' >/dev/null
+	routeros_api interface/bridge/add -d '{"name":"off","disabled":"yes"}' >/dev/null
+	routeros_api interface/wireguard/add -d '{"name":"wg-live"}' >/dev/null
+	routeros_api interface/wireguard/add -d '{"name":"wg-other"}' >/dev/null
+	routeros_api ip/address/add -d '{"address":"192.0.2.1/24","interface":"lan"}' >/dev/null
+	routeros_api ipv6/address/add -d '{"address":"2001:db8:9::1/64","interface":"lan","advertise":"no"}' >/dev/null
+	routeros_api ipv6/address/add -d '{"address":"2001:db8:9::2/64","interface":"lan","advertise":"no","disabled":"yes"}' >/dev/null
+	routeros_api ipv6/address/add -d '{"address":"2001:db8:9::3/64","interface":"off","advertise":"no"}' >/dev/null
+	routeros_api ip/address/add -d '{"address":"10.9.0.1/24","interface":"wg-live"}' >/dev/null
+	routeros_api ipv6/address/add -d '{"address":"fd00:9::1/64","interface":"wg-live","advertise":"no"}' >/dev/null
+	routeros_api ip/address/add -d '{"address":"10.8.0.1/24","interface":"wg-other"}' >/dev/null
 	routeros_settings="\"username\":\"admin\",\"password\":\"\",\"zone\":\"$zone\",\"ttl\":\"5m\""
 	export IPV6DDNS_LIVE_MIKROTIK="{\"address\":\"127.0.0.1:$(port routeros 8728/tcp)\",$routeros_settings}"
 	export IPV6DDNS_LIVE_MIKROTIK_TLS="{\"address\":\"127.0.0.1:$(port routeros 8729/tcp)\",\"tls\":true,\"tls_fingerprint\":\"$routeros_fingerprint\",$routeros_settings}"

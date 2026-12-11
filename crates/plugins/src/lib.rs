@@ -3,9 +3,11 @@
 //!
 //! What a plugin reads is a [`Report`]: the neighbors of the router, which are hosts seen, and
 //! its DHCP leases, which find nobody, as a lease lists an address whether its host is there
-//! or not: a lease says more of an address something else found, and names its host.
+//! or not: a lease says more of an address something else found, and names its host. With
+//! `own_addresses`, it has the router's own addresses too, each at the MAC of its interface.
 
 pub mod mikrotik;
+pub mod own;
 pub mod parse;
 mod poll;
 pub mod ssh;
@@ -23,6 +25,13 @@ pub use poll::{Status, run};
 pub struct Report {
     pub neighbors: Vec<Neighbor>,
     pub leases: Vec<Lease>,
+    /// The router's own addresses, at the MACs of their interfaces, all of them: none, when they
+    /// were not read, without `own_addresses` or when the router refused them. Then the last
+    /// ones stay for their lifetime, as neighbors do when a reading fails.
+    pub own: Option<Vec<Neighbor>>,
+    /// What the reading could not tell, as an interface whose addresses are left out: said in
+    /// the plugin's status, and logged when it changes.
+    pub notes: Vec<String>,
 }
 
 /// A host the router has as a neighbor, and confirmed lately.
@@ -72,6 +81,10 @@ pub enum Settings {
 /// The types of plugin, as `type:` takes them.
 pub const TYPES: &[&str] = &["linux", "freebsd", "mikrotik", "unifi"];
 
+/// The types of plugin that read the router's own addresses, with `own_addresses`: UniFi's
+/// reads a controller, not its gateway.
+pub const OWN_ADDRESSES: &[&str] = &["linux", "freebsd", "mikrotik"];
+
 impl Settings {
     /// Reads the settings of the plugin of that type: none, of a name that is no type's. The
     /// type's own settings read them, so what is wrong is said at its key.
@@ -113,6 +126,17 @@ impl Settings {
         }
     }
 
+    /// The virtual MACs of `own_addresses`: no two plugins may give the same one, or the
+    /// addresses of two routers would be one host's.
+    pub fn virtual_macs(&self) -> Vec<discovery::Mac> {
+        let own = match self {
+            Self::Linux(settings) | Self::Freebsd(settings) => settings.own_addresses.as_ref(),
+            Self::Mikrotik(settings) => settings.own_addresses.as_ref(),
+            Self::Unifi(_) => None,
+        };
+        own.map(own::OwnAddresses::macs).unwrap_or_default()
+    }
+
     /// The type, as `type:` says it.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -151,13 +175,18 @@ pub fn events(report: Report, by: &Reporter) -> Vec<Event> {
         from,
         on: None,
     };
-    for neighbor in report.neighbors {
-        events.push(Event::Seen(Sighting {
-            mac: neighbor.mac,
-            ip: neighbor.ip,
-            origin: origin(Listing::Neighbors),
-            age: Duration::ZERO,
-        }));
+    for (listing, found) in [
+        (Listing::Neighbors, report.neighbors),
+        (Listing::Addresses, report.own.unwrap_or_default()),
+    ] {
+        for neighbor in found {
+            events.push(Event::Seen(Sighting {
+                mac: neighbor.mac,
+                ip: neighbor.ip,
+                origin: origin(listing),
+                age: Duration::ZERO,
+            }));
+        }
     }
     for lease in report.leases {
         if let (Some(mac), Some(ip)) = (lease.mac, lease.ip) {
@@ -218,6 +247,11 @@ mod tests {
                     name: Some("nobody".into()),
                 },
             ],
+            own: Some(vec![Neighbor {
+                mac: mac("2:0:0:0:0:1").unwrap(),
+                ip: address("2001:db8::1").unwrap(),
+            }]),
+            notes: Vec::new(),
         };
         let told: Vec<String> = events(report, &by)
             .into_iter()
@@ -231,6 +265,7 @@ mod tests {
             told,
             [
                 "2001:db8::9 at 02:00:00:00:00:09 reported by router from neighbors",
+                "2001:db8::1 at 02:00:00:00:00:01 reported by router from addresses",
                 "192.168.1.9 at 02:00:00:00:00:09 reported by router from leases",
                 "laptop reported by router from leases Mac(02:00:00:00:00:09)",
                 "laptop6 reported by router from leases Address(2001:db8::9)",

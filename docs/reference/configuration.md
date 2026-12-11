@@ -79,6 +79,18 @@ How a router is reached over SSH.
 | `password` | secret | The password of the user: not needed with `identity_file`. |
 | `identity_file` | string | The file of a private key of the user, tried before the password. |
 | `host_key` | string | The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host that shows none with it. Without it any host is believed, and the log tells the fingerprint to write here. |
+| `own_addresses` | object | The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and `ifconfig -a` on FreeBSD, each at the MAC of its interface. |
+
+#### own_addresses
+
+`plugins.<name>.own_addresses`
+
+The router's own addresses, read beside its neighbors: each a host's at the MAC of its interface, which a task takes as any host's, by `mac`.
+
+| Key | Takes | |
+|---|---|---|
+| `enabled` | boolean | **Required.** Whether the router's own addresses are read too, each at the MAC of its interface. An address the router no longer lists leaves at once. |
+| `virtual_macs` | by name: string | A MAC for each interface that has none, as WireGuard and PPPoE, by the interface's name: its addresses are at that MAC. Each locally administered, as `02:00:00:00:00:01`, so it is no device's. An interface that has a MAC of its own needs none. |
 
 ### type: freebsd
 
@@ -93,6 +105,13 @@ How a router is reached over SSH.
 | `password` | secret | The password of the user: not needed with `identity_file`. |
 | `identity_file` | string | The file of a private key of the user, tried before the password. |
 | `host_key` | string | The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host that shows none with it. Without it any host is believed, and the log tells the fingerprint to write here. |
+| `own_addresses` | object | The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and `ifconfig -a` on FreeBSD, each at the MAC of its interface. |
+
+#### own_addresses
+
+`plugins.<name>.own_addresses`
+
+The same keys as [`own_addresses`](#own_addresses).
 
 ### type: mikrotik
 
@@ -107,6 +126,13 @@ How a MikroTik router is reached.
 | `password` | secret | **Required.** The user's password. |
 | `tls` | boolean | Whether the API is spoken over TLS: the service `api-ssl` of the router. |
 | `tls_fingerprint` | string | The SHA-256 fingerprint of the router's certificate: no other is spoken with. Without it the certificate must be one the system trusts. |
+| `own_addresses` | object | The router's own addresses: read too with `enabled: true`, from `/ip/address` and `/ipv6/address`, each at the MAC of its interface. |
+
+#### own_addresses
+
+`plugins.<name>.own_addresses`
+
+The same keys as [`own_addresses`](#own_addresses).
 
 ### type: unifi
 
@@ -441,7 +467,7 @@ A table an address was reported from, by a plugin's router or by this machine's 
 | Key | Takes | |
 |---|---|---|
 | `by` | one or a list of string | By one of these: a plugin's name, a type of plugin, as `mikrotik`, for every plugin of it, or `kernel`. |
-| `from` | one or a list of `neighbors`, `leases` | From one of these tables: `neighbors` or `leases`. |
+| `from` | one or a list of `neighbors`, `leases`, `addresses` | From one of these tables: `neighbors`, `leases`, or `addresses`, the router's own. |
 
 #### not_seen
 

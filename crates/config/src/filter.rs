@@ -482,7 +482,7 @@ pub struct Reported {
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<String>")]
     pub by: Vec<String>,
-    /// From one of these tables: `neighbors` or `leases`.
+    /// From one of these tables: `neighbors`, `leases`, or `addresses`, the router's own.
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<TableName>")]
     pub from: Vec<TableName>,
@@ -536,6 +536,8 @@ pub enum WayName {
 pub enum TableName {
     Neighbors,
     Leases,
+    /// The router's own addresses, of a plugin with `own_addresses`.
+    Addresses,
 }
 
 impl SeenBy {
@@ -582,6 +584,7 @@ impl SeenBy {
                                 (table, from),
                                 (TableName::Neighbors, Listing::Neighbors)
                                     | (TableName::Leases, Listing::Leases)
+                                    | (TableName::Addresses, Listing::Addresses)
                             )
                         }))
                     && on(interface.as_ref())
@@ -806,6 +809,7 @@ impl fmt::Display for SeenBy {
                     .map(|table| match table {
                         TableName::Neighbors => "neighbors",
                         TableName::Leases => "leases",
+                        TableName::Addresses => "addresses",
                     })
                     .collect();
                 said.push_str(&format!(" from {}", from.join(" or ")));

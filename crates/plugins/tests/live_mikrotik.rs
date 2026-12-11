@@ -46,6 +46,49 @@ async fn it_reads_a_real_router_with_tls_and_without() {
             report.leases.len()
         );
     }
+    // Its own addresses, as tools/live-providers.sh gives it them.
+    if let Some(provider) = settings("IPV6DDNS_LIVE_MIKROTIK") {
+        let mut settings = of(&provider);
+        assert!(
+            Mikrotik::new(&settings).read().await.unwrap().own.is_none(),
+            "only when asked"
+        );
+        settings.own_addresses = Some(
+            serde_json::from_value(json!({
+                "enabled": true,
+                "virtual_macs": { "wg-live": "02:00:00:00:00:99" },
+            }))
+            .unwrap(),
+        );
+        settings.check().unwrap();
+        let report = Mikrotik::new(&settings).read().await.unwrap();
+        let mut own: Vec<String> = report
+            .own
+            .unwrap()
+            .iter()
+            // Its port's own, of QEMU's network, is whatever QEMU gave.
+            .filter(|n| !n.ip.to_string().starts_with("10.0.2."))
+            .map(|n| format!("{} {}", n.ip, n.mac))
+            .collect();
+        own.sort();
+        assert_eq!(
+            own,
+            [
+                "10.9.0.1 02:00:00:00:00:99",
+                "192.0.2.1 02:00:00:00:00:01",
+                "2001:db8:9::1 02:00:00:00:00:01",
+                "fd00:9::1 02:00:00:00:00:99",
+            ],
+            "not the disabled one, nor the invalid one of the bridge that is off"
+        );
+        assert_eq!(
+            report.notes,
+            [
+                "interface wg-other has no MAC, so its addresses are left out (10.8.0.1): give it one in own_addresses.virtual_macs to tell them"
+            ]
+        );
+    }
+
     let Some(mut wrong) = settings("IPV6DDNS_LIVE_MIKROTIK") else {
         return;
     };

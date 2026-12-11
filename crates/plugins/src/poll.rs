@@ -1,8 +1,10 @@
 //! The task of a plugin: it reads its router at once, and then every so often.
 
+use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::time::Duration;
 
-use discovery::{Reporter, Reports};
+use discovery::{Event, Mac, Reporter, Reports};
 use tokio::sync::watch;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 use tokio_util::sync::CancellationToken;
@@ -21,6 +23,10 @@ pub struct Status {
     /// How many neighbors the last reading had.
     pub neighbors: usize,
     pub leases: usize,
+    /// How many of its own addresses the router listed, with `own_addresses`.
+    pub addresses: usize,
+    /// What the last reading could not tell, as an interface whose addresses are left out.
+    pub notes: Vec<String>,
     /// Why the last reading failed: none when it did not.
     pub error: Option<String>,
 }
@@ -29,7 +35,8 @@ pub struct Status {
 ///
 /// A reading that fails tells nothing, and removes nothing: what the last one told stays for
 /// its lifetime, and the next is tried in its turn. An error is logged when it starts, and
-/// when it is over: not at every reading while it lasts.
+/// when it is over: not at every reading while it lasts. An own address of the router that a
+/// reading no longer lists goes at once: the router knows it gone.
 pub async fn run(
     mut source: Box<dyn Source>,
     by: Reporter,
@@ -41,6 +48,7 @@ pub async fn run(
     let mut ticks = interval(every);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failing: Option<String> = None;
+    let mut listed: BTreeSet<(Mac, IpAddr)> = BTreeSet::new();
     loop {
         tokio::select! {
             () = stop.cancelled() => return,
@@ -69,9 +77,28 @@ pub async fn run(
                 }
                 now.neighbors = report.neighbors.len();
                 now.leases = report.leases.len();
+                now.addresses = report.own.as_ref().map_or(0, Vec::len);
                 now.error = None;
+                for note in &report.notes {
+                    if !now.notes.contains(note) {
+                        warn!(plugin = %by.name, "plugin {}: {note}", by.name);
+                    }
+                }
+                now.notes.clone_from(&report.notes);
+                // Own addresses not read this time remove nothing: they stay for their lifetime.
+                let listing: Option<BTreeSet<(Mac, IpAddr)>> = report
+                    .own
+                    .as_ref()
+                    .map(|own| own.iter().map(|own| (own.mac, own.ip)).collect());
                 for event in events(report, &by) {
                     reports.tell(event).await;
+                }
+                if let Some(listing) = listing {
+                    for &(mac, ip) in listed.difference(&listing) {
+                        let by = by.clone();
+                        reports.tell(Event::Unlisted { mac, ip, by }).await;
+                    }
+                    listed = listing;
                 }
             }
             Err(error) => {
@@ -118,7 +145,7 @@ mod tests {
         };
         let good = Report {
             neighbors: vec![neighbor],
-            leases: Vec::new(),
+            ..Report::default()
         };
         let source = Fake(VecDeque::from([
             Ok(good),
@@ -154,6 +181,62 @@ mod tests {
             Some("it did not answer within 30 seconds")
         );
         assert_eq!(status.borrow().readings, 3);
+
+        stop.cancel();
+        plugin.await.unwrap();
+        table.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_own_address_no_longer_listed_goes_at_once_and_one_not_read_stays() {
+        let stop = CancellationToken::new();
+        let (reports, mut hosts, _requests, table) =
+            discovery::start(Config::default(), stop.clone());
+        let own = |ip: &str| Neighbor {
+            mac: crate::mac("2:0:0:0:0:1").unwrap(),
+            ip: ip.parse().unwrap(),
+        };
+        let listing = |own: Option<Vec<Neighbor>>| {
+            Ok(Report {
+                own,
+                notes: vec!["interface wg0 has no MAC".into()],
+                ..Report::default()
+            })
+        };
+        let source = Fake(VecDeque::from([
+            listing(Some(vec![own("2001:db8::1"), own("2001:db8::2")])),
+            listing(None),
+            listing(Some(vec![own("2001:db8::1")])),
+        ]));
+        let (status_tx, mut status) = watch::channel(Status::default());
+        let plugin = tokio::spawn(run(
+            Box::new(source),
+            Reporter::plugin("router", "mikrotik"),
+            Duration::from_secs(60),
+            reports,
+            status_tx,
+            stop.clone(),
+        ));
+
+        status.changed().await.unwrap();
+        assert_eq!(status.borrow().addresses, 2);
+        assert_eq!(status.borrow().notes, ["interface wg0 has no MAC"]);
+        assert_eq!(hosts.changed_since(0).await.unwrap().address_count(), 2);
+
+        status.changed().await.unwrap();
+        assert_eq!(hosts.now().address_count(), 2, "not read: nothing goes");
+
+        status.changed().await.unwrap();
+        assert_eq!(status.borrow().addresses, 1);
+        // The table takes the removal in its turn: wait for the snapshot that has it.
+        let mut generation = 0;
+        loop {
+            let snapshot = hosts.changed_since(generation).await.unwrap();
+            if snapshot.address_count() == 1 {
+                break;
+            }
+            generation = snapshot.generation;
+        }
 
         stop.cancel();
         plugin.await.unwrap();

@@ -52,20 +52,28 @@ RUN apk add --no-cache openssh iproute2 && ssh-keygen -A \
 CMD ["/usr/sbin/sshd", "-D", "-e"]
 DOCKERFILE
 
-docker run -d --rm --name "$prefix-ssh" --cap-add NET_ADMIN -p 127.0.0.1::22/tcp ipv6ddns-live-ssh >/dev/null
+docker run -d --rm --name "$prefix-ssh" --cap-add NET_ADMIN -p 127.0.0.1::22/tcp \
+	--sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.default.disable_ipv6=0 \
+	ipv6ddns-live-ssh >/dev/null
 port=$(docker port "$prefix-ssh" 22/tcp | sed -n 's/.*:\([0-9]*\)$/\1/p' | head -n 1)
 
 ssh-keygen -q -t ed25519 -N '' -f "$work/id"
 docker exec -i "$prefix-ssh" sh -c "echo 'root:$password' | chpasswd 2>/dev/null; mkdir -p /root/.ssh && cat > /root/.ssh/authorized_keys" <"$work/id.pub"
 # What the router knows: a neighbor it confirmed, one it did not, a lease of dnsmasq, and one of
-# Kea, in its memfile as NixOS names it.
+# Kea, in its memfile as NixOS names it. And its own addresses: on an interface with a MAC, on
+# WireGuard's, which has none and is given one, and on a tunnel's, which has none and isn't.
 docker exec "$prefix-ssh" sh -c "
 	ip neigh add 192.0.2.9 lladdr 02:00:00:00:00:09 dev eth0 nud permanent
 	ip neigh add 192.0.2.10 lladdr 02:00:00:00:00:0a dev eth0 nud stale
 	echo '1700003600 02:00:00:00:00:09 192.0.2.9 laptop *' > /tmp/dhcp.leases
 	mkdir -p /var/lib/kea
 	printf '%s\\n' address,hwaddr,client_id,valid_lifetime,expire,subnet_id,fqdn_fwd,fqdn_rev,hostname,state \\
-		192.0.2.20,02:00:00:00:00:14,,86400,1800000000,1,0,0,printer,0 > /var/lib/kea/dhcp4.leases"
+		192.0.2.20,02:00:00:00:00:14,,86400,1800000000,1,0,0,printer,0 > /var/lib/kea/dhcp4.leases
+	ip link add lan0 address 02:00:00:00:00:01 type dummy && ip link set lan0 up
+	ip addr add 192.0.2.1/24 dev lan0 && ip -6 addr add 2001:db8:9::1/64 dev lan0 nodad
+	ip link add wg0 type wireguard && ip link set wg0 up && ip -6 addr add fd00:9::1/64 dev wg0
+	ip link add wan0 type ipip local 127.0.0.1 remote 127.0.0.2 && ip link set wan0 up
+	ip addr add 198.51.100.7/32 dev wan0"
 
 fingerprint() {
 	docker exec "$prefix-ssh" ssh-keygen -lf "/etc/ssh/ssh_host_$1_key.pub" | cut -d' ' -f2

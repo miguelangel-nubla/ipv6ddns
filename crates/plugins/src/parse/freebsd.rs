@@ -1,22 +1,28 @@
-//! A FreeBSD router, as pfSense and OPNsense: its neighbors by `ndp` and `arp`, and the
-//! leases of ISC dhcpd, Kea and dnsmasq.
+//! A FreeBSD router, as pfSense and OPNsense: its neighbors by `ndp` and `arp`, the leases of
+//! ISC dhcpd, Kea and dnsmasq, and its own addresses by `ifconfig -a`.
+
+use std::collections::BTreeSet;
 
 use super::leases;
-use discovery::tables;
+use super::linux::link_local;
+use discovery::{Mac, tables};
 
-use crate::{Neighbor, Report};
+use crate::own::Listed;
+use crate::{Neighbor, Report, address, mac};
 
 const ARP: &str = "--- ipv6ddns arp ---";
 const ISC: &str = "--- ipv6ddns isc ---";
 const KEA: &str = "--- ipv6ddns kea ---";
 const DNSMASQ: &str = "--- ipv6ddns dnsmasq ---";
+const INTERFACES: &str = "--- ipv6ddns interfaces ---";
 
 /// What is run on the router. A file that is not there is no error: the last command ends
 /// well whatever the others did. Kea's lease file cleanup moves its file to `.1` every hour and
 /// merges what was before into `.completed` and then `.2`, so its file of now has only the
 /// leases given or renewed since: its files are read as Kea itself loads them, the oldest
-/// first, and the last row of an address holds.
-pub const COMMAND: &str = "ndp -an; echo '--- ipv6ddns arp ---'; arp -an; echo '--- ipv6ddns isc ---'; cat /var/dhcpd/var/db/dhcpd.leases 2>/dev/null; echo '--- ipv6ddns kea ---'; cat /var/lib/kea/dhcp4.leases.2 /var/lib/kea/dhcp4.leases.completed /var/lib/kea/dhcp4.leases.1 /var/lib/kea/dhcp4.leases /var/lib/kea/dhcp6.leases.2 /var/lib/kea/dhcp6.leases.completed /var/lib/kea/dhcp6.leases.1 /var/lib/kea/dhcp6.leases /var/db/kea/kea-leases4.csv.2 /var/db/kea/kea-leases4.csv.completed /var/db/kea/kea-leases4.csv.1 /var/db/kea/kea-leases4.csv /var/db/kea/kea-leases6.csv.2 /var/db/kea/kea-leases6.csv.completed /var/db/kea/kea-leases6.csv.1 /var/db/kea/kea-leases6.csv 2>/dev/null; echo '--- ipv6ddns dnsmasq ---'; cat /var/db/dnsmasq.leases 2>/dev/null; true";
+/// first, and the last row of an address holds. The interfaces come last: a reader of before
+/// them takes them as dnsmasq's leases, where no line of them is one.
+pub const COMMAND: &str = "ndp -an; echo '--- ipv6ddns arp ---'; arp -an; echo '--- ipv6ddns isc ---'; cat /var/dhcpd/var/db/dhcpd.leases 2>/dev/null; echo '--- ipv6ddns kea ---'; cat /var/lib/kea/dhcp4.leases.2 /var/lib/kea/dhcp4.leases.completed /var/lib/kea/dhcp4.leases.1 /var/lib/kea/dhcp4.leases /var/lib/kea/dhcp6.leases.2 /var/lib/kea/dhcp6.leases.completed /var/lib/kea/dhcp6.leases.1 /var/lib/kea/dhcp6.leases /var/db/kea/kea-leases4.csv.2 /var/db/kea/kea-leases4.csv.completed /var/db/kea/kea-leases4.csv.1 /var/db/kea/kea-leases4.csv /var/db/kea/kea-leases6.csv.2 /var/db/kea/kea-leases6.csv.completed /var/db/kea/kea-leases6.csv.1 /var/db/kea/kea-leases6.csv 2>/dev/null; echo '--- ipv6ddns dnsmasq ---'; cat /var/db/dnsmasq.leases 2>/dev/null; echo '--- ipv6ddns interfaces ---'; ifconfig -a; true";
 
 /// Reads what [`COMMAND`] printed.
 pub fn read(output: &str) -> Report {
@@ -24,13 +30,110 @@ pub fn read(output: &str) -> Report {
     let (ndp, rest) = part(output, ARP);
     let (arp, rest) = part(rest, ISC);
     let (isc, rest) = part(rest, KEA);
-    let (kea, dnsmasq) = part(rest, DNSMASQ);
+    let (kea, rest) = part(rest, DNSMASQ);
+    let (dnsmasq, _) = part(rest, INTERFACES);
     let mut neighbors = self::ndp(ndp);
     neighbors.extend(self::arp(arp));
     let mut leases = leases::isc(isc);
     leases.extend(leases::kea(kea));
     leases.extend(leases::dnsmasq(dnsmasq));
-    Report { neighbors, leases }
+    Report {
+        neighbors,
+        leases,
+        ..Report::default()
+    }
+}
+
+/// The router's own addresses, of what [`COMMAND`] printed: none of a router whose command is
+/// of before them.
+pub fn own(output: &str) -> Option<Vec<Listed>> {
+    output
+        .split_once(INTERFACES)
+        .map(|(_, interfaces)| ifconfig(interfaces))
+}
+
+/// The addresses of `ifconfig -a`, each at its interface's `ether`. An address of CARP, with a
+/// `vhid`, is at CARP's virtual MAC, `00:00:5e:00:01:` and the vhid, while the router is its
+/// master: a backup has it too, and uses it not. Left out: a loopback's, the link-local ones,
+/// which each link has the same of, and those the router doesn't use, `tentative`,
+/// `duplicated` and `detached`.
+pub fn ifconfig(text: &str) -> Vec<Listed> {
+    struct Interface {
+        name: String,
+        loopback: bool,
+        mac: Option<Mac>,
+        masters: BTreeSet<u8>,
+        addresses: Vec<(std::net::IpAddr, Option<u8>)>,
+    }
+    let mut interfaces: Vec<Interface> = Vec::new();
+    for line in text.lines() {
+        if !line.starts_with([' ', '\t']) {
+            // `em0: flags=8843<UP,BROADCAST,...> metric 0 mtu 1500`
+            if let Some((name, rest)) = line.split_once(": ") {
+                interfaces.push(Interface {
+                    name: name.to_string(),
+                    loopback: rest.contains("LOOPBACK"),
+                    mac: None,
+                    masters: BTreeSet::new(),
+                    addresses: Vec::new(),
+                });
+            }
+            continue;
+        }
+        let Some(interface) = interfaces.last_mut() else {
+            continue;
+        };
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let vhid = || {
+            let at = fields.iter().position(|field| *field == "vhid")?;
+            fields.get(at + 1)?.parse::<u8>().ok()
+        };
+        match fields.first().copied() {
+            Some("ether") => {
+                interface.mac = fields
+                    .get(1)
+                    .and_then(|text| mac(text))
+                    .filter(|m| !m.is_zero());
+            }
+            Some("carp:") if fields.get(1) == Some(&"MASTER") => {
+                if let Some(vhid) = vhid() {
+                    interface.masters.insert(vhid);
+                }
+            }
+            Some("inet" | "inet6") => {
+                if fields
+                    .iter()
+                    .any(|flag| ["tentative", "duplicated", "detached"].contains(flag))
+                {
+                    continue;
+                }
+                if let Some(ip) = fields.get(1).and_then(|text| address(text))
+                    && !link_local(ip)
+                {
+                    interface.addresses.push((ip, vhid()));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for interface in interfaces.into_iter().filter(|i| !i.loopback) {
+        for (ip, vhid) in interface.addresses {
+            let mac = match vhid {
+                None => interface.mac,
+                Some(vhid) if interface.masters.contains(&vhid) => {
+                    Some(Mac::new([0, 0, 0x5e, 0, 1, vhid]))
+                }
+                Some(_) => continue,
+            };
+            found.push(Listed {
+                interface: interface.name.clone(),
+                mac,
+                ip,
+            });
+        }
+    }
+    found
 }
 
 /// The neighbors of `ndp -an` that the router confirmed lately.
@@ -57,6 +160,66 @@ fn confirmed(entries: Vec<tables::Entry>) -> Vec<Neighbor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const IFCONFIG: &str = "\
+em0: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu 1500
+\toptions=4e524bb<RXCSUM,TXCSUM,VLAN_MTU,VLAN_HWTAGGING>
+\tether 00:0c:29:aa:bb:cc
+\tinet 192.168.1.2 netmask 0xffffff00 broadcast 192.168.1.255
+\tinet 192.168.1.1 netmask 0xffffff00 broadcast 192.168.1.255 vhid 1
+\tinet 192.168.1.3 netmask 0xffffff00 broadcast 192.168.1.255 vhid 2
+\tinet6 fe80::20c:29ff:feaa:bbcc%em0 prefixlen 64 scopeid 0x1
+\tinet6 2001:db8::2 prefixlen 64
+\tinet6 2001:db8::1 prefixlen 64 vhid 1
+\tinet6 2001:db8::99 prefixlen 64 tentative
+\tcarp: MASTER vhid 1 advbase 1 advskew 0
+\tcarp: BACKUP vhid 2 advbase 1 advskew 100
+\tmedia: Ethernet autoselect (1000baseT <full-duplex>)
+\tstatus: active
+\tnd6 options=21<PERFORMNUD,AUTO_LINKLOCAL>
+lo0: flags=1008049<UP,LOOPBACK,RUNNING,MULTICAST,LOWER_UP> metric 0 mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+\tinet6 ::1 prefixlen 128
+pppoe0: flags=88d1<UP,POINTOPOINT,RUNNING,NOARP,SIMPLEX,MULTICAST> metric 0 mtu 1492
+\tinet 198.51.100.7 --> 198.51.100.1 netmask 0xffffffff
+\tinet6 2001:db8:ff::1 prefixlen 64 detached
+";
+
+    #[test]
+    fn the_own_addresses_are_at_their_interfaces_macs_and_carps_while_master() {
+        let told: Vec<String> = ifconfig(IFCONFIG)
+            .into_iter()
+            .map(|l| {
+                format!(
+                    "{} {} {:?}",
+                    l.interface,
+                    l.ip,
+                    l.mac.map(|m| m.to_string())
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                r#"em0 192.168.1.2 Some("00:0c:29:aa:bb:cc")"#,
+                r#"em0 192.168.1.1 Some("00:00:5e:00:01:01")"#,
+                r#"em0 2001:db8::2 Some("00:0c:29:aa:bb:cc")"#,
+                r#"em0 2001:db8::1 Some("00:00:5e:00:01:01")"#,
+                "pppoe0 198.51.100.7 None",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_interfaces_come_last_and_a_reader_of_before_them_finds_no_lease() {
+        let output = format!("{DNSMASQ}\n{INTERFACES}\n{IFCONFIG}");
+        assert!(read(&output).leases.is_empty());
+        assert_eq!(own(&output).unwrap().len(), 5);
+        assert_eq!(own(DNSMASQ), None);
+        assert!(leases::dnsmasq(IFCONFIG).is_empty());
+        assert!(COMMAND.find(DNSMASQ) < COMMAND.find(INTERFACES));
+        assert!(COMMAND.ends_with("true"));
+    }
 
     fn told(neighbors: Vec<Neighbor>) -> Vec<String> {
         neighbors
