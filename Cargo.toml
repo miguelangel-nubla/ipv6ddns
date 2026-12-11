@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.33.0"
+version = "0.33.1"
 edition = "2024"
 # The version rust-toolchain.toml pins: one version to build and to support.
 rust-version = "1.97"
