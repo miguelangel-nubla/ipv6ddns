@@ -3,11 +3,13 @@
 
 mod duration;
 mod fqdn;
+mod natural;
 mod prefix;
 mod schema;
 mod secret;
 
 pub use duration::{Span, parse_duration};
-pub use fqdn::{Fqdn, ParseFqdnError};
+pub use fqdn::{Fqdn, ParseFqdnError, order as name_order};
+pub use natural::natural;
 pub use prefix::{ParsePrefixError, Prefix};
 pub use secret::Secret;
