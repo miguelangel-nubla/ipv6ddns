@@ -188,10 +188,13 @@ zones:
 
 A self-hosted UniFi Network Application has no API keys: give `username` and `password` instead, of a local user.
 
+Names of your own, as a service's fixed address, are a task's here too, of a [static source](../sources.md#a-name-with-fixed-addresses): the router's zone has no `records` as the resolver's has.
+
 One thing differs from the resolver. The router keeps the records ipv6ddns made. So a host that left while ipv6ddns wasn't running keeps its name on the router until you remove it: see [when a host leaves](../hostnames.md#when-a-host-leaves). The resolver keeps its names in memory, and leaves nothing behind.
 
 ## More
 
 - [Names by the hosts' names](../hostnames.md): the placeholders, and what happens when hosts share a name.
+- [A name with fixed addresses](../sources.md#a-name-with-fixed-addresses): a service's name of your own, in the router's DNS or the resolver's.
 - [The resolver](../resolver.md): more zones, records of your own (`files CNAME nas`), encrypted upstream servers, and the cache.
 - [Discovery](../discovery.md): how hosts and their names are found.
