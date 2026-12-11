@@ -67,6 +67,22 @@ fn label(snapshot: &Snapshot, mac: Mac) -> (Role, String) {
         )
 }
 
+/// Those hosts as a list calls them, in the order of the discovery's section, so that a host has
+/// the same place in both: those with a name first, by it, then the others, by their address.
+fn labels(snapshot: &Snapshot, macs: impl IntoIterator<Item = Mac>) -> Vec<(Role, String)> {
+    use std::cmp::Ordering::{Greater, Less};
+    let mut macs: Vec<Mac> = macs.into_iter().collect();
+    macs.sort_by(
+        |a, b| match (snapshot.hosts.get(a), snapshot.hosts.get(b)) {
+            (Some(x), Some(y)) => crate::report::host_order(x, y),
+            (Some(_), None) => Less,
+            (None, Some(_)) => Greater,
+            (None, None) => a.cmp(b),
+        },
+    );
+    macs.into_iter().map(|mac| label(snapshot, mac)).collect()
+}
+
 /// Some of the hosts, by name, and how many more, each on a line of its own.
 fn listed(line: Line, labels: &[(Role, String)]) -> Line {
     let mut items: Vec<Line> = labels
@@ -112,8 +128,7 @@ pub fn tasks(state: &State, snapshot: &Snapshot) -> Option<Line> {
                 .iter()
                 .enumerate()
                 .map(|(i, macs)| {
-                    let labels: Vec<(Role, String)> =
-                        macs.iter().map(|mac| label(snapshot, *mac)).collect();
+                    let labels = labels(snapshot, macs.iter().copied());
                     let head = Line::new(format!("filter {}: took {}", i + 1, hosts(macs.len())));
                     if labels.is_empty() {
                         head
@@ -123,25 +138,25 @@ pub fn tasks(state: &State, snapshot: &Snapshot) -> Option<Line> {
                 })
                 .collect();
             // The hosts left, by the filter and the reason that came nearest, the most first.
-            let mut reasons: Vec<(String, Vec<(Role, String)>)> = Vec::new();
+            let mut reasons: Vec<(String, Vec<Mac>)> = Vec::new();
             for (mac, near) in &sorted.left {
                 let why = near.as_ref().map_or_else(
                     || "it has no address".to_string(),
                     |(i, why)| format!("filter {}: {why}", i + 1),
                 );
-                let host = label(snapshot, *mac);
                 match reasons.iter_mut().find(|(said, _)| *said == why) {
-                    Some((_, of)) => of.push(host),
-                    None => reasons.push((why, vec![host])),
+                    Some((_, of)) => of.push(*mac),
+                    None => reasons.push((why, vec![*mac])),
                 }
             }
             reasons.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then_with(|| a.0.cmp(&b.0)));
             if !reasons.is_empty() {
                 let left = reasons
-                    .iter()
+                    .into_iter()
                     .map(|(why, of)| {
                         // The hosts in their colors, among the detail.
-                        listed(Line::quiet(format!("{why} ({}):", hosts(of.len()))), of)
+                        let head = Line::quiet(format!("{why} ({}):", hosts(of.len())));
+                        listed(head, &labels(snapshot, of))
                     })
                     .collect();
                 lines.push(Line::new(format!("left {}:", hosts(sorted.left.len()))).with(left));
@@ -314,6 +329,62 @@ Tasks:
             }})
         );
         stop.cancel();
+    }
+
+    #[test]
+    fn a_tasks_hosts_are_listed_as_the_discovery_lists_them_those_with_a_name_first() {
+        use discovery::{
+            Claim, Event, Interface, NameOrigin, Origin, Protocol, Sighting, Table, Way, Whose,
+        };
+        let mac = |last: u8| Mac::new([0, 0x11, 0x22, 0x33, 0x44, last]);
+        let mut table = Table::new(discovery::Config::default());
+        let now = tokio::time::Instant::now();
+        let on = Interface::new("eth0");
+        let seen = [
+            (0x01, "fd00::1"),
+            (0x02, "192.168.1.2"),
+            (0x03, "fd00::3"),
+            (0x04, "fd00::4"),
+            (0x05, "fd00::5"),
+        ];
+        for (last, ip) in seen {
+            let origin = Origin::Protocol {
+                protocol: Protocol::Ndp,
+                way: Way::Answered,
+                on: on.clone(),
+            };
+            let sighting = Sighting::now(mac(last), ip.parse().unwrap(), origin);
+            table.apply(Event::Seen(sighting), now);
+        }
+        for (last, name) in [(0x03, "zeta"), (0x04, "alpha10"), (0x05, "alpha2")] {
+            let origin = NameOrigin::Protocol {
+                protocol: Protocol::Mdns,
+                on: Some(on.clone()),
+            };
+            let claim = Claim {
+                name: name.to_string(),
+                origin,
+                whose: Whose::Mac(mac(last)),
+                lifetime: None,
+            };
+            table.apply(Event::Name(claim), now);
+        }
+        let snapshot = table.snapshot();
+        let told: Vec<String> = labels(&snapshot, (1..=5).map(mac))
+            .into_iter()
+            .map(|(_, label)| label)
+            .collect();
+        assert_eq!(
+            told,
+            [
+                "alpha2",
+                "alpha10",
+                "zeta",
+                "00:11:22:33:44:02",
+                "00:11:22:33:44:01"
+            ],
+            "by name, then by address, IPv4 first"
+        );
     }
 
     #[test]
