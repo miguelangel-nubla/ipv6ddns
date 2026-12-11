@@ -292,7 +292,7 @@ The report, `--live` and `/status.json` say what the tasks made of each address,
 
 Under each address of the hosts found are the tasks that took it, as `task nas:`, each with the names the address went to under it, one on each line. Under one that no task took is `taken by no task`. A name is in full where the configuration says its zone's name. `/status.json` has them as each address's `taken`, a list of `task`, `zone`, as the configuration calls it, and `name`.
 
-The report's `Tasks:` section has, for each task, how many hosts each filter took, by the first filter that took one of their addresses, and the hosts it took nothing of, by reason. A host's reason is that of the filter that came nearest to taking one of its addresses: the one that got furthest through its rules, in the order a filter tests them: `mac`, `mac_type`, `self`, `service`, then the address's `family`, link-local, `type`, `prefix`, `mask`, `seen`, `not_seen`, and last `prefix_source`.
+The report's `Tasks:` section has, for each task, how many hosts each filter took, by the first filter that took one of their addresses, and the hosts it took nothing of, by reason. A host's reason is that of the filter that came nearest to taking one of its addresses: the one that got furthest through its rules, in the order a filter tests them: `mac`, `mac_type`, `self`, `service`, then the address's `family`, link-local, `type`, `prefix`, `mask`, `seen`, `not_seen`, and last `prefix_source`. A host is called by its first name, or by its MAC when it has none, and each list has its hosts in the order of the [discovery section](discovery.md#names): those with a name first, A to Z, then the others, by their address. After six hosts, a list says how many more there are.
 
 ```text
 Tasks:
