@@ -68,8 +68,12 @@ fn shown(by: &Teller, now: Instant) -> (Teller, bool) {
     match by {
         Teller::Advertised { preferred, .. } => {
             let mut plain = by.clone();
-            if let Teller::Advertised { preferred, .. } = &mut plain {
+            if let Teller::Advertised {
+                preferred, valid, ..
+            } = &mut plain
+            {
                 *preferred = None;
+                *valid = None;
             }
             (plain, preferred.is_some_and(|until| until <= now))
         }
@@ -207,6 +211,7 @@ impl Prefixes {
                 managed: advertisement.managed,
                 router: advertisement.router,
                 preferred: said.preferred.map(|left| now + left.min(ADVERTISED_MOST)),
+                valid: said.valid.and_then(|left| now.checked_add(left)),
             };
             if said.valid == Some(Duration::ZERO) {
                 self.drop_where(
