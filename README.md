@@ -49,7 +49,7 @@ Under the hosts found, the two times of each name and address are how long ago i
 3. **Sources** add addresses that have no MAC: the network's public IPv4, a command's output, or a Home Assistant entity.
 4. **The names are kept up to date** wherever you choose, as the addresses change:
    - at a DNS provider, a router or the DNS server you already run: Cloudflare, Route 53, deSEC, Hetzner, Porkbun, DigitalOcean, Gandi, OVH, DuckDNS, MikroTik, OpenWrt, pfSense, OPNsense, UniFi, AdGuard Home, Pi-hole, Technitium, Windows DNS, Gravity, and any server that takes RFC 2136 updates, such as BIND;
-   - or in a zone of ipv6ddns's own [resolver](docs/resolver.md), which the LAN's devices query.
+   - or in ipv6ddns itself, which is then the LAN's DNS server: its [resolver](docs/resolver.md) answers the names to the devices that use it, and asks an upstream server for every other name.
 
 [How it works](docs/how-it-works.md) explains the problem with DDNS on IPv6, why ipv6ddns is designed this way, and what else it can do, such as a name on a network with several ISPs: see [multi-WAN](docs/guides/multi-wan.md).
 
