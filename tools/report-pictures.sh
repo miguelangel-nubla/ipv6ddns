@@ -1,7 +1,8 @@
 #!/bin/sh
 # The sources of the report's pictures, docs/images/*.report, of a real run: ipv6ddns on a link
 # of network namespaces, in a privileged container that is removed at the end, with two hosts
-# of documentation's addresses and MACs, so that nothing of a real network is in them. Its
+# and a router that advertises the link's network, of documentation's addresses and MACs, so
+# that nothing of a real network is in them. Its
 # page at / is kept, the lines of its <pre>; cargo xtask pictures draws them.
 #
 #   tools/report-pictures.sh [binary]
@@ -23,7 +24,7 @@ binary=${1:-binaries/$target/ipv6ddns}
 
 docker run --rm --privileged -v "$PWD/$binary":/usr/local/bin/ipv6ddns:ro -v "$PWD/docs/images":/out debian:stable sh -euc '
 	apt-get update -qq >/dev/null
-	apt-get install -yqq --no-install-recommends iproute2 avahi-daemon curl dnsutils ca-certificates >/dev/null 2>&1
+	apt-get install -yqq --no-install-recommends iproute2 avahi-daemon radvd procps curl dnsutils ca-certificates >/dev/null 2>&1
 	echo 0 >/proc/sys/net/ipv6/conf/all/disable_ipv6
 	echo 0 >/proc/sys/net/ipv6/conf/default/disable_ipv6
 
@@ -51,6 +52,12 @@ docker run --rm --privileged -v "$PWD/$binary":/usr/local/bin/ipv6ddns:ro -v "$P
 	}
 	host nas 00:11:22:33:44:55 192.168.1.50 fd12:3456:789a::50
 	host laptop 00:11:22:33:44:66 192.168.1.60 fd12:3456:789a::60
+	# The router: a host that forwards, and advertises the network of the link. The hosts have
+	# their addresses already, so it leaves them to: the picture has those written here alone.
+	host router 00:11:22:33:44:01 192.168.1.1 fd12:3456:789a::1
+	ip netns exec router sysctl -qw net.ipv6.conf.all.forwarding=1
+	printf "interface eth0 {\n\tAdvSendAdvert on;\n\tMaxRtrAdvInterval 30;\n\tprefix fd12:3456:789a::/64 {\n\t\tAdvOnLink on;\n\t\tAdvAutonomous off;\n\t};\n};\n" >/tmp/radvd.conf
+	ip netns exec router radvd -C /tmp/radvd.conf -p /tmp/radvd.pid -m stderr
 
 	common="
 discovery:
@@ -107,7 +114,9 @@ state_dir: /tmp/state
 		for _ in $(seq 20); do
 			ip netns exec nas ping -c1 -W1 192.168.1.2 >/dev/null 2>&1 || true
 			ip netns exec laptop ping -c1 -W1 192.168.1.2 >/dev/null 2>&1 || true
-			if curl -fsS http://127.0.0.1:8053/status.txt | grep -q "laptop.lan.example.com:$"; then break; fi
+			ip netns exec router ping -c1 -W1 192.168.1.2 >/dev/null 2>&1 || true
+			if curl -fsS http://127.0.0.1:8053/status.txt | grep -q "laptop.lan.example.com:$" &&
+				curl -fsS http://127.0.0.1:8053/status.txt | grep -q "of router$"; then break; fi
 			sleep 2
 		done
 		for name in nas.lan.example.com laptop.lan.example.com example.com example.com nothing.lan.example.com; do
