@@ -9,7 +9,7 @@ This guide adds to [a public name for any device, over IPv6](public-ipv6-names.m
 Your router gets a prefix from each ISP and announces all of them on the LAN. A device makes an address in each, so with two ISPs the NAS has two global addresses, say `2001:db8:a123::5` from ISP A and `2001:db8:b456::5` from ISP B. ipv6ddns finds both, and the name gets both AAAA records.
 
 - **A client connects to one of them.** Each address arrives over its own ISP. A browser tries the addresses together and takes whichever answers first, so it uses whichever connection is up within a second or so. Other clients try them in order, and may wait for a timeout on an address that doesn't answer before trying the next one.
-- **When an ISP goes down, its addresses leave the name**, as soon as your router says so. A router that advertises the dead ISP's network as no longer preferred has its addresses out of the name at once. One that says nothing leaves them there until the devices drop them: see [below](#what-the-router-says-when-an-isp-goes-down).
+- **When an ISP goes down, its addresses leave the name**, as soon as your router says so. A router that advertises the dead ISP's network as no longer preferred, or takes it back, has its addresses out of the name at once. One that says nothing leaves them there until the devices drop them: see [below](#what-the-router-says-when-an-isp-goes-down).
 - **A backup connection's addresses are left out too**, where the router advertises a backup's network as no longer preferred while the main one works. The name then has the addresses of the connection in use, and follows it when they switch.
 - **When the ISP is back,** the devices make their addresses in its prefix again, a new one if the ISP gave a new prefix, and the name gets them.
 
@@ -67,12 +67,12 @@ A device keeps an address until the lifetime the router advertised for its netwo
 What the router does when an ISP goes down varies:
 
 - **It deprecates the prefix**, advertising it with a preferred lifetime of 0. The devices keep their addresses in it, for up to its valid lifetime, but stop using them for new connections. ipv6ddns shows those addresses as [`deprecated`](../filtering.md#address) and takes them out of the name at once. This is what you want.
-- **It withdraws the prefix**, advertising it with a valid lifetime of 0. ipv6ddns then forgets the network, and the addresses stay in the name until the devices drop them: a device keeps an address of a withdrawn network for up to two hours, as the standard has it, and the name follows within `lifetime` of that.
+- **It withdraws the prefix**, advertising it with a valid lifetime of 0. A device keeps an address of a withdrawn network for up to two hours, as the standard has it. ipv6ddns keeps the network for as long, shown as `withdrawn`, and takes its addresses out of the name at once, as above.
 - **It does nothing**, and the devices keep the prefix until its valid lifetime ends. The addresses stay in the name until then.
 
 To find out, unplug one ISP and look at the report after a minute. A network marked `! no longer preferred`, with its addresses shown `deprecated` and `taken by no task`, is handled. Otherwise, in the router's settings for router advertisements or DHCPv6:
 
-- Have it deprecate the prefix of an interface that goes down, if it has the option: a preferred lifetime of 0, with a valid lifetime that is not.
+- Have it deprecate or withdraw the prefix of an interface that goes down, if it has the option.
 - Otherwise, lower the valid lifetime it advertises, for example to 30 minutes. The router advertises again every few minutes while the ISP is up, so the devices keep their addresses; when it stops, they drop them within that time.
 
 To publish a backup connection's addresses while it is not in use, a filter asks for them: see [`deprecated`](../filtering.md#address).

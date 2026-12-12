@@ -1106,9 +1106,14 @@ fn networks(state: &State, now: Instant) -> Option<Line> {
                     // What the router says, where the time before it is how long the network
                     // is kept without hearing of it again.
                     if let discovery::Teller::Advertised { valid, .. } = &told.by {
-                        words += &valid.map_or("  valid for ever".to_string(), |until| {
-                            format!("  valid {}", lasting(until.saturating_duration_since(now)))
-                        });
+                        words += &match valid {
+                            None => "  valid for ever".to_string(),
+                            // The router took it back: it says it holds no longer.
+                            Some(until) if *until <= now => "  withdrawn".to_string(),
+                            Some(until) => {
+                                format!("  valid {}", lasting(until.saturating_duration_since(now)))
+                            }
+                        };
                     }
                     let line = line.pad(66).part(
                         Role::Quiet,
@@ -3103,6 +3108,43 @@ blocklists:
         assert_eq!(squeezed[4], "2001:db8:2::/64 of router-9", "{drawn}");
         assert_eq!(
             squeezed[5], "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac valid 1d0h",
+            "{drawn}"
+        );
+        // The router takes the second back: it is kept, and said to be on its way out.
+        reports
+            .tell(discovery::Event::Advertised(discovery::Advertisement {
+                on: discovery::Interface::new("eth0"),
+                from: "fe80::1".parse().unwrap(),
+                mac: Some(router),
+                router: false,
+                managed: false,
+                prefixes: vec![discovery::Advertised {
+                    valid: Some(Duration::ZERO),
+                    ..said("2001:db8:2::")
+                }],
+            }))
+            .await;
+        let taken_back = |snapshot: &discovery::Snapshot| {
+            snapshot.prefixes[&network("2001:db8:2::")]
+                .told
+                .iter()
+                .any(|told| {
+                    matches!(&told.by, discovery::Teller::Advertised { valid: Some(until), .. } if *until <= Instant::now())
+                })
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !taken_back(&state.hosts.now()) {
+                state.hosts.next().await;
+            }
+        })
+        .await
+        .expect("the network is not taken back");
+        let drawn = text(&[networks(&state, Instant::now()).unwrap()]);
+        assert!(
+            drawn.lines().any(|line| {
+                line.split_whitespace().collect::<Vec<_>>().join(" ")
+                    == "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac withdrawn ! no longer preferred"
+            }),
             "{drawn}"
         );
         stop.cancel();
