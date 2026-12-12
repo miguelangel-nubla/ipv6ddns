@@ -122,30 +122,39 @@ A name template has no placeholder of a host's services: `{hostname}`, `{mac}` a
 | `eui64` | An IPv6 address whose last half is made from the host's MAC, which is stable |
 | `random` | An IPv6 address whose last half is not made from the MAC. It's a privacy address, or a stable address made another way, as most systems make them now |
 | `temporary` | A privacy address of this machine, which its system marks as temporary and replaces every day or so. Known only for the [`self`](#self) addresses |
-| `deprecated` | An IPv6 address of a [network](discovery.md#networks) on its way out: a router advertises the network as no longer preferred, and none as preferred still |
+| `deprecated` | An IPv6 address of a [network](discovery.md#networks) on its way out: a router advertises the network as no longer preferred, and none as preferred still. Left out unless asked for: see below |
 
 The report's discovery section and `--live` show each address with the kinds it is of, after its times, and `/status.json` has them as the address's `types`. They are told by the same test a filter's `type` uses, so an address shown `global eui64` is one that `type` `global`, and `type` `eui64`, take. An address can be of several, shown in the order of this table: `global`, `private`, `ula`, `cgnat`, `link_local`, `eui64`, `random`, `temporary`, `deprecated`.
 
-**`deprecated`** is for a provider that changes the prefix, as with each new PPPoE session. The router then advertises the old network as no longer preferred, for two hours or so, and the hosts keep their addresses in it for that long, though nothing reaches them from outside any more. `"!deprecated"` leaves those out as soon as the router says so:
+A link-local address goes to no name unless a filter asks for it, with `link_local` in its `type`: a name with it would be of no use to anyone on another link.
+
+**A `deprecated` address goes to no name either**, unless a filter asks for it with `deprecated` in its `type`. Nothing needs to be written for that. It is for a provider that changes the prefix, as with each new PPPoE session: the router then advertises the old network as no longer preferred, for two hours or so, and the hosts keep their addresses in it for that long, though nothing reaches them from outside any more. Such an address leaves its names as soon as the router says so.
+
+- **It is known only of a network whose router ipv6ddns hears**, on the links discovery runs on. An address in a network nobody advertised, or of a link only a plugin reaches, is never `deprecated`, and is taken as before.
+- **A network that another router advertises as preferred still is not on its way out**, and its addresses are taken.
+- **Deprecated is not always dead.** A router of a backup line may advertise its network as no longer preferred all the time, so that the hosts have an address of that line and don't use it while the main line works. Such an address is reached from outside through the backup line, and it is left out by default too: a name then has the addresses of the line in use alone, and follows it when the lines switch.
+- **To publish the addresses of a backup line**, ask for them. `deprecated` in `type` takes only those, as every kind does, so a name of both the lines takes two filters:
 
 <!-- part -->
 ```yaml
 tasks:
-  nas:
+  nas-every-line:
     hosts:
+      # The address of the line in use
       - mac: 00:11:22:33:44:55
         address:
           type:
             - global
-            - "!deprecated"
+      # And those of the lines that are not
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+            - deprecated
     names:
       home:
         - nas
 ```
-
-It is known only of a network whose router ipv6ddns hears: on the links discovery runs on. An address in a network nobody advertised, or of a link only a plugin reaches, is not `deprecated`.
-
-A link-local address goes to no name unless a filter asks for it, with `link_local` in its `type`: a name with it would be of no use to anyone on another link.
 
 **`mask`** is a bitwise match. In the bits that `MASK` sets, the address must equal `VALUE`.
 
@@ -312,7 +321,7 @@ The report, `--live` and `/status.json` say what the tasks made of each address,
 
 Under each address of the hosts found are the tasks that took it, as `task nas:`, each with the names the address went to under it, one on each line. Under one that no task took is `taken by no task`. A name is in full where the configuration says its zone's name. `/status.json` has them as each address's `taken`, a list of `task`, `zone`, as the configuration calls it, and `name`.
 
-The report's `Tasks:` section has, for each task, how many hosts each filter took, by the first filter that took one of their addresses, and the hosts it took nothing of, by reason. A host's reason is that of the filter that came nearest to taking one of its addresses: the one that got furthest through its rules, in the order a filter tests them: `mac`, `mac_type`, `self`, `service`, then the address's `family`, link-local, `type`, `prefix`, `mask`, `seen`, `not_seen`, and last `prefix_source`. A host is called by its first name, or by its MAC when it has none, and each list has its hosts in the order of the [discovery section](discovery.md#names): those with a name first, A to Z, then the others, by their address. After six hosts, a list says how many more there are.
+The report's `Tasks:` section has, for each task, how many hosts each filter took, by the first filter that took one of their addresses, and the hosts it took nothing of, by reason. A host's reason is that of the filter that came nearest to taking one of its addresses: the one that got furthest through its rules, in the order a filter tests them: `mac`, `mac_type`, `self`, `service`, then the address's `family`, link-local, `type`, deprecated, `prefix`, `mask`, `seen`, `not_seen`, and last `prefix_source`. A host is called by its first name, or by its MAC when it has none, and each list has its hosts in the order of the [discovery section](discovery.md#names): those with a name first, A to Z, then the others, by their address. After six hosts, a list says how many more there are.
 
 ```text
 Tasks:
