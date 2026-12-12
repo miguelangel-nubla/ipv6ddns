@@ -683,7 +683,8 @@ tasks:
   web:
     hosts:
       - address:
-          prefix_source: router
+          prefix:
+            source: router
     sources:
       - wan
       - fixed
@@ -705,8 +706,9 @@ tasks:
     assert_eq!(
         config.tasks["web"].hosts[0]
             .address
-            .prefix_source
-            .as_deref(),
+            .prefix
+            .as_ref()
+            .and_then(|prefix| prefix.source.as_deref()),
         Some("router")
     );
 }
@@ -763,9 +765,26 @@ tasks:
   rule:
     hosts:
       - address:
-          prefix_source: j
+          prefix:
+            source: j
       - address:
-          prefix_source: lan
+          prefix:
+            source: lan
+            plugin: router
+    names:
+      public:
+        - www
+  old:
+    hosts:
+      - address:
+          prefix_source: i
+    names:
+      public:
+        - www
+  empty:
+    hosts:
+      - address:
+          prefix: {}
     names:
       public:
         - www
@@ -796,8 +815,11 @@ tasks:
             "sources.i.password: it is missing, and no key's permission of addresses names the source: write the password its router sends, or such a permission",
             "tasks.none.hosts: it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:",
             "tasks.other.sources[0]: there is no source wan: the sources are a, b, g,h, i, c, d, e, f, j",
-            "tasks.rule.hosts[0].address.prefix_source: the source j is of type dns, which has no prefix: only a push source has one, sent by its router",
-            "tasks.rule.hosts[1].address.prefix_source: there is no source lan: write the name of a push source of sources:",
+            "tasks.rule.hosts[0].address.prefix.source: the source j is of type dns, which has no prefix: only a push source has one, sent by its router",
+            "tasks.rule.hosts[1].address.prefix.plugin: there is no plugin router: there are no plugins: write one under plugins:",
+            "tasks.rule.hosts[1].address.prefix.source: there is no source lan: write the name of a push source of sources:",
+            "tasks.old.hosts[0].address.prefix_source: prefix_source is now source under prefix: write prefix: and, under it, source: with the source's name. No address is in it until the router sends its prefix, and no IPv4 address",
+            "tasks.empty.hosts[0].address.prefix: a prefix has nothing in it: write a network, as 2001:db8::/32, or address, source or plugin",
             "tasks.template.sources: the task's names are all templates, which a host fills in, and a source has no host: so its addresses would go to no name. Write a name as it is, as - www",
         ]
     );

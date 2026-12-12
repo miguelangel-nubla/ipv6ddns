@@ -4165,22 +4165,13 @@
         "prefix": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Network"
+              "$ref": "#/$defs/PrefixFilter"
             },
             {
               "type": "null"
             }
           ],
-          "description": "It is in this network.",
-          "default": null
-        },
-        "prefix_source": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "It is in the IPv6 prefix that the router of this push source sent last: an IPv4 address\npasses, and every address until the router sends one.",
-          "default": null
+          "description": "It is in this network: one written as it is, as `2001:db8::/32`, or `address`, `source`\nand `plugin`, for the network a router has now."
         },
         "mask": {
           "type": "array",
@@ -4236,9 +4227,62 @@
         "!deprecated"
       ]
     },
+    "PrefixFilter": {
+      "description": "A network, or `address`, `source` and `plugin`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Network"
+        },
+        {
+          "$ref": "#/$defs/PrefixWritten"
+        }
+      ]
+    },
     "Network": {
       "description": "A network, as `2001:db8::/32` or `192.168.1.0/24`: an address alone is that one address.",
       "type": "string"
+    },
+    "PrefixWritten": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Network"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "It is in this network, as `2001:db8::/32`.",
+          "default": null
+        },
+        "source": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "It is in the IPv6 prefix that the router of this push source sent last. No address is,\nuntil the router sends one, and no IPv4 address.",
+          "default": null
+        },
+        "plugin": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ],
+          "description": "It is in an IPv6 network that the router of one of these plugins advertises: one whose\nadvertisement is heard from the router, or that the plugin reads of it. No IPv4 address\nis.",
+          "default": []
+        }
+      },
+      "description": "A filter of networks written out."
     },
     "MaskedAddress": {
       "description": "An address and a mask, of one family, as `::1/::ffff:ffff:ffff:ffff`.",

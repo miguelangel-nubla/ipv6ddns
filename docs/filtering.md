@@ -99,16 +99,13 @@ A name template has no placeholder of a host's services: `{hostname}`, `{mac}` a
 |---|---|---|
 | `family` | A list of `4` and `6` | An address of one of these families. Default: both |
 | `type` | A list of kinds | An address of every kind in the list, and of none written with a `!` |
-| `prefix` | One network | An address inside it |
-| `prefix_source` | A push source | An address inside the IPv6 prefix that source's router sent last |
+| `prefix` | One network, or `address`, `source` and `plugin` | An address inside it: see [`prefix`](#prefix) |
 | `mask` | A list of `VALUE/MASK` | An address that matches every one of them |
 | `seen`, `not_seen` | Lists of ways | An address by how it was seen: see [`seen`](#seen-and-not_seen) |
 
 **`family`** is both by default: a filter that names a device's MAC takes its IPv4 addresses and its IPv6 ones. For a public zone, take `type` `global`, which keeps only the addresses the internet reaches, and drops a private IPv4, a CGNAT one, a ULA and a link-local address. Give `4` or `6` for one family alone. For example, `family` `4` with `type` `private` takes a device's `192.168.x.x` address, for a local DNS.
 
-**`prefix`** is a network, for example `2001:db8::/32`. The address must be inside it.
-
-**`prefix_source`** names a [push source](sources.md#a-routers-updates) whose router sends the prefix of its LAN with its updates. An IPv6 address must be inside that prefix, which follows the router when the ISP changes it. An IPv4 address passes, and so does every address until the router has sent a prefix.
+**`prefix`** is a network the address must be inside: one written as it is, such as `2001:db8::/32`, or the one a router has now. See [`prefix`](#prefix).
 
 **`type`** takes these kinds. Write `!kind` for "not of this kind", for example `!temporary`. The most common use is `global`, for public addresses only.
 
@@ -170,6 +167,72 @@ tasks:
 | The last group `5` | `::5/::ffff` |
 | Subnet `42` and interface ID `::5`, under any prefix the ISP delegates | `0:0:0:42::5/0:0:0:ffff:ffff:ffff:ffff:ffff` |
 | The IPv4 addresses ending in `.5` | `0.0.0.5/0.0.0.255` |
+
+## `prefix`
+
+`prefix` takes an address by the network it is in. Written as one network, the address must be inside it:
+
+<!-- part -->
+```yaml
+tasks:
+  web:
+    hosts:
+      - address:
+          prefix: 2001:db8::/32
+    names:
+      home:
+        - web
+```
+
+A provider changes the prefix it gives, so a network written out stops matching. Written as a block, `prefix` takes the network a router has now, whatever it is:
+
+| Key | Takes | Matches |
+|---|---|---|
+| `address` | One network | An address inside it: the same as the network written alone |
+| `source` | A push source | An address inside the IPv6 prefix that source's router sent last |
+| `plugin` | A plugin, or a list of them | An address inside an IPv6 network that the router of one of them advertises |
+
+An address must be inside every one that is written. `source` and `plugin` are of IPv6 networks, so no IPv4 address is inside them: give the IPv4 addresses a filter of their own, if the name is to have them.
+
+**`source`** names a [push source](sources.md#a-routers-updates) whose router sends the prefix of its LAN with its updates. No address is inside it until the router has sent one. It is for a router ipv6ddns can't hear, as when it runs somewhere else: on the router's own link, a prefix that changed is told by the router's advertisements, and the old addresses are [`deprecated`](#address) with nothing written.
+
+**`plugin`** names a [plugin](discovery.md#plugins) under `plugins:`, and takes the addresses in the [networks](discovery.md#networks) that plugin's router advertises to its hosts. With several lines to the internet, each through its own router, a device has an address of each line, and this tells them apart:
+
+<!-- part -->
+```yaml
+plugins:
+  fibre:
+    type: mikrotik
+    address: 192.168.1.1
+    username: ipv6ddns
+    password: ${FIBRE_PASSWORD}
+    own_addresses:
+      enabled: true
+  satellite:
+    type: mikrotik
+    address: 192.168.1.2
+    username: ipv6ddns
+    password: ${SATELLITE_PASSWORD}
+    own_addresses:
+      enabled: true
+tasks:
+  nas-satellite:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+          prefix:
+            plugin: satellite
+    names:
+      home:
+        - nas.satellite
+```
+
+- **A network is the plugin's router's** when its advertisement is heard from a MAC of that router, or when the plugin reads it of one of the router's interfaces and doesn't say the router leaves it unadvertised. The plugin needs [`own_addresses`](discovery.md#the-routers-own-addresses): that is how the router's MACs and networks are known.
+- **The report's `Networks:` section** shows each network with the routers it is of, by these names.
+- **A line that is not in use is left out, as everywhere.** A backup line's router usually advertises its network as no longer preferred, so the device's address of it is [`deprecated`](#address), and no filter takes one unless its `type` asks. The name above then has the address only while the satellite line is the one in use. For a name that has it always, write the filter twice, once with `deprecated` in its `type`.
+- **A router that stops advertising** has its network forgotten two hours later at most, and the name is then empty, unless the plugin still reads the network of it.
 
 ## `seen` and `not_seen`
 
@@ -321,7 +384,7 @@ The report, `--live` and `/status.json` say what the tasks made of each address,
 
 Under each address of the hosts found are the tasks that took it, as `task nas:`, each with the names the address went to under it, one on each line. Under one that no task took is `taken by no task`. A name is in full where the configuration says its zone's name. `/status.json` has them as each address's `taken`, a list of `task`, `zone`, as the configuration calls it, and `name`.
 
-The report's `Tasks:` section has, for each task, how many hosts each filter took, by the first filter that took one of their addresses, and the hosts it took nothing of, by reason. A host's reason is that of the filter that came nearest to taking one of its addresses: the one that got furthest through its rules, in the order a filter tests them: `mac`, `mac_type`, `self`, `service`, then the address's `family`, link-local, `type`, deprecated, `prefix`, `mask`, `seen`, `not_seen`, and last `prefix_source`. A host is called by its first name, or by its MAC when it has none, and each list has its hosts in the order of the [discovery section](discovery.md#names): those with a name first, A to Z, then the others, by their address. After six hosts, a list says how many more there are.
+The report's `Tasks:` section has, for each task, how many hosts each filter took, by the first filter that took one of their addresses, and the hosts it took nothing of, by reason. A host's reason is that of the filter that came nearest to taking one of its addresses: the one that got furthest through its rules, in the order a filter tests them: `mac`, `mac_type`, `self`, `service`, then the address's `family`, link-local, `type`, deprecated, `prefix`, `mask`, `seen`, `not_seen`, and last `prefix`'s `source` and `plugin`. A host is called by its first name, or by its MAC when it has none, and each list has its hosts in the order of the [discovery section](discovery.md#names): those with a name first, A to Z, then the others, by their address. After six hosts, a list says how many more there are.
 
 ```text
 Tasks:
