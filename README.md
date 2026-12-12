@@ -55,16 +55,26 @@ Under the hosts found, the two times of each name and address are how long ago i
 
 ## Quick start
 
-This `config.yaml` keeps one server's global addresses at Cloudflare:
+This `config.yaml` keeps one server's global addresses at Cloudflare, for the internet, and answers the LAN for its name there, with every address it has:
 
 ```yaml
 listeners:
+  lan:
+    listen:
+      - dns://192.168.1.0/24   # the LAN: DNS, on this machine's address in it
   web:
     listen:
       - http://127.0.0.1:8053
 web:
   listeners:
     - web
+
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream:
+      - 9.9.9.9                # asked for every other name
 
 tasks:
   webserver:
@@ -75,7 +85,13 @@ tasks:
             - global
     names:
       cloudflare:
-        - www           # www.example.com
+        - www                  # www.example.com
+  webserver-lan:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      lan:
+        - www                  # www.lan.example.com
 
 zones:
   cloudflare:
@@ -83,9 +99,14 @@ zones:
     token: ${CLOUDFLARE_TOKEN}
     zone: example.com
     ttl: 1h
+  lan:
+    provider: resolver         # answered by ipv6ddns itself
+    zone: lan.example.com
 ```
 
 Run it with Docker, on the host's network and with `CLOUDFLARE_TOKEN` in its environment: see [installation](docs/installation.md#with-docker-compose). The report is then at `http://127.0.0.1:8053`.
+
+The devices of the LAN get `www.lan.example.com` once they ask this machine: give them its address as their DNS server, in the router's DHCP settings. The [resolver](docs/resolver.md) has the rest, and [network-wide names](docs/guides/network-wide-names.md) names every device this way. For the public name alone, leave out `resolvers`, the `lan` listener, the `webserver-lan` task and the `lan` zone.
 
 For a complete setup, pick a [guide](docs/guides/README.md) instead. Upgrading from 0.31, whose configuration 0.32 doesn't read: see [upgrading to 0.32](docs/migration.md).
 
