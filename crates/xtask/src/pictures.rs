@@ -49,25 +49,37 @@ fn unescaped(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// A line of the page without its links, from what names a thing to its place: a picture
-/// leads nowhere, and a link draws nothing of its own. The text of the page has no `<` that is
-/// not a mark's, so `<a ` and `</a>` are the links' alone.
-fn unlinked(line: &str) -> String {
+/// The lines of the page without what a picture has none of: its links, from what names a
+/// thing to its place, and what folds it, the marks of its own, `<f-…>`, with what a folded
+/// line alone says, in `<f-s>`. The text of the page has no `<` that is not a mark's.
+fn flat(report: &str) -> String {
     let mut out = String::new();
-    let mut rest = line;
-    while let Some(at) = rest.find("<a ") {
+    let mut rest = report;
+    while let Some(at) = rest.find("<f-s>") {
+        out.push_str(&rest[..at]);
+        rest = rest[at..]
+            .split_once("</f-s>")
+            .map_or("", |(_, after)| after);
+    }
+    let report = out + rest;
+    let (mut out, mut rest) = (String::new(), report.as_str());
+    loop {
+        let next = ["<a ", "</a>", "<f-", "</f-"]
+            .iter()
+            .filter_map(|mark| rest.find(mark))
+            .min();
+        let Some(at) = next else { break };
         out.push_str(&rest[..at]);
         rest = rest[at..].split_once('>').map_or("", |(_, after)| after);
     }
-    (out + rest).replace("</a>", "")
+    out + rest
 }
 
 /// A line of the report: its indent, and its parts, each with its class, or none.
 fn lines(report: &str) -> Vec<(usize, Vec<(String, String)>)> {
-    report
+    flat(report)
         .lines()
         .map(|line| {
-            let line = &unlinked(line);
             let indent = line.len() - line.trim_start().len();
             let mut rest = line.trim_start();
             let mut parts = Vec::new();
@@ -264,9 +276,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_report_with_the_pages_links_draws_as_one_without() {
+    fn a_report_with_the_pages_links_and_folds_draws_as_one_without() {
         let plain = "<span class=\"heading\">DNS:</span> 1 names\n    <span class=\"zone\">lan</span>, answered by <span class=\"object\">lan</span>\n        <span class=\"host\">a&lt;b</span>: <span class=\"quiet\">5s</span>\n";
-        let linked = "<span class=\"heading\">DNS:</span> 1 names\n    <a id=\"zone-lan\"><span class=\"zone\">lan</span></a>, answered by <a href=\"#resolver-lan\"><span class=\"object\">lan</span></a>\n        <a id=\"name-a_3cb\"><span class=\"host\">a&lt;b</span></a>: <span class=\"quiet\">5s</span>\n";
+        let linked = "<f-e class=\"\" data-k=\"DNS\"><f-h><f-t></f-t><span class=\"heading\">DNS:</span> 1 names\n</f-h><f-b><f-e class=\"u\" data-k=\"DNS/lan\"><f-h>    <f-t></f-t><a id=\"zone-lan\"><span class=\"zone\">lan</span></a>, answered by <a href=\"#resolver-lan\"><span class=\"object\">lan</span></a><f-s>  1 name</f-s>\n</f-h><f-b><f-x class=\"link-local\"><f-u class=\"u\">        <a id=\"name-a_3cb\"><span class=\"host\">a&lt;b</span></a>: <span class=\"quiet\">5s</span>\n</f-u></f-x></f-b></f-e></f-b></f-e>";
         assert_eq!(lines(linked), lines(plain));
         assert_eq!(
             lines(linked)[1].1,
@@ -277,6 +289,6 @@ mod tests {
             ]
         );
         assert_eq!(draw(linked), draw(plain));
-        assert!(!draw(linked).0.contains("href"));
+        assert!(!draw(linked).0.contains("href") && !draw(linked).0.contains("1 name<"));
     }
 }

@@ -1779,19 +1779,23 @@ fn device(state: &State) -> Option<Line> {
 /// The report of the state as it is now: its sections, each with what is under it.
 pub fn report(state: &State) -> Vec<Line> {
     let now = Instant::now();
+    // What there is: what is wrong, the names, and what happened lately.
     let mut sections: Vec<Line> = warnings(state).into_iter().collect();
     sections.push(zones(state, now));
-    sections.extend(resolvers(state));
-    sections.extend(certificates(state));
-    sections.extend(listeners(state));
+    sections.extend(recent(state));
+    // Why: the tasks that give the names, and what they take from, the sources and what
+    // discovery found, with the plugins that tell it.
+    sections.extend(crate::insight::tasks(state, &state.hosts.now()));
     sections.extend(sources(state));
     sections.extend(plugins(state));
-    sections.extend(device(state));
-    sections.extend(blocklists(state));
-    sections.extend(recent(state));
     sections.extend(networks(state, now));
     sections.push(discovery(state, now));
-    sections.extend(crate::insight::tasks(state, &state.hosts.now()));
+    // The services, and the program itself.
+    sections.extend(resolvers(state));
+    sections.extend(listeners(state));
+    sections.extend(certificates(state));
+    sections.extend(blocklists(state));
+    sections.extend(device(state));
     sections.push(traffic(state));
     sections.extend(configuration(state));
     sections.push(process(state));
@@ -1884,6 +1888,7 @@ pub const REFRESH: &str = r#"<script>
         if (!fresh) return;
         var x = window.scrollX, y = window.scrollY, left = pre.scrollLeft;
         pre.innerHTML = fresh.innerHTML;
+        if (window.ipv6ddnsDrawn) window.ipv6ddnsDrawn();
         window.scrollTo(x, y);
         pre.scrollLeft = left;
       })
@@ -1892,10 +1897,85 @@ pub const REFRESH: &str = r#"<script>
 })();
 </script>"#;
 
+/// What folds the page and filters it. A line with lines under it folds at its mark, a section
+/// at its title too; what the reader folded or opened is remembered in the browser's storage,
+/// by the line's key, and put back each time the page draws its lines again. A link opens what
+/// its place is folded in. The filter shows the lines right under a title, and a zone's names,
+/// that have its text, and no others. Without JavaScript nothing folds.
+pub const FOLDS: &str = r#"<script>
+(function () {
+  var pre = document.querySelector("pre");
+  if (!pre || !pre.closest) return;
+  var filter = document.getElementById("filter");
+  var folds = {};
+  try { folds = JSON.parse(localStorage.getItem("folds") || "{}") || {}; } catch (e) {}
+  var save = function () {
+    try { localStorage.setItem("folds", JSON.stringify(folds)); } catch (e) {}
+  };
+  var folded = function (entry) {
+    return entry.classList.contains("shut") ||
+      (entry.classList.contains("d") && !entry.classList.contains("open"));
+  };
+  var set = function (entry, shut) {
+    entry.classList.toggle("shut", shut);
+    entry.classList.toggle("open", !shut);
+    folds[entry.getAttribute("data-k")] = shut ? 1 : 0;
+  };
+  var drawn = function () {
+    var entries = pre.querySelectorAll("f-e");
+    for (var i = 0; i < entries.length; i++) {
+      var key = entries[i].getAttribute("data-k");
+      if (Object.prototype.hasOwnProperty.call(folds, key)) {
+        entries[i].classList.add(folds[key] ? "shut" : "open");
+      }
+    }
+    var text = filter ? filter.value.trim().toLowerCase() : "";
+    var units = pre.querySelectorAll(".u");
+    for (var j = 0; j < units.length; j++) {
+      units[j].classList.toggle(
+        "x", text !== "" && units[j].textContent.toLowerCase().indexOf(text) < 0);
+    }
+  };
+  var reveal = function (hash) {
+    var id = hash.slice(1);
+    try { id = decodeURIComponent(id); } catch (e) {}
+    var place = id && document.getElementById(id);
+    if (!place) return null;
+    for (var entry = place.closest("f-e"); entry;
+         entry = entry.parentElement && entry.parentElement.closest("f-e")) {
+      if (folded(entry)) set(entry, false);
+    }
+    if (place.closest(".u.x") && filter) { filter.value = ""; drawn(); }
+    save();
+    return place;
+  };
+  pre.addEventListener("click", function (event) {
+    var link = event.target.closest("a[href^='#']");
+    if (link) { reveal(link.getAttribute("href")); return; }
+    var mark = event.target.closest("f-t, .heading");
+    var entry = mark && mark.closest("f-e");
+    if (!entry) return;
+    set(entry, !folded(entry));
+    save();
+  });
+  window.addEventListener("hashchange", function () {
+    var place = reveal(location.hash);
+    if (place) place.scrollIntoView();
+  });
+  if (filter) filter.addEventListener("input", drawn);
+  window.ipv6ddnsDrawn = drawn;
+  drawn();
+  if (location.hash) {
+    var place = reveal(location.hash);
+    if (place) place.scrollIntoView();
+  }
+})();
+</script>"#;
+
 /// What the page lets its reader hide: the link-local addresses, with what is under each. The
 /// CSS hides them while the box is ticked, with no script; the script remembers the box in the
 /// browser's storage. The box stays out of the lines the page draws again.
-pub const TOGGLES: &str = r#"<div class="toggles"><label><input type="checkbox" id="hide-link-local"> hide link-local</label></div>
+pub const TOGGLES: &str = r#"<div class="toggles"><input type="search" id="filter" placeholder="filter: a name, a MAC, an address" size="34"> <label><input type="checkbox" id="hide-link-local"> hide link-local</label></div>
 <script>
 (function () {
   var box = document.getElementById("hide-link-local");
@@ -1936,19 +2016,65 @@ fn place(section: &str, depth: usize, role: Role) -> Option<&'static str> {
     })
 }
 
-/// The name of a place in the page: its kind and its text, of the characters an address of
-/// the page takes as they are, and the others by their code.
-fn anchor(kind: &str, text: &str) -> String {
-    let mut id = format!("{kind}-");
+/// So many lines under one, and more, start folded in the page: a network of many hosts is
+/// then a page of a line each.
+const MANY: usize = 20;
+
+/// What a folded line says of what is under it, beside its own words: a zone how many names,
+/// a name its addresses, a host its names and how many addresses.
+fn folded(section: &str, depth: usize, line: &Line) -> Option<String> {
+    let head = |line: &Line| Some(line.pieces().first()?.1.trim().to_string());
+    match (section, depth) {
+        ("DNS", 1) => Some(match line.under.len() {
+            1 => "1 name".to_string(),
+            n => format!("{n} names"),
+        }),
+        ("DNS", 2) => {
+            let addresses: Vec<String> = line
+                .under
+                .iter()
+                .filter(|under| matches!(under.marks.first(), Some((_, Role::Address))))
+                .filter_map(head)
+                .collect();
+            (!addresses.is_empty()).then(|| addresses.join(", "))
+        }
+        ("Discovery", 1) => {
+            let of = |title: &str| {
+                line.under
+                    .iter()
+                    .find(|under| under.text.trim() == title)
+                    .map_or(&[][..], |under| &under.under[..])
+            };
+            let mut said: Vec<String> = of("names:").iter().filter_map(head).collect();
+            said.push(match of("addresses:").len() {
+                1 => "1 address".to_string(),
+                n => format!("{n} addresses"),
+            });
+            Some(said.join(", "))
+        }
+        _ => None,
+    }
+}
+
+/// A text as a part of a key of the page: the characters an address of the page takes as
+/// they are, and the others by their code.
+fn slug(text: &str) -> String {
+    let mut out = String::new();
     for c in text.chars() {
         match c {
-            c if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':') => id.push(c),
+            c if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':') => out.push(c),
             c => {
-                let _ = write!(id, "_{:x}", c as u32);
+                let _ = write!(out, "_{:x}", c as u32);
             }
         }
     }
-    id
+    out
+}
+
+/// The name of a place in the page: its kind and its text, of the characters an address of
+/// the page takes as they are, and the others by their code.
+fn anchor(kind: &str, text: &str) -> String {
+    format!("{kind}-{}", slug(text))
 }
 
 /// The places of the page, and the names its hosts are known by: what a part of a line may
@@ -2041,14 +2167,51 @@ impl Links {
 /// what fails in red and what waits in amber; in the browser's light or dark theme. What names
 /// a thing the page has a place of leads there: a host, a task, a zone, an address.
 pub fn page(sections: &[Line]) -> String {
-    fn draw(line: &Line, at: (&str, usize), links: &mut Links, out: &mut String) {
-        let (section, depth) = at;
+    /// Where a line is: its section, how far under the title, the key of the line above it,
+    /// and whether the lines beside it are so many that they start folded.
+    struct At<'a> {
+        section: &'a str,
+        depth: usize,
+        above: &'a str,
+        many: bool,
+        /// Whether a section follows this one: the empty line between them is this one's
+        /// last, so that it folds with it and every line of the page starts a line.
+        followed: bool,
+    }
+    fn draw(line: &Line, at: &At, links: &mut Links, out: &mut String) {
+        let (section, depth) = (at.section, at.depth);
         if let Some(hides) = line.hides {
-            let _ = write!(out, "<span class=\"{hides}\">");
+            let _ = write!(out, "<f-x class=\"{hides}\">");
         }
+        // A line with lines under it folds; one right under a title, or a name of a zone, is
+        // what the filter shows or hides, whole.
+        let folds = depth == 0 || !line.under.is_empty();
+        let unit = depth == 1 || (section, depth) == ("DNS", 2);
+        let pieces = line.pieces();
+        let key = match depth {
+            0 => slug(section),
+            _ => format!(
+                "{}/{}",
+                at.above,
+                slug(pieces.first().map_or("", |(_, piece)| piece.trim()))
+            ),
+        };
+        let classes = [unit.then_some("u"), (folds && at.many).then_some("d")]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let _ = match (folds, unit) {
+            (true, _) => write!(out, "<f-e class=\"{classes}\" data-k=\"{key}\"><f-h>"),
+            (false, true) => write!(out, "<f-u class=\"u\">"),
+            (false, false) => Ok(()),
+        };
         out.push_str(&"    ".repeat(depth));
+        if folds {
+            out.push_str("<f-t></f-t>");
+        }
         let mut head = true;
-        for (paint, piece) in line.pieces() {
+        for (paint, piece) in pieces {
             let Some(class) = class(paint) else {
                 out.push_str(&escaped(piece));
                 continue;
@@ -2077,21 +2240,46 @@ pub fn page(sections: &[Line]) -> String {
                 _ => write!(out, "{drawn}"),
             };
         }
-        out.push('\n');
-        for under in &line.under {
-            draw(under, (section, depth + 1), links, out);
+        if let Some(short) = folds.then(|| folded(section, depth, line)).flatten() {
+            let _ = write!(out, "<f-s>  {}</f-s>", escaped(&short));
         }
+        out.push('\n');
+        if folds {
+            out.push_str("</f-h><f-b>");
+        }
+        let under = At {
+            section,
+            depth: depth + 1,
+            above: &key,
+            many: line.under.len() > MANY,
+            followed: false,
+        };
+        for line in &line.under {
+            draw(line, &under, links, out);
+        }
+        if at.followed {
+            out.push('\n');
+        }
+        out.push_str(match (folds, unit) {
+            (true, _) => "</f-b></f-e>",
+            (false, true) => "</f-u>",
+            (false, false) => "",
+        });
         if line.hides.is_some() {
-            out.push_str("</span>");
+            out.push_str("</f-x>");
         }
     }
     let mut links = Links::of(sections);
     let mut body = String::new();
     for (i, section) in sections.iter().enumerate() {
-        if i > 0 {
-            body.push('\n');
-        }
-        draw(section, (title(section), 0), &mut links, &mut body);
+        let at = At {
+            section: title(section),
+            depth: 0,
+            above: "",
+            many: false,
+            followed: i + 1 < sections.len(),
+        };
+        draw(section, &at, &mut links, &mut body);
     }
     let variables = |dark: bool| {
         COLORS
@@ -2115,7 +2303,7 @@ pub fn page(sections: &[Line]) -> String {
         })
         .collect();
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\na {{ color: inherit; text-decoration: none; }}\na[href]:hover {{ text-decoration: underline; }}\na:target {{ outline: 1px solid var(--quiet); outline-offset: 2px; }}\n{classes}.toggles {{ padding: 8px 16px 0; font: 13px ui-sans-serif, system-ui, sans-serif; color: var(--quiet); }}\nbody:has(#hide-link-local:checked) .link-local {{ display: none; }}\n</style>\n</head>\n<body>\n{TOGGLES}\n<pre>{body}</pre>\n{REFRESH}\n</body>\n</html>\n"
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\nf-t, .heading {{ cursor: pointer; }}\nf-t::before {{ content: \"\\25be\"; position: absolute; margin-left: -1.6ch; color: var(--quiet); }}\nf-e.shut > f-h > f-t::before, .js f-e.d:not(.open) > f-h > f-t::before {{ content: \"\\25b8\"; }}\nf-e.shut > f-b, .js f-e.d:not(.open) > f-b {{ display: none; }}\nf-s {{ display: none; color: var(--quiet); }}\nf-e.shut > f-h > f-s, .js f-e.d:not(.open) > f-h > f-s {{ display: inline; }}\n.u.x {{ display: none; }}\na {{ color: inherit; text-decoration: none; }}\na[href]:hover {{ text-decoration: underline; }}\na:target {{ outline: 1px solid var(--quiet); outline-offset: 2px; }}\n{classes}.toggles {{ padding: 8px 16px 0; font: 13px ui-sans-serif, system-ui, sans-serif; color: var(--quiet); }}\nbody:has(#hide-link-local:checked) .link-local {{ display: none; }}\n</style>\n<script>document.documentElement.className = \"js\";</script>\n</head>\n<body>\n{TOGGLES}\n<pre>{body}</pre>\n{FOLDS}\n{REFRESH}\n</body>\n</html>\n"
     )
 }
 
@@ -2136,10 +2324,29 @@ mod tests {
         assert_eq!(date(951_782_400), "2000-02-29T00:00:00Z");
     }
 
-    /// The page without its links: the lines as they are drawn.
-    fn unlinked(page: &str) -> String {
+    /// The page without what folds it: its lines, with their links.
+    fn unfolded(page: &str) -> String {
         let mut out = String::new();
         let mut rest = page;
+        while let Some(at) = rest.find("<f-s>") {
+            out.push_str(&rest[..at]);
+            rest = rest[at..].split_once("</f-s>").unwrap().1;
+        }
+        let page = out + rest;
+        let (mut out, mut rest) = (String::new(), page.as_str());
+        while let Some(at) = rest.find("<f-").or_else(|| rest.find("</f-")) {
+            let at = rest.find("</f-").map_or(at, |close| close.min(at));
+            out.push_str(&rest[..at]);
+            rest = rest[at..].split_once('>').unwrap().1;
+        }
+        out + rest
+    }
+
+    /// The page without its links and what folds it: the lines as they are drawn.
+    fn unlinked(page: &str) -> String {
+        let page = unfolded(page);
+        let mut out = String::new();
+        let mut rest = page.as_str();
         while let Some(at) = rest.find("<a ") {
             out.push_str(&rest[..at]);
             rest = rest[at..].split_once('>').unwrap().1;
@@ -2204,7 +2411,7 @@ mod tests {
                 Line::empty().part(Role::Mac, "00:11:22:33:44:99"),
             ])]),
         ];
-        let page = page(&sections);
+        let page = unfolded(&page(&sections));
         for drawn in [
             // Each thing's own place, once, and what names it elsewhere leads there.
             "    <a id=\"zone-example.com\"><span class=\"zone\">example.com</span></a>, answered by the resolver <a href=\"#resolver-lan\"><span class=\"object\">lan</span></a>\n",
@@ -2247,6 +2454,121 @@ mod tests {
         {
             assert!(once.contains(to), "{to}");
         }
+    }
+
+    #[test]
+    fn the_page_folds_what_has_lines_under_it_and_many_start_folded() {
+        let host = |n: usize| {
+            Line::empty()
+                .part(Role::Mac, format!("00:11:22:33:44:{n:02x}"))
+                .with(vec![
+                    Line::quiet("names:").with(vec![
+                        Line::empty().part(Role::Host, format!("host{n}")),
+                        Line::empty().part(Role::Host, "a<b"),
+                    ]),
+                    Line::quiet("addresses:").with(vec![
+                        Line::empty()
+                            .part(Role::Address, format!("2001:db8::{n}"))
+                            .with(vec![Line::quiet("taken by no task")]),
+                    ]),
+                ])
+        };
+        let name = |n: usize| {
+            Line::empty()
+                .part(Role::Host, format!("n{n}.example.com"))
+                .with(vec![
+                    Line::empty().part(Role::Address, "192.0.2.1"),
+                    Line::empty().part(Role::Address, "2001:db8::1"),
+                    Line::quiet("a detail"),
+                ])
+        };
+        let sections = |hosts: usize| {
+            vec![
+                Line::section("DNS").with(vec![
+                    Line::empty()
+                        .part(Role::Zone, "example.com")
+                        .with((0..2).map(name).collect()),
+                ]),
+                Line::section("Recent").with(vec![Line::quiet("a thing that happened")]),
+                Line::section("Discovery")
+                    .text(" some hosts")
+                    .with((0..hosts).map(host).collect()),
+            ]
+        };
+        let few = page(&sections(MANY));
+        // A section folds, and never starts folded; a line right under it is what the filter
+        // shows or hides, and folds if it has lines under it, with a key of its own.
+        for drawn in [
+            "<f-e class=\"\" data-k=\"DNS\"><f-h><f-t></f-t><span class=\"heading\">DNS:</span>\n</f-h><f-b>",
+            "<f-e class=\"u\" data-k=\"DNS/example.com\"><f-h>    <f-t></f-t><a id=\"zone-example.com\"><span class=\"zone\">example.com</span></a><f-s>  2 names</f-s>\n</f-h><f-b>",
+            // A name of a zone too, and folded it says its addresses.
+            "<f-e class=\"u\" data-k=\"DNS/example.com/n1.example.com\"><f-h>        <f-t></f-t><a id=\"name-n1.example.com\"><span class=\"host\">n1.example.com</span></a><f-s>  192.0.2.1, 2001:db8::1</f-s>\n</f-h><f-b>",
+            // A line with none under it does not fold.
+            "<f-u class=\"u\">    <span class=\"quiet\">a thing that happened</span>\n</f-u>\n</f-b></f-e><f-e class=\"\" data-k=\"Discovery\">",
+            "<f-e class=\"u\" data-k=\"Discovery/00:11:22:33:44:03\"><f-h>    <f-t></f-t>",
+            // A folded host says its names and how many addresses.
+            "<f-s>  host3, a&lt;b, 1 address</f-s>\n</f-h><f-b>",
+            // Lines further in fold, and the filter leaves them to their host.
+            "<f-e class=\"\" data-k=\"Discovery/00:11:22:33:44:03/names:\"><f-h>        <f-t></f-t><span class=\"quiet\">names:</span>\n</f-h><f-b>            <span class=\"host\">host3</span>\n",
+        ] {
+            assert!(few.contains(drawn), "{drawn} in {few}");
+        }
+        assert!(!few.contains("class=\"u d\""), "{few}");
+        // More lines under one than so many: each starts folded, where the page has its script.
+        let many = page(&sections(MANY + 1));
+        assert_eq!(
+            many.matches("<f-e class=\"u d\" data-k=\"Discovery/")
+                .count(),
+            MANY + 1
+        );
+        assert!(
+            many.contains("<f-e class=\"\" data-k=\"Discovery\">"),
+            "{many}"
+        );
+        assert!(
+            many.contains("<f-e class=\"u\" data-k=\"DNS/example.com\">"),
+            "{many}"
+        );
+        // Every key once, every mark closed, and the lines are the text's.
+        let keys: Vec<&str> = many
+            .split("data-k=\"")
+            .skip(1)
+            .map(|r| r.split('"').next().unwrap())
+            .collect();
+        let once: std::collections::HashSet<&str> = keys.iter().copied().collect();
+        assert_eq!(keys.len(), once.len());
+        for mark in ["f-e", "f-h", "f-b", "f-u", "f-s", "f-t"] {
+            assert_eq!(
+                many.matches(&format!("<{mark}")).count(),
+                many.matches(&format!("</{mark}>")).count(),
+                "{mark}"
+            );
+        }
+        let lines = unlinked(&many);
+        let lines = lines
+            .split("<pre>")
+            .nth(1)
+            .unwrap()
+            .split("</pre>")
+            .next()
+            .unwrap();
+        let mut plain = String::new();
+        let mut rest = lines;
+        while let Some(at) = rest.find('<') {
+            plain.push_str(&rest[..at]);
+            rest = rest[at..].split_once('>').unwrap().1;
+        }
+        plain.push_str(rest);
+        assert_eq!(plain.replace("&lt;", "<"), text(&sections(MANY + 1)));
+        // What folds it and filters it is in the page, and the lines drawn again are folded
+        // again.
+        assert!(many.contains(FOLDS) && many.contains("id=\"filter\""));
+        assert!(many.contains("<script>document.documentElement.className = \"js\";</script>"));
+        assert!(REFRESH.contains("window.ipv6ddnsDrawn()"));
+        assert!(
+            many.contains(".js f-e.d:not(.open) > f-b { display: none; }"),
+            "{many}"
+        );
     }
 
     #[test]
@@ -3134,9 +3456,11 @@ blocklists:
             now,
             None,
         )]);
-        let hidden = page.split("<span class=\"link-local\">").nth(1).unwrap();
+        let hidden = page.split("<f-x class=\"link-local\">").nth(1).unwrap();
+        let hidden = hidden.split("</f-x>").next().unwrap();
         assert!(hidden.contains("fe80::2ea5:9cff:fe3b:483a"), "{page}");
-        assert!(!page.contains("<span class=\"link-local\"><span class=\"address\">192"));
+        assert!(!hidden.contains("192.168.1.64"), "{page}");
+        assert_eq!(page.matches("<f-x").count(), 1, "{page}");
         assert!(page.contains("<input type=\"checkbox\" id=\"hide-link-local\">"));
         assert!(page.contains("body:has(#hide-link-local:checked) .link-local { display: none; }"));
         assert!(page.contains("localStorage"));
