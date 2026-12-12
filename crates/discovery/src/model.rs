@@ -665,6 +665,36 @@ impl Snapshot {
             .max_by_key(|prefix| prefix.network.length())
     }
 
+    /// The networks the router that a plugin reads advertises: those the plugin reads of the
+    /// router's interfaces, but for one it says the router doesn't advertise, and those heard
+    /// advertised from a MAC of an interface the plugin read a network of.
+    pub fn networks_of(&self, plugin: &str) -> Vec<Network> {
+        let reads =
+            |told: &Told| matches!(&told.by, Teller::Reported { by, .. } if &*by.name == plugin);
+        let macs: Vec<Mac> = self
+            .prefixes
+            .values()
+            .flat_map(|prefix| prefix.told.iter())
+            .filter(|told| reads(told))
+            .filter_map(|told| self.router(told))
+            .collect();
+        self.prefixes
+            .values()
+            .filter(|prefix| {
+                prefix.told.iter().any(|told| match &told.by {
+                    Teller::Reported { advertised, .. } => {
+                        reads(told) && *advertised != Some(false)
+                    }
+                    Teller::Advertised { .. } => {
+                        self.router(told).is_some_and(|mac| macs.contains(&mac))
+                    }
+                    Teller::Own { .. } => false,
+                })
+            })
+            .map(|prefix| prefix.network)
+            .collect()
+    }
+
     /// The MAC of the router that told of a network: the one it said, or else that of the one
     /// host that has the address it was advertised from, on that interface. None, of this
     /// machine's own, and of a router that never told its MAC.
