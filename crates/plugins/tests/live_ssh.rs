@@ -91,8 +91,31 @@ async fn it_reads_the_routers_own_addresses_at_their_macs() {
     );
     settings.check().unwrap();
     let report = read(&settings).await.unwrap();
+    // The IPv6 networks of its interfaces go with them, of one without a MAC too.
+    let mut networks: Vec<String> = report
+        .networks
+        .clone()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            format!(
+                "{} {} {:?} {:?}",
+                n.network, n.interface, n.mac, n.advertised
+            )
+        })
+        .filter(|n| n.starts_with("2001:db8:") || n.starts_with("fd00:9:"))
+        .collect();
+    networks.sort();
+    assert_eq!(
+        networks,
+        [
+            "2001:db8:9::/64 lan0 Some(02:00:00:00:00:01) None",
+            "fd00:9::/64 wg0 Some(02:00:00:00:00:99) None",
+        ]
+    );
     let mut own: Vec<String> = report
         .own
+        .clone()
         .unwrap()
         .iter()
         // The container's own address, of Docker's network, is whatever Docker gave.

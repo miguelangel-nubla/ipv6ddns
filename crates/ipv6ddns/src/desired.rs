@@ -532,6 +532,121 @@ tasks:
     }
 
     #[test]
+    fn a_task_takes_a_host_by_its_routers_network_and_leaves_what_is_deprecated() {
+        let config = config::load(
+            r#"
+plugins:
+  fibre:
+    type: mikrotik
+    address: 192.168.1.1
+    username: ipv6ddns
+    password: x
+    own_addresses:
+      enabled: true
+zones:
+  public:
+    provider: cloudflare
+    token: t
+    zone: example.com
+tasks:
+  line:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+          prefix:
+            plugin: fibre
+    names:
+      public:
+        - nas.fibre
+  any:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+    names:
+      public:
+        - nas
+  both:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+            - deprecated
+    names:
+      public:
+        - nas.all
+"#,
+            &Sources::none(),
+        )
+        .unwrap_or_else(|problems| panic!("{problems:#?}"));
+        let mut table = Table::new(discovery::Config::default());
+        let now = Instant::now();
+        let on = Interface::new("eth0");
+        let network = |text: &str| discovery::Network::new(text.parse().unwrap(), 64).unwrap();
+        for ip in ["2001:db8:a::55", "2001:db8:b::55", "2001:db8:c::55"] {
+            let origin = Origin::Protocol {
+                protocol: Protocol::Ndp,
+                way: Way::Answered,
+                on: on.clone(),
+            };
+            table.apply(
+                Event::Seen(Sighting::now(mac(0x55), ip.parse().unwrap(), origin)),
+                now,
+            );
+        }
+        // The fibre router advertises a, and b, the prefix it had before, as taken back; c is
+        // another router's, which no plugin reads.
+        let advertised = |from: &str, m: Mac, of: &str, valid: u64| {
+            Event::Advertised(discovery::Advertisement {
+                on: on.clone(),
+                from: from.parse().unwrap(),
+                mac: Some(m),
+                router: true,
+                managed: false,
+                prefixes: vec![discovery::Advertised {
+                    network: network(of),
+                    on_link: true,
+                    autonomous: true,
+                    valid: Some(std::time::Duration::from_secs(valid)),
+                    preferred: Some(std::time::Duration::from_secs(600)),
+                }],
+            })
+        };
+        table.apply(advertised("fe80::1", mac(1), "2001:db8:a::", 7200), now);
+        table.apply(advertised("fe80::1", mac(1), "2001:db8:b::", 0), now);
+        table.apply(advertised("fe80::2", mac(2), "2001:db8:c::", 7200), now);
+        table.apply(
+            Event::Networks {
+                by: discovery::Reporter::plugin("fibre", "mikrotik"),
+                networks: vec![discovery::Listed {
+                    network: network("2001:db8:a::"),
+                    interface: "lan".into(),
+                    mac: Some(mac(1)),
+                    advertised: Some(true),
+                }],
+            },
+            now,
+        );
+        let wanted = desired(&config, &table.snapshot(), &Given::default());
+        assert_eq!(
+            of(&wanted, "public"),
+            [
+                "nas = 2001:db8:a::55 2001:db8:c::55",
+                "nas.all = 2001:db8:a::55 2001:db8:b::55 2001:db8:c::55",
+                "nas.fibre = 2001:db8:a::55",
+            ]
+        );
+    }
+
+    #[test]
     fn a_prefix_of_a_plugin_takes_the_addresses_in_the_networks_its_router_advertises() {
         let mut table = Table::new(discovery::Config::default());
         let now = Instant::now();
