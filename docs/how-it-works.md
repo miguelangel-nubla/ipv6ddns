@@ -35,7 +35,7 @@ The configuration and the credentials for the whole network are in one place, an
 
 ### Multi-WAN: several ISPs at once
 
-A network can have addresses from several ISPs at once, for example a fiber connection, a backup LTE connection and Starlink. Each device has an address in each ISP's prefix, and a name gets all of them, so a client can connect through whichever connection is up. When a connection goes down, its addresses leave the name once the devices drop them, which the router decides. The router must also send replies out through the ISP they came from. [Multi-WAN](guides/multi-wan.md) sets it up.
+A network can have addresses from several ISPs at once, for example a fiber connection, a backup LTE connection and Starlink. Each device has an address in each ISP's prefix, and a name gets those of the connections in use, so a client can connect through whichever is up. When a connection goes down, its addresses leave the name as soon as the router advertises its network as no longer preferred, or else once the devices drop them. The router must also send replies out through the ISP they came from. [Multi-WAN](guides/multi-wan.md) sets it up.
 
 ### IPv4 too
 
