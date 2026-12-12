@@ -4,7 +4,7 @@
 use std::net::{IpAddr, Ipv6Addr};
 
 use crate::links::Link;
-use crate::model::{Event, Hint, Origin, Protocol, Sighting, Way};
+use crate::model::{Advertisement, Event, Hint, Origin, Protocol, Sighting, Way};
 use crate::wire::icmp6::{Message, NEIGHBOR_HOP_LIMIT};
 
 /// What an ICMPv6 message that came by `link`, from `from`, tells the table of hosts.
@@ -13,6 +13,8 @@ use crate::wire::icmp6::{Message, NEIGHBOR_HOP_LIMIT};
 ///   which an answer sent to one host may leave out, it is a hint for the table to match.
 /// - **A solicitation** shows its sender using the address it asks from. One from no address is
 ///   a host that checks whether an address is free, which is not its own yet.
+/// - **A router advertisement** tells the networks of the link, and shows its sender, a router,
+///   using the address it sends from, which is always one of the link alone.
 /// - **A reply to this discovery's ping** is a hint: a raw socket doesn't tell the MAC it came
 ///   from, so the table asks for it. One from outside the networks of the link is not a
 ///   neighbor's, and anyone can send one: it is passed over, so that it makes nothing be sent.
@@ -95,6 +97,25 @@ pub fn interpret(
                     mac: None,
                 }),
             })
+        }
+        Message::RouterAdvertisement {
+            source_mac,
+            router,
+            managed,
+            prefixes,
+        } => {
+            // A router sends them from its address of the link alone (RFC 4861, 6.1.2).
+            if hop_limit != NEIGHBOR_HOP_LIMIT || !from.is_unicast_link_local() {
+                return None;
+            }
+            Some(Event::Advertised(Advertisement {
+                on,
+                from,
+                mac: source_mac,
+                router: !router.is_zero(),
+                managed,
+                prefixes,
+            }))
         }
         Message::EchoReply { id, .. } => {
             if id != echo_id || from.is_multicast() || !link.on_link(IpAddr::V6(from)) {
@@ -187,7 +208,9 @@ mod worker {
     use crate::run::Reports;
     use crate::sys::Icmp6Socket;
     use crate::traffic::Traffic;
-    use crate::wire::icmp6::{ALL_NODES, echo_request, solicitation, solicited_node};
+    use crate::wire::icmp6::{
+        ALL_NODES, ALL_ROUTERS, echo_request, router_solicitation, solicitation, solicited_node,
+    };
 
     /// Runs neighbor discovery and the pings on the interfaces `links` has, until `stop`.
     pub(crate) async fn run(
@@ -204,6 +227,8 @@ mod worker {
         let mut sequence = 0u16;
         // The addresses a ping was sent from since the interface has them, or shortly before.
         let mut swept: Swept<(u32, Ipv6Addr)> = Swept::default();
+        // The interfaces whose routers were asked since they are there, in the same way.
+        let mut asked: Swept<u32> = Swept::default();
         let mut again = interval(rediscover);
         again.set_missed_tick_behavior(MissedTickBehavior::Delay);
         // The addresses whose MAC the kernel is asked for, once it had the time to find it.
@@ -280,6 +305,12 @@ mod worker {
                     let now: HashSet<(u32, Ipv6Addr)> = sources(&current).map(|(link, from)| (link.index, from)).collect();
                     swept.keep(|pair| now.contains(pair), Instant::now());
                     unsent.retain(|pair, _| now.contains(pair));
+                    asked.keep(|index| routers(&current).any(|(link, _)| link.index == *index), Instant::now());
+                    for (link, from) in routers(&current) {
+                        if asked.first(link.index, Instant::now()) {
+                            solicit_routers(&socket, &traffic, &budget, link, from).await;
+                        }
+                    }
                     for (link, from) in sources(&current) {
                         if swept.first((link.index, from), Instant::now()) {
                             sequence = sequence.wrapping_add(1);
@@ -290,6 +321,10 @@ mod worker {
                     }
                 }
                 _ = again.tick() => {
+                    for (link, from) in routers(&current) {
+                        asked.mark(link.index, Instant::now());
+                        solicit_routers(&socket, &traffic, &budget, link, from).await;
+                    }
                     for (link, from) in sources(&current) {
                         swept.mark((link.index, from), Instant::now());
                         sequence = sequence.wrapping_add(1);
@@ -363,6 +398,46 @@ mod worker {
         links
             .iter()
             .filter_map(|link| Some((link, super::ping_source(link)?)))
+    }
+
+    /// Each link with its own address of the link alone, which its routers are asked from:
+    /// none without one, as while the system still checks it, and it is asked once it is there.
+    fn routers(links: &[Link]) -> impl Iterator<Item = (&Link, Ipv6Addr)> {
+        links.iter().filter_map(|link| {
+            let from = link.addresses.iter().find_map(|(ip, _)| match ip {
+                IpAddr::V6(v6) if v6.is_unicast_link_local() => Some(*v6),
+                _ => None,
+            })?;
+            Some((link, from))
+        })
+    }
+
+    /// Asks the routers of a link for their advertisements, which tell the link's networks:
+    /// they send them every few minutes, and at once to who asks. Without the right to a raw
+    /// socket nothing is asked, and they are heard when they come.
+    async fn solicit_routers(
+        socket: &Icmp6Socket,
+        traffic: &Traffic,
+        budget: &Budget,
+        link: &Link,
+        from: Ipv6Addr,
+    ) {
+        if !socket.can_solicit() {
+            return;
+        }
+        budget.take(link.index).await;
+        traffic.sent(Some(&link.interface), Protocol::Ndp);
+        if let Err(error) = socket
+            .send(
+                &router_solicitation(link.mac),
+                ALL_ROUTERS,
+                link.index,
+                from,
+            )
+            .await
+        {
+            debug!(%error, on = %link.interface, "discovery: the router solicitation was not sent");
+        }
     }
 
     /// How many times a ping the system refused is tried again, a second apart: past the
@@ -518,6 +593,28 @@ mod tests {
             .as_deref(),
             Some("hint 2001:db8:1::9 ndp:answered on eth0")
         );
+    }
+
+    #[test]
+    fn a_router_advertisement_tells_the_networks_of_the_link_from_the_link_alone() {
+        use crate::wire::icmp6::tests::{prefix_option, router_advertisement};
+        let mut options = vec![1, 1];
+        options.extend_from_slice(&peer().bytes());
+        options.extend(prefix_option("2001:db8:1::", 64, 0xc0, 86400, 14400));
+        let packet = router_advertisement(0, 1800, &options);
+        let Some(Event::Advertised(said)) = interpret(&packet, v6("fe80::9"), 255, &link(), ID)
+        else {
+            panic!("not taken");
+        };
+        assert_eq!(said.on, Interface::new("eth0"));
+        assert_eq!(said.from, v6("fe80::9"));
+        assert_eq!(said.mac, Some(peer()));
+        assert!(said.router && !said.managed);
+        assert_eq!(said.prefixes.len(), 1);
+        assert_eq!(said.prefixes[0].network.to_string(), "2001:db8:1::/64");
+        // One that passed a router, or from an address that is not of the link alone.
+        assert!(interpret(&packet, v6("fe80::9"), 64, &link(), ID).is_none());
+        assert!(interpret(&packet, v6("2001:db8:1::9"), 255, &link(), ID).is_none());
     }
 
     #[test]

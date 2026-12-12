@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -302,6 +302,8 @@ pub enum Event {
         ip: IpAddr,
         on: Interface,
         temporary: bool,
+        /// How many of its bits are its network's, as the interface has it.
+        prefix_len: u8,
     },
     /// The interface no longer has the address.
     OwnGone { ip: IpAddr, on: Interface },
@@ -317,6 +319,185 @@ pub enum Event {
     Unnamed { name: String, origin: NameOrigin },
     /// A host said, over mDNS, that it offers a DNS-SD service, or that it no longer does.
     Service(Offer),
+    /// A router said which networks its link has.
+    Advertised(Advertisement),
+    /// A router lists these networks as those of its own interfaces, and no others: what it
+    /// listed before and no longer does goes at once.
+    Networks { by: Reporter, networks: Vec<Listed> },
+}
+
+/// An IPv6 network, as `2001:db8:1::/64`: the first bits of the addresses in it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Network {
+    address: Ipv6Addr,
+    length: u8,
+}
+
+impl Network {
+    /// The network of `length` bits that `address` is in: none, with more bits than an
+    /// address has.
+    pub fn new(address: Ipv6Addr, length: u8) -> Option<Self> {
+        let mask = u128::MAX.checked_shl(128 - u32::from(length)).unwrap_or(0);
+        (length <= 128).then(|| Self {
+            address: Ipv6Addr::from_bits(address.to_bits() & mask),
+            length,
+        })
+    }
+
+    /// The network's first address.
+    pub fn address(&self) -> Ipv6Addr {
+        self.address
+    }
+
+    pub fn length(&self) -> u8 {
+        self.length
+    }
+
+    pub fn contains(&self, ip: Ipv6Addr) -> bool {
+        Self::new(ip, self.length).is_some_and(|of| of.address == self.address)
+    }
+
+    /// The network a host's address tells of, with the length its interface gives it: none,
+    /// of an IPv4 address, of one of its link alone, and of an address alone, of all its
+    /// bits, as DHCPv6 gives, which tells of no network.
+    pub fn of_address(ip: IpAddr, length: u8) -> Option<Self> {
+        match ip.to_canonical() {
+            IpAddr::V6(ip)
+                if (1..128).contains(&length)
+                    && !ip.is_unicast_link_local()
+                    && !ip.is_loopback()
+                    && !ip.is_multicast() =>
+            {
+                Self::new(ip, length)
+            }
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Network {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.address, self.length)
+    }
+}
+
+impl fmt::Debug for Network {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+/// What a router advertisement said, heard on `on`.
+#[derive(Clone, Debug)]
+pub struct Advertisement {
+    pub on: Interface,
+    /// The router's address of the link, which it sent it from.
+    pub from: Ipv6Addr,
+    /// The router's MAC, when it tells.
+    pub mac: Option<Mac>,
+    /// Whether it routes to anywhere, for the hosts of the link: not one that only tells the
+    /// networks of the link.
+    pub router: bool,
+    /// The hosts get their addresses over DHCPv6.
+    pub managed: bool,
+    pub prefixes: Vec<Advertised>,
+}
+
+/// A network of a link, as a router advertisement says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Advertised {
+    pub network: Network,
+    /// Its addresses are all on the link.
+    pub on_link: bool,
+    /// A host makes its own address in it (SLAAC).
+    pub autonomous: bool,
+    /// How long it stays: none, of one that never ends. Zero takes it back at once.
+    pub valid: Option<Duration>,
+    /// How long new connections use its addresses. Zero, of a network on its way out.
+    pub preferred: Option<Duration>,
+}
+
+/// A network a router has on an interface of its own, as its plugin read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub network: Network,
+    /// The router's interface, by its name there.
+    pub interface: Arc<str>,
+    /// The MAC of that interface, which the router is a host at: none, of one without.
+    pub mac: Option<Mac>,
+    /// Whether the router advertises it to the link, when it tells.
+    pub advertised: Option<bool>,
+}
+
+/// A network, with each that told of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prefix {
+    pub network: Network,
+    /// In the order each first did.
+    pub told: Vec<Told>,
+}
+
+/// One that told of a network, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Told {
+    pub by: Teller,
+    pub first_seen: Instant,
+    pub last_seen: Instant,
+    /// When it no longer counts unless it is told again. None, of this machine's own.
+    pub expires: Option<Instant>,
+}
+
+/// How a network is known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Teller {
+    /// A router advertised it, on an interface of this machine.
+    Advertised {
+        on: Interface,
+        /// The router's address of the link.
+        from: Ipv6Addr,
+        /// The router's MAC, when its advertisement tells.
+        mac: Option<Mac>,
+        on_link: bool,
+        autonomous: bool,
+        managed: bool,
+        /// Whether it routes to anywhere, for the hosts of the link.
+        router: bool,
+        /// Until when new connections use its addresses: none, for ever. Past it, the network
+        /// is on its way out.
+        preferred: Option<Instant>,
+    },
+    /// A router has it on an interface of its own, as its plugin read.
+    Reported {
+        by: Reporter,
+        interface: Arc<str>,
+        mac: Option<Mac>,
+        advertised: Option<bool>,
+    },
+    /// This machine has an address in it, on that interface.
+    Own { on: Interface },
+}
+
+impl Teller {
+    /// The interface of this machine it was told on, if on one.
+    pub fn on(&self) -> Option<&Interface> {
+        match self {
+            Self::Advertised { on, .. } | Self::Own { on } => Some(on),
+            Self::Reported { .. } => None,
+        }
+    }
+}
+
+/// As the log says it: `advertised by fe80::1 on eth0`, `reported by router on its lan`.
+impl fmt::Display for Teller {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Advertised { on, from, .. } => write!(f, "advertised by {from} on {on}"),
+            Self::Reported { by, interface, .. } => {
+                write!(f, "reported by {} on its {interface}", by.name)
+            }
+            Self::Own { on } => write!(f, "own on {on}"),
+        }
+    }
 }
 
 /// A DNS-SD service a host said it offers, from the address `from` on `on`: the host that has
@@ -464,9 +645,45 @@ pub struct Snapshot {
     /// snapshots of one number differ only in their times.
     pub generation: u64,
     pub hosts: BTreeMap<Mac, Arc<Host>>,
+    /// The IPv6 networks, with who told of each: the routers that advertise it or have it.
+    pub prefixes: Arc<BTreeMap<Network, Prefix>>,
 }
 
 impl Snapshot {
+    /// The network an address is in, of those known: the one of the most bits.
+    pub fn prefix_of(&self, ip: IpAddr) -> Option<&Prefix> {
+        let IpAddr::V6(ip) = ip.to_canonical() else {
+            return None;
+        };
+        self.prefixes
+            .values()
+            .filter(|prefix| prefix.network.contains(ip))
+            .max_by_key(|prefix| prefix.network.length())
+    }
+
+    /// The MAC of the router that told of a network: the one it said, or else that of the one
+    /// host that has the address it was advertised from, on that interface. None, of this
+    /// machine's own, and of a router that never told its MAC.
+    pub fn router(&self, told: &Told) -> Option<Mac> {
+        match &told.by {
+            Teller::Advertised { mac: Some(mac), .. } | Teller::Reported { mac: Some(mac), .. } => {
+                Some(*mac)
+            }
+            Teller::Advertised { on, from, .. } => {
+                let mut found = self.hosts.values().filter(|host| {
+                    host.addresses
+                        .get(&IpAddr::V6(*from))
+                        .is_some_and(|address| address.interfaces().contains(on))
+                });
+                match (found.next(), found.next()) {
+                    (Some(host), None) => Some(host.mac),
+                    _ => None,
+                }
+            }
+            Teller::Reported { .. } | Teller::Own { .. } => None,
+        }
+    }
+
     /// The host that has the address, if one alone does.
     pub fn host_of(&self, ip: IpAddr) -> Option<&Host> {
         let mut found = self
@@ -662,6 +879,16 @@ pub enum Notice {
     NameDropped {
         of: Holder,
         name: HostName,
+    },
+    /// A router told of a network for the first time, itself or by its plugin.
+    Prefix {
+        network: Network,
+        by: Teller,
+    },
+    /// It no longer tells of it: its time ended, it took it back, or it lists it no more.
+    PrefixGone {
+        network: Network,
+        by: Teller,
     },
 }
 

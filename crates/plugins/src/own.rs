@@ -70,20 +70,60 @@ pub struct Listed {
     pub interface: String,
     pub mac: Option<Mac>,
     pub ip: IpAddr,
+    /// How many of its bits are its network's, when the router tells.
+    pub prefix_len: Option<u8>,
+    /// Whether the router advertises its network to the link, when it tells.
+    pub advertised: Option<bool>,
 }
 
-/// The addresses at their MACs, and what could not be: an interface without a MAC or a virtual
-/// one, whose addresses are left out, or one given a virtual MAC that has its own, whose own is
-/// used.
-pub fn assign(listed: Vec<Listed>, settings: &OwnAddresses) -> (Vec<Neighbor>, Vec<String>) {
+/// What the router's own addresses tell.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Assigned {
+    /// The addresses at their MACs.
+    pub addresses: Vec<Neighbor>,
+    /// The IPv6 networks of the router's interfaces, each once an interface: of every
+    /// interface, one without a MAC too, whose addresses are left out.
+    pub networks: Vec<discovery::Listed>,
+    /// What could not be told: an interface without a MAC or a virtual one, whose addresses
+    /// are left out, or one given a virtual MAC that has its own, whose own is used.
+    pub notes: Vec<String>,
+}
+
+/// The addresses at their MACs, the networks they are in, and what could not be told.
+pub fn assign(listed: Vec<Listed>, settings: &OwnAddresses) -> Assigned {
     let mut addresses = Vec::new();
+    let mut networks: Vec<discovery::Listed> = Vec::new();
     let mut without: BTreeMap<String, Vec<IpAddr>> = BTreeMap::new();
     let mut needless: BTreeSet<String> = BTreeSet::new();
-    for Listed { interface, mac, ip } in listed {
+    for Listed {
+        interface,
+        mac,
+        ip,
+        prefix_len,
+        advertised,
+    } in listed
+    {
         let given = settings
             .virtual_macs
             .get(&interface)
             .and_then(|m| crate::mac(m));
+        if let Some(network) =
+            prefix_len.and_then(|length| discovery::Network::of_address(ip, length))
+        {
+            match networks
+                .iter_mut()
+                .find(|n| n.network == network && *n.interface == *interface)
+            {
+                // Of two addresses in one network, one advertised says it is.
+                Some(before) => before.advertised = before.advertised.max(advertised),
+                None => networks.push(discovery::Listed {
+                    network,
+                    interface: interface.as_str().into(),
+                    mac: mac.or(given),
+                    advertised,
+                }),
+            }
+        }
         let at = match (mac, given) {
             (Some(mac), given) => {
                 if given.is_some() {
@@ -114,7 +154,11 @@ pub fn assign(listed: Vec<Listed>, settings: &OwnAddresses) -> (Vec<Neighbor>, V
             ips.join(", ")
         ));
     }
-    (addresses, notes)
+    Assigned {
+        addresses,
+        networks,
+        notes,
+    }
 }
 
 #[cfg(test)]
@@ -136,6 +180,8 @@ mod tests {
             interface: interface.into(),
             mac: mac.and_then(crate::mac),
             ip: ip.parse().unwrap(),
+            prefix_len: None,
+            advertised: None,
         }
     }
 
@@ -166,8 +212,55 @@ mod tests {
     }
 
     #[test]
+    fn the_ipv6_addresses_tell_the_networks_of_their_interfaces_each_once() {
+        let of = |interface: &str, mac: Option<&str>, ip: &str, length, advertised| Listed {
+            prefix_len: length,
+            advertised,
+            ..listed(interface, mac, ip)
+        };
+        let lan = Some("00:11:22:33:44:55");
+        let assigned = assign(
+            vec![
+                of("lan", lan, "2001:db8:1::1", Some(64), Some(false)),
+                of("lan", lan, "2001:db8:1::2", Some(64), Some(true)),
+                of("lan", lan, "192.168.1.1", Some(24), None),
+                // No network: an address alone, and one whose length is not told.
+                of("lan", lan, "2001:db8:2::1", Some(128), None),
+                of("lan", lan, "2001:db8:3::1", None, None),
+                // An interface with no MAC: its network is told, where its address is not.
+                of("wg0", None, "fd00:9::1", Some(64), None),
+                of("wg1", None, "fd00:a::1", Some(64), None),
+            ],
+            &settings(&[("wg1", "02:00:00:00:00:01")]),
+        );
+        let told: Vec<String> = assigned
+            .networks
+            .iter()
+            .map(|n| {
+                format!(
+                    "{} {} {:?} {:?}",
+                    n.network,
+                    n.interface,
+                    n.mac.map(|m| m.to_string()),
+                    n.advertised
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                r#"2001:db8:1::/64 lan Some("00:11:22:33:44:55") Some(true)"#,
+                "fd00:9::/64 wg0 None None",
+                r#"fd00:a::/64 wg1 Some("02:00:00:00:00:01") None"#,
+            ]
+        );
+    }
+
+    #[test]
     fn each_address_is_at_its_interfaces_mac_or_its_virtual_one() {
-        let (addresses, notes) = assign(
+        let Assigned {
+            addresses, notes, ..
+        } = assign(
             vec![
                 listed("lan", Some("00:11:22:33:44:55"), "2001:db8::1"),
                 listed("lan", Some("00:11:22:33:44:55"), "192.168.1.1"),

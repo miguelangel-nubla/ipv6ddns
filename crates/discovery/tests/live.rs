@@ -616,6 +616,149 @@ fn as_the_peer<T: Send + 'static>(lan: &Lan, f: impl FnOnce() -> T + Send + 'sta
     .unwrap()
 }
 
+/// A router advertisement of the other host's: of one network, with its lifetime, which it
+/// says is on the link, and no more, so that this machine's kernel makes no address of it and
+/// takes no route.
+fn router_advertisement(lan: &Lan, network: std::net::Ipv6Addr, valid: u32) -> Vec<u8> {
+    let mut packet = vec![134, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1];
+    packet.extend_from_slice(&lan.their_mac().bytes());
+    packet.extend_from_slice(&[3, 4, 64, 0x80]);
+    packet.extend_from_slice(&valid.to_be_bytes());
+    packet.extend_from_slice(&valid.to_be_bytes());
+    packet.extend_from_slice(&[0; 4]);
+    packet.extend_from_slice(&network.octets());
+    packet
+}
+
+#[tokio::test]
+async fn it_asks_the_routers_of_a_link_and_hears_the_networks_they_advertise() {
+    use discovery::sys::Icmp6Socket;
+    use discovery::{Network, Teller};
+
+    let lan = Lan::new();
+    // A router listens to the group of all routers: the kernel joins it where it forwards.
+    let forwards = Command::new("ip")
+        .args(["netns", "exec", &lan.namespace, "sh", "-c"])
+        .arg("echo 1 > /proc/sys/net/ipv6/conf/all/forwarding")
+        .status()
+        .unwrap();
+    assert!(forwards.success());
+    let (theirs, runtime) = (lan.theirs.clone(), tokio::runtime::Handle::current());
+    let (router, index) = as_the_peer(&lan, move || {
+        let _in = runtime.enter();
+        let index = nix::net::if_::if_nametoindex(theirs.as_str()).unwrap();
+        (Icmp6Socket::open().unwrap(), index)
+    });
+    // The other host's address of the link alone, made of its MAC.
+    let from: std::net::Ipv6Addr = format!("fe80::ff:fe00:{:02x}02", lan.n as u8)
+        .parse()
+        .unwrap();
+    let IpAddr::V6(network) = lan.address(0) else {
+        unreachable!()
+    };
+
+    let stop = CancellationToken::new();
+    let mut discovery = Discovery::start(lan.settings(), stop.clone()).unwrap();
+
+    // The solicitation comes once this machine's own address of the link can be sent from.
+    let asked = timeout(SOON, async {
+        loop {
+            let packet = router.receive().await.unwrap();
+            if packet.data.first() == Some(&133) {
+                return packet;
+            }
+        }
+    })
+    .await
+    .expect("the router is asked for its advertisement");
+    assert_eq!(asked.hop_limit, 255);
+    assert!(asked.from.is_unicast_link_local(), "{asked:?}");
+    assert_eq!(asked.data[8..10], [1, 1], "{asked:?}");
+    assert_eq!(asked.data[10..16], lan.our_mac().bytes(), "{asked:?}");
+
+    let all_nodes = "ff02::1".parse().unwrap();
+    // Sent again until it is heard: the router's own address may still be checked.
+    let network_of = Network::new(network, 64).unwrap();
+    let advertised = |s: &Snapshot| {
+        s.prefixes.get(&network_of).and_then(|prefix| {
+            prefix
+                .told
+                .iter()
+                .find(|told| matches!(told.by, Teller::Advertised { .. }))
+                .cloned()
+        })
+    };
+    let heard = timeout(SOON, async {
+        loop {
+            let _ = router
+                .send(
+                    &router_advertisement(&lan, network, 3600),
+                    all_nodes,
+                    index,
+                    from,
+                )
+                .await;
+            if let Some(told) = advertised(&discovery.hosts.now()) {
+                return told;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .expect("the network the router advertises is heard");
+    let Teller::Advertised {
+        on,
+        from: said_from,
+        mac,
+        on_link,
+        autonomous,
+        router: routes,
+        ..
+    } = &heard.by
+    else {
+        unreachable!()
+    };
+    assert_eq!(on.name(), lan.ours);
+    assert_eq!(*said_from, from);
+    assert_eq!(*mac, Some(lan.their_mac()));
+    assert!(*on_link && !*autonomous && !*routes);
+    // The router is a host of the link, at the address it advertises from; and this
+    // machine's own address tells of the same network.
+    let snapshot = until(&mut discovery.hosts, SOON, "the router as a host", |s| {
+        has(s, lan.their_mac(), IpAddr::V6(from))
+    })
+    .await;
+    assert_eq!(snapshot.router(&heard), Some(lan.their_mac()));
+    let prefix = snapshot.prefix_of(lan.address(7)).unwrap();
+    assert_eq!(prefix.network, network_of);
+    assert!(
+        prefix
+            .told
+            .iter()
+            .any(|told| matches!(&told.by, Teller::Own { on } if on.name() == lan.ours)),
+        "{prefix:?}"
+    );
+
+    // Taken back: it goes at once, and this machine's own stays.
+    router
+        .send(
+            &router_advertisement(&lan, network, 0),
+            all_nodes,
+            index,
+            from,
+        )
+        .await
+        .unwrap();
+    let snapshot = until(&mut discovery.hosts, SOON, "the network taken back", |s| {
+        advertised(s).is_none()
+    })
+    .await;
+    assert_eq!(snapshot.prefixes[&network_of].told.len(), 1);
+
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
+
 /// A socket of the other host at a port, which takes what is sent to a group too.
 fn peer_socket(lan: &Lan, port: u16, group: Option<&str>) -> tokio::net::UdpSocket {
     let theirs = lan.theirs.clone();

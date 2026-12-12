@@ -353,6 +353,7 @@ pub fn status(state: &State) -> Value {
                 "neighbors": status.neighbors,
                 "leases": status.leases,
                 "addresses": status.addresses,
+                "networks": status.networks,
                 "notes": status.notes,
                 "error": status.error,
             });
@@ -447,6 +448,7 @@ pub fn status(state: &State) -> Value {
                 .map(|a| {
                     json!({
                         "address": a.ip,
+                        "network": snapshot.prefix_of(a.ip).map(|prefix| prefix.network.to_string()),
                         "own": a.own,
                         "temporary": a.temporary,
                         "types": config::filter::kinds_of(host.mac, a),
@@ -523,6 +525,7 @@ pub fn status(state: &State) -> Value {
         "certificates": certificates,
         "tasks": crate::insight::tasks_json(state, &snapshot),
         "traffic": traffic(state),
+        "networks": crate::report::networks_json(&snapshot, now),
         "hosts": hosts,
     })
 }

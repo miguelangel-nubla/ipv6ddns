@@ -104,7 +104,11 @@ pub fn own_addresses(links: &str, addresses: &str) -> Vec<Listed> {
         {
             continue;
         }
-        let Some(ip) = text.split('/').next().and_then(address) else {
+        let (text, length) = match text.split_once('/') {
+            Some((text, length)) => (text, length.parse::<u8>().ok()),
+            None => (*text, None),
+        };
+        let Some(ip) = address(text) else {
             continue;
         };
         if link_local(ip) {
@@ -114,6 +118,8 @@ pub fn own_addresses(links: &str, addresses: &str) -> Vec<Listed> {
             mac: macs.get(&interface).copied().flatten(),
             interface,
             ip,
+            prefix_len: length,
+            advertised: None,
         });
     }
     found
@@ -263,6 +269,18 @@ address,hwaddr,client_id,valid_lifetime,expire,subnet_id,fqdn_fwd,fqdn_rev,hostn
                 "ppp-wan 198.51.100.7 None",
             ]
         );
+    }
+
+    #[test]
+    fn each_own_address_has_the_length_of_its_network() {
+        let lengths: Vec<(String, Option<u8>)> = own_addresses(LINKS_TEXT, ADDRESSES_TEXT)
+            .into_iter()
+            .map(|l| (l.ip.to_string(), l.prefix_len))
+            .collect();
+        assert_eq!(lengths[0], ("fd51:2124:d80d:9::1".into(), Some(64)));
+        assert_eq!(lengths[1], ("10.2.3.9".into(), Some(24)));
+        assert_eq!(lengths[4], ("fd51:2124:d80d::1".into(), Some(128)));
+        assert_eq!(lengths[5], ("198.51.100.7".into(), None));
     }
 
     #[test]

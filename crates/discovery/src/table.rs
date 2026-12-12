@@ -14,10 +14,11 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use crate::model::{
-    Address, Claim, Config, Effects, Event, Hint, Holder, Host, Interface, Listing, Name,
-    NameOrigin, Notice, Offer, Origin, Protocol, Record, Reporter, Request, Said, Scope, Service,
-    Sighting, Snapshot, Way, Whose,
+    Address, Advertisement, Claim, Config, Effects, Event, Hint, Holder, Host, Interface, Listing,
+    Name, NameOrigin, Notice, Offer, Origin, Protocol, Record, Reporter, Request, Said, Scope,
+    Service, Sighting, Snapshot, Way, Whose,
 };
+use crate::prefixes::Prefixes;
 use crate::{HostName, Mac};
 
 /// How long a hint waits for its address's MAC. The solicitation it leads to is answered in a
@@ -89,6 +90,10 @@ pub struct Table {
     /// many.
     said: BTreeSet<(Instant, Holder, HostName)>,
     moves: HashMap<(Scope, IpAddr), Move>,
+    /// The networks, and who told of each.
+    prefixes: Prefixes,
+    /// The time of the entry of the queue that looks at the networks next.
+    prefixes_queued: Option<Instant>,
     generation: u64,
 }
 
@@ -97,6 +102,7 @@ enum Deadline {
     Address(Mac, IpAddr),
     Names(Holder),
     Services(Mac),
+    Prefixes,
 }
 
 #[derive(Default)]
@@ -255,6 +261,8 @@ impl Table {
             names: HashMap::new(),
             said: BTreeSet::new(),
             moves: HashMap::new(),
+            prefixes: Prefixes::default(),
+            prefixes_queued: None,
             generation: 0,
         }
     }
@@ -269,8 +277,26 @@ impl Table {
                 ip,
                 on,
                 temporary,
-            } => self.own(mac, ip, on, temporary, now, &mut effects),
-            Event::OwnGone { ip, on } => self.own_gone(ip, &on, &mut effects),
+                prefix_len,
+            } => {
+                if self.config.ipv6.is_some() {
+                    self.prefixes
+                        .own(canonical(ip), &on, prefix_len, now, &mut effects);
+                }
+                self.own(mac, ip, on, temporary, now, &mut effects);
+            }
+            Event::OwnGone { ip, on } => {
+                self.prefixes.own_gone(canonical(ip), &on, &mut effects);
+                self.own_gone(ip, &on, &mut effects);
+            }
+            Event::Advertised(advertisement) => self.advertised(advertisement, now, &mut effects),
+            Event::Networks { by, networks } => {
+                if let Some(lifetime) = self.config.ipv6 {
+                    self.prefixes
+                        .listed(&by, networks, lifetime, now, &mut effects);
+                    self.prefixes_touched();
+                }
+            }
             Event::Unlisted { mac, ip, by } => self.unlisted(mac, ip, &by, &mut effects),
             Event::Hint(hint) => self.hint(hint, now, &mut effects),
             Event::Name(claim) => self.claim(claim, now, &mut effects),
@@ -311,6 +337,13 @@ impl Table {
                 Deadline::Address(mac, ip) => self.address_due(mac, ip, at, now, &mut effects),
                 Deadline::Names(holder) => self.names_due(holder, at, now, &mut effects),
                 Deadline::Services(mac) => self.services_due(mac, at, now, &mut effects),
+                Deadline::Prefixes => {
+                    if self.prefixes_queued == Some(at) {
+                        self.prefixes_queued = None;
+                        self.prefixes.expire(now, &mut effects);
+                        self.prefixes_touched();
+                    }
+                }
             }
         }
         if effects.changed {
@@ -345,6 +378,9 @@ impl Table {
                 live.push(Reverse((at, Deadline::Names(*holder))));
             }
         }
+        if let Some(at) = self.prefixes_queued {
+            live.push(Reverse((at, Deadline::Prefixes)));
+        }
         self.deadlines = BinaryHeap::from(live);
         self.deadlines_live = self.deadlines.len();
     }
@@ -375,7 +411,52 @@ impl Table {
         Snapshot {
             generation: self.generation,
             hosts,
+            prefixes: self.prefixes.view(),
         }
+    }
+
+    /// Queues the time the networks next have something to drop, when it is sooner than the
+    /// one queued.
+    fn prefixes_touched(&mut self) {
+        if let Some(next) = self.prefixes.next()
+            && self.prefixes_queued.is_none_or(|queued| next < queued)
+        {
+            self.prefixes_queued = Some(next);
+            self.queue(next, Deadline::Prefixes);
+        }
+    }
+
+    /// A router advertisement: its sender is a host of the link, at the MAC it tells, or one
+    /// whose MAC is asked for, as of a solicitation; and its networks are the link's.
+    fn advertised(&mut self, advertisement: Advertisement, now: Instant, effects: &mut Effects) {
+        if self.config.ipv6.is_none() {
+            return;
+        }
+        let ip = IpAddr::V6(advertisement.from);
+        let on = advertisement.on.clone();
+        match advertisement.mac {
+            Some(mac) => {
+                let origin = Origin::Protocol {
+                    protocol: Protocol::Ndp,
+                    way: Way::Heard,
+                    on,
+                };
+                self.seen(Sighting::now(mac, ip, origin), now, effects);
+            }
+            None => self.hint(
+                Hint {
+                    on,
+                    ip,
+                    protocol: Protocol::Ndp,
+                    way: Way::Heard,
+                    mac: None,
+                },
+                now,
+                effects,
+            ),
+        }
+        self.prefixes.advertised(&advertisement, now, effects);
+        self.prefixes_touched();
     }
 
     /// The lifetime of an address of the family of `ip`, if the table takes the family.

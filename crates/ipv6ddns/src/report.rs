@@ -863,10 +863,12 @@ fn plugins(state: &State) -> Option<Line> {
                         " ({kind}): {} neighbors, {} leases{}; read {} times",
                         status.neighbors,
                         status.leases,
-                        if status.addresses > 0 {
-                            format!(", {} own addresses", status.addresses)
-                        } else {
-                            String::new()
+                        match (status.addresses, status.networks) {
+                            (0, 0) => String::new(),
+                            (addresses, 0) => format!(", {addresses} own addresses"),
+                            (addresses, networks) => {
+                                format!(", {addresses} own addresses in {networks} networks")
+                            }
                         },
                         status.readings
                     ))
@@ -950,7 +952,7 @@ fn discovery(state: &State, now: Instant) -> Line {
     hosts.sort_by(|a, b| host_order(a, b));
     let under = hosts
         .into_iter()
-        .map(|host| host_report(host, now, trace.as_ref()))
+        .map(|host| host_report(host, &snapshot, now, trace.as_ref()))
         .collect();
     Line::section("Discovery")
         .text(format!(
@@ -958,6 +960,215 @@ fn discovery(state: &State, now: Instant) -> Line {
             snapshot.hosts.len()
         ))
         .with(under)
+}
+
+/// How the router that told of a network is called: by its host's first name, or else by the
+/// plugin that read it, the address it advertised from, or its MAC. None, of this machine's own.
+fn router(snapshot: &discovery::Snapshot, told: &discovery::Told) -> Option<(Role, String)> {
+    let named = snapshot
+        .router(told)
+        .map(|mac| crate::insight::label(snapshot, mac));
+    match (&told.by, named) {
+        (discovery::Teller::Own { .. }, _) => None,
+        (_, Some((Role::Host, name))) => Some((Role::Host, name)),
+        (discovery::Teller::Reported { by, .. }, _) => Some((Role::Object, by.name.to_string())),
+        (discovery::Teller::Advertised { from, .. }, None) => {
+            Some((Role::Address, from.to_string()))
+        }
+        (discovery::Teller::Advertised { .. }, Some(by_mac)) => Some(by_mac),
+    }
+}
+
+/// The routers of a network, each once, after ` of `: `this machine`, of one that only this
+/// machine's own addresses tell of, which it may be the router of.
+fn routers(line: Line, snapshot: &discovery::Snapshot, prefix: &discovery::Prefix) -> Line {
+    let mut labels: Vec<(Role, String)> = Vec::new();
+    for label in prefix.told.iter().filter_map(|told| router(snapshot, told)) {
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    if labels.is_empty() {
+        return line.part(Role::Quiet, " of this machine");
+    }
+    let mut line = line.part(Role::Quiet, " of ");
+    for (at, (role, label)) in labels.iter().enumerate() {
+        if at > 0 {
+            line = line.part(Role::Quiet, ", ");
+        }
+        line = line.part(*role, label);
+    }
+    line
+}
+
+/// Under an address, the network it is in and whose that is: `in 2001:db8:1::/64 of router`.
+fn network_of(snapshot: &discovery::Snapshot, prefix: &discovery::Prefix) -> Line {
+    let line = Line::quiet("in ").part(Role::Address, prefix.network.to_string());
+    routers(line, snapshot, prefix)
+}
+
+/// Whether a router said the network is on its way out: new connections no longer use it.
+fn deprecated(told: &discovery::Told, now: Instant) -> bool {
+    matches!(&told.by, discovery::Teller::Advertised { preferred: Some(until), .. } if *until <= now)
+}
+
+/// What one that told of a network says of it, in a few words.
+fn network_words(by: &discovery::Teller) -> Vec<&'static str> {
+    match by {
+        discovery::Teller::Advertised {
+            on_link,
+            autonomous,
+            managed,
+            router,
+            ..
+        } => [
+            (*autonomous, "slaac"),
+            (*managed, "dhcpv6"),
+            (!*on_link, "not on-link"),
+            (*router, "default router"),
+        ]
+        .into_iter()
+        .filter_map(|(is, word)| is.then_some(word))
+        .collect(),
+        discovery::Teller::Reported {
+            advertised: Some(true),
+            ..
+        } => vec!["advertised"],
+        discovery::Teller::Reported {
+            advertised: Some(false),
+            ..
+        } => vec!["not advertised"],
+        discovery::Teller::Reported { .. } | discovery::Teller::Own { .. } => Vec::new(),
+    }
+}
+
+/// The IPv6 networks of the links, each with who told of it under it: the routers that
+/// advertise it, those a plugin read it of, and this machine's own interfaces. None, without
+/// any.
+fn networks(state: &State, now: Instant) -> Option<Line> {
+    let snapshot = state.hosts.now();
+    if snapshot.prefixes.is_empty() {
+        return None;
+    }
+    let seen = seen_at(now);
+    let under = snapshot
+        .prefixes
+        .values()
+        .map(|prefix| {
+            let told = prefix
+                .told
+                .iter()
+                .map(|told| {
+                    let line = match &told.by {
+                        discovery::Teller::Advertised { on, from, .. } => {
+                            let line = Line::quiet("advertised by ");
+                            let line = match router(&snapshot, told) {
+                                Some((Role::Address, _)) | None => line,
+                                Some((role, label)) => {
+                                    line.part(role, label).part(Role::Quiet, " from ")
+                                }
+                            };
+                            line.part(Role::Address, from.to_string())
+                                .part(Role::Quiet, " on ")
+                                .part(Role::Interface, on.name())
+                        }
+                        discovery::Teller::Reported { by, interface, .. } => {
+                            Line::quiet("reported by ")
+                                .part(Role::Object, &*by.name)
+                                .part(Role::Quiet, " on its ")
+                                .part(Role::Interface, &**interface)
+                        }
+                        discovery::Teller::Own { on } => {
+                            Line::quiet("own on ").part(Role::Interface, on.name())
+                        }
+                    };
+                    let words: String = network_words(&told.by)
+                        .iter()
+                        .map(|word| format!("  {word}"))
+                        .collect();
+                    let line = line.pad(60).part(
+                        Role::Quiet,
+                        format!(" {}{words}", seen(told.first_seen, told.expires)),
+                    );
+                    if deprecated(told, now) {
+                        line.text("  ! no longer preferred").mood(Mood::Waits)
+                    } else {
+                        line
+                    }
+                })
+                .collect();
+            let line = Line::empty().part(Role::Address, prefix.network.to_string());
+            routers(line, &snapshot, prefix).with(told)
+        })
+        .collect();
+    Some(
+        Line::section("Networks")
+            .text(format!(" {}", snapshot.prefixes.len()))
+            .with(under),
+    )
+}
+
+/// The networks for `/status.json`: each with who told of it.
+pub(crate) fn networks_json(snapshot: &discovery::Snapshot, now: Instant) -> serde_json::Value {
+    use serde_json::json;
+    let until = |at: Instant| at.saturating_duration_since(now).as_secs();
+    let since = |at: Instant| now.saturating_duration_since(at).as_secs();
+    snapshot
+        .prefixes
+        .values()
+        .map(|prefix| {
+            let told: Vec<serde_json::Value> = prefix
+                .told
+                .iter()
+                .map(|told| {
+                    let mac = snapshot.router(told);
+                    let names: Vec<&str> = mac
+                        .and_then(|mac| snapshot.hosts.get(&mac))
+                        .map(|host| host.names.keys().map(|name| name.as_str()).collect())
+                        .unwrap_or_default();
+                    let mut value = match &told.by {
+                        discovery::Teller::Advertised {
+                            on,
+                            from,
+                            on_link,
+                            autonomous,
+                            managed,
+                            router,
+                            preferred,
+                            ..
+                        } => json!({
+                            "how": "advertised",
+                            "on": on.name(),
+                            "from": from,
+                            "on_link": on_link,
+                            "autonomous": autonomous,
+                            "managed": managed,
+                            "default_router": router,
+                            "preferred_in_seconds": preferred.map(until),
+                        }),
+                        discovery::Teller::Reported {
+                            by,
+                            interface,
+                            advertised,
+                            ..
+                        } => json!({
+                            "how": "reported",
+                            "by": &*by.name,
+                            "interface": &**interface,
+                            "advertised": advertised,
+                        }),
+                        discovery::Teller::Own { on } => json!({"how": "own", "on": on.name()}),
+                    };
+                    value["mac"] = json!(mac.map(|mac| mac.to_string()));
+                    value["names"] = json!(names);
+                    value["first_seen_seconds_ago"] = json!(since(told.first_seen));
+                    value["expires_in_seconds"] = json!(told.expires.map(until));
+                    value
+                })
+                .collect();
+            json!({"network": prefix.network.to_string(), "told": told})
+        })
+        .collect()
 }
 
 /// Who made a MAC's card, as the IEEE's registry says, or that software gave it: a phone's
@@ -1035,6 +1246,7 @@ pub(crate) fn name_origin(origin: &discovery::NameOrigin) -> Line {
 /// A host's line, with its names, services and addresses under it.
 fn host_report(
     host: &discovery::Host,
+    snapshot: &discovery::Snapshot,
     now: Instant,
     trace: Option<&crate::desired::Trace>,
 ) -> Line {
@@ -1101,6 +1313,9 @@ fn host_report(
             let line = Line::empty().part(Role::Address, &ip).pad(48);
             let mut line =
                 found_and_checking(line, format!(" {own}{kinds}"), address, now).with(records);
+            if let Some(prefix) = snapshot.prefix_of(address.ip) {
+                line.under.push(network_of(snapshot, prefix));
+            }
             if of_kinds.contains(&"link_local") {
                 line.hides = Some("link-local");
             }
@@ -1543,6 +1758,7 @@ pub fn report(state: &State) -> Vec<Line> {
     sections.extend(device(state));
     sections.extend(blocklists(state));
     sections.extend(recent(state));
+    sections.extend(networks(state, now));
     sections.push(discovery(state, now));
     sections.extend(crate::insight::tasks(state, &state.hosts.now()));
     sections.push(traffic(state));
@@ -2573,7 +2789,12 @@ blocklists:
             last_seen: now,
             expires,
         });
-        let drawn = text(&[host_report(&printer, now, None)]);
+        let drawn = text(&[host_report(
+            &printer,
+            &discovery::Snapshot::default(),
+            now,
+            None,
+        )]);
         let lines: Vec<&str> = drawn.lines().map(str::trim_end).collect();
         let words = |at: usize| lines[at].split_whitespace().collect::<Vec<_>>();
         assert_eq!(
@@ -2610,7 +2831,12 @@ blocklists:
         );
         // The page puts the link-local address, with what is under it, in what its toggle
         // hides, and has the toggle.
-        let page = page(&[host_report(&printer, now, None)]);
+        let page = page(&[host_report(
+            &printer,
+            &discovery::Snapshot::default(),
+            now,
+            None,
+        )]);
         let hidden = page.split("<span class=\"link-local\">").nth(1).unwrap();
         assert!(hidden.contains("fe80::2ea5:9cff:fe3b:483a"), "{page}");
         assert!(!page.contains("<span class=\"link-local\"><span class=\"address\">192"));
@@ -2785,6 +3011,136 @@ blocklists:
                 ),
             ]
         );
+        stop.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_network_says_its_routers_and_an_address_the_network_it_is_in() {
+        let stop = tokio_util::sync::CancellationToken::new();
+        let (reports, mut hosts, _requests, _task) =
+            discovery::start(discovery::Config::default(), stop.clone());
+        let router = discovery::Mac::new([0, 0x11, 0x22, 0x33, 0x44, 1]);
+        let eth0 = discovery::Interface::new("eth0");
+        let network = |text: &str| discovery::Network::new(text.parse().unwrap(), 64).unwrap();
+        let said = |of: &str, preferred| discovery::Advertised {
+            network: network(of),
+            on_link: true,
+            autonomous: true,
+            valid: Some(Duration::from_secs(86400)),
+            preferred: Some(Duration::from_secs(preferred)),
+        };
+        reports
+            .tell(discovery::Event::Advertised(discovery::Advertisement {
+                on: eth0.clone(),
+                from: "fe80::1".parse().unwrap(),
+                mac: Some(router),
+                router: true,
+                managed: false,
+                prefixes: vec![said("2001:db8:1::", 600), said("2001:db8:2::", 0)],
+            }))
+            .await;
+        reports
+            .tell(discovery::Event::Name(discovery::Claim {
+                name: "router-9".into(),
+                origin: discovery::NameOrigin::Protocol {
+                    protocol: discovery::Protocol::Mdns,
+                    on: Some(eth0.clone()),
+                },
+                whose: discovery::Whose::Mac(router),
+                lifetime: None,
+            }))
+            .await;
+        reports
+            .tell(discovery::Event::Networks {
+                by: discovery::Reporter::plugin("other", "mikrotik"),
+                networks: vec![discovery::Listed {
+                    network: network("2001:db8:3::"),
+                    interface: "guest".into(),
+                    mac: None,
+                    advertised: Some(true),
+                }],
+            })
+            .await;
+        for (ip, prefix_len) in [("2001:db8:1::5", 64), ("fd00:5::5", 64)] {
+            reports
+                .tell(discovery::Event::Own {
+                    mac: discovery::Mac::new([0, 0x11, 0x22, 0x33, 0x44, 5]),
+                    ip: ip.parse().unwrap(),
+                    on: eth0.clone(),
+                    temporary: false,
+                    prefix_len,
+                })
+                .await;
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while hosts.now().prefixes.len() < 4 || hosts.now().hosts.len() < 2 {
+                hosts.next().await;
+            }
+        })
+        .await
+        .expect("the networks are not told");
+        let mut state = State::empty();
+        state.hosts = hosts;
+        let now = Instant::now();
+        let drawn = text(&[networks(&state, now).unwrap()]);
+        let squeezed: Vec<String> = drawn
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(
+            squeezed,
+            [
+                "Networks: 4",
+                "2001:db8:1::/64 of router-9",
+                "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac default router",
+                "own on eth0 0s this machine's",
+                "2001:db8:2::/64 of router-9",
+                "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac default router ! no longer preferred",
+                "2001:db8:3::/64 of other",
+                "reported by other on its guest 0s 1h0m advertised",
+                "fd00:5::/64 of this machine",
+                "own on eth0 0s this machine's",
+            ],
+            "{drawn}"
+        );
+        let drawn = text(&[discovery(&state, now)]);
+        assert!(
+            drawn.contains("            in 2001:db8:1::/64 of router-9\n"),
+            "{drawn}"
+        );
+        assert!(
+            drawn.contains("            in fd00:5::/64 of this machine\n"),
+            "{drawn}"
+        );
+        assert!(!drawn.contains("in fe80"), "{drawn}");
+        let json = crate::web::status(&state);
+        assert_eq!(json["networks"][0]["network"], "2001:db8:1::/64");
+        assert_eq!(
+            json["networks"][0]["told"][0],
+            serde_json::json!({
+                "how": "advertised",
+                "on": "eth0",
+                "from": "fe80::1",
+                "on_link": true,
+                "autonomous": true,
+                "managed": false,
+                "default_router": true,
+                "preferred_in_seconds": 600,
+                "mac": "00:11:22:33:44:01",
+                "names": ["router-9"],
+                "first_seen_seconds_ago": 0,
+                "expires_in_seconds": 7200,
+            })
+        );
+        assert_eq!(json["networks"][2]["told"][0]["how"], "reported");
+        assert_eq!(json["networks"][3]["told"][0]["how"], "own");
+        let own = json["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|host| host["mac"] == "00:11:22:33:44:05")
+            .unwrap();
+        assert_eq!(own["addresses"][0]["network"], "2001:db8:1::/64");
         stop.cancel();
     }
 

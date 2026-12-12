@@ -14,7 +14,7 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 ## Configuring
 
 - [Configuration](configuration.md): the file's structure, its parts, secrets, validation.
-- [Discovery](discovery.md): how hosts are found over IPv6 and IPv4, and the hosts' names. Also the plugins that read your routers, interfaces, and lifetimes.
+- [Discovery](discovery.md): how hosts are found over IPv6 and IPv4, the hosts' names, and the IPv6 networks with their routers. Also the plugins that read your routers, interfaces, and lifetimes.
 - [Filtering](filtering.md): which addresses of which hosts a name gets.
 - [Names by the hosts' names](hostnames.md): a name for every host, from what the host calls itself, with `{hostname}`, `{n}` and `{mac}`.
 - [Sources](sources.md): addresses without a MAC, such as the network's public IPv4.

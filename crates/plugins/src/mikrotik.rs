@@ -111,6 +111,7 @@ pub fn leases(rows: &[Row]) -> Vec<Lease> {
 /// `/ipv6/address/print`: each at the MAC of its interface, which an interface of WireGuard or
 /// PPPoE has none of. Left out: what the router marks `invalid`, as an address of VRRP on a
 /// backup, or `disabled`, a loopback's, and the link-local ones, which each link has the same of.
+/// Each with the length of its network, and an IPv6 one with whether the router advertises it.
 pub fn own(interfaces: &[Row], addresses: &[Row]) -> Vec<Listed> {
     let interface = |name: &str| {
         interfaces
@@ -130,11 +131,18 @@ pub fn own(interfaces: &[Row], addresses: &[Row]) -> Vec<Listed> {
             if of.is_some_and(|of| of.get("type").is_some_and(|kind| kind == "loopback")) {
                 return None;
             }
-            let ip = address(row.get("address")?.split('/').next()?)?;
+            let (text, length) = match row.get("address")?.split_once('/') {
+                Some((text, length)) => (text, length.parse::<u8>().ok()),
+                None => (row.get("address")?.as_str(), None),
+            };
+            let ip = address(text)?;
             if link_local(ip) {
                 return None;
             }
             Some(Listed {
+                prefix_len: length,
+                // Of an IPv6 address alone: whether the router advertises its network.
+                advertised: row.get("advertise").map(|value| value == "true"),
                 interface: name.clone(),
                 mac: of
                     .and_then(|of| of.get("mac-address"))
@@ -235,9 +243,10 @@ impl Source for Mikrotik {
             if let [interfaces, ip, ipv6] = own.as_slice() {
                 let mut listed = self::own(interfaces, ip);
                 listed.extend(self::own(interfaces, ipv6));
-                let (addresses, notes) = assign(listed, settings);
-                report.own = Some(addresses);
-                report.notes.extend(notes);
+                let assigned = assign(listed, settings);
+                report.own = Some(assigned.addresses);
+                report.networks = Some(assigned.networks);
+                report.notes.extend(assigned.notes);
             }
         }
         Ok(report)
@@ -253,6 +262,46 @@ mod tests {
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
+    }
+
+    #[test]
+    fn an_own_address_tells_the_length_of_its_network_and_whether_it_is_advertised() {
+        let interfaces = [row(&[
+            ("name", "bridge"),
+            ("type", "bridge"),
+            ("mac-address", "00:11:22:33:44:01"),
+        ])];
+        let addresses = [
+            row(&[
+                ("address", "2001:db8:1::1/64"),
+                ("interface", "bridge"),
+                ("advertise", "true"),
+            ]),
+            row(&[
+                ("address", "2001:db8:2::1/64"),
+                ("interface", "bridge"),
+                ("advertise", "false"),
+            ]),
+            row(&[("address", "192.168.88.1/24"), ("interface", "bridge")]),
+            row(&[("address", "fe80::1/64"), ("interface", "bridge")]),
+            row(&[
+                ("address", "2001:db8:3::1/64"),
+                ("interface", "bridge"),
+                ("invalid", "true"),
+            ]),
+        ];
+        let told: Vec<String> = own(&interfaces, &addresses)
+            .iter()
+            .map(|l| format!("{} {:?} {:?}", l.ip, l.prefix_len, l.advertised))
+            .collect();
+        assert_eq!(
+            told,
+            [
+                "2001:db8:1::1 Some(64) Some(true)",
+                "2001:db8:2::1 Some(64) Some(false)",
+                "192.168.88.1 Some(24) None",
+            ]
+        );
     }
 
     #[test]

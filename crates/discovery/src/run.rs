@@ -175,6 +175,8 @@ fn log(notice: &Notice) {
         Notice::NameWithdrawn { of, name, origin } => {
             info!(%of, %name, %origin, "name withdrawn");
         }
+        Notice::Prefix { network, by } => info!(%network, %by, "network told of"),
+        Notice::PrefixGone { network, by } => info!(%network, %by, "network no longer told of"),
         Notice::NameDropped { of, name } => {
             debug!(%of, %name, "name dropped: too many names were said, and it was said the longest ago");
         }

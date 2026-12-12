@@ -63,7 +63,8 @@ pub fn ifconfig(text: &str) -> Vec<Listed> {
         loopback: bool,
         mac: Option<Mac>,
         masters: BTreeSet<u8>,
-        addresses: Vec<(std::net::IpAddr, Option<u8>)>,
+        /// Each with its CARP vhid and the length of its network, of an IPv6 one.
+        addresses: Vec<(std::net::IpAddr, Option<u8>, Option<u8>)>,
     }
     let mut interfaces: Vec<Interface> = Vec::new();
     for line in text.lines() {
@@ -110,7 +111,9 @@ pub fn ifconfig(text: &str) -> Vec<Listed> {
                 if let Some(ip) = fields.get(1).and_then(|text| address(text))
                     && !link_local(ip)
                 {
-                    interface.addresses.push((ip, vhid()));
+                    let at = fields.iter().position(|field| *field == "prefixlen");
+                    let length = at.and_then(|at| fields.get(at + 1)?.parse::<u8>().ok());
+                    interface.addresses.push((ip, vhid(), length));
                 }
             }
             _ => {}
@@ -118,7 +121,7 @@ pub fn ifconfig(text: &str) -> Vec<Listed> {
     }
     let mut found = Vec::new();
     for interface in interfaces.into_iter().filter(|i| !i.loopback) {
-        for (ip, vhid) in interface.addresses {
+        for (ip, vhid, prefix_len) in interface.addresses {
             let mac = match vhid {
                 None => interface.mac,
                 Some(vhid) if interface.masters.contains(&vhid) => {
@@ -130,6 +133,8 @@ pub fn ifconfig(text: &str) -> Vec<Listed> {
                 interface: interface.name.clone(),
                 mac,
                 ip,
+                prefix_len,
+                advertised: None,
             });
         }
     }
@@ -208,6 +213,12 @@ pppoe0: flags=88d1<UP,POINTOPOINT,RUNNING,NOARP,SIMPLEX,MULTICAST> metric 0 mtu 
                 "pppoe0 198.51.100.7 None",
             ]
         );
+    }
+
+    #[test]
+    fn an_ipv6_address_of_ifconfig_has_the_length_of_its_network() {
+        let lengths: Vec<Option<u8>> = ifconfig(IFCONFIG).iter().map(|l| l.prefix_len).collect();
+        assert_eq!(lengths, [None, None, Some(64), Some(64), None]);
     }
 
     #[test]

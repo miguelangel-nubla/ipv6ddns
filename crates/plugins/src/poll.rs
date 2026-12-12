@@ -25,6 +25,8 @@ pub struct Status {
     pub leases: usize,
     /// How many of its own addresses the router listed, with `own_addresses`.
     pub addresses: usize,
+    /// How many IPv6 networks its interfaces have, read with them.
+    pub networks: usize,
     /// What the last reading could not tell, as an interface whose addresses are left out.
     pub notes: Vec<String>,
     /// Why the last reading failed: none when it did not.
@@ -78,6 +80,7 @@ pub async fn run(
                 now.neighbors = report.neighbors.len();
                 now.leases = report.leases.len();
                 now.addresses = report.own.as_ref().map_or(0, Vec::len);
+                now.networks = report.networks.as_ref().map_or(0, Vec::len);
                 now.error = None;
                 for note in &report.notes {
                     if !now.notes.contains(note) {

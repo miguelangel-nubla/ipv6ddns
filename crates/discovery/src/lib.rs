@@ -14,6 +14,7 @@ mod model;
 pub mod names;
 pub mod ndp;
 pub mod pace;
+mod prefixes;
 mod run;
 pub mod solicit;
 pub mod sys;
@@ -27,9 +28,10 @@ pub use discover::{Discovery, Settings};
 pub use hostname::HostName;
 pub use mac::{Mac, ParseMacError};
 pub use model::{
-    Address, Announced, Claim, Config, Effects, Event, Hint, Holder, Host, Interface, Listing,
-    Name, NameOrigin, Notice, Offer, Origin, PROBES, Protocol, Record, Reporter, Request, Said,
-    Scope, Service, Sighting, Snapshot, Way, Whose,
+    Address, Advertised, Advertisement, Announced, Claim, Config, Effects, Event, Hint, Holder,
+    Host, Interface, Listed, Listing, Name, NameOrigin, Network, Notice, Offer, Origin, PROBES,
+    Prefix, Protocol, Record, Reporter, Request, Said, Scope, Service, Sighting, Snapshot, Teller,
+    Told, Way, Whose,
 };
 pub use run::{Hosts, Reports, start};
 pub use table::Table;
