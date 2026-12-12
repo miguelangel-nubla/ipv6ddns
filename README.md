@@ -1,7 +1,7 @@
 # ipv6ddns
 
 [![release](https://github.com/miguelangel-nubla/ipv6ddns/actions/workflows/release.yaml/badge.svg)](https://github.com/miguelangel-nubla/ipv6ddns/actions/workflows/release.yaml)
-[![release](https://img.shields.io/github/v/release/miguelangel-nubla/ipv6ddns)](https://github.com/miguelangel-nubla/ipv6ddns/releases/latest)
+[![release](https://img.shields.io/github/v/release/miguelangel-nubla/ipv6ddns?color=blue)](https://github.com/miguelangel-nubla/ipv6ddns/releases/latest)
 
 **DNS names for every device on your network, on the LAN and on the internet, wherever its addresses move.**
 
