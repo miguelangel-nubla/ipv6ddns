@@ -130,7 +130,7 @@ The report's `Networks:` section lists them, each with whose it is, and under it
 ```text
 Networks: 3
     2001:db8:1::/64 of router
-        advertised by router from fe80::1 on eth0                           5m10s    1h54m  slaac  default router
+        advertised by router from fe80::1 on eth0                           5m10s    1h54m  slaac  default router  valid 29d23h
         reported by router on its lan                                       5m12s   59m48s
         own on eth0                                                         5m12s this machine's
     2001:db8:2::/64 of router
@@ -139,7 +139,7 @@ Networks: 3
         own on eth1                                                         5m12s this machine's
 ```
 
-A router is called by its host's first name; without one, by the plugin that reads it, which is the one that read a network of an interface with the router's MAC, then by its MAC, or the address it advertised from. After the times, an advertisement says what the router said of the network: `slaac`, the hosts make their own addresses in it; `dhcpv6`, they get them from a DHCPv6 server; `not on-link`, its addresses are reached through the router; `default router`, the router routes to anywhere, and not only to its own networks. A plugin's line says `advertised` or `not advertised` where the router tells.
+A router is called by its host's first name; without one, by the plugin that reads it, which is the one that read a network of an interface with the router's MAC, then by its MAC, or the address it advertised from. After the times, an advertisement says what the router said of the network: `slaac`, the hosts make their own addresses in it; `dhcpv6`, they get them from a DHCPv6 server; `not on-link`, its addresses are reached through the router; `default router`, the router routes to anywhere, and not only to its own networks. Then `valid` and how long the router says the network's addresses hold, which can be days: the time before it is how long ipv6ddns keeps the network without hearing of it again, two hours at most. A plugin's line says `advertised` or `not advertised` where the router tells.
 
 Under each address of a host, in the `Discovery:` section, a line says the network it is in and whose it is, as `in 2001:db8:1::/64 of router`: the network of the most bits that has the address. An IPv4 address, a link-local one, and one in no network that was told have no such line.
 
@@ -150,7 +150,7 @@ Under each address of a host, in the `Discovery:` section, a line says the netwo
 - **What is not read:** an advertisement that passed a router, or that came from an address that is not link-local, as the protocol requires; a router's own link-local network; and more than 16 networks of one advertisement. No more than 1024 networks are kept, and 16 routers of each.
 - **Without root on macOS** the routers are not asked: a network is known once its router advertises it by itself, every few minutes.
 
-`/status.json` has them as `networks`: each with its `network` and those that `told` of it, each with `how` (`advertised`, `reported` or `own`), the router's `mac` and `names` when it is a host in the table, `first_seen_seconds_ago` and `expires_in_seconds`, and of an advertisement the interface it came `on`, the address it came `from`, `on_link`, `autonomous`, `managed`, `default_router` and `preferred_in_seconds`; of a plugin's, `by`, the router's `interface` and `advertised`. Each address of a host has its `network`, or `null`.
+`/status.json` has them as `networks`: each with its `network` and those that `told` of it, each with `how` (`advertised`, `reported` or `own`), the router's `mac` and `names` when it is a host in the table, `first_seen_seconds_ago` and `expires_in_seconds`, and of an advertisement the interface it came `on`, the address it came `from`, `on_link`, `autonomous`, `managed`, `default_router`, `preferred_in_seconds` and `valid_in_seconds`, `null` for ever; of a plugin's, `by`, the router's `interface` and `advertised`. Each address of a host has its `network`, or `null`.
 
 The networks are shown, and no filter uses them yet: a filter takes the addresses of a network by [`prefix`](filtering.md#address).
 

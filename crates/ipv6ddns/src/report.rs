@@ -1099,10 +1099,17 @@ fn networks(state: &State, now: Instant) -> Option<Line> {
                             Line::quiet("own on ").part(Role::Interface, on.name())
                         }
                     };
-                    let words: String = network_words(&told.by)
+                    let mut words: String = network_words(&told.by)
                         .iter()
                         .map(|word| format!("  {word}"))
                         .collect();
+                    // What the router says, where the time before it is how long the network
+                    // is kept without hearing of it again.
+                    if let discovery::Teller::Advertised { valid, .. } = &told.by {
+                        words += &valid.map_or("  valid for ever".to_string(), |until| {
+                            format!("  valid {}", lasting(until.saturating_duration_since(now)))
+                        });
+                    }
                     let line = line.pad(66).part(
                         Role::Quiet,
                         format!(" {}{words}", seen(told.first_seen, told.expires)),
@@ -1152,6 +1159,7 @@ pub(crate) fn networks_json(snapshot: &discovery::Snapshot, now: Instant) -> ser
                             managed,
                             router,
                             preferred,
+                            valid,
                             ..
                         } => json!({
                             "how": "advertised",
@@ -1162,6 +1170,7 @@ pub(crate) fn networks_json(snapshot: &discovery::Snapshot, now: Instant) -> ser
                             "managed": managed,
                             "default_router": router,
                             "preferred_in_seconds": preferred.map(until),
+                            "valid_in_seconds": valid.map(until),
                         }),
                         discovery::Teller::Reported {
                             by,
@@ -3092,7 +3101,7 @@ blocklists:
         // The plugin read nothing of the second network: its router is known by its MAC.
         assert_eq!(squeezed[4], "2001:db8:2::/64 of router-9", "{drawn}");
         assert_eq!(
-            squeezed[5], "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac",
+            squeezed[5], "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac valid 1d0h",
             "{drawn}"
         );
         stop.cancel();
@@ -3176,10 +3185,10 @@ blocklists:
             [
                 "Networks: 4",
                 "2001:db8:1::/64 of router-9",
-                "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac default router",
+                "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac default router valid 1d0h",
                 "own on eth0 0s this machine's",
                 "2001:db8:2::/64 of router-9",
-                "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac default router ! no longer preferred",
+                "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac default router valid 1d0h ! no longer preferred",
                 "2001:db8:3::/64 of other",
                 "reported by other on its guest 0s 1h0m advertised",
                 "fd00:5::/64 of this machine",
@@ -3210,6 +3219,7 @@ blocklists:
                 "managed": false,
                 "default_router": true,
                 "preferred_in_seconds": 600,
+                "valid_in_seconds": 86400,
                 "mac": "00:11:22:33:44:01",
                 "names": ["router-9"],
                 "first_seen_seconds_ago": 0,
