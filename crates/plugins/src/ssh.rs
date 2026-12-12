@@ -128,9 +128,10 @@ impl Source for OverSsh {
         if let Some(settings) = &self.own {
             match listed {
                 Some(listed) => {
-                    let (addresses, notes) = assign(listed, settings);
-                    report.own = Some(addresses);
-                    report.notes.extend(notes);
+                    let assigned = assign(listed, settings);
+                    report.own = Some(assigned.addresses);
+                    report.networks = Some(assigned.networks);
+                    report.notes.extend(assigned.notes);
                 }
                 // The forced command of a login that runs a read of its own, as the NixOS
                 // module's, of an ipv6ddns of before them.

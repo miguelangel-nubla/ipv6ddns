@@ -547,6 +547,7 @@ mod tests {
         Snapshot {
             generation: 1,
             hosts: hosts.into_iter().map(|h| (h.mac, h)).collect(),
+            ..Snapshot::default()
         }
     }
 

@@ -117,6 +117,43 @@ A host's name over mDNS is its own host name: the name of an address record it s
 
 A name such as a Chromecast's string of hex digits, or the one Home Assistant or a container makes up for a service, is the one its host answers for, so it is kept. Such a host often says it only beside its services, at the start, and answers for another name when asked for the name of its address. The browse of each type of service, each round, hears it again, so it doesn't expire and come back.
 
+## Networks
+
+Discovery also learns the IPv6 networks of the links, and which router each belongs to, so that an address such as `2001:db8:1::9` shows that it is in `2001:db8:1::/64`, the network of `router`. It needs no configuration. A network is told in three ways:
+
+- **A router advertises it.** Every IPv6 router says the networks of its link in its router advertisements, every few minutes and at once to who asks. Discovery hears them on each interface it runs on, and asks the routers of a link when the interface comes and at every `rediscover`. The router is the host the advertisement came from: it is in the table at its link-local address, like any host, with the names it goes by.
+- **A plugin reads it of its router.** With [`own_addresses`](#the-routers-own-addresses), the networks of the router's own IPv6 addresses are those of its interfaces: this is how the networks of links this machine is not on are known. RouterOS also tells whether it advertises each.
+- **This machine has an address in it.** Where ipv6ddns runs on the router itself, nothing advertises the network to it, and its own interface tells of it.
+
+The report's `Networks:` section lists them, each with whose it is, and under it each that told of it:
+
+```text
+Networks: 3
+    2001:db8:1::/64 of router
+        advertised by router from fe80::1 on eth0                           5m10s    1h54m  slaac  default router
+        reported by router on its lan                                       5m12s   59m48s
+        own on eth0                                                         5m12s this machine's
+    2001:db8:2::/64 of router
+        reported by router on its guest                                     5m12s   59m48s
+    fd00:9::/64 of this machine
+        own on eth1                                                         5m12s this machine's
+```
+
+A router is called by its host's first name; without one, by the plugin that read it, the address it advertised from, or its MAC. After the times, an advertisement says what the router said of the network: `slaac`, the hosts make their own addresses in it; `dhcpv6`, they get them from a DHCPv6 server; `not on-link`, its addresses are reached through the router; `default router`, the router routes to anywhere, and not only to its own networks. A plugin's line says `advertised` or `not advertised` where the router tells.
+
+Under each address of a host, in the `Discovery:` section, a line says the network it is in and whose it is, as `in 2001:db8:1::/64 of router`: the network of the most bits that has the address. An IPv4 address, a link-local one, and one in no network that was told have no such line.
+
+- **How long it stays:** as long as its advertisement says, and no longer than two hours after its router last advertised it, whatever lifetime the advertisement gives, which is often a month. A plugin's stays for the [lifetime](#lifetimes) of an IPv6 address after the last reading that had it, and goes at once when a reading no longer lists it. This machine's own stays while an interface has an address in it.
+- **A network on its way out:** a router that renumbers, as when the provider gives another prefix, advertises the old network as no longer preferred. Its line ends with `! no longer preferred`, in amber. One a router takes back, with a lifetime of zero, goes at once.
+- **Several routers:** a network that two routers advertise, or that one advertises and a plugin reads of another, has a line for each, and is `of` both.
+- **VRRP:** a router that advertises from the group's virtual address is the host at the virtual MAC, which has the names said of that MAC.
+- **What is not read:** an advertisement that passed a router, or that came from an address that is not link-local, as the protocol requires; a router's own link-local network; and more than 16 networks of one advertisement. No more than 1024 networks are kept, and 16 routers of each.
+- **Without root on macOS** the routers are not asked: a network is known once its router advertises it by itself, every few minutes.
+
+`/status.json` has them as `networks`: each with its `network` and those that `told` of it, each with `how` (`advertised`, `reported` or `own`), the router's `mac` and `names` when it is a host in the table, `first_seen_seconds_ago` and `expires_in_seconds`, and of an advertisement the interface it came `on`, the address it came `from`, `on_link`, `autonomous`, `managed`, `default_router` and `preferred_in_seconds`; of a plugin's, `by`, the router's `interface` and `advertised`. Each address of a host has its `network`, or `null`.
+
+The networks are shown, and no filter uses them yet: a filter takes the addresses of a network by [`prefix`](filtering.md#address).
+
 ## Local IPv4 addresses
 
 A device's local IPv4 address, such as `192.168.1.10`, comes with its MAC. So once `discovery.ipv4` is on, discovery finds it just as it finds IPv6 addresses, and a plugin or the kernel's neighbor table tells it without that.
@@ -236,8 +273,9 @@ Discovery asks the network, so it sends. It keeps that small, and spread out, so
 | A request of a device's document, of SSDP and WS-Discovery | When it answers a search and has no name, and twice before the name it told expires | 4 at once |
 | An mDNS browse, of the types of services | At the start, then every `rediscover` | One on each interface, over each family; then one for each type of [service](#services) the answers tell, once a round, up to 256 types remembered at once |
 | A [solicitation](#solicitation) | Every minute, when on, and for a new network | One for each MAC in each network, with the checks: 100 a second together |
+| A router solicitation, for the link's [networks](#networks) | When an interface comes, then every `rediscover` | One on each interface, to its routers alone |
 
-Whatever each of these paces itself to, an interface is sent at most 80 of the ARP requests, pings, checks and solicitations a second together, after a first 16 at once: past that they wait their turn.
+Whatever each of these paces itself to, an interface is sent at most 80 of the ARP requests, pings, checks and solicitations, of hosts and of routers, a second together, after a first 16 at once: past that they wait their turn.
 
 An interface or an address that comes, as at the start, has its own sweep, ping and browse at once. One that goes and comes back within a minute of its last sweep, as a cable unplugged and plugged back, or a Wi-Fi link that drops, isn't swept again before the minute is over. When the system's interfaces can't be read, discovery keeps those it had and reads them again after 5 seconds, then twice as long after each failure in a row, up to 5 minutes. Read again, they change only what differs, so nothing is asked of the network again for the failure alone.
 
@@ -339,6 +377,7 @@ tasks:
 - **VRRP and CARP:** a RouterOS backup marks the group's address invalid, so only the master's counts, at the group's virtual MAC. On FreeBSD a CARP address counts while the router is the master of its `vhid`, at CARP's MAC, `00:00:5e:00:01:` and the vhid. With keepalived on Linux the address is on its own interface, at the virtual MAC keepalived gives it.
 - **An address the router no longer lists goes at once,** at the next reading, and not a lifetime later: the router knows it gone. If another router lists it at the same MAC, as the next master of a VRRP group does, it stays. A reading that fails removes nothing.
 - **`reported.from: addresses`** in a filter takes only what routers listed as their own.
+- **The networks:** each IPv6 address tells the network of its interface, by its length, which the report's [`Networks:`](#networks) section shows as the router's. An interface without a MAC tells its network too, where its addresses are left out. An address alone, of all its bits, tells of none.
 
 `own_addresses` needs a `linux` router's read to print them: a NixOS router reads them with the [module](nixos.md) of the same release, and the plugin's status says when a router's read is older.
 

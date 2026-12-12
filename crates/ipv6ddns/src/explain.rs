@@ -288,6 +288,7 @@ pub fn read(status: &Value, config: &Config) -> Result<(Snapshot, Given), String
         Snapshot {
             generation: 0,
             hosts,
+            ..Snapshot::default()
         },
         given,
     ))

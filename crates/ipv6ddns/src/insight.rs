@@ -56,7 +56,7 @@ pub fn with_taken(mut line: Line, taken: &[&Taken]) -> Line {
 }
 
 /// How a host is called in a list: by its first name, or else by its MAC, each as what it is.
-fn label(snapshot: &Snapshot, mac: Mac) -> (Role, String) {
+pub(crate) fn label(snapshot: &Snapshot, mac: Mac) -> (Role, String) {
     snapshot
         .hosts
         .get(&mac)

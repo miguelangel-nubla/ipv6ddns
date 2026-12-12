@@ -4,7 +4,8 @@
 //! What a plugin reads is a [`Report`]: the neighbors of the router, which are hosts seen, and
 //! its DHCP leases, which find nobody, as a lease lists an address whether its host is there
 //! or not: a lease says more of an address something else found, and names its host. With
-//! `own_addresses`, it has the router's own addresses too, each at the MAC of its interface.
+//! `own_addresses`, it has the router's own addresses too, each at the MAC of its interface,
+//! and the IPv6 networks they are in, which are those of the router's links.
 
 pub mod mikrotik;
 pub mod own;
@@ -29,6 +30,9 @@ pub struct Report {
     /// were not read, without `own_addresses` or when the router refused them. Then the last
     /// ones stay for their lifetime, as neighbors do when a reading fails.
     pub own: Option<Vec<Neighbor>>,
+    /// The IPv6 networks of the router's own interfaces, all of them, read with its own
+    /// addresses: none, when those were not read.
+    pub networks: Option<Vec<discovery::Listed>>,
     /// What the reading could not tell, as an interface whose addresses are left out: said in
     /// the plugin's status, and logged when it changes.
     pub notes: Vec<String>,
@@ -175,6 +179,12 @@ pub fn events(report: Report, by: &Reporter) -> Vec<Event> {
         from,
         on: None,
     };
+    if let Some(networks) = report.networks {
+        events.push(Event::Networks {
+            by: by.clone(),
+            networks,
+        });
+    }
     for (listing, found) in [
         (Listing::Neighbors, report.neighbors),
         (Listing::Addresses, report.own.unwrap_or_default()),
@@ -251,6 +261,12 @@ mod tests {
                 mac: mac("2:0:0:0:0:1").unwrap(),
                 ip: address("2001:db8::1").unwrap(),
             }]),
+            networks: Some(vec![discovery::Listed {
+                network: discovery::Network::new("2001:db8::".parse().unwrap(), 64).unwrap(),
+                interface: "lan".into(),
+                mac: mac("2:0:0:0:0:1"),
+                advertised: None,
+            }]),
             notes: Vec::new(),
         };
         let told: Vec<String> = events(report, &by)
@@ -258,12 +274,20 @@ mod tests {
             .map(|event| match event {
                 Event::Seen(s) => format!("{} at {} {}", s.ip, s.mac, s.origin),
                 Event::Name(c) => format!("{} {} {:?}", c.name, c.origin, c.whose),
+                Event::Networks { by, networks } => {
+                    format!(
+                        "{:?} of {}",
+                        networks.iter().map(|n| n.network).collect::<Vec<_>>(),
+                        by.name
+                    )
+                }
                 other => format!("{other:?}"),
             })
             .collect();
         assert_eq!(
             told,
             [
+                "[2001:db8::/64] of router",
                 "2001:db8::9 at 02:00:00:00:00:09 reported by router from neighbors",
                 "2001:db8::1 at 02:00:00:00:00:01 reported by router from addresses",
                 "192.168.1.9 at 02:00:00:00:00:09 reported by router from leases",
