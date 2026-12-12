@@ -325,6 +325,8 @@ pub enum Kind {
     Random,
     /// A temporary address of the machine ipv6ddns runs on, which the system replaces.
     Temporary,
+    /// An IPv6 address of a network its router advertises as no longer preferred.
+    Deprecated,
 }
 
 pub(crate) const KINDS: &[(&str, Kind)] = &[
@@ -336,6 +338,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("eui64", Kind::Eui64),
     ("random", Kind::Random),
     ("temporary", Kind::Temporary),
+    ("deprecated", Kind::Deprecated),
 ];
 
 /// A kind an address must be of, or must not.
@@ -834,7 +837,7 @@ impl fmt::Display for SeenBy {
 
 /// The names of the kinds the address of the host of that MAC is of, as a filter's `type`
 /// writes them, in the order of the list of kinds: `global`, `private`, `ula`, `cgnat`,
-/// `link_local`, `eui64`, `random`, `temporary`. The same test as a filter's.
+/// `link_local`, `eui64`, `random`, `temporary`, `deprecated`. The same test as a filter's.
 pub fn kinds_of(mac: Mac, address: &Address) -> Vec<&'static str> {
     KINDS
         .iter()
@@ -870,6 +873,7 @@ pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
         (Kind::Eui64, IpAddr::V6(v6)) => v6.octets()[8..] == mac.eui64(),
         (Kind::Random, IpAddr::V6(v6)) => v6.octets()[8..] != mac.eui64(),
         (Kind::Temporary, _) => address.temporary,
+        (Kind::Deprecated, _) => address.deprecated,
         _ => false,
     }
 }

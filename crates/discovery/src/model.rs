@@ -742,6 +742,9 @@ pub struct Address {
     /// Whether it is a temporary address of this machine: one of the privacy extensions, which
     /// the system replaces after a while.
     pub temporary: bool,
+    /// Whether its network is on its way out: a router advertises the network as no longer
+    /// preferred, and none as preferred still. New connections no longer use such an address.
+    pub deprecated: bool,
     /// How many times the host was asked whether it still has the address, of the probes
     /// before it expires: none until most of its lifetime passed with nothing seen of it.
     pub probes: usize,

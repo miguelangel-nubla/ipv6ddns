@@ -15,8 +15,8 @@ use tokio::time::Instant;
 
 use crate::model::{
     Address, Advertisement, Claim, Config, Effects, Event, Hint, Holder, Host, Interface, Listing,
-    Name, NameOrigin, Notice, Offer, Origin, Protocol, Record, Reporter, Request, Said, Scope,
-    Service, Sighting, Snapshot, Way, Whose,
+    Name, NameOrigin, Network, Notice, Offer, Origin, Protocol, Record, Reporter, Request, Said,
+    Scope, Service, Sighting, Snapshot, Way, Whose,
 };
 use crate::prefixes::Prefixes;
 use crate::{HostName, Mac};
@@ -94,6 +94,8 @@ pub struct Table {
     prefixes: Prefixes,
     /// The time of the entry of the queue that looks at the networks next.
     prefixes_queued: Option<Instant>,
+    /// Each network with whether it is on its way out, as the hosts' addresses are shown.
+    standing: Vec<(Network, bool)>,
     generation: u64,
 }
 
@@ -263,6 +265,7 @@ impl Table {
             moves: HashMap::new(),
             prefixes: Prefixes::default(),
             prefixes_queued: None,
+            standing: Vec::new(),
             generation: 0,
         }
     }
@@ -282,11 +285,13 @@ impl Table {
                 if self.config.ipv6.is_some() {
                     self.prefixes
                         .own(canonical(ip), &on, prefix_len, now, &mut effects);
+                    self.prefixes_touched(now, &mut effects);
                 }
                 self.own(mac, ip, on, temporary, now, &mut effects);
             }
             Event::OwnGone { ip, on } => {
                 self.prefixes.own_gone(canonical(ip), &on, &mut effects);
+                self.prefixes_touched(now, &mut effects);
                 self.own_gone(ip, &on, &mut effects);
             }
             Event::Advertised(advertisement) => self.advertised(advertisement, now, &mut effects),
@@ -294,7 +299,7 @@ impl Table {
                 if let Some(lifetime) = self.config.ipv6 {
                     self.prefixes
                         .listed(&by, networks, lifetime, now, &mut effects);
-                    self.prefixes_touched();
+                    self.prefixes_touched(now, &mut effects);
                 }
             }
             Event::Unlisted { mac, ip, by } => self.unlisted(mac, ip, &by, &mut effects),
@@ -341,7 +346,7 @@ impl Table {
                     if self.prefixes_queued == Some(at) {
                         self.prefixes_queued = None;
                         self.prefixes.expire(now, &mut effects);
-                        self.prefixes_touched();
+                        self.prefixes_touched(now, &mut effects);
                     }
                 }
             }
@@ -415,15 +420,36 @@ impl Table {
         }
     }
 
-    /// Queues the time the networks next have something to drop, when it is sooner than the
-    /// one queued.
-    fn prefixes_touched(&mut self) {
-        if let Some(next) = self.prefixes.next()
+    /// Queues the time the networks next change by themselves, when it is sooner than the one
+    /// queued; and when a network came, went, or is now on its way out, or no longer is, every
+    /// host is shown again: its addresses say whether their network is on its way out.
+    fn prefixes_touched(&mut self, now: Instant, effects: &mut Effects) {
+        if let Some(next) = self.prefixes.next(now)
             && self.prefixes_queued.is_none_or(|queued| next < queued)
         {
             self.prefixes_queued = Some(next);
             self.queue(next, Deadline::Prefixes);
         }
+        let standing = self.prefixes.standing(now);
+        if standing != self.standing {
+            self.standing = standing;
+            effects.changed = true;
+            for host in self.hosts.values_mut() {
+                host.view = None;
+            }
+        }
+    }
+
+    /// Whether the network the address is in, the longest that holds it, is on its way out.
+    fn deprecated(&self, ip: IpAddr) -> bool {
+        let IpAddr::V6(ip) = canonical(ip) else {
+            return false;
+        };
+        self.standing
+            .iter()
+            .filter(|(network, _)| network.contains(ip))
+            .max_by_key(|(network, _)| network.length())
+            .is_some_and(|(_, out)| *out)
     }
 
     /// A router advertisement: its sender is a host of the link, at the MAC it tells, or one
@@ -456,7 +482,7 @@ impl Table {
             ),
         }
         self.prefixes.advertised(&advertisement, now, effects);
-        self.prefixes_touched();
+        self.prefixes_touched(now, effects);
     }
 
     /// The lifetime of an address of the family of `ip`, if the table takes the family.
@@ -1520,6 +1546,7 @@ impl Table {
                             expires: a.expires(),
                             own: a.own(),
                             temporary: a.temporary,
+                            deprecated: self.deprecated(*ip),
                             probes: a.asked(),
                         },
                     )

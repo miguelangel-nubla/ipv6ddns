@@ -365,7 +365,7 @@ web:
         "tasks.one.names.nowhere: there is no zone nowhere: the zones are d",
         "tasks.one.names.d[0]: nas.example.org. is not of the zone example.com: write a name of the zone, as nas or nas.example.com",
         "tasks.two.hosts[0].mac: \"00:11:22:33:44\" is not a MAC address: write six pairs of hexadecimal digits, as 00:11:22:33:44:55, or a MAC and a mask, as 00:11:22:00:00:00/ff:ff:ff:00:00:00",
-        "tasks.three.hosts[0].address.type[0]: \"public\" is no kind of address: write one of global, private, ula, cgnat, link_local, eui64, random, temporary, with a ! before it for all but that kind",
+        "tasks.three.hosts[0].address.type[0]: \"public\" is no kind of address: write one of global, private, ula, cgnat, link_local, eui64, random, temporary, deprecated, with a ! before it for all but that kind",
         "web.listeners[0]: there is no listener nowhere: there are no listeners: write one under listeners:",
         "tasks.five.hosts[0].address.seen[0].reported.by: \"cisco\" is no plugin: write a type of plugin, one of linux, freebsd, mikrotik, unifi, for every plugin of it, or kernel for this machine's own",
         "discovery.lifetime: less than 30 seconds is too short a time to ask a host again in before it expires: write 30s at the least, as lifetime: 1h",
