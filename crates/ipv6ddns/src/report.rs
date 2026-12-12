@@ -962,12 +962,26 @@ fn discovery(state: &State, now: Instant) -> Line {
         .with(under)
 }
 
+/// The plugin that read a network of one of its router's interfaces with this MAC: the MAC is
+/// that router's.
+fn plugin_of(snapshot: &discovery::Snapshot, mac: discovery::Mac) -> Option<String> {
+    snapshot
+        .prefixes
+        .values()
+        .flat_map(|prefix| prefix.told.iter())
+        .find_map(|told| match &told.by {
+            discovery::Teller::Reported {
+                by, mac: Some(its), ..
+            } if *its == mac => Some(by.name.to_string()),
+            _ => None,
+        })
+}
+
 /// How the router that told of a network is called: by its host's first name, or else by the
-/// plugin that read it, the address it advertised from, or its MAC. None, of this machine's own.
+/// plugin that reads it, its MAC, or the address it advertised from. None, of this machine's own.
 fn router(snapshot: &discovery::Snapshot, told: &discovery::Told) -> Option<(Role, String)> {
-    let named = snapshot
-        .router(told)
-        .map(|mac| crate::insight::label(snapshot, mac));
+    let mac = snapshot.router(told);
+    let named = mac.map(|mac| crate::insight::label(snapshot, mac));
     match (&told.by, named) {
         (discovery::Teller::Own { .. }, _) => None,
         (_, Some((Role::Host, name))) => Some((Role::Host, name)),
@@ -975,7 +989,10 @@ fn router(snapshot: &discovery::Snapshot, told: &discovery::Told) -> Option<(Rol
         (discovery::Teller::Advertised { from, .. }, None) => {
             Some((Role::Address, from.to_string()))
         }
-        (discovery::Teller::Advertised { .. }, Some(by_mac)) => Some(by_mac),
+        (discovery::Teller::Advertised { .. }, Some(by_mac)) => Some(
+            mac.and_then(|mac| plugin_of(snapshot, mac))
+                .map_or(by_mac, |plugin| (Role::Object, plugin)),
+        ),
     }
 }
 
@@ -1086,7 +1103,7 @@ fn networks(state: &State, now: Instant) -> Option<Line> {
                         .iter()
                         .map(|word| format!("  {word}"))
                         .collect();
-                    let line = line.pad(60).part(
+                    let line = line.pad(66).part(
                         Role::Quiet,
                         format!(" {}{words}", seen(told.first_seen, told.expires)),
                     );
@@ -3010,6 +3027,73 @@ blocklists:
                     serde_json::Value::Null,
                 ),
             ]
+        );
+        stop.cancel();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_router_without_a_name_is_called_by_the_plugin_that_reads_it() {
+        let stop = tokio_util::sync::CancellationToken::new();
+        let (reports, mut hosts, _requests, _task) =
+            discovery::start(discovery::Config::default(), stop.clone());
+        let router = discovery::Mac::new([0, 0x11, 0x22, 0x33, 0x44, 1]);
+        let network = |text: &str| discovery::Network::new(text.parse().unwrap(), 64).unwrap();
+        let said = |of: &str| discovery::Advertised {
+            network: network(of),
+            on_link: true,
+            autonomous: true,
+            valid: Some(Duration::from_secs(86400)),
+            preferred: Some(Duration::from_secs(600)),
+        };
+        reports
+            .tell(discovery::Event::Advertised(discovery::Advertisement {
+                on: discovery::Interface::new("eth0"),
+                from: "fe80::1".parse().unwrap(),
+                mac: Some(router),
+                router: false,
+                managed: false,
+                prefixes: vec![said("2001:db8:1::"), said("2001:db8:2::")],
+            }))
+            .await;
+        reports
+            .tell(discovery::Event::Networks {
+                by: discovery::Reporter::plugin("router-9", "linux"),
+                networks: vec![discovery::Listed {
+                    network: network("2001:db8:1::"),
+                    interface: "lan0".into(),
+                    mac: Some(router),
+                    advertised: None,
+                }],
+            })
+            .await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while hosts.now().prefixes.len() < 2
+                || hosts
+                    .now()
+                    .prefixes
+                    .values()
+                    .map(|p| p.told.len())
+                    .sum::<usize>()
+                    < 3
+            {
+                hosts.next().await;
+            }
+        })
+        .await
+        .expect("the networks are not told");
+        let mut state = State::empty();
+        state.hosts = hosts;
+        let drawn = text(&[networks(&state, Instant::now()).unwrap()]);
+        let squeezed: Vec<String> = drawn
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert_eq!(squeezed[1], "2001:db8:1::/64 of router-9", "{drawn}");
+        // The plugin read nothing of the second network: its router is known by its MAC.
+        assert_eq!(squeezed[4], "2001:db8:2::/64 of router-9", "{drawn}");
+        assert_eq!(
+            squeezed[5], "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac",
+            "{drawn}"
         );
         stop.cancel();
     }
