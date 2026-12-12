@@ -1,17 +1,61 @@
-<span class="heading">Resolvers:</span><span class="fails"> 2, 1 serving</span>
-    <a id="resolver-lan"><span class="object">lan</span></a>: <span class="works">serving</span>
-        Listening:
-            <span class="address">dns://192.168.1.2:53</span>
-        Zones:
-            <a href="#zone-lan.example.com"><span class="zone">lan.example.com</span></a> (2 names, 0 records, TTL 60s)
-        Upstream:
-            <span class="address">9.9.9.9</span> (0 failed)
-        Queries: local 1, nodata 1, forwarded 2, cached 1, blocked 0, refused 0, servfail 0
+</f-b></f-e><f-e class="" data-k="Resolvers"><f-h><f-t></f-t><span class="heading">Resolvers:</span><span class="fails"> 2, 1 serving</span>
+</f-h><f-b><f-e class="u" data-k="Resolvers/lan"><f-h>    <f-t></f-t><a id="resolver-lan"><span class="object">lan</span></a>: <span class="works">serving</span>
+</f-h><f-b><f-e class="" data-k="Resolvers/lan/Listening:"><f-h>        <f-t></f-t>Listening:
+</f-h><f-b>            <span class="address">dns://192.168.1.2:53</span>
+</f-b></f-e><f-e class="" data-k="Resolvers/lan/Zones:"><f-h>        <f-t></f-t>Zones:
+</f-h><f-b>            <a href="#zone-lan.example.com"><span class="zone">lan.example.com</span></a> (2 names, 0 records, TTL 60s)
+</f-b></f-e><f-e class="" data-k="Resolvers/lan/Upstream:"><f-h>        <f-t></f-t>Upstream:
+</f-h><f-b>            <span class="address">9.9.9.9</span> (0 failed)
+</f-b></f-e>        Queries: local 1, nodata 1, forwarded 2, cached 1, blocked 0, refused 0, servfail 0
         Cache: 2 of 10000
-    <a id="resolver-guests"><span class="object">guests</span></a><span class="fails">: not serving: none of its addresses is listened on</span>
-        Zones:
-            <a href="#zone-lan.example.com"><span class="zone">lan.example.com</span></a> (2 names, 0 records, TTL 60s)
-        Upstream:
-            <span class="address">9.9.9.9</span> (0 failed)
-        Queries: local 0, nodata 0, forwarded 0, cached 0, blocked 0, refused 0, servfail 0
+</f-b></f-e><f-e class="u" data-k="Resolvers/guests"><f-h>    <f-t></f-t><a id="resolver-guests"><span class="object">guests</span></a><span class="fails">: not serving: none of its addresses is listened on</span>
+</f-h><f-b><f-e class="" data-k="Resolvers/guests/Zones:"><f-h>        <f-t></f-t>Zones:
+</f-h><f-b>            <a href="#zone-lan.example.com"><span class="zone">lan.example.com</span></a> (2 names, 0 records, TTL 60s)
+</f-b></f-e><f-e class="" data-k="Resolvers/guests/Upstream:"><f-h>        <f-t></f-t>Upstream:
+</f-h><f-b>            <span class="address">9.9.9.9</span> (0 failed)
+</f-b></f-e>        Queries: local 0, nodata 0, forwarded 0, cached 0, blocked 0, refused 0, servfail 0
         Cache: 0 of 10000
+</f-b></f-e>
+</f-b></f-e><f-e class="" data-k="Listeners"><f-h><f-t></f-t><span class="heading">Listeners:</span>
+</f-h><f-b><f-e class="u" data-k="Listeners/lan"><f-h>    <f-t></f-t><a id="listener-lan"><span class="object">lan</span></a>:
+</f-h><f-b>        <span class="address">dns://192.168.1.2:53</span>
+</f-b></f-e><f-e class="u" data-k="Listeners/web"><f-h>    <f-t></f-t><a id="listener-web"><span class="object">web</span></a>:
+</f-h><f-b>        <span class="address">http://127.0.0.1:8053</span>
+</f-b></f-e>
+</f-b></f-e><f-e class="" data-k="Traffic"><f-h><f-t></f-t><span class="heading">Traffic:</span> sent 16, received 13; 16 sent in the last minute; at most 9 in one second
+</f-h><f-b><f-e class="u" data-k="Traffic/lan0"><f-h>    <f-t></f-t><span class="interface">lan0</span>:
+</f-h><f-b>        <span class="quiet">             sent  received  last minute  busiest second</span>
+        ndp             1         4            1               1
+        ping            1         3            1               1
+        arp             7         3            7               3
+        mdns            5         3            5               3
+        ssdp            1         0            1               1
+        wsd             1         0            1               1
+</f-b></f-e><f-u class="u">    <span class="quiet">it sends at most 100 ARP questions a second, 100 checks of addresses, and 10 questions for names</span>
+</f-u>
+</f-b></f-e><f-e class="" data-k="Config"><f-h><f-t></f-t><span class="heading">Config:</span>
+</f-h><f-b><f-u class="u">    State folder: /tmp/state
+</f-u><f-u class="u">    Log level: info
+</f-u><f-e class="u" data-k="Config/Discovery:"><f-h>    <f-t></f-t>Discovery:
+</f-h><f-b><f-e class="" data-k="Config/Discovery:/Interfaces:"><f-h>        <f-t></f-t>Interfaces:
+</f-h><f-b>            <span class="interface">lan0</span>
+</f-b></f-e>        IPv6 addresses: kept 1h0m after they were last seen
+        IPv4 addresses: kept 1h0m after they were last seen; looked for over ARP
+        Names: kept 1h0m after they were last seen
+        Every host asked for again every 20m0s
+</f-b></f-e><f-e class="u" data-k="Config/Tasks:"><f-h>    <f-t></f-t>Tasks:
+</f-h><f-b><f-e class="" data-k="Config/Tasks:/nas"><f-h>        <f-t></f-t><a href="#task-nas"><span class="task">nas</span></a>:
+</f-h><f-b>            hosts: 1 filters
+<f-e class="" data-k="Config/Tasks:/nas/names_20in"><f-h>            <f-t></f-t>names in <span class="zone">home</span>:
+</f-h><f-b>                <a href="#host-00:11:22:33:44:55"><span class="host">nas</span></a>
+</f-b></f-e></f-b></f-e><f-e class="" data-k="Config/Tasks:/laptop"><f-h>        <f-t></f-t><a href="#task-laptop"><span class="task">laptop</span></a>:
+</f-h><f-b>            hosts: 1 filters
+<f-e class="" data-k="Config/Tasks:/laptop/names_20in"><f-h>            <f-t></f-t>names in <span class="zone">home</span>:
+</f-h><f-b>                <a href="#host-00:11:22:33:44:66"><span class="host">laptop</span></a>
+</f-b></f-e></f-b></f-e></f-b></f-e><f-e class="u" data-k="Config/Zones:"><f-h>    <f-t></f-t>Zones:
+</f-h><f-b><f-e class="" data-k="Config/Zones:/home"><f-h>        <f-t></f-t><span class="zone">home</span>: <a href="#zone-lan.example.com"><span class="zone">lan.example.com</span></a>; TTL 1m0s, 0 records written; answered by:
+</f-h><f-b>            <a href="#resolver-lan"><span class="object">lan</span></a>
+            <a href="#resolver-guests"><span class="object">guests</span></a>
+</f-b></f-e></f-b></f-e>
+</f-b></f-e><f-e class="" data-k="ipv6ddns_200.34.0"><f-h><f-t></f-t><span class="heading">ipv6ddns 0.34.0:</span> up 3s, 32 MiB of memory, 30 files open
+</f-h><f-b></f-b></f-e>

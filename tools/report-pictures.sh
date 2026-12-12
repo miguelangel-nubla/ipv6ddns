@@ -128,11 +128,10 @@ state_dir: /tmp/state
 			tail -20 /tmp/log >&2
 			exit 1
 		}
-		# Without what the page wraps the link-local addresses in, to hide them: a picture has no
-		# toggle. Its links stay: the pictures are drawn without them.
+		# The lines of the page as they are, with its links and what folds it and hides the
+		# link-local addresses: the pictures are drawn without them.
 		# Written in /out only when there is a report, so that a failure keeps the one there is.
-		sed -n "/<pre>/,/<\/pre>/p" /tmp/page | sed "1s/.*<pre>//; \$s/<\/pre>.*//" |
-			sed "s/^\(<\/span>\)*//; s/^<span class=\"link-local\">//" >/tmp/report
+		sed -n "/<pre>/,/<\/pre>/p" /tmp/page | sed "1s/.*<pre>//; \$s/<\/pre>.*//" >/tmp/report
 		[ -s /tmp/report ] || {
 			echo "report-pictures: the page has no report" >&2
 			exit 1
@@ -185,10 +184,10 @@ resolvers:
       - 9.9.9.9
 "
 	# The README shows the report but its summary of the configuration.
-	sed "/^<span[^>]*>Config:<\/span>/,\$d" /out/report.report | sed -e :a -e "/^\n*\$/{\$d;N;ba" -e "}" >/tmp/report
+	sed "/<span class=\"heading\">Config:<\/span>/,\$d" /out/report.report | sed -e :a -e "/^\n*\$/{\$d;N;ba" -e "}" >/tmp/report
 	cat /tmp/report >/out/report.report
 	# The resolver page shows the resolvers alone.
-	sed -n "/^<span[^>]*>Resolvers:/,/^\$/p" /out/resolvers.report | sed "\${/^\$/d}" >/tmp/resolvers
+	sed -n "/<span class=\"[a-z]*\">Resolvers:/,/^\$/p" /out/resolvers.report | sed "\${/^\$/d}" >/tmp/resolvers
 	cat /tmp/resolvers >/out/resolvers.report
 '
 echo "report-pictures: docs/images/report.report and resolvers.report; cargo xtask pictures draws them"

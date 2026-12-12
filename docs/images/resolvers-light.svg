@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 742 349" width="742" height="349" role="img" aria-label="The report of ipv6ddns, with its colors">
-<rect x="0.5" y="0.5" width="741" height="348" rx="6" fill="#ffffff" stroke="#d0d7de"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 812 1185" width="812" height="1185" role="img" aria-label="The report of ipv6ddns, with its colors">
+<rect x="0.5" y="0.5" width="811" height="1184" rx="6" fill="#ffffff" stroke="#d0d7de"/>
 <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#1e293b" xml:space="preserve">
 <text x="16.0" y="29" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#0f172a" font-weight="600">Resolvers:</text>
 <text x="101.8" y="29" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#dc2626" font-weight="600">2, 1 serving</text>
@@ -26,5 +26,85 @@
 <text x="172.0" y="295" textLength="78.0" lengthAdjust="spacingAndGlyphs">(0 failed)</text>
 <text x="78.4" y="314" textLength="647.4" lengthAdjust="spacingAndGlyphs">Queries: local 0, nodata 0, forwarded 0, cached 0, blocked 0, refused 0, servfail 0</text>
 <text x="78.4" y="333" textLength="132.6" lengthAdjust="spacingAndGlyphs">Cache: 0 of 10000</text>
+<text x="16.0" y="371" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#0f172a" font-weight="600">Listeners:</text>
+<text x="47.2" y="390" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#4338ca">lan</text>
+<text x="70.6" y="390" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="78.4" y="409" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#0e7490">dns://192.168.1.2:53</text>
+<text x="47.2" y="428" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#4338ca">web</text>
+<text x="70.6" y="428" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="78.4" y="447" textLength="163.8" lengthAdjust="spacingAndGlyphs" fill="#0e7490">http://127.0.0.1:8053</text>
+<text x="16.0" y="485" textLength="62.4" lengthAdjust="spacingAndGlyphs" fill="#0f172a" font-weight="600">Traffic:</text>
+<text x="86.2" y="485" textLength="569.4" lengthAdjust="spacingAndGlyphs">sent 16, received 13; 16 sent in the last minute; at most 9 in one second</text>
+<text x="47.2" y="504" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#0369a1">lan0</text>
+<text x="78.4" y="504" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="179.8" y="523" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#64748b">sent</text>
+<text x="226.6" y="523" textLength="62.4" lengthAdjust="spacingAndGlyphs" fill="#64748b">received</text>
+<text x="304.6" y="523" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#64748b">last minute</text>
+<text x="406.0" y="523" textLength="109.2" lengthAdjust="spacingAndGlyphs" fill="#64748b">busiest second</text>
+<text x="78.4" y="542" textLength="23.4" lengthAdjust="spacingAndGlyphs">ndp</text>
+<text x="203.2" y="542" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="281.2" y="542" textLength="7.8" lengthAdjust="spacingAndGlyphs">4</text>
+<text x="382.6" y="542" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="507.4" y="542" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="78.4" y="561" textLength="31.2" lengthAdjust="spacingAndGlyphs">ping</text>
+<text x="203.2" y="561" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="281.2" y="561" textLength="7.8" lengthAdjust="spacingAndGlyphs">3</text>
+<text x="382.6" y="561" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="507.4" y="561" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="78.4" y="580" textLength="23.4" lengthAdjust="spacingAndGlyphs">arp</text>
+<text x="203.2" y="580" textLength="7.8" lengthAdjust="spacingAndGlyphs">7</text>
+<text x="281.2" y="580" textLength="7.8" lengthAdjust="spacingAndGlyphs">3</text>
+<text x="382.6" y="580" textLength="7.8" lengthAdjust="spacingAndGlyphs">7</text>
+<text x="507.4" y="580" textLength="7.8" lengthAdjust="spacingAndGlyphs">3</text>
+<text x="78.4" y="599" textLength="31.2" lengthAdjust="spacingAndGlyphs">mdns</text>
+<text x="203.2" y="599" textLength="7.8" lengthAdjust="spacingAndGlyphs">5</text>
+<text x="281.2" y="599" textLength="7.8" lengthAdjust="spacingAndGlyphs">3</text>
+<text x="382.6" y="599" textLength="7.8" lengthAdjust="spacingAndGlyphs">5</text>
+<text x="507.4" y="599" textLength="7.8" lengthAdjust="spacingAndGlyphs">3</text>
+<text x="78.4" y="618" textLength="31.2" lengthAdjust="spacingAndGlyphs">ssdp</text>
+<text x="203.2" y="618" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="281.2" y="618" textLength="7.8" lengthAdjust="spacingAndGlyphs">0</text>
+<text x="382.6" y="618" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="507.4" y="618" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="78.4" y="637" textLength="23.4" lengthAdjust="spacingAndGlyphs">wsd</text>
+<text x="203.2" y="637" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="281.2" y="637" textLength="7.8" lengthAdjust="spacingAndGlyphs">0</text>
+<text x="382.6" y="637" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="507.4" y="637" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="47.2" y="656" textLength="748.8" lengthAdjust="spacingAndGlyphs" fill="#64748b">it sends at most 100 ARP questions a second, 100 checks of addresses, and 10 questions for names</text>
+<text x="16.0" y="694" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#0f172a" font-weight="600">Config:</text>
+<text x="47.2" y="713" textLength="187.2" lengthAdjust="spacingAndGlyphs">State folder: /tmp/state</text>
+<text x="47.2" y="732" textLength="117.0" lengthAdjust="spacingAndGlyphs">Log level: info</text>
+<text x="47.2" y="751" textLength="78.0" lengthAdjust="spacingAndGlyphs">Discovery:</text>
+<text x="78.4" y="770" textLength="85.8" lengthAdjust="spacingAndGlyphs">Interfaces:</text>
+<text x="109.6" y="789" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#0369a1">lan0</text>
+<text x="78.4" y="808" textLength="397.8" lengthAdjust="spacingAndGlyphs">IPv6 addresses: kept 1h0m after they were last seen</text>
+<text x="78.4" y="827" textLength="561.6" lengthAdjust="spacingAndGlyphs">IPv4 addresses: kept 1h0m after they were last seen; looked for over ARP</text>
+<text x="78.4" y="846" textLength="327.6" lengthAdjust="spacingAndGlyphs">Names: kept 1h0m after they were last seen</text>
+<text x="78.4" y="865" textLength="296.4" lengthAdjust="spacingAndGlyphs">Every host asked for again every 20m0s</text>
+<text x="47.2" y="884" textLength="46.8" lengthAdjust="spacingAndGlyphs">Tasks:</text>
+<text x="78.4" y="903" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#be185d">nas</text>
+<text x="101.8" y="903" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="109.6" y="922" textLength="124.8" lengthAdjust="spacingAndGlyphs">hosts: 1 filters</text>
+<text x="109.6" y="941" textLength="62.4" lengthAdjust="spacingAndGlyphs">names in</text>
+<text x="179.8" y="941" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7e22ce">home</text>
+<text x="211.0" y="941" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="140.8" y="960" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#15803d">nas</text>
+<text x="78.4" y="979" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#be185d">laptop</text>
+<text x="125.2" y="979" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="109.6" y="998" textLength="124.8" lengthAdjust="spacingAndGlyphs">hosts: 1 filters</text>
+<text x="109.6" y="1017" textLength="62.4" lengthAdjust="spacingAndGlyphs">names in</text>
+<text x="179.8" y="1017" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7e22ce">home</text>
+<text x="211.0" y="1017" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="140.8" y="1036" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#15803d">laptop</text>
+<text x="47.2" y="1055" textLength="46.8" lengthAdjust="spacingAndGlyphs">Zones:</text>
+<text x="78.4" y="1074" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7e22ce">home</text>
+<text x="109.6" y="1074" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="125.2" y="1074" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#7e22ce">lan.example.com</text>
+<text x="242.2" y="1074" textLength="335.4" lengthAdjust="spacingAndGlyphs">; TTL 1m0s, 0 records written; answered by:</text>
+<text x="109.6" y="1093" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#4338ca">lan</text>
+<text x="109.6" y="1112" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4338ca">guests</text>
+<text x="16.0" y="1150" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#0f172a" font-weight="600">ipv6ddns 0.34.0:</text>
+<text x="148.6" y="1150" textLength="296.4" lengthAdjust="spacingAndGlyphs">up 3s, 32 MiB of memory, 30 files open</text>
 </g>
 </svg>

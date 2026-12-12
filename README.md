@@ -33,20 +33,21 @@ There is more in the [guides](docs/guides/README.md), and in the [guides for the
 
 ## What it looks like
 
-The web report, or `--live` in a terminal, shows each name, with its addresses, the tasks that give it, and the state of its updates, then the built-in DNS server if you use it, and each host found, with its names, how each address was seen, and the network it is in with the router that network belongs to.
+The web report, or `--live` in a terminal, shows each name, with its addresses, the tasks that give it, and the state of its updates, then what each task took, each host found, with its names, how each address was seen, and the network it is in with the router that network belongs to, and the built-in DNS server if you use it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.svg">
-  <img src="docs/images/report-light.svg" alt="The report: every name with its addresses, the names in green, then the built-in DNS server, serving, in green, with its queries and its cache, then the listeners, then the network of the link with the router that advertises it, then the hosts found, each with its names and addresses, how each was seen, and the network it is in.">
+  <img src="docs/images/report-light.svg" alt="The report: every name with its addresses, the names in green, then what happened lately, what each task took and left, the network of the link with the router that advertises it, the hosts found, each with its names and addresses, how each was seen, and the network it is in, then the built-in DNS server, serving, in green, with its queries and its cache, and the listeners.">
 </picture>
 
 How to read it:
 
 - **Colors:** a state is red when it fails, amber when it waits or has no address, and green when it works; every state is also written out in words. The other colors only tell the kinds of things apart: [host names](docs/discovery.md#names) in green, [MACs](docs/filtering.md#mac-and-mac_type) in orange, [addresses](docs/filtering.md#address) in cyan, [interfaces](docs/discovery.md#interfaces) in blue, [zones](docs/reference/configuration.md#zones) in violet and [tasks](docs/reference/configuration.md#tasks) in pink.
 - **Links:** in a browser, what names a thing leads to that thing's own lines: a host's name or MAC to the host, a task to what it took, an address to the host that has it.
+- **Folding and the filter:** in a browser, every section, zone, name, host and task folds to one line, and those of a large network start folded. The filter box shows only what has the text you type, as a name, a MAC or an address.
 - **The two times** beside a host's name or address are how long ago it was first seen, and how long it has left before it expires.
-- **Warnings**, at the top, are the parts of the configuration that do nothing. **Recent**, further down, is what happened lately.
-- **Traffic**, at the end, is what discovery sent and received: see [what it sends](docs/discovery.md#what-it-sends).
+- **Warnings**, at the top, are the parts of the configuration that do nothing. **Recent**, after the names, is what happened lately.
+- **Traffic**, near the end, is what discovery sent and received: see [what it sends](docs/discovery.md#what-it-sends).
 
 The page refreshes every 5 seconds. The same state is at `/status.json` as JSON and at `/metrics` for Prometheus: see [what it serves](docs/installation.md#what-it-serves).
 
