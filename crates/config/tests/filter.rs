@@ -78,6 +78,21 @@ fn hosts() -> Snapshot {
             temporary: true,
             prefix_len: 64,
         },
+        // A router says fd00::/64 is no longer preferred.
+        Event::Advertised(discovery::Advertisement {
+            on: Interface::new("eth1"),
+            from: "fe80::1".parse().unwrap(),
+            mac: None,
+            router: true,
+            managed: false,
+            prefixes: vec![discovery::Advertised {
+                network: discovery::Network::new("fd00::".parse().unwrap(), 64).unwrap(),
+                on_link: true,
+                autonomous: true,
+                valid: Some(std::time::Duration::from_secs(7200)),
+                preferred: Some(std::time::Duration::ZERO),
+            }],
+        }),
     ] {
         table.apply(event, now);
     }
@@ -251,6 +266,7 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
             expires: None,
             own: false,
             temporary: false,
+            deprecated: false,
             probes: 0,
         };
         config::filter::is_kind(Kind::Private, mac(NAS), &address)
@@ -296,6 +312,12 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
         ["2001:db8:1::5"]
     );
     assert_eq!(taken("address:\n  type: [temporary]"), ["2001:db8:1::7e57"]);
+    // One of a network its router advertises as no longer preferred.
+    assert_eq!(taken("address:\n  type: [deprecated]"), ["fd00::5"]);
+    assert_eq!(
+        taken("address:\n  type: [ula, '!deprecated']"),
+        Vec::<String>::new()
+    );
     assert_eq!(
         taken("self: true\naddress:\n  type: ['!temporary']"),
         ["2001:db8:1::1"]
@@ -589,7 +611,7 @@ fn the_kinds_an_address_is_shown_of_are_those_a_filter_takes_it_by() {
         ("2001:db8:1::7e57", "global random temporary"),
         ("2001:db8:1::abcd", "global random"),
         ("2001:db8:1:0:211:22ff:fe33:4455", "global eui64"),
-        ("fd00::5", "ula random"),
+        ("fd00::5", "ula random deprecated"),
         ("fe80::211:22ff:fe33:4455", "link_local eui64"),
     ];
     let expected: Vec<(String, String)> = expected
@@ -608,6 +630,7 @@ fn the_kinds_an_address_is_shown_of_are_those_a_filter_takes_it_by() {
         "eui64",
         "random",
         "temporary",
+        "deprecated",
     ] {
         let mut of_kind = taken(&format!("address:\n  type: [{kind}]"));
         of_kind.extend(taken(&format!("address:\n  type: [{kind}, link_local]")));

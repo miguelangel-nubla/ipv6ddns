@@ -101,13 +101,41 @@ impl Prefixes {
         }))
     }
 
-    /// When [`Prefixes::expire`] next has something to drop.
-    pub(crate) fn next(&self) -> Option<Instant> {
+    /// When something of the networks next changes by itself: one that told of a network
+    /// ends, or a network is no longer preferred.
+    pub(crate) fn next(&self, now: Instant) -> Option<Instant> {
         self.networks
             .values()
             .flatten()
-            .filter_map(|told| told.expires)
+            .flat_map(|told| {
+                let preferred = match &told.by {
+                    Teller::Advertised { preferred, .. } => preferred.filter(|at| *at > now),
+                    _ => None,
+                };
+                [told.expires, preferred]
+            })
+            .flatten()
             .min()
+    }
+
+    /// Each network, with whether it is on its way out: a router advertises it as no longer
+    /// preferred, and none as preferred still.
+    pub(crate) fn standing(&self, now: Instant) -> Vec<(Network, bool)> {
+        self.networks
+            .iter()
+            .map(|(network, told)| {
+                let mut said = told.iter().filter_map(|told| match &told.by {
+                    Teller::Advertised { preferred, .. } => {
+                        Some(preferred.is_some_and(|until| until <= now))
+                    }
+                    _ => None,
+                });
+                let out = said
+                    .next()
+                    .is_some_and(|first| first && said.all(|out| out));
+                (*network, out)
+            })
+            .collect()
     }
 
     /// Drops what ended by `now`.
