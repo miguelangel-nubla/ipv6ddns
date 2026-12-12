@@ -78,15 +78,16 @@ fn hosts() -> Snapshot {
             temporary: true,
             prefix_len: 64,
         },
-        // A router says fd00::/64 is no longer preferred.
+        // A router says 2001:db8:9::/64 is no longer preferred: the NAS has an address in it still.
+        seen(NAS, "2001:db8:9::5", ndp("eth0")),
         Event::Advertised(discovery::Advertisement {
-            on: Interface::new("eth1"),
+            on: Interface::new("eth0"),
             from: "fe80::1".parse().unwrap(),
             mac: None,
             router: true,
             managed: false,
             prefixes: vec![discovery::Advertised {
-                network: discovery::Network::new("fd00::".parse().unwrap(), 64).unwrap(),
+                network: discovery::Network::new("2001:db8:9::".parse().unwrap(), 64).unwrap(),
                 on_link: true,
                 autonomous: true,
                 valid: Some(std::time::Duration::from_secs(7200)),
@@ -313,11 +314,15 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
     );
     assert_eq!(taken("address:\n  type: [temporary]"), ["2001:db8:1::7e57"]);
     // One of a network its router advertises as no longer preferred.
-    assert_eq!(taken("address:\n  type: [deprecated]"), ["fd00::5"]);
+    // It is left out unless asked for, as a link-local one is: nothing reaches it from outside.
+    assert_eq!(taken("address:\n  type: [deprecated]"), ["2001:db8:9::5"]);
     assert_eq!(
-        taken("address:\n  type: [ula, '!deprecated']"),
-        Vec::<String>::new()
+        taken("address:\n  type: [global, deprecated]"),
+        ["2001:db8:9::5"]
     );
+    assert!(!taken("address:\n  type: [global]").contains(&"2001:db8:9::5".to_string()));
+    assert!(!taken("address:\n  type: ['!deprecated']").contains(&"2001:db8:9::5".to_string()));
+    assert!(!taken("mac: 00:11:22:33:44:55").contains(&"2001:db8:9::5".to_string()));
     assert_eq!(
         taken("self: true\naddress:\n  type: ['!temporary']"),
         ["2001:db8:1::1"]
@@ -611,7 +616,8 @@ fn the_kinds_an_address_is_shown_of_are_those_a_filter_takes_it_by() {
         ("2001:db8:1::7e57", "global random temporary"),
         ("2001:db8:1::abcd", "global random"),
         ("2001:db8:1:0:211:22ff:fe33:4455", "global eui64"),
-        ("fd00::5", "ula random deprecated"),
+        ("2001:db8:9::5", "global random deprecated"),
+        ("fd00::5", "ula random"),
         ("fe80::211:22ff:fe33:4455", "link_local eui64"),
     ];
     let expected: Vec<(String, String)> = expected
@@ -620,7 +626,8 @@ fn the_kinds_an_address_is_shown_of_are_those_a_filter_takes_it_by() {
         .collect();
     assert_eq!(shown, expected);
     // A filter of each kind takes the addresses shown of it, and no other: with link_local
-    // asked for too, which lets a link-local address be taken at all.
+    // asked for too, which lets a link-local address be taken at all, and deprecated, which
+    // lets one of a network on its way out.
     for kind in [
         "global",
         "private",
@@ -634,6 +641,7 @@ fn the_kinds_an_address_is_shown_of_are_those_a_filter_takes_it_by() {
     ] {
         let mut of_kind = taken(&format!("address:\n  type: [{kind}]"));
         of_kind.extend(taken(&format!("address:\n  type: [{kind}, link_local]")));
+        of_kind.extend(taken(&format!("address:\n  type: [{kind}, deprecated]")));
         of_kind.sort();
         of_kind.dedup();
         let mut said: Vec<String> = expected
@@ -689,6 +697,7 @@ fn a_filter_says_why_it_leaves_each_address_it_leaves_and_of_none_it_takes() {
         "address:\n  family: [6]\n  type: [global, '!temporary']",
         "address:\n  type: [link_local]",
         "address:\n  type: [eui64]",
+        "address:\n  type: [global, deprecated]",
         "address:\n  prefix: 2001:db8:1::/64",
         "address:\n  mask: ['::5/::ffff']",
         "address:\n  seen:\n    - protocol: ndp\n      on: eth0",

@@ -90,6 +90,14 @@ That works, since each of them reaches the device. For a server, you may want th
 
 The web report shows each address of the device and how it was seen, so you can see which ones a filter would take.
 
+## When the provider changes the prefix
+
+Many providers give another prefix now and then, or with every new connection. The device then makes addresses in the new network, and ipv6ddns finds them and updates the name.
+
+The device keeps its old addresses for a while, two hours or so, though nothing reaches them from outside any more. The router says so: it advertises the old network as no longer preferred. ipv6ddns hears that, shows those addresses as `deprecated`, and takes them out of the name at once. Nothing needs to be written for it.
+
+With two lines, a router of the backup line may advertise its network that way all the time. The name then has the address of the line in use alone, and follows it when the lines switch. To publish the backup line's addresses too, see [`deprecated`](../filtering.md#address).
+
 ## Open the firewall
 
 A home router lets nothing in over IPv6 until you allow it. Allow the port you need to the device, in the router's IPv6 firewall. There is no port forwarding to set: the rule only lets traffic through to the device's own address.

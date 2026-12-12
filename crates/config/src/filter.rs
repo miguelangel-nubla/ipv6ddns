@@ -675,6 +675,16 @@ impl AddressFilter {
         {
             return Some(Refusal::Kind(*rule));
         }
+        // An address of a network on its way out is in no record unless the filter asks for it
+        // by its kind: after the provider gives another prefix nothing reaches it from outside,
+        // and the hosts no longer use it for what they start.
+        let asks_deprecated = self
+            .kinds
+            .iter()
+            .any(|rule| rule.kind == Kind::Deprecated && !rule.not);
+        if !asks_deprecated && is_kind(Kind::Deprecated, mac, address) {
+            return Some(Refusal::Deprecated);
+        }
         if let Some(prefix) = self.prefix.filter(|prefix| !prefix.contains(ip)) {
             return Some(Refusal::Prefix(prefix));
         }
@@ -715,6 +725,8 @@ pub enum Refusal {
     LinkLocal,
     /// The address is not of the kind the rule asks, or is of the kind it refuses.
     Kind(KindRule),
+    /// The address's network is on its way out, and `type` doesn't ask for `deprecated`.
+    Deprecated,
     /// The address is outside `prefix`.
     Prefix(Prefix),
     /// The address's bits are not those of this `mask`.
@@ -737,10 +749,11 @@ impl Refusal {
             Self::Family(_) => 4,
             Self::LinkLocal => 5,
             Self::Kind(_) => 6,
-            Self::Prefix(_) => 7,
-            Self::Mask(_) => 8,
-            Self::NotSeen(_) => 9,
-            Self::Seen(_) => 10,
+            Self::Deprecated => 7,
+            Self::Prefix(_) => 8,
+            Self::Mask(_) => 9,
+            Self::NotSeen(_) => 10,
+            Self::Seen(_) => 11,
         }
     }
 }
@@ -782,6 +795,9 @@ impl fmt::Display for Refusal {
             Self::LinkLocal => f.write_str("it is link_local, which type doesn't ask for"),
             Self::Kind(rule) if rule.not => write!(f, "it is {0}: type !{0}", kind_name(rule.kind)),
             Self::Kind(rule) => write!(f, "it is not {0}: type {0}", kind_name(rule.kind)),
+            Self::Deprecated => f.write_str(
+                "it is deprecated, its network no longer preferred, which type doesn't ask for",
+            ),
             Self::Prefix(prefix) => write!(f, "it is not in prefix {prefix}"),
             Self::Mask(masked) => write!(f, "its bits are not those of mask {masked}"),
             Self::NotSeen(seen) => write!(f, "it was never seen {seen}: seen"),
