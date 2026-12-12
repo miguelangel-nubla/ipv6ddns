@@ -61,13 +61,19 @@ This `config.yaml` keeps one server's global addresses at Cloudflare, for the in
 listeners:
   lan:
     listen:
-      - dns://192.168.1.0/24   # the LAN: DNS, on this machine's address in it
-  web:
-    listen:
-      - http://127.0.0.1:8053
+      - dns://53               # DNS, on every address of this machine, IPv4 and IPv6
+      - http://8053            # the report
+    allow:                     # for these clients alone: the private networks
+      - 127.0.0.0/8
+      - ::1
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - fd00::/8
+      - fe80::/10
 web:
   listeners:
-    - web
+    - lan
 
 resolvers:
   lan:
@@ -104,9 +110,9 @@ zones:
     zone: lan.example.com
 ```
 
-Run it with Docker, on the host's network and with `CLOUDFLARE_TOKEN` in its environment: see [installation](docs/installation.md#with-docker-compose). The report is then at `http://127.0.0.1:8053`.
+Run it with Docker, on the host's network and with `CLOUDFLARE_TOKEN` in its environment: see [installation](docs/installation.md#with-docker-compose). The report is then at port 8053 of the machine, as `http://192.168.1.2:8053`.
 
-The devices of the LAN get `www.lan.example.com` once they ask this machine: give them its address as their DNS server, in the router's DHCP settings. The [resolver](docs/resolver.md) has the rest, and [network-wide names](docs/guides/network-wide-names.md) names every device this way. For the public name alone, leave out `resolvers`, the `lan` listener, the `webserver-lan` task and the `lan` zone.
+The devices of the LAN get `www.lan.example.com` once they ask this machine: give them its address as their DNS server, in the router's DHCP settings. The [resolver](docs/resolver.md) has the rest, and [network-wide names](docs/guides/network-wide-names.md) names every device this way. A machine that already runs a DNS server, as systemd-resolved does on most Linux systems, has port 53 taken on some address: write the listener the machine's network in its place, as `dns://192.168.1.0/24`. For the public name alone, leave out `resolvers`, the `dns://53` line, the `webserver-lan` task and the `lan` zone.
 
 For a complete setup, pick a [guide](docs/guides/README.md) instead. Upgrading from 0.31, whose configuration 0.32 doesn't read: see [upgrading to 0.32](docs/migration.md).
 
