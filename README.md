@@ -37,7 +37,7 @@ The web report, or `--live` in a terminal, shows each name, with its addresses, 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.svg">
-  <img src="docs/images/report-light.svg" alt="The report: every name with its addresses, the names in green, then the built-in DNS server, serving, in green, with its queries and its cache, then the listeners, then the hosts found, each with its names and addresses and how each was seen.">
+  <img src="docs/images/report-light.svg" alt="The report: every name with its addresses, the names in green, then the built-in DNS server, serving, in green, with its queries and its cache, then the listeners, then the network of the link with the router that advertises it, then the hosts found, each with its names and addresses, how each was seen, and the network it is in.">
 </picture>
 
 Under the hosts found, the two times of each name and address are how long ago it was first seen, and how long it has left before it expires. Under them is what discovery sent and received, and the most it sent in one second: see [what it sends](docs/discovery.md#what-it-sends). In a browser and in a terminal the report has colors: red for what fails, amber for what waits or has no address, green for what works; the titles in bold, names in blue, addresses in purple, and the details, such as the times, in grey. The words say the same without them. Above the names are the warnings, what in the configuration does nothing, if any, and after the blocklists what happened lately: see [what it serves](docs/installation.md#what-it-serves). The page draws itself again every 5 seconds. The same state is served as JSON at `/status.json`, and as Prometheus metrics at `/metrics`.

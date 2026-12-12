@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 2040" width="1000" height="2040" role="img" aria-label="The report of ipv6ddns, with its colors">
-<rect x="0.5" y="0.5" width="999" height="2039" rx="6" fill="#0b0e14" stroke="#30363d"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1015 2705" width="1015" height="2705" role="img" aria-label="The report of ipv6ddns, with its colors">
+<rect x="0.5" y="0.5" width="1014" height="2704" rx="6" fill="#0b0e14" stroke="#30363d"/>
 <g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" font-size="13" fill="#e2e8f0" xml:space="preserve">
 <text x="16.0" y="29" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#f8fafc" font-weight="600">DNS:</text>
 <text x="55.0" y="29" textLength="366.6" lengthAdjust="spacingAndGlyphs">2 names, 2 with addresses, 0 without; 0 failing</text>
@@ -37,15 +37,15 @@
 <text x="70.6" y="466" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
 <text x="78.4" y="485" textLength="163.8" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">http://127.0.0.1:8053</text>
 <text x="16.0" y="523" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#f8fafc" font-weight="600">Recent:</text>
-<text x="47.2" y="542" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2026-12-06T17:49:31Z</text>
+<text x="47.2" y="542" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2026-12-12T14:48:45Z</text>
 <text x="211.0" y="542" textLength="31.2" lengthAdjust="spacingAndGlyphs">host</text>
-<text x="250.0" y="542" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:66</text>
+<text x="250.0" y="542" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:01</text>
 <text x="390.4" y="542" textLength="39.0" lengthAdjust="spacingAndGlyphs">named</text>
-<text x="437.2" y="542" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop</text>
+<text x="437.2" y="542" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
 <text x="484.0" y="542" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
 <text x="499.6" y="542" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns on</text>
 <text x="562.0" y="542" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="47.2" y="561" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2026-12-06T17:49:31Z</text>
+<text x="47.2" y="561" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2026-12-12T14:48:45Z</text>
 <text x="211.0" y="561" textLength="31.2" lengthAdjust="spacingAndGlyphs">host</text>
 <text x="250.0" y="561" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:55</text>
 <text x="390.4" y="561" textLength="39.0" lengthAdjust="spacingAndGlyphs">named</text>
@@ -53,207 +53,324 @@
 <text x="460.6" y="561" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
 <text x="476.2" y="561" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns on</text>
 <text x="538.6" y="561" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="16.0" y="599" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#f8fafc" font-weight="600">Discovery:</text>
-<text x="101.8" y="599" textLength="226.2" lengthAdjust="spacingAndGlyphs">3 hosts, 2 named, 7 addresses</text>
-<text x="47.2" y="618" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:66</text>
-<text x="187.6" y="618" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">CIMSYS Inc</text>
-<text x="78.4" y="637" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">names:</text>
-<text x="109.6" y="656" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop</text>
-<text x="554.2" y="656" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
-<text x="608.8" y="656" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m58s</text>
-<text x="140.8" y="675" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns on</text>
-<text x="203.2" y="675" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="78.4" y="694" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">addresses:</text>
-<text x="109.6" y="713" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">192.168.1.60</text>
-<text x="554.2" y="713" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
-<text x="608.8" y="713" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m58s</text>
-<text x="671.2" y="713" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">private</text>
-<text x="741.4" y="713" textLength="163.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via arp, mdns, kernel</text>
-<text x="140.8" y="732" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">task</text>
-<text x="179.8" y="732" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#f472b6">laptop</text>
-<text x="226.6" y="732" textLength="7.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">:</text>
-<text x="172.0" y="751" textLength="171.6" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop.lan.example.com</text>
-<text x="140.8" y="770" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">arp:answered on</text>
-<text x="265.6" y="770" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="770" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
-<text x="608.8" y="770" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m57s</text>
-<text x="140.8" y="789" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:heard on</text>
-<text x="250.0" y="789" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="140.8" y="808" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">reported by</text>
-<text x="234.4" y="808" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#818cf8">kernel</text>
-<text x="289.0" y="808" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">from neighbors on</text>
-<text x="429.4" y="808" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="808" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
-<text x="608.8" y="808" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m57s</text>
-<text x="109.6" y="827" textLength="140.4" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::60</text>
-<text x="538.6" y="827" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m3s</text>
-<text x="608.8" y="827" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m58s</text>
-<text x="671.2" y="827" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ula</text>
-<text x="710.2" y="827" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
-<text x="772.6" y="827" textLength="210.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via kernel, ndp, ping, mdns</text>
+<text x="47.2" y="580" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2026-12-12T14:48:45Z</text>
+<text x="211.0" y="580" textLength="31.2" lengthAdjust="spacingAndGlyphs">host</text>
+<text x="250.0" y="580" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:66</text>
+<text x="390.4" y="580" textLength="39.0" lengthAdjust="spacingAndGlyphs">named</text>
+<text x="437.2" y="580" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop</text>
+<text x="484.0" y="580" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="499.6" y="580" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns on</text>
+<text x="562.0" y="580" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="16.0" y="618" textLength="70.2" lengthAdjust="spacingAndGlyphs" fill="#f8fafc" font-weight="600">Networks:</text>
+<text x="94.0" y="618" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="47.2" y="637" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::/64</text>
+<text x="203.2" y="637" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">of</text>
+<text x="226.6" y="637" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
+<text x="78.4" y="656" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">own on</text>
+<text x="133.0" y="656" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="663.4" y="656" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s this machine's</text>
+<text x="78.4" y="675" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">advertised by</text>
+<text x="187.6" y="675" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
+<text x="242.2" y="675" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">from</text>
+<text x="281.2" y="675" textLength="187.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fe80::211:22ff:fe33:4401</text>
+<text x="476.2" y="675" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">on</text>
+<text x="499.6" y="675" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="663.4" y="675" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">3s</text>
+<text x="725.8" y="675" textLength="39.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1h59m</text>
+<text x="780.4" y="675" textLength="109.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">default router</text>
+<text x="905.2" y="675" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">valid 23h59m</text>
+<text x="16.0" y="713" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#f8fafc" font-weight="600">Discovery:</text>
+<text x="101.8" y="713" textLength="234.0" lengthAdjust="spacingAndGlyphs">4 hosts, 3 named, 10 addresses</text>
+<text x="47.2" y="732" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:66</text>
+<text x="187.6" y="732" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">CIMSYS Inc</text>
+<text x="78.4" y="751" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">names:</text>
+<text x="109.6" y="770" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop</text>
+<text x="554.2" y="770" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">8s</text>
+<text x="608.8" y="770" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="140.8" y="789" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns on</text>
+<text x="203.2" y="789" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="78.4" y="808" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">addresses:</text>
+<text x="109.6" y="827" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">192.168.1.60</text>
+<text x="554.2" y="827" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="827" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m57s</text>
+<text x="671.2" y="827" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">private</text>
+<text x="741.4" y="827" textLength="163.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via arp, mdns, kernel</text>
 <text x="140.8" y="846" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">task</text>
 <text x="179.8" y="846" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#f472b6">laptop</text>
 <text x="226.6" y="846" textLength="7.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">:</text>
 <text x="172.0" y="865" textLength="171.6" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop.lan.example.com</text>
-<text x="140.8" y="884" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">reported by</text>
-<text x="234.4" y="884" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#818cf8">kernel</text>
-<text x="289.0" y="884" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">from neighbors on</text>
-<text x="429.4" y="884" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="538.6" y="884" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m3s</text>
-<text x="608.8" y="884" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">58m56s</text>
-<text x="140.8" y="903" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:heard on</text>
-<text x="242.2" y="903" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="903" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">3s</text>
-<text x="608.8" y="903" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
-<text x="140.8" y="922" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ping:answered on</text>
-<text x="273.4" y="922" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="922" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">3s</text>
-<text x="608.8" y="922" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
-<text x="140.8" y="941" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:heard on</text>
-<text x="250.0" y="941" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="941" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
-<text x="608.8" y="941" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m58s</text>
-<text x="140.8" y="960" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:announced on</text>
-<text x="281.2" y="960" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="960" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
-<text x="608.8" y="960" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m58s</text>
-<text x="47.2" y="979" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:55</text>
-<text x="187.6" y="979" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">CIMSYS Inc</text>
-<text x="78.4" y="998" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">names:</text>
-<text x="109.6" y="1017" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#4ade80">nas</text>
-<text x="554.2" y="1017" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
-<text x="608.8" y="1017" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m58s</text>
-<text x="140.8" y="1036" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns on</text>
-<text x="203.2" y="1036" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="78.4" y="1055" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">addresses:</text>
-<text x="109.6" y="1074" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">192.168.1.50</text>
-<text x="554.2" y="1074" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
-<text x="608.8" y="1074" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m58s</text>
-<text x="671.2" y="1074" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">private</text>
-<text x="741.4" y="1074" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via arp, mdns</text>
-<text x="140.8" y="1093" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">task</text>
-<text x="179.8" y="1093" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#f472b6">nas</text>
-<text x="203.2" y="1093" textLength="7.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">:</text>
-<text x="172.0" y="1112" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#4ade80">nas.lan.example.com</text>
-<text x="140.8" y="1131" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">arp:answered on</text>
-<text x="265.6" y="1131" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="1131" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
-<text x="608.8" y="1131" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m57s</text>
-<text x="140.8" y="1150" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:heard on</text>
-<text x="250.0" y="1150" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="109.6" y="1169" textLength="140.4" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::50</text>
-<text x="538.6" y="1169" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m3s</text>
-<text x="608.8" y="1169" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m58s</text>
-<text x="671.2" y="1169" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ula</text>
-<text x="710.2" y="1169" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
-<text x="772.6" y="1169" textLength="210.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via kernel, ndp, ping, mdns</text>
-<text x="140.8" y="1188" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">task</text>
-<text x="179.8" y="1188" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#f472b6">nas</text>
-<text x="203.2" y="1188" textLength="7.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">:</text>
-<text x="172.0" y="1207" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#4ade80">nas.lan.example.com</text>
-<text x="140.8" y="1226" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">reported by</text>
-<text x="234.4" y="1226" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#818cf8">kernel</text>
-<text x="289.0" y="1226" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">from neighbors on</text>
-<text x="429.4" y="1226" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="538.6" y="1226" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m3s</text>
-<text x="608.8" y="1226" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">58m56s</text>
-<text x="140.8" y="1245" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:heard on</text>
-<text x="242.2" y="1245" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="1245" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">3s</text>
-<text x="608.8" y="1245" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
-<text x="140.8" y="1264" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ping:answered on</text>
-<text x="273.4" y="1264" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="1264" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">3s</text>
-<text x="608.8" y="1264" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
-<text x="140.8" y="1283" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:heard on</text>
-<text x="250.0" y="1283" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="1283" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
-<text x="608.8" y="1283" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m58s</text>
-<text x="140.8" y="1302" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:announced on</text>
-<text x="281.2" y="1302" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="1302" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
-<text x="608.8" y="1302" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m58s</text>
-<text x="47.2" y="1321" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">42:dd:3d:0b:49:46</text>
-<text x="187.6" y="1321" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">locally administered</text>
-<text x="78.4" y="1340" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">addresses:</text>
-<text x="109.6" y="1359" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">192.168.1.2</text>
-<text x="554.2" y="1359" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">3s this machine's</text>
-<text x="702.4" y="1359" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">private</text>
-<text x="772.6" y="1359" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via own</text>
-<text x="140.8" y="1378" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">taken by no task</text>
-<text x="140.8" y="1397" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">own on</text>
-<text x="195.4" y="1397" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="109.6" y="1416" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::2</text>
-<text x="554.2" y="1416" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">3s this machine's</text>
-<text x="702.4" y="1416" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ula</text>
-<text x="741.4" y="1416" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
-<text x="803.8" y="1416" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via own</text>
-<text x="140.8" y="1435" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">taken by no task</text>
-<text x="140.8" y="1454" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">own on</text>
-<text x="195.4" y="1454" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="109.6" y="1473" textLength="195.0" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fe80::d47c:edff:fea0:a243</text>
-<text x="554.2" y="1473" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1s this machine's</text>
-<text x="702.4" y="1473" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">link_local</text>
-<text x="796.0" y="1473" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
-<text x="858.4" y="1473" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via own</text>
-<text x="140.8" y="1492" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">taken by no task</text>
-<text x="140.8" y="1511" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">own on</text>
-<text x="195.4" y="1511" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="16.0" y="1549" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#f8fafc" font-weight="600">Tasks:</text>
-<text x="47.2" y="1568" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#f472b6">nas</text>
-<text x="70.6" y="1568" textLength="148.2" lengthAdjust="spacingAndGlyphs">: took 1 of 3 hosts</text>
-<text x="78.4" y="1587" textLength="171.6" lengthAdjust="spacingAndGlyphs">filter 1: took 1 host:</text>
-<text x="109.6" y="1606" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#4ade80">nas</text>
-<text x="78.4" y="1625" textLength="101.4" lengthAdjust="spacingAndGlyphs">left 2 hosts:</text>
-<text x="109.6" y="1644" textLength="335.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">filter 1: its MAC is none of mac (2 hosts):</text>
-<text x="140.8" y="1663" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop</text>
-<text x="140.8" y="1682" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">42:dd:3d:0b:49:46</text>
-<text x="47.2" y="1701" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#f472b6">laptop</text>
-<text x="94.0" y="1701" textLength="148.2" lengthAdjust="spacingAndGlyphs">: took 1 of 3 hosts</text>
-<text x="78.4" y="1720" textLength="171.6" lengthAdjust="spacingAndGlyphs">filter 1: took 1 host:</text>
-<text x="109.6" y="1739" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop</text>
-<text x="78.4" y="1758" textLength="101.4" lengthAdjust="spacingAndGlyphs">left 2 hosts:</text>
-<text x="109.6" y="1777" textLength="335.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">filter 1: its MAC is none of mac (2 hosts):</text>
-<text x="140.8" y="1796" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#4ade80">nas</text>
-<text x="140.8" y="1815" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">42:dd:3d:0b:49:46</text>
-<text x="16.0" y="1853" textLength="62.4" lengthAdjust="spacingAndGlyphs" fill="#f8fafc" font-weight="600">Traffic:</text>
-<text x="86.2" y="1853" textLength="577.2" lengthAdjust="spacingAndGlyphs">sent 14, received 27; 14 sent in the last minute; at most 10 in one second</text>
-<text x="47.2" y="1872" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="78.4" y="1872" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
-<text x="179.8" y="1891" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">sent</text>
-<text x="226.6" y="1891" textLength="62.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">received</text>
-<text x="304.6" y="1891" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">last minute</text>
-<text x="406.0" y="1891" textLength="109.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">busiest second</text>
-<text x="78.4" y="1910" textLength="23.4" lengthAdjust="spacingAndGlyphs">ndp</text>
-<text x="203.2" y="1910" textLength="7.8" lengthAdjust="spacingAndGlyphs">0</text>
-<text x="281.2" y="1910" textLength="7.8" lengthAdjust="spacingAndGlyphs">2</text>
-<text x="382.6" y="1910" textLength="7.8" lengthAdjust="spacingAndGlyphs">0</text>
-<text x="507.4" y="1910" textLength="7.8" lengthAdjust="spacingAndGlyphs">0</text>
-<text x="78.4" y="1929" textLength="31.2" lengthAdjust="spacingAndGlyphs">ping</text>
-<text x="203.2" y="1929" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
-<text x="281.2" y="1929" textLength="7.8" lengthAdjust="spacingAndGlyphs">2</text>
-<text x="382.6" y="1929" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
-<text x="507.4" y="1929" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
-<text x="78.4" y="1948" textLength="23.4" lengthAdjust="spacingAndGlyphs">arp</text>
-<text x="203.2" y="1948" textLength="7.8" lengthAdjust="spacingAndGlyphs">9</text>
-<text x="281.2" y="1948" textLength="7.8" lengthAdjust="spacingAndGlyphs">3</text>
-<text x="382.6" y="1948" textLength="7.8" lengthAdjust="spacingAndGlyphs">9</text>
-<text x="507.4" y="1948" textLength="7.8" lengthAdjust="spacingAndGlyphs">5</text>
-<text x="78.4" y="1967" textLength="31.2" lengthAdjust="spacingAndGlyphs">mdns</text>
-<text x="203.2" y="1967" textLength="7.8" lengthAdjust="spacingAndGlyphs">2</text>
-<text x="273.4" y="1967" textLength="15.6" lengthAdjust="spacingAndGlyphs">20</text>
-<text x="382.6" y="1967" textLength="7.8" lengthAdjust="spacingAndGlyphs">2</text>
-<text x="507.4" y="1967" textLength="7.8" lengthAdjust="spacingAndGlyphs">2</text>
-<text x="78.4" y="1986" textLength="31.2" lengthAdjust="spacingAndGlyphs">ssdp</text>
-<text x="203.2" y="1986" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
-<text x="281.2" y="1986" textLength="7.8" lengthAdjust="spacingAndGlyphs">0</text>
-<text x="382.6" y="1986" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
-<text x="507.4" y="1986" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
-<text x="78.4" y="2005" textLength="23.4" lengthAdjust="spacingAndGlyphs">wsd</text>
-<text x="203.2" y="2005" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
-<text x="281.2" y="2005" textLength="7.8" lengthAdjust="spacingAndGlyphs">0</text>
-<text x="382.6" y="2005" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
-<text x="507.4" y="2005" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
-<text x="47.2" y="2024" textLength="748.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">it sends at most 100 ARP questions a second, 100 checks of addresses, and 10 questions for names</text>
+<text x="140.8" y="884" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">arp:answered on</text>
+<text x="265.6" y="884" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="140.8" y="903" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:heard on</text>
+<text x="250.0" y="903" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="903" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="903" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="140.8" y="922" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">reported by</text>
+<text x="234.4" y="922" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#818cf8">kernel</text>
+<text x="289.0" y="922" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">from neighbors on</text>
+<text x="429.4" y="922" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="922" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2s</text>
+<text x="608.8" y="922" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m57s</text>
+<text x="109.6" y="941" textLength="140.4" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::60</text>
+<text x="538.6" y="941" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m9s</text>
+<text x="608.8" y="941" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="671.2" y="941" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ula</text>
+<text x="710.2" y="941" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
+<text x="772.6" y="941" textLength="210.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via kernel, ndp, ping, mdns</text>
+<text x="140.8" y="960" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">task</text>
+<text x="179.8" y="960" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#f472b6">laptop</text>
+<text x="226.6" y="960" textLength="7.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">:</text>
+<text x="172.0" y="979" textLength="171.6" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop.lan.example.com</text>
+<text x="140.8" y="998" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">reported by</text>
+<text x="234.4" y="998" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#818cf8">kernel</text>
+<text x="289.0" y="998" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">from neighbors on</text>
+<text x="429.4" y="998" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="140.8" y="1017" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:heard on</text>
+<text x="242.2" y="1017" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1017" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1017" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m50s</text>
+<text x="140.8" y="1036" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ping:answered on</text>
+<text x="273.4" y="1036" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1036" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1036" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m50s</text>
+<text x="140.8" y="1055" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:heard on</text>
+<text x="250.0" y="1055" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1055" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1055" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="140.8" y="1074" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:announced on</text>
+<text x="281.2" y="1074" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1074" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">8s</text>
+<text x="608.8" y="1074" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="140.8" y="1093" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:answered on</text>
+<text x="265.6" y="1093" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1093" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">4s</text>
+<text x="608.8" y="1093" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="140.8" y="1112" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">in</text>
+<text x="164.2" y="1112" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::/64</text>
+<text x="320.2" y="1112" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">of</text>
+<text x="343.6" y="1112" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
+<text x="47.2" y="1131" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:55</text>
+<text x="187.6" y="1131" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">CIMSYS Inc</text>
+<text x="78.4" y="1150" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">names:</text>
+<text x="109.6" y="1169" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#4ade80">nas</text>
+<text x="554.2" y="1169" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">8s</text>
+<text x="608.8" y="1169" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="140.8" y="1188" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns on</text>
+<text x="203.2" y="1188" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="78.4" y="1207" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">addresses:</text>
+<text x="109.6" y="1226" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">192.168.1.50</text>
+<text x="554.2" y="1226" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1226" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="671.2" y="1226" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">private</text>
+<text x="741.4" y="1226" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via arp, mdns</text>
+<text x="140.8" y="1245" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">task</text>
+<text x="179.8" y="1245" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#f472b6">nas</text>
+<text x="203.2" y="1245" textLength="7.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">:</text>
+<text x="172.0" y="1264" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#4ade80">nas.lan.example.com</text>
+<text x="140.8" y="1283" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">arp:answered on</text>
+<text x="265.6" y="1283" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1283" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1283" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m50s</text>
+<text x="140.8" y="1302" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:heard on</text>
+<text x="250.0" y="1302" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="109.6" y="1321" textLength="140.4" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::50</text>
+<text x="538.6" y="1321" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m9s</text>
+<text x="608.8" y="1321" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="671.2" y="1321" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ula</text>
+<text x="710.2" y="1321" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
+<text x="772.6" y="1321" textLength="210.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via kernel, ndp, ping, mdns</text>
+<text x="140.8" y="1340" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">task</text>
+<text x="179.8" y="1340" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#f472b6">nas</text>
+<text x="203.2" y="1340" textLength="7.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">:</text>
+<text x="172.0" y="1359" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#4ade80">nas.lan.example.com</text>
+<text x="140.8" y="1378" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">reported by</text>
+<text x="234.4" y="1378" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#818cf8">kernel</text>
+<text x="289.0" y="1378" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">from neighbors on</text>
+<text x="429.4" y="1378" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="140.8" y="1397" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:heard on</text>
+<text x="242.2" y="1397" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1397" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1397" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m50s</text>
+<text x="140.8" y="1416" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ping:answered on</text>
+<text x="273.4" y="1416" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1416" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1416" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m50s</text>
+<text x="140.8" y="1435" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:heard on</text>
+<text x="250.0" y="1435" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1435" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1435" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="140.8" y="1454" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:announced on</text>
+<text x="281.2" y="1454" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1454" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">8s</text>
+<text x="608.8" y="1454" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="140.8" y="1473" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:answered on</text>
+<text x="265.6" y="1473" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1473" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">4s</text>
+<text x="608.8" y="1473" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="140.8" y="1492" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">in</text>
+<text x="164.2" y="1492" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::/64</text>
+<text x="320.2" y="1492" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">of</text>
+<text x="343.6" y="1492" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
+<text x="47.2" y="1511" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:01</text>
+<text x="187.6" y="1511" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">CIMSYS Inc</text>
+<text x="78.4" y="1530" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">names:</text>
+<text x="109.6" y="1549" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
+<text x="554.2" y="1549" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">8s</text>
+<text x="608.8" y="1549" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="140.8" y="1568" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns on</text>
+<text x="203.2" y="1568" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="78.4" y="1587" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">addresses:</text>
+<text x="109.6" y="1606" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">192.168.1.1</text>
+<text x="554.2" y="1606" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1606" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="671.2" y="1606" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">private</text>
+<text x="741.4" y="1606" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via arp, mdns</text>
+<text x="140.8" y="1625" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">taken by no task</text>
+<text x="140.8" y="1644" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">arp:answered on</text>
+<text x="265.6" y="1644" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1644" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1644" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m50s</text>
+<text x="140.8" y="1663" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:heard on</text>
+<text x="250.0" y="1663" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="109.6" y="1682" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::1</text>
+<text x="538.6" y="1682" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m9s</text>
+<text x="608.8" y="1682" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="671.2" y="1682" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ula</text>
+<text x="710.2" y="1682" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
+<text x="772.6" y="1682" textLength="210.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via kernel, ndp, ping, mdns</text>
+<text x="140.8" y="1701" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">taken by no task</text>
+<text x="140.8" y="1720" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">reported by</text>
+<text x="234.4" y="1720" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#818cf8">kernel</text>
+<text x="289.0" y="1720" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">from neighbors on</text>
+<text x="429.4" y="1720" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="140.8" y="1739" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:heard on</text>
+<text x="242.2" y="1739" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1739" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1739" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m50s</text>
+<text x="140.8" y="1758" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ping:answered on</text>
+<text x="273.4" y="1758" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1758" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1758" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m50s</text>
+<text x="140.8" y="1777" textLength="101.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:heard on</text>
+<text x="250.0" y="1777" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1777" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s</text>
+<text x="608.8" y="1777" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="140.8" y="1796" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns:announced on</text>
+<text x="281.2" y="1796" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1796" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">8s</text>
+<text x="608.8" y="1796" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
+<text x="140.8" y="1815" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:answered on</text>
+<text x="265.6" y="1815" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1815" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">4s</text>
+<text x="608.8" y="1815" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="140.8" y="1834" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">in</text>
+<text x="164.2" y="1834" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::/64</text>
+<text x="320.2" y="1834" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">of</text>
+<text x="343.6" y="1834" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
+<text x="109.6" y="1853" textLength="187.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fe80::211:22ff:fe33:4401</text>
+<text x="538.6" y="1853" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m3s</text>
+<text x="608.8" y="1853" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
+<text x="671.2" y="1853" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">link_local</text>
+<text x="764.8" y="1853" textLength="39.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">eui64</text>
+<text x="819.4" y="1853" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via ndp, kernel</text>
+<text x="140.8" y="1872" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">taken by no task</text>
+<text x="140.8" y="1891" textLength="93.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:heard on</text>
+<text x="242.2" y="1891" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="554.2" y="1891" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">3s</text>
+<text x="608.8" y="1891" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
+<text x="140.8" y="1910" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">reported by</text>
+<text x="234.4" y="1910" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#818cf8">kernel</text>
+<text x="289.0" y="1910" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">from neighbors on</text>
+<text x="429.4" y="1910" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="538.6" y="1910" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m3s</text>
+<text x="608.8" y="1910" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">58m56s</text>
+<text x="47.2" y="1929" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">06:00:08:7c:7e:12</text>
+<text x="187.6" y="1929" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">locally administered</text>
+<text x="78.4" y="1948" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">addresses:</text>
+<text x="109.6" y="1967" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">192.168.1.2</text>
+<text x="554.2" y="1967" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s this machine's</text>
+<text x="702.4" y="1967" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">private</text>
+<text x="772.6" y="1967" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via own</text>
+<text x="140.8" y="1986" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">taken by no task</text>
+<text x="140.8" y="2005" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">own on</text>
+<text x="195.4" y="2005" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="109.6" y="2024" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::2</text>
+<text x="554.2" y="2024" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">9s this machine's</text>
+<text x="702.4" y="2024" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ula</text>
+<text x="741.4" y="2024" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
+<text x="803.8" y="2024" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via own</text>
+<text x="140.8" y="2043" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">taken by no task</text>
+<text x="140.8" y="2062" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">own on</text>
+<text x="195.4" y="2062" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="140.8" y="2081" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">in</text>
+<text x="164.2" y="2081" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::/64</text>
+<text x="320.2" y="2081" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">of</text>
+<text x="343.6" y="2081" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
+<text x="109.6" y="2100" textLength="187.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fe80::5c52:19ff:fe68:7ac</text>
+<text x="554.2" y="2100" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">8s this machine's</text>
+<text x="702.4" y="2100" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">link_local</text>
+<text x="796.0" y="2100" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
+<text x="858.4" y="2100" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via own</text>
+<text x="140.8" y="2119" textLength="124.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">taken by no task</text>
+<text x="140.8" y="2138" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">own on</text>
+<text x="195.4" y="2138" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="16.0" y="2176" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#f8fafc" font-weight="600">Tasks:</text>
+<text x="47.2" y="2195" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#f472b6">nas</text>
+<text x="70.6" y="2195" textLength="148.2" lengthAdjust="spacingAndGlyphs">: took 1 of 4 hosts</text>
+<text x="78.4" y="2214" textLength="171.6" lengthAdjust="spacingAndGlyphs">filter 1: took 1 host:</text>
+<text x="109.6" y="2233" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#4ade80">nas</text>
+<text x="78.4" y="2252" textLength="101.4" lengthAdjust="spacingAndGlyphs">left 3 hosts:</text>
+<text x="109.6" y="2271" textLength="335.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">filter 1: its MAC is none of mac (3 hosts):</text>
+<text x="140.8" y="2290" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop</text>
+<text x="140.8" y="2309" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
+<text x="140.8" y="2328" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">06:00:08:7c:7e:12</text>
+<text x="47.2" y="2347" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#f472b6">laptop</text>
+<text x="94.0" y="2347" textLength="148.2" lengthAdjust="spacingAndGlyphs">: took 1 of 4 hosts</text>
+<text x="78.4" y="2366" textLength="171.6" lengthAdjust="spacingAndGlyphs">filter 1: took 1 host:</text>
+<text x="109.6" y="2385" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop</text>
+<text x="78.4" y="2404" textLength="101.4" lengthAdjust="spacingAndGlyphs">left 3 hosts:</text>
+<text x="109.6" y="2423" textLength="335.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">filter 1: its MAC is none of mac (3 hosts):</text>
+<text x="140.8" y="2442" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#4ade80">nas</text>
+<text x="140.8" y="2461" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
+<text x="140.8" y="2480" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">06:00:08:7c:7e:12</text>
+<text x="16.0" y="2518" textLength="62.4" lengthAdjust="spacingAndGlyphs" fill="#f8fafc" font-weight="600">Traffic:</text>
+<text x="86.2" y="2518" textLength="577.2" lengthAdjust="spacingAndGlyphs">sent 28, received 50; 28 sent in the last minute; at most 11 in one second</text>
+<text x="47.2" y="2537" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
+<text x="78.4" y="2537" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
+<text x="179.8" y="2556" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">sent</text>
+<text x="226.6" y="2556" textLength="62.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">received</text>
+<text x="304.6" y="2556" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">last minute</text>
+<text x="406.0" y="2556" textLength="109.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">busiest second</text>
+<text x="78.4" y="2575" textLength="23.4" lengthAdjust="spacingAndGlyphs">ndp</text>
+<text x="203.2" y="2575" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="281.2" y="2575" textLength="7.8" lengthAdjust="spacingAndGlyphs">7</text>
+<text x="382.6" y="2575" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="507.4" y="2575" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="78.4" y="2594" textLength="31.2" lengthAdjust="spacingAndGlyphs">ping</text>
+<text x="203.2" y="2594" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="281.2" y="2594" textLength="7.8" lengthAdjust="spacingAndGlyphs">3</text>
+<text x="382.6" y="2594" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="507.4" y="2594" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="78.4" y="2613" textLength="23.4" lengthAdjust="spacingAndGlyphs">arp</text>
+<text x="195.4" y="2613" textLength="15.6" lengthAdjust="spacingAndGlyphs">22</text>
+<text x="281.2" y="2613" textLength="7.8" lengthAdjust="spacingAndGlyphs">4</text>
+<text x="374.8" y="2613" textLength="15.6" lengthAdjust="spacingAndGlyphs">22</text>
+<text x="507.4" y="2613" textLength="7.8" lengthAdjust="spacingAndGlyphs">5</text>
+<text x="78.4" y="2632" textLength="31.2" lengthAdjust="spacingAndGlyphs">mdns</text>
+<text x="203.2" y="2632" textLength="7.8" lengthAdjust="spacingAndGlyphs">2</text>
+<text x="273.4" y="2632" textLength="15.6" lengthAdjust="spacingAndGlyphs">36</text>
+<text x="382.6" y="2632" textLength="7.8" lengthAdjust="spacingAndGlyphs">2</text>
+<text x="507.4" y="2632" textLength="7.8" lengthAdjust="spacingAndGlyphs">2</text>
+<text x="78.4" y="2651" textLength="31.2" lengthAdjust="spacingAndGlyphs">ssdp</text>
+<text x="203.2" y="2651" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="281.2" y="2651" textLength="7.8" lengthAdjust="spacingAndGlyphs">0</text>
+<text x="382.6" y="2651" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="507.4" y="2651" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="78.4" y="2670" textLength="23.4" lengthAdjust="spacingAndGlyphs">wsd</text>
+<text x="203.2" y="2670" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="281.2" y="2670" textLength="7.8" lengthAdjust="spacingAndGlyphs">0</text>
+<text x="382.6" y="2670" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="507.4" y="2670" textLength="7.8" lengthAdjust="spacingAndGlyphs">1</text>
+<text x="47.2" y="2689" textLength="748.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">it sends at most 100 ARP questions a second, 100 checks of addresses, and 10 questions for names</text>
 </g>
 </svg>
