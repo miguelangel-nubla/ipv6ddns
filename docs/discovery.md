@@ -139,7 +139,7 @@ Networks: 3
         own on eth1                                                         5m12s this machine's
 ```
 
-A router is called by its host's first name; without one, by the plugin that read it, the address it advertised from, or its MAC. After the times, an advertisement says what the router said of the network: `slaac`, the hosts make their own addresses in it; `dhcpv6`, they get them from a DHCPv6 server; `not on-link`, its addresses are reached through the router; `default router`, the router routes to anywhere, and not only to its own networks. A plugin's line says `advertised` or `not advertised` where the router tells.
+A router is called by its host's first name; without one, by the plugin that reads it, which is the one that read a network of an interface with the router's MAC, then by its MAC, or the address it advertised from. After the times, an advertisement says what the router said of the network: `slaac`, the hosts make their own addresses in it; `dhcpv6`, they get them from a DHCPv6 server; `not on-link`, its addresses are reached through the router; `default router`, the router routes to anywhere, and not only to its own networks. A plugin's line says `advertised` or `not advertised` where the router tells.
 
 Under each address of a host, in the `Discovery:` section, a line says the network it is in and whose it is, as `in 2001:db8:1::/64 of router`: the network of the most bits that has the address. An IPv4 address, a link-local one, and one in no network that was told have no such line.
 
