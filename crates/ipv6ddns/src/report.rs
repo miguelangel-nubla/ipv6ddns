@@ -1908,38 +1908,190 @@ pub const TOGGLES: &str = r#"<div class="toggles"><label><input type="checkbox" 
 })();
 </script>"#;
 
+/// The title of a section, without its colon: `Discovery`.
+fn title(section: &Line) -> &str {
+    match section.marks.first() {
+        Some((part, Role::Heading)) => section.text[part.clone()].trim_end_matches(':'),
+        _ => "",
+    }
+}
+
+/// What a line is the place of, by the part it starts with: in a section, so many lines
+/// under its title. A zone is where its names are, a host where discovery found it, a task
+/// where it says what it took. The page leads there from wherever else the thing is named.
+fn place(section: &str, depth: usize, role: Role) -> Option<&'static str> {
+    Some(match (section, depth, role) {
+        ("DNS", 1, Role::Zone) => "zone",
+        ("DNS", 2, Role::Host) => "name",
+        ("Resolvers", 1, Role::Object) => "resolver",
+        ("Listeners", 1, Role::Object) => "listener",
+        ("Sources", 1, Role::Object) => "source",
+        ("Plugins", 1, Role::Object) => "plugin",
+        ("Blocklists", 1, Role::Object) => "blocklist",
+        ("Networks", 1, Role::Address) => "network",
+        ("Discovery", 1, Role::Mac) => "host",
+        ("Discovery", 3, Role::Address) => "address",
+        ("Tasks", 1, Role::Task) => "task",
+        _ => return None,
+    })
+}
+
+/// The name of a place in the page: its kind and its text, of the characters an address of
+/// the page takes as they are, and the others by their code.
+fn anchor(kind: &str, text: &str) -> String {
+    let mut id = format!("{kind}-");
+    for c in text.chars() {
+        match c {
+            c if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':') => id.push(c),
+            c => {
+                let _ = write!(id, "_{:x}", c as u32);
+            }
+        }
+    }
+    id
+}
+
+/// The places of the page, and the names its hosts are known by: what a part of a line may
+/// lead to.
+struct Links {
+    places: std::collections::HashSet<String>,
+    /// A name a host says it has, to the host's place: none of a name two hosts say.
+    named: std::collections::HashMap<String, Option<String>>,
+    /// The places already drawn: the first line of one is it.
+    placed: std::collections::HashSet<String>,
+}
+
+impl Links {
+    fn of(sections: &[Line]) -> Self {
+        fn walk(line: &Line, at: (&str, usize), host: Option<&str>, links: &mut Links) {
+            let (section, depth) = at;
+            let head = line.marks.first().and_then(|(part, role)| {
+                let text = line.text.get(part.clone())?;
+                (part.start == 0).then_some((*role, text))
+            });
+            let mut host = host.map(str::to_string);
+            if let Some((role, text)) = head {
+                if let Some(kind) = place(section, depth, role) {
+                    let id = anchor(kind, text);
+                    if kind == "host" {
+                        host = Some(id.clone());
+                    }
+                    links.places.insert(id);
+                }
+                if let (("Discovery", 3, Role::Host), Some(host)) = ((section, depth, role), &host)
+                {
+                    links
+                        .named
+                        .entry(text.to_string())
+                        .and_modify(|of| {
+                            if of.as_deref() != Some(host) {
+                                *of = None
+                            }
+                        })
+                        .or_insert_with(|| Some(host.clone()));
+                }
+            }
+            for under in &line.under {
+                walk(under, (section, depth + 1), host.as_deref(), links);
+            }
+        }
+        let mut links = Links {
+            places: Default::default(),
+            named: Default::default(),
+            placed: Default::default(),
+        };
+        for section in sections {
+            walk(section, (title(section), 0), None, &mut links);
+        }
+        links
+    }
+
+    /// Where a part of a line leads: the place of what it names, if the page has it. A name
+    /// leads to its records, or to the host that says it; an address to its network, or to
+    /// the host that has it; a part of the configuration to its own section, the one the
+    /// line's section speaks of first.
+    fn to(&self, section: &str, role: Role, text: &str) -> Option<String> {
+        let kinds: &[&str] = match role {
+            Role::Zone => &["zone"],
+            Role::Task => &["task"],
+            Role::Mac => &["host"],
+            Role::Host => &["name"],
+            Role::Address => &["network", "address"],
+            Role::Object => match section {
+                "DNS" | "Resolvers" => &["resolver", "listener", "source", "plugin", "blocklist"],
+                "Listeners" => &["listener", "resolver", "source", "plugin", "blocklist"],
+                _ => &["plugin", "source", "resolver", "listener", "blocklist"],
+            },
+            _ => &[],
+        };
+        kinds
+            .iter()
+            .map(|kind| anchor(kind, text))
+            .find(|id| self.places.contains(id))
+            .or_else(|| match role {
+                Role::Host => self.named.get(text).cloned().flatten(),
+                _ => None,
+            })
+    }
+}
+
 /// The report as a page: the same lines, each kind of thing in a color of its own, zones in
 /// violet, tasks in pink, hosts in green, MACs in orange, interfaces in blue, the rest of the
 /// configuration in indigo and addresses in cyan, the details in grey and the titles in bold;
-/// what fails in red and what waits in amber; in the browser's light or dark theme.
+/// what fails in red and what waits in amber; in the browser's light or dark theme. What names
+/// a thing the page has a place of leads there: a host, a task, a zone, an address.
 pub fn page(sections: &[Line]) -> String {
-    fn draw(line: &Line, depth: usize, out: &mut String) {
+    fn draw(line: &Line, at: (&str, usize), links: &mut Links, out: &mut String) {
+        let (section, depth) = at;
         if let Some(hides) = line.hides {
             let _ = write!(out, "<span class=\"{hides}\">");
         }
         out.push_str(&"    ".repeat(depth));
+        let mut head = true;
         for (paint, piece) in line.pieces() {
-            match class(paint) {
-                Some(class) => {
-                    let _ = write!(out, "<span class=\"{class}\">{}</span>", escaped(piece));
+            let Some(class) = class(paint) else {
+                out.push_str(&escaped(piece));
+                continue;
+            };
+            let drawn = format!("<span class=\"{class}\">{}</span>", escaped(piece));
+            let role = match paint {
+                Paint::Role(role) => Some(role),
+                Paint::Mood(_) => None,
+            };
+            let here = role
+                .filter(|_| head)
+                .and_then(|role| place(section, depth, role))
+                .map(|kind| anchor(kind, piece));
+            // The name a host says, under the host: it is of that place, and leads nowhere.
+            let own = head && matches!((section, depth, role), ("Discovery", 3, Some(Role::Host)));
+            head = false;
+            let to = role
+                .filter(|_| !own)
+                .and_then(|role| links.to(section, role, piece));
+            let _ = match (here, to) {
+                // The place of the thing itself, once: what the others lead to.
+                (Some(id), _) if links.placed.insert(id.clone()) => {
+                    write!(out, "<a id=\"{id}\">{drawn}</a>")
                 }
-                None => out.push_str(&escaped(piece)),
-            }
+                (None, Some(id)) => write!(out, "<a href=\"#{id}\">{drawn}</a>"),
+                _ => write!(out, "{drawn}"),
+            };
         }
         out.push('\n');
         for under in &line.under {
-            draw(under, depth + 1, out);
+            draw(under, (section, depth + 1), links, out);
         }
         if line.hides.is_some() {
             out.push_str("</span>");
         }
     }
+    let mut links = Links::of(sections);
     let mut body = String::new();
     for (i, section) in sections.iter().enumerate() {
         if i > 0 {
             body.push('\n');
         }
-        draw(section, 0, &mut body);
+        draw(section, (title(section), 0), &mut links, &mut body);
     }
     let variables = |dark: bool| {
         COLORS
@@ -1963,7 +2115,7 @@ pub fn page(sections: &[Line]) -> String {
         })
         .collect();
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\n{classes}.toggles {{ padding: 8px 16px 0; font: 13px ui-sans-serif, system-ui, sans-serif; color: var(--quiet); }}\nbody:has(#hide-link-local:checked) .link-local {{ display: none; }}\n</style>\n</head>\n<body>\n{TOGGLES}\n<pre>{body}</pre>\n{REFRESH}\n</body>\n</html>\n"
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\na {{ color: inherit; text-decoration: none; }}\na[href]:hover {{ text-decoration: underline; }}\na:target {{ outline: 1px solid var(--quiet); outline-offset: 2px; }}\n{classes}.toggles {{ padding: 8px 16px 0; font: 13px ui-sans-serif, system-ui, sans-serif; color: var(--quiet); }}\nbody:has(#hide-link-local:checked) .link-local {{ display: none; }}\n</style>\n</head>\n<body>\n{TOGGLES}\n<pre>{body}</pre>\n{REFRESH}\n</body>\n</html>\n"
     )
 }
 
@@ -1982,6 +2134,119 @@ mod tests {
         assert_eq!(date(1_796_141_428), "2026-12-01T16:10:28Z");
         assert_eq!(date(1_709_251_199), "2024-02-29T23:59:59Z", "a leap day");
         assert_eq!(date(951_782_400), "2000-02-29T00:00:00Z");
+    }
+
+    /// The page without its links: the lines as they are drawn.
+    fn unlinked(page: &str) -> String {
+        let mut out = String::new();
+        let mut rest = page;
+        while let Some(at) = rest.find("<a ") {
+            out.push_str(&rest[..at]);
+            rest = rest[at..].split_once('>').unwrap().1;
+        }
+        (out + rest).replace("</a>", "")
+    }
+
+    #[test]
+    fn the_page_leads_from_what_names_a_thing_to_its_place() {
+        let host = |mac: &str, name: &str, ip: &str| {
+            Line::empty().part(Role::Mac, mac).with(vec![
+                Line::quiet("names:").with(vec![Line::empty().part(Role::Host, name)]),
+                Line::quiet("addresses:").with(vec![Line::empty().part(Role::Address, ip).with(
+                    vec![
+                        Line::quiet("task ").part(Role::Task, "a b").with(vec![
+                            Line::empty().part(Role::Host, "nas.example.com"),
+                        ]),
+                        Line::quiet("in ")
+                            .part(Role::Address, "2001:db8::/64")
+                            .part(Role::Quiet, " of ")
+                            .part(Role::Host, "router"),
+                    ],
+                )]),
+            ])
+        };
+        let sections = vec![
+            Line::section("DNS").with(vec![
+                Line::empty()
+                    .part(Role::Zone, "example.com")
+                    .text(", answered by the resolver ")
+                    .part(Role::Object, "lan")
+                    .with(vec![
+                        Line::empty().part(Role::Host, "nas.example.com").with(vec![
+                            Line::empty().part(Role::Address, "2001:db8::5"),
+                            Line::empty().part(Role::Address, "192.0.2.9"),
+                        ]),
+                    ]),
+            ]),
+            Line::section("Resolvers").with(vec![
+                Line::empty()
+                    .part(Role::Object, "lan")
+                    .with(vec![Line::empty().part(Role::Zone, "example.com")]),
+            ]),
+            Line::section("Listeners").with(vec![Line::empty().part(Role::Object, "lan")]),
+            Line::section("Networks").with(vec![
+                Line::empty()
+                    .part(Role::Address, "2001:db8::/64")
+                    .part(Role::Quiet, " of ")
+                    .part(Role::Host, "router"),
+            ]),
+            Line::section("Discovery").with(vec![
+                host("00:11:22:33:44:55", "nas", "2001:db8::5"),
+                host("00:11:22:33:44:01", "router", "2001:db8::1"),
+                // Two hosts say the same name: it leads to neither.
+                host("00:11:22:33:44:02", "twin", "2001:db8::2"),
+                host("00:11:22:33:44:03", "twin", "2001:db8::3"),
+            ]),
+            Line::section("Tasks").with(vec![Line::empty().part(Role::Task, "a b").with(vec![
+                Line::empty().part(Role::Host, "nas"),
+                Line::empty().part(Role::Host, "twin"),
+                Line::empty().part(Role::Mac, "00:11:22:33:44:01"),
+                Line::empty().part(Role::Mac, "00:11:22:33:44:99"),
+            ])]),
+        ];
+        let page = page(&sections);
+        for drawn in [
+            // Each thing's own place, once, and what names it elsewhere leads there.
+            "    <a id=\"zone-example.com\"><span class=\"zone\">example.com</span></a>, answered by the resolver <a href=\"#resolver-lan\"><span class=\"object\">lan</span></a>\n",
+            "        <a id=\"name-nas.example.com\"><span class=\"host\">nas.example.com</span></a>\n",
+            // An address of a name leads to the host that has it; one no host has, nowhere.
+            "            <a href=\"#address-2001:db8::5\"><span class=\"address\">2001:db8::5</span></a>\n",
+            "            <span class=\"address\">192.0.2.9</span>\n",
+            "    <a id=\"resolver-lan\"><span class=\"object\">lan</span></a>\n        <a href=\"#zone-example.com\"><span class=\"zone\">example.com</span></a>\n",
+            // A listener and a resolver of one name are two places.
+            "    <a id=\"listener-lan\"><span class=\"object\">lan</span></a>\n",
+            "    <a id=\"network-2001:db8::_2f64\"><span class=\"address\">2001:db8::/64</span></a><span class=\"quiet\"> of </span><a href=\"#host-00:11:22:33:44:01\"><span class=\"host\">router</span></a>\n",
+            "    <a id=\"host-00:11:22:33:44:55\"><span class=\"mac\">00:11:22:33:44:55</span></a>\n",
+            // The name a host says is of its own place: it leads nowhere there.
+            "            <span class=\"host\">nas</span>\n",
+            "            <a id=\"address-2001:db8::5\"><span class=\"address\">2001:db8::5</span></a>\n",
+            "<span class=\"quiet\">task </span><a href=\"#task-a_20b\"><span class=\"task\">a b</span></a>\n",
+            "                    <a href=\"#name-nas.example.com\"><span class=\"host\">nas.example.com</span></a>\n",
+            "<span class=\"quiet\">in </span><a href=\"#network-2001:db8::_2f64\"><span class=\"address\">2001:db8::/64</span></a>",
+            "    <a id=\"task-a_20b\"><span class=\"task\">a b</span></a>\n",
+            "        <a href=\"#host-00:11:22:33:44:55\"><span class=\"host\">nas</span></a>\n",
+            "        <span class=\"host\">twin</span>\n",
+            "        <a href=\"#host-00:11:22:33:44:01\"><span class=\"mac\">00:11:22:33:44:01</span></a>\n",
+            // A host the page has no place of.
+            "        <span class=\"mac\">00:11:22:33:44:99</span>\n",
+        ] {
+            assert!(page.contains(drawn), "{drawn} in {page}");
+        }
+        // No place twice, and every link to a place there is.
+        let ids: Vec<&str> = page
+            .split("<a id=\"")
+            .skip(1)
+            .map(|r| r.split('"').next().unwrap())
+            .collect();
+        let once: std::collections::HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), once.len(), "{ids:?}");
+        for to in page
+            .split("<a href=\"#")
+            .skip(1)
+            .map(|r| r.split('"').next().unwrap())
+        {
+            assert!(once.contains(to), "{to}");
+        }
     }
 
     #[test]
@@ -2010,7 +2275,7 @@ mod tests {
             text(&sections),
             "DNS: 1 names\n    lan: lan.example.com\n        nas: <ok> & more\n            2001:db8::1\n        gone: no address (a while)\n\nResolvers: 1, 0 serving\n"
         );
-        let page = page(&sections);
+        let page = unlinked(&page(&sections));
         for drawn in [
             "<span class=\"heading\">DNS:</span> 1 names\n",
             "    <span class=\"zone\">lan</span>: lan.example.com\n",
@@ -2305,7 +2570,7 @@ mod tests {
         // The newest first.
         assert!(drawn.find("written in lan").unwrap() < drawn.find("Z warning:").unwrap());
         // The time is a detail, the tasks in their own color; the warning's time a detail too.
-        let page = page(&sections);
+        let page = unlinked(&page(&sections));
         assert!(
             page.contains("<span class=\"quiet\">(tasks </span><span class=\"task\">lan</span><span class=\"quiet\">, </span><span class=\"task\">nas</span><span class=\"quiet\">; writing now)</span>"),
             "{page}"
@@ -2516,7 +2781,7 @@ blocklists:
         ] {
             assert!(drawn.contains(said), "{said}\nin\n{drawn}");
         }
-        let page = page(&report(&state));
+        let page = unlinked(&page(&report(&state)));
         assert!(
             page.contains("<span class=\"fails\"> 2, 1 serving</span>"),
             "{page}"
@@ -2658,7 +2923,7 @@ blocklists:
             drawn.contains(" MiB of memory, ") && drawn.contains(" files open"),
             "{drawn}"
         );
-        let page = page(&report(&state));
+        let page = unlinked(&page(&report(&state)));
         assert!(
             page.contains("<span class=\"object\">ads</span><span class=\"fails\">: 0 names"),
             "{page}"
