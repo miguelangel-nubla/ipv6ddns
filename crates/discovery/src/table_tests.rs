@@ -1993,3 +1993,47 @@ fn without_ipv6_no_network_is_kept() {
     assert!(t.snapshot().prefixes.is_empty());
     assert!(t.snapshot().hosts.is_empty());
 }
+
+#[test]
+fn an_address_is_deprecated_while_no_router_prefers_its_network() {
+    let (mut t, now) = table();
+    let deprecated = |t: &mut Table, address: &str| {
+        t.snapshot().hosts[&mac(5)].addresses[&ip(address)].deprecated
+    };
+    t.apply(seen(mac(5), "2001:db8:1::5", ndp(0)), now);
+    t.apply(seen(mac(5), "2001:db8:2::5", ndp(0)), now);
+    t.apply(seen(mac(5), "192.168.1.5", ndp(0)), now);
+    // No network is known: nothing says so.
+    assert!(!deprecated(&mut t, "2001:db8:1::5"));
+    let said = |preferred| [("2001:db8:1::/64", Some(7200), preferred)];
+    t.apply(advertised("fe80::1", Some(mac(1)), &said(60)), now);
+    assert!(!deprecated(&mut t, "2001:db8:1::5"));
+    // The time the router said passes, with nothing heard: the hosts are shown again.
+    let before = t.snapshot().generation;
+    run(&mut t, now + secs(61));
+    assert!(t.snapshot().generation > before);
+    assert!(deprecated(&mut t, "2001:db8:1::5"));
+    assert!(!deprecated(&mut t, "2001:db8:2::5"));
+    assert!(!deprecated(&mut t, "192.168.1.5"));
+    // Another router prefers it still: it is not on its way out.
+    t.apply(
+        advertised("fe80::2", Some(mac(2)), &said(600)),
+        now + secs(62),
+    );
+    assert!(!deprecated(&mut t, "2001:db8:1::5"));
+    t.apply(
+        advertised("fe80::2", Some(mac(2)), &said(0)),
+        now + secs(63),
+    );
+    assert!(deprecated(&mut t, "2001:db8:1::5"));
+    // The router prefers it again.
+    t.apply(
+        advertised("fe80::1", Some(mac(1)), &said(600)),
+        now + secs(64),
+    );
+    t.apply(
+        advertised("fe80::2", Some(mac(2)), &said(600)),
+        now + secs(64),
+    );
+    assert!(!deprecated(&mut t, "2001:db8:1::5"));
+}

@@ -122,8 +122,28 @@ A name template has no placeholder of a host's services: `{hostname}`, `{mac}` a
 | `eui64` | An IPv6 address whose last half is made from the host's MAC, which is stable |
 | `random` | An IPv6 address whose last half is not made from the MAC. It's a privacy address, or a stable address made another way, as most systems make them now |
 | `temporary` | A privacy address of this machine, which its system marks as temporary and replaces every day or so. Known only for the [`self`](#self) addresses |
+| `deprecated` | An IPv6 address of a [network](discovery.md#networks) on its way out: a router advertises the network as no longer preferred, and none as preferred still |
 
-The report's discovery section and `--live` show each address with the kinds it is of, after its times, and `/status.json` has them as the address's `types`. They are told by the same test a filter's `type` uses, so an address shown `global eui64` is one that `type` `global`, and `type` `eui64`, take. An address can be of several, shown in the order of this table: `global`, `private`, `ula`, `cgnat`, `link_local`, `eui64`, `random`, `temporary`.
+The report's discovery section and `--live` show each address with the kinds it is of, after its times, and `/status.json` has them as the address's `types`. They are told by the same test a filter's `type` uses, so an address shown `global eui64` is one that `type` `global`, and `type` `eui64`, take. An address can be of several, shown in the order of this table: `global`, `private`, `ula`, `cgnat`, `link_local`, `eui64`, `random`, `temporary`, `deprecated`.
+
+**`deprecated`** is for a provider that changes the prefix, as with each new PPPoE session. The router then advertises the old network as no longer preferred, for two hours or so, and the hosts keep their addresses in it for that long, though nothing reaches them from outside any more. `"!deprecated"` leaves those out as soon as the router says so:
+
+<!-- part -->
+```yaml
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+            - "!deprecated"
+    names:
+      home:
+        - nas
+```
+
+It is known only of a network whose router ipv6ddns hears: on the links discovery runs on. An address in a network nobody advertised, or of a link only a plugin reaches, is not `deprecated`.
 
 A link-local address goes to no name unless a filter asks for it, with `link_local` in its `type`: a name with it would be of no use to anyone on another link.
 

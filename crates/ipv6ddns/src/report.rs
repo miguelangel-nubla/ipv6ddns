@@ -2712,6 +2712,7 @@ blocklists:
                         expires: Some(expires),
                         own: false,
                         temporary: false,
+                        deprecated: false,
                         probes: 0,
                     };
                     (ip, address)
@@ -3263,6 +3264,7 @@ blocklists:
             expires: expires_in.map(|s| now + Duration::from_secs(s)),
             own: false,
             temporary: false,
+            deprecated: false,
             probes,
         }
     }

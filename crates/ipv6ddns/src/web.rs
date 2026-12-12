@@ -451,6 +451,7 @@ pub fn status(state: &State) -> Value {
                         "network": snapshot.prefix_of(a.ip).map(|prefix| prefix.network.to_string()),
                         "own": a.own,
                         "temporary": a.temporary,
+                        "deprecated": a.deprecated,
                         "types": config::filter::kinds_of(host.mac, a),
                         "taken": crate::insight::taken_json(trace.as_ref(), host.mac, a.ip),
                         "seen": a.records.iter().map(|r| r.origin.to_string()).collect::<Vec<_>>(),
