@@ -97,7 +97,7 @@ tasks:
       - mac: 00:11:22:33:44:55
     names:
       lan:
-        - www                  # www.lan.example.com
+        - localonly            # localonly.example.com
 
 zones:
   cloudflare:
@@ -106,13 +106,13 @@ zones:
     zone: example.com
     ttl: 1h
   lan:
-    provider: resolver         # answered by ipv6ddns itself
-    zone: lan.example.com
+    provider: resolver         # answered by ipv6ddns itself as dns server
+    zone: example.com
 ```
 
 Run it with Docker, on the host's network and with `CLOUDFLARE_TOKEN` in its environment: see [installation](docs/installation.md#with-docker-compose). The report is then at port 8053 of the machine, as `http://192.168.1.2:8053`.
 
-The devices of the LAN get `www.lan.example.com` once they ask this machine: give them its address as their DNS server, in the router's DHCP settings. The [resolver](docs/resolver.md) has the rest, and [network-wide names](docs/guides/network-wide-names.md) names every device this way. A machine that already runs a DNS server, as systemd-resolved does on most Linux systems, has port 53 taken on some address: write the listener the machine's network in its place, as `dns://192.168.1.0/24`. For the public name alone, leave out `resolvers`, the `dns://53` line, the `webserver-lan` task and the `lan` zone.
+The devices of the LAN get `localonly.example.com` once they ask this machine: give them its address as their DNS server, in the router's DHCP settings. The [resolver](docs/resolver.md) has the rest, and [network-wide names](docs/guides/network-wide-names.md) names every device this way. A machine that already runs a DNS server, as systemd-resolved does on most Linux systems, has port 53 taken on some address: write the listener the machine's network in its place, as `dns://192.168.1.0/24`. For the public name alone, leave out `resolvers`, the `dns://53` line, the `webserver-lan` task and the `lan` zone.
 
 For a complete setup, pick a [guide](docs/guides/README.md) instead. Upgrading from 0.31, whose configuration 0.32 doesn't read: see [upgrading to 0.32](docs/migration.md).
 
