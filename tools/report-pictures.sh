@@ -129,10 +129,10 @@ state_dir: /tmp/state
 			exit 1
 		}
 		# Without what the page wraps the link-local addresses in, to hide them: a picture has no
-		# toggle. Nor its links, from what names a thing to its place.
+		# toggle. Its links stay: the pictures are drawn without them.
 		# Written in /out only when there is a report, so that a failure keeps the one there is.
 		sed -n "/<pre>/,/<\/pre>/p" /tmp/page | sed "1s/.*<pre>//; \$s/<\/pre>.*//" |
-			sed "s/^\(<\/span>\)*//; s/^<span class=\"link-local\">//; s/<a [^>]*>//g; s/<\/a>//g" >/tmp/report
+			sed "s/^\(<\/span>\)*//; s/^<span class=\"link-local\">//" >/tmp/report
 		[ -s /tmp/report ] || {
 			echo "report-pictures: the page has no report" >&2
 			exit 1

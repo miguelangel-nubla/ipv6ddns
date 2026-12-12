@@ -49,11 +49,25 @@ fn unescaped(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// A line of the page without its links, from what names a thing to its place: a picture
+/// leads nowhere, and a link draws nothing of its own. The text of the page has no `<` that is
+/// not a mark's, so `<a ` and `</a>` are the links' alone.
+fn unlinked(line: &str) -> String {
+    let mut out = String::new();
+    let mut rest = line;
+    while let Some(at) = rest.find("<a ") {
+        out.push_str(&rest[..at]);
+        rest = rest[at..].split_once('>').map_or("", |(_, after)| after);
+    }
+    (out + rest).replace("</a>", "")
+}
+
 /// A line of the report: its indent, and its parts, each with its class, or none.
 fn lines(report: &str) -> Vec<(usize, Vec<(String, String)>)> {
     report
         .lines()
         .map(|line| {
+            let line = &unlinked(line);
             let indent = line.len() - line.trim_start().len();
             let mut rest = line.trim_start();
             let mut parts = Vec::new();
@@ -243,4 +257,26 @@ pub fn architecture_dark(light: &str) -> Result<String, String> {
     }
     out.push_str(rest);
     Ok(format!("{out}</style>{body}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_with_the_pages_links_draws_as_one_without() {
+        let plain = "<span class=\"heading\">DNS:</span> 1 names\n    <span class=\"zone\">lan</span>, answered by <span class=\"object\">lan</span>\n        <span class=\"host\">a&lt;b</span>: <span class=\"quiet\">5s</span>\n";
+        let linked = "<span class=\"heading\">DNS:</span> 1 names\n    <a id=\"zone-lan\"><span class=\"zone\">lan</span></a>, answered by <a href=\"#resolver-lan\"><span class=\"object\">lan</span></a>\n        <a id=\"name-a_3cb\"><span class=\"host\">a&lt;b</span></a>: <span class=\"quiet\">5s</span>\n";
+        assert_eq!(lines(linked), lines(plain));
+        assert_eq!(
+            lines(linked)[1].1,
+            [
+                ("zone".to_string(), "lan".to_string()),
+                (String::new(), ", answered by ".to_string()),
+                ("object".to_string(), "lan".to_string()),
+            ]
+        );
+        assert_eq!(draw(linked), draw(plain));
+        assert!(!draw(linked).0.contains("href"));
+    }
 }

@@ -37,7 +37,7 @@
 <text x="70.6" y="466" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
 <text x="78.4" y="485" textLength="163.8" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">http://127.0.0.1:8053</text>
 <text x="16.0" y="523" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#f8fafc" font-weight="600">Recent:</text>
-<text x="47.2" y="542" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2026-12-12T14:48:45Z</text>
+<text x="47.2" y="542" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2026-12-12T16:29:57Z</text>
 <text x="211.0" y="542" textLength="31.2" lengthAdjust="spacingAndGlyphs">host</text>
 <text x="250.0" y="542" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:01</text>
 <text x="390.4" y="542" textLength="39.0" lengthAdjust="spacingAndGlyphs">named</text>
@@ -45,7 +45,7 @@
 <text x="484.0" y="542" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
 <text x="499.6" y="542" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns on</text>
 <text x="562.0" y="542" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="47.2" y="561" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2026-12-12T14:48:45Z</text>
+<text x="47.2" y="561" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2026-12-12T16:29:57Z</text>
 <text x="211.0" y="561" textLength="31.2" lengthAdjust="spacingAndGlyphs">host</text>
 <text x="250.0" y="561" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:55</text>
 <text x="390.4" y="561" textLength="39.0" lengthAdjust="spacingAndGlyphs">named</text>
@@ -53,7 +53,7 @@
 <text x="460.6" y="561" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
 <text x="476.2" y="561" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">mdns on</text>
 <text x="538.6" y="561" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="47.2" y="580" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2026-12-12T14:48:45Z</text>
+<text x="47.2" y="580" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">2026-12-12T16:29:57Z</text>
 <text x="211.0" y="580" textLength="31.2" lengthAdjust="spacingAndGlyphs">host</text>
 <text x="250.0" y="580" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">00:11:22:33:44:66</text>
 <text x="390.4" y="580" textLength="39.0" lengthAdjust="spacingAndGlyphs">named</text>
@@ -113,7 +113,7 @@
 <text x="608.8" y="922" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m57s</text>
 <text x="109.6" y="941" textLength="140.4" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::60</text>
 <text x="538.6" y="941" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m9s</text>
-<text x="608.8" y="941" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="608.8" y="941" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
 <text x="671.2" y="941" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ula</text>
 <text x="710.2" y="941" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
 <text x="772.6" y="941" textLength="210.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via kernel, ndp, ping, mdns</text>
@@ -143,8 +143,8 @@
 <text x="608.8" y="1074" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
 <text x="140.8" y="1093" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:answered on</text>
 <text x="265.6" y="1093" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="1093" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">4s</text>
-<text x="608.8" y="1093" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="554.2" y="1093" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">3s</text>
+<text x="608.8" y="1093" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
 <text x="140.8" y="1112" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">in</text>
 <text x="164.2" y="1112" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::/64</text>
 <text x="320.2" y="1112" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">of</text>
@@ -175,7 +175,7 @@
 <text x="250.0" y="1302" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
 <text x="109.6" y="1321" textLength="140.4" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::50</text>
 <text x="538.6" y="1321" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m9s</text>
-<text x="608.8" y="1321" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="608.8" y="1321" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
 <text x="671.2" y="1321" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ula</text>
 <text x="710.2" y="1321" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
 <text x="772.6" y="1321" textLength="210.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via kernel, ndp, ping, mdns</text>
@@ -205,8 +205,8 @@
 <text x="608.8" y="1454" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
 <text x="140.8" y="1473" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:answered on</text>
 <text x="265.6" y="1473" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="1473" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">4s</text>
-<text x="608.8" y="1473" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="554.2" y="1473" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">3s</text>
+<text x="608.8" y="1473" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
 <text x="140.8" y="1492" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">in</text>
 <text x="164.2" y="1492" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::/64</text>
 <text x="320.2" y="1492" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">of</text>
@@ -234,7 +234,7 @@
 <text x="250.0" y="1663" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
 <text x="109.6" y="1682" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::1</text>
 <text x="538.6" y="1682" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m9s</text>
-<text x="608.8" y="1682" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="608.8" y="1682" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
 <text x="671.2" y="1682" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ula</text>
 <text x="710.2" y="1682" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
 <text x="772.6" y="1682" textLength="210.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via kernel, ndp, ping, mdns</text>
@@ -261,8 +261,8 @@
 <text x="608.8" y="1796" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m54s</text>
 <text x="140.8" y="1815" textLength="117.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">ndp:answered on</text>
 <text x="265.6" y="1815" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
-<text x="554.2" y="1815" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">4s</text>
-<text x="608.8" y="1815" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m55s</text>
+<text x="554.2" y="1815" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">3s</text>
+<text x="608.8" y="1815" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">59m56s</text>
 <text x="140.8" y="1834" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">in</text>
 <text x="164.2" y="1834" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::/64</text>
 <text x="320.2" y="1834" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">of</text>
@@ -284,7 +284,7 @@
 <text x="429.4" y="1910" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
 <text x="538.6" y="1910" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">1m3s</text>
 <text x="608.8" y="1910" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">58m56s</text>
-<text x="47.2" y="1929" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">06:00:08:7c:7e:12</text>
+<text x="47.2" y="1929" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">5a:63:44:f9:41:9f</text>
 <text x="187.6" y="1929" textLength="156.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">locally administered</text>
 <text x="78.4" y="1948" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">addresses:</text>
 <text x="109.6" y="1967" textLength="85.8" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">192.168.1.2</text>
@@ -306,8 +306,8 @@
 <text x="164.2" y="2081" textLength="148.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fd12:3456:789a::/64</text>
 <text x="320.2" y="2081" textLength="15.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">of</text>
 <text x="343.6" y="2081" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
-<text x="109.6" y="2100" textLength="187.2" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fe80::5c52:19ff:fe68:7ac</text>
-<text x="554.2" y="2100" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">8s this machine's</text>
+<text x="109.6" y="2100" textLength="195.0" lengthAdjust="spacingAndGlyphs" fill="#22d3ee">fe80::f85c:e7ff:fe6d:3536</text>
+<text x="554.2" y="2100" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">7s this machine's</text>
 <text x="702.4" y="2100" textLength="78.0" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">link_local</text>
 <text x="796.0" y="2100" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">random</text>
 <text x="858.4" y="2100" textLength="54.6" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">via own</text>
@@ -323,7 +323,7 @@
 <text x="109.6" y="2271" textLength="335.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">filter 1: its MAC is none of mac (3 hosts):</text>
 <text x="140.8" y="2290" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">laptop</text>
 <text x="140.8" y="2309" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
-<text x="140.8" y="2328" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">06:00:08:7c:7e:12</text>
+<text x="140.8" y="2328" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">5a:63:44:f9:41:9f</text>
 <text x="47.2" y="2347" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#f472b6">laptop</text>
 <text x="94.0" y="2347" textLength="148.2" lengthAdjust="spacingAndGlyphs">: took 1 of 4 hosts</text>
 <text x="78.4" y="2366" textLength="171.6" lengthAdjust="spacingAndGlyphs">filter 1: took 1 host:</text>
@@ -332,9 +332,9 @@
 <text x="109.6" y="2423" textLength="335.4" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">filter 1: its MAC is none of mac (3 hosts):</text>
 <text x="140.8" y="2442" textLength="23.4" lengthAdjust="spacingAndGlyphs" fill="#4ade80">nas</text>
 <text x="140.8" y="2461" textLength="46.8" lengthAdjust="spacingAndGlyphs" fill="#4ade80">router</text>
-<text x="140.8" y="2480" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">06:00:08:7c:7e:12</text>
+<text x="140.8" y="2480" textLength="132.6" lengthAdjust="spacingAndGlyphs" fill="#fb923c">5a:63:44:f9:41:9f</text>
 <text x="16.0" y="2518" textLength="62.4" lengthAdjust="spacingAndGlyphs" fill="#f8fafc" font-weight="600">Traffic:</text>
-<text x="86.2" y="2518" textLength="577.2" lengthAdjust="spacingAndGlyphs">sent 28, received 50; 28 sent in the last minute; at most 11 in one second</text>
+<text x="86.2" y="2518" textLength="577.2" lengthAdjust="spacingAndGlyphs">sent 28, received 50; 28 sent in the last minute; at most 10 in one second</text>
 <text x="47.2" y="2537" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#7dd3fc">lan0</text>
 <text x="78.4" y="2537" textLength="7.8" lengthAdjust="spacingAndGlyphs">:</text>
 <text x="179.8" y="2556" textLength="31.2" lengthAdjust="spacingAndGlyphs" fill="#94a3b8">sent</text>
