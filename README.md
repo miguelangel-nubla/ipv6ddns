@@ -43,6 +43,7 @@ The web report, or `--live` in a terminal, shows each name, with its addresses, 
 How to read it:
 
 - **Colors:** a state is red when it fails, amber when it waits or has no address, and green when it works; every state is also written out in words. The other colors only tell the kinds of things apart: [host names](docs/discovery.md#names) in green, [MACs](docs/filtering.md#mac-and-mac_type) in orange, [addresses](docs/filtering.md#address) in cyan, [interfaces](docs/discovery.md#interfaces) in blue, [zones](docs/reference/configuration.md#zones) in violet and [tasks](docs/reference/configuration.md#tasks) in pink.
+- **Links:** in a browser, what names a thing leads to that thing's own lines: a host's name or MAC to the host, a task to what it took, an address to the host that has it.
 - **The two times** beside a host's name or address are how long ago it was first seen, and how long it has left before it expires.
 - **Warnings**, at the top, are the parts of the configuration that do nothing. **Recent**, further down, is what happened lately.
 - **Traffic**, at the end, is what discovery sent and received: see [what it sends](docs/discovery.md#what-it-sends).
