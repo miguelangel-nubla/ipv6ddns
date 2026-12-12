@@ -69,12 +69,14 @@ fn hosts() -> Snapshot {
             ip: "2001:db8:1::1".parse().unwrap(),
             on: Interface::new("eth0"),
             temporary: false,
+            prefix_len: 64,
         },
         Event::Own {
             mac: mac(SELF),
             ip: "2001:db8:1::7e57".parse().unwrap(),
             on: Interface::new("eth0"),
             temporary: true,
+            prefix_len: 64,
         },
     ] {
         table.apply(event, now);

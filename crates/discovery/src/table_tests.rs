@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 use super::*;
-use crate::model::{Listing, Reporter};
+use crate::model::{Advertisement, Listing, Network, Reporter, Teller};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
@@ -386,6 +386,7 @@ fn this_machines_own_address_stays_until_its_interface_loses_it() {
         ip: ip("2001:db8::9"),
         on: eth(on),
         temporary,
+        prefix_len: 64,
     };
     assert!(t.apply(own(0, true), now).changed);
     t.apply(own(1, true), now);
@@ -450,6 +451,7 @@ fn an_own_address_goes_with_its_interface_whatever_else_saw_it() {
             ip: ip("2001:db8::9"),
             on: eth(0),
             temporary: false,
+            prefix_len: 64,
         },
         now,
     );
@@ -638,6 +640,7 @@ fn this_machines_own_address_never_moves() {
             ip: ip("2001:db8::9"),
             on: eth(0),
             temporary: false,
+            prefix_len: 64,
         },
         now,
     );
@@ -1662,6 +1665,7 @@ fn addresses_made_up_fill_no_more_than_their_share() {
             ip: ip("2001:db8::9"),
             on: eth(0),
             temporary: false,
+            prefix_len: 64,
         },
         now + secs(1),
     );
@@ -1682,4 +1686,310 @@ fn an_address_that_goes_between_two_macs_leaves_few_entries_in_the_queue() {
     // What is left still comes due: the address goes after its lifetime.
     run(&mut t, now + HOUR * 2);
     assert!(t.hosts.is_empty() && t.deadlines.is_empty());
+}
+
+fn network(text: &str) -> Network {
+    let (address, length) = text.split_once('/').unwrap();
+    Network::new(address.parse().unwrap(), length.parse().unwrap()).unwrap()
+}
+
+/// An advertisement on eth0 from `from`, of networks with their valid and preferred seconds.
+fn advertised(from: &str, m: Option<Mac>, networks: &[(&str, Option<u64>, u64)]) -> Event {
+    Event::Advertised(Advertisement {
+        on: eth(0),
+        from: from.parse().unwrap(),
+        mac: m,
+        router: true,
+        managed: false,
+        prefixes: networks
+            .iter()
+            .map(|(of, valid, preferred)| crate::model::Advertised {
+                network: network(of),
+                on_link: true,
+                autonomous: true,
+                valid: valid.map(secs),
+                preferred: Some(secs(*preferred)),
+            })
+            .collect(),
+    })
+}
+
+/// The networks, each with who tells of it.
+fn prefixes(table: &mut Table) -> Vec<String> {
+    table
+        .snapshot()
+        .prefixes
+        .values()
+        .map(|prefix| {
+            let told: Vec<String> = prefix.told.iter().map(|t| t.by.to_string()).collect();
+            format!("{}: {}", prefix.network, told.join("; "))
+        })
+        .collect()
+}
+
+#[test]
+fn a_router_advertisement_tells_a_network_and_its_router_is_a_host() {
+    let (mut t, now) = table();
+    let effects = t.apply(
+        advertised(
+            "fe80::1",
+            Some(mac(1)),
+            &[("2001:db8:1::/64", Some(86400), 14400)],
+        ),
+        now,
+    );
+    assert!(effects.changed);
+    assert!(
+        effects
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::Prefix { .. }))
+    );
+    assert_eq!(
+        prefixes(&mut t),
+        ["2001:db8:1::/64: advertised by fe80::1 on eth0"]
+    );
+    assert_eq!(origins(&mut t, mac(1), "fe80::1"), ["ndp:heard on eth0"]);
+    let snapshot = t.snapshot();
+    let prefix = snapshot.prefix_of(ip("2001:db8:1::9")).unwrap();
+    assert_eq!(snapshot.router(&prefix.told[0]), Some(mac(1)));
+    assert!(snapshot.prefix_of(ip("2001:db8:2::9")).is_none());
+    assert!(snapshot.prefix_of(ip("192.168.1.9")).is_none());
+
+    // Said again, nothing comes or goes; and it stays two hours after it was last heard,
+    // whatever its lifetime.
+    let before = snapshot.generation;
+    let again = t.apply(
+        advertised(
+            "fe80::1",
+            Some(mac(1)),
+            &[("2001:db8:1::/64", Some(86400), 14400)],
+        ),
+        now + secs(600),
+    );
+    assert!(!again.changed);
+    assert_eq!(t.snapshot().generation, before);
+    t.apply(seen(mac(1), "fe80::1", ndp(0)), now + secs(7000));
+    run(&mut t, now + secs(600 + 7199));
+    assert_eq!(prefixes(&mut t).len(), 1);
+    let effects = run(&mut t, now + secs(600 + 7200));
+    assert!(effects.changed);
+    assert!(
+        effects
+            .notices
+            .iter()
+            .any(|n| matches!(n, Notice::PrefixGone { .. }))
+    );
+    assert!(prefixes(&mut t).is_empty());
+}
+
+#[test]
+fn a_router_that_tells_no_mac_is_the_host_that_has_its_address_on_that_link() {
+    let (mut t, now) = table();
+    let effects = t.apply(
+        advertised("fe80::1", None, &[("2001:db8:1::/64", None, 600)]),
+        now,
+    );
+    assert_eq!(
+        effects.requests,
+        [Request::Resolve {
+            ip: ip("fe80::1"),
+            on: eth(0)
+        }]
+    );
+    let snapshot = t.snapshot();
+    let told = &snapshot.prefixes[&network("2001:db8:1::/64")].told[0];
+    assert_eq!(snapshot.router(told), None);
+    t.apply(seen(mac(1), "fe80::1", ndp(0)), now);
+    // The same address on another link is another router's.
+    t.apply(seen(mac(2), "fe80::1", ndp(1)), now);
+    let snapshot = t.snapshot();
+    assert_eq!(snapshot.router(told), Some(mac(1)));
+}
+
+#[test]
+fn a_network_goes_at_once_when_taken_back_and_is_on_its_way_out_when_no_longer_preferred() {
+    let (mut t, now) = table();
+    let both = [
+        ("2001:db8:1::/64", Some(3600), 600),
+        ("fd00:1::/64", Some(3600), 600),
+    ];
+    t.apply(advertised("fe80::1", Some(mac(1)), &both), now);
+    t.apply(advertised("fe80::2", Some(mac(2)), &both[..1]), now);
+    assert_eq!(
+        prefixes(&mut t),
+        [
+            "2001:db8:1::/64: advertised by fe80::1 on eth0; advertised by fe80::2 on eth0",
+            "fd00:1::/64: advertised by fe80::1 on eth0",
+        ]
+    );
+    // No longer preferred: something of it changed.
+    let effects = t.apply(
+        advertised("fe80::1", Some(mac(1)), &[("fd00:1::/64", Some(3600), 0)]),
+        now + secs(1),
+    );
+    assert!(effects.changed);
+    let snapshot = t.snapshot();
+    let Teller::Advertised { preferred, .. } =
+        &snapshot.prefixes[&network("fd00:1::/64")].told[0].by
+    else {
+        panic!("not advertised");
+    };
+    assert_eq!(*preferred, Some(now + secs(1)));
+    // Taken back by one router: the other tells of it still.
+    let effects = t.apply(
+        advertised(
+            "fe80::1",
+            Some(mac(1)),
+            &[("2001:db8:1::/64", Some(0), 0), ("fd00:1::/64", Some(0), 0)],
+        ),
+        now + secs(2),
+    );
+    assert!(effects.changed);
+    assert_eq!(
+        prefixes(&mut t),
+        ["2001:db8:1::/64: advertised by fe80::2 on eth0"]
+    );
+}
+
+#[test]
+fn made_up_advertisements_fill_no_more_than_their_share() {
+    let (mut t, now) = table();
+    for n in 0..40u16 {
+        let from = format!("fe80::{:x}", n + 1);
+        t.apply(
+            advertised(&from, None, &[("2001:db8:1::/64", Some(600), 600)]),
+            now,
+        );
+    }
+    assert_eq!(
+        t.snapshot().prefixes[&network("2001:db8:1::/64")]
+            .told
+            .len(),
+        16
+    );
+    for n in 0..2000u32 {
+        let of = format!("2001:db8:{:x}:{:x}::/64", n >> 16, n & 0xffff);
+        t.apply(advertised("fe80::1", None, &[(&of, Some(600), 600)]), now);
+    }
+    assert_eq!(t.snapshot().prefixes.len(), 1024);
+    // This machine's own is always taken.
+    t.apply(
+        Event::Own {
+            mac: mac(9),
+            ip: ip("fd00:9::9"),
+            on: eth(0),
+            temporary: false,
+            prefix_len: 64,
+        },
+        now,
+    );
+    assert!(t.snapshot().prefixes.contains_key(&network("fd00:9::/64")));
+}
+
+#[test]
+fn this_machines_addresses_tell_their_networks_until_the_last_in_one_goes() {
+    let (mut t, now) = table();
+    let own = |address: &str, prefix_len| Event::Own {
+        mac: mac(9),
+        ip: ip(address),
+        on: eth(0),
+        temporary: false,
+        prefix_len,
+    };
+    let gone = |address: &str| Event::OwnGone {
+        ip: ip(address),
+        on: eth(0),
+    };
+    for (address, prefix_len) in [
+        ("2001:db8:1::9", 64),
+        ("2001:db8:1::a", 64),
+        // No network: of its link alone, an address alone, and IPv4.
+        ("fe80::9", 64),
+        ("2001:db8:2::9", 128),
+        ("192.168.1.9", 24),
+    ] {
+        t.apply(own(address, prefix_len), now);
+    }
+    assert_eq!(prefixes(&mut t), ["2001:db8:1::/64: own on eth0"]);
+    assert_eq!(t.next_deadline(), None, "its own never expire");
+    t.apply(gone("2001:db8:1::9"), now);
+    assert_eq!(prefixes(&mut t).len(), 1);
+    // With another length it is of another network.
+    t.apply(own("2001:db8:1::a", 56), now);
+    assert_eq!(prefixes(&mut t), ["2001:db8:1::/56: own on eth0"]);
+    assert!(t.apply(gone("2001:db8:1::a"), now).changed);
+    assert!(prefixes(&mut t).is_empty());
+}
+
+#[test]
+fn a_router_lists_its_networks_and_one_it_no_longer_lists_goes_at_once() {
+    let (mut t, now) = table();
+    let listed = |of: &str, interface: &str| crate::model::Listed {
+        network: network(of),
+        interface: interface.into(),
+        mac: Some(mac(1)),
+        advertised: Some(true),
+    };
+    let by = |name: &str| Reporter::plugin(name, "mikrotik");
+    let networks = |by: Reporter, networks| Event::Networks { by, networks };
+    t.apply(
+        networks(
+            by("router"),
+            vec![
+                listed("2001:db8:1::/64", "lan"),
+                listed("2001:db8:2::/64", "guest"),
+            ],
+        ),
+        now,
+    );
+    t.apply(
+        networks(by("other"), vec![listed("2001:db8:2::/64", "lan")]),
+        now,
+    );
+    assert_eq!(
+        prefixes(&mut t),
+        [
+            "2001:db8:1::/64: reported by router on its lan",
+            "2001:db8:2::/64: reported by router on its guest; reported by other on its lan",
+        ]
+    );
+    let snapshot = t.snapshot();
+    let told = &snapshot.prefixes[&network("2001:db8:1::/64")].told[0];
+    assert_eq!(snapshot.router(told), Some(mac(1)));
+    let effects = t.apply(
+        networks(by("router"), vec![listed("2001:db8:1::/64", "lan")]),
+        now + secs(60),
+    );
+    assert!(effects.changed);
+    assert_eq!(
+        prefixes(&mut t),
+        [
+            "2001:db8:1::/64: reported by router on its lan",
+            "2001:db8:2::/64: reported by other on its lan",
+        ]
+    );
+    // Not listed again, as while its router can't be read, each stays for its lifetime.
+    run(&mut t, now + HOUR);
+    assert_eq!(
+        prefixes(&mut t),
+        ["2001:db8:1::/64: reported by router on its lan"]
+    );
+    run(&mut t, now + HOUR + secs(60));
+    assert!(prefixes(&mut t).is_empty());
+}
+
+#[test]
+fn without_ipv6_no_network_is_kept() {
+    let mut t = Table::new(Config {
+        ipv6: None,
+        ..both()
+    });
+    let now = Instant::now();
+    t.apply(
+        advertised("fe80::1", Some(mac(1)), &[("2001:db8:1::/64", None, 600)]),
+        now,
+    );
+    assert!(t.snapshot().prefixes.is_empty());
+    assert!(t.snapshot().hosts.is_empty());
 }

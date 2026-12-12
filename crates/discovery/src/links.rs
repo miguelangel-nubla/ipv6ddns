@@ -508,6 +508,7 @@ impl Links {
                 ip: *ip,
                 on: interface.clone(),
                 temporary: a.temporary,
+                prefix_len: a.prefix_len,
             })
             .collect()
     }
@@ -519,6 +520,7 @@ struct Owned {
     ip: IpAddr,
     on: Interface,
     temporary: bool,
+    prefix_len: u8,
 }
 
 /// What the table is told when the own addresses of an interface went from `before` to `after`.
@@ -543,6 +545,7 @@ fn difference(before: Vec<Owned>, after: Vec<Owned>) -> Vec<Event> {
                 ip: own.ip,
                 on: own.on,
                 temporary: own.temporary,
+                prefix_len: own.prefix_len,
             });
         }
     }
