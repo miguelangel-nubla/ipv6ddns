@@ -439,8 +439,7 @@ What a filter says of the address.
 |---|---|---|
 | `family` | list of `4` or `6` | Its family is one of these: 4, 6, or both. Both, without it. |
 | `type` | list of kind of address | It is of every one of these kinds, and of none of those written with a `!` before. |
-| `prefix` | network | It is in this network. |
-| `prefix_source` | string | It is in the IPv6 prefix that the router of this push source sent last: an IPv4 address passes, and every address until the router sends one. |
+| `prefix` | value | It is in this network: one written as it is, as `2001:db8::/32`, or `address`, `source` and `plugin`, for the network a router has now. |
 | `mask` | list of address/mask | Its bits are those of every one of these, where the mask has a one: as `::1/::ffff:ffff:ffff:ffff`, for the addresses that end in `::1` in any network. For one mask or another, write a filter for each. |
 | `seen` | list of object | It was seen in each of these ways. For one way or another, write a filter for each. |
 | `not_seen` | list of object | It was seen in none of these ways. |

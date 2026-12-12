@@ -7,8 +7,8 @@ use std::borrow::Cow;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 
 use crate::filter::{
-    Family, InstancePattern, KindRule, MacPattern, MacTypeRule, MaskedAddress, ServiceFilter,
-    ServiceType, ServiceWritten,
+    Family, InstancePattern, KindRule, MacPattern, MacTypeRule, MaskedAddress, PrefixFilter,
+    PrefixWritten, ServiceFilter, ServiceType, ServiceWritten,
 };
 use crate::names::NameSpec;
 
@@ -109,6 +109,21 @@ impl JsonSchema for InstancePattern {
             "type": "string",
             "minLength": 1,
             "maxLength": 63
+        })
+    }
+}
+
+impl JsonSchema for PrefixFilter {
+    fn schema_name() -> Cow<'static, str> {
+        "PrefixFilter".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let network = generator.subschema_for::<values::Prefix>();
+        let written = generator.subschema_for::<PrefixWritten>();
+        json_schema!({
+            "description": "A network, or `address`, `source` and `plugin`.",
+            "anyOf": [network, written]
         })
     }
 }

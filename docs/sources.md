@@ -190,7 +190,7 @@ On the router, the hostname is the source's name, `wan`, and the password the so
 
 ### The prefix of the LAN
 
-A Fritz!Box also sends the IPv6 prefix of its LAN, as `ip6lanprefix` in the URL above, with its length, or a /64 without one. When the ISP changes it, the devices keep their addresses of the prefix before for a while, and discovery keeps them for their lifetime, an hour by default: so a name would have the old address and the new one together. A filter with `address.prefix_source` takes only the IPv6 addresses in the prefix the source's router sent last, so the old ones leave the name as soon as the router sends the new prefix:
+A Fritz!Box also sends the IPv6 prefix of its LAN, as `ip6lanprefix` in the URL above, with its length, or a /64 without one. When the ISP changes it, the devices keep their addresses of the prefix before for a while, and discovery keeps them for their lifetime, an hour by default: so a name would have the old address and the new one together. A filter whose [`prefix`](filtering.md#prefix) names the source takes only the IPv6 addresses in the prefix the source's router sent last, so the old ones leave the name as soon as the router sends the new prefix:
 
 <!-- part -->
 ```yaml
@@ -202,7 +202,8 @@ tasks:
         address:
           type:
             - global
-          prefix_source: wan
+          prefix:
+            source: wan
     sources:
       - wan
     names:
@@ -210,7 +211,8 @@ tasks:
         - www
 ```
 
-- IPv4 addresses pass the rule, as does every address until the router has sent a prefix.
+- No address is in it until the router has sent a prefix, and no IPv4 address: give those a filter of their own, if the name is to have them.
+- Where ipv6ddns runs on the router's own link, none of this is needed: it hears the router advertise the old network as no longer preferred, and such addresses are [`deprecated`](filtering.md#address), which no filter takes unless it asks.
 - A unique local address, `fd00::/8`, is in no prefix the ISP gives: a filter with the rule leaves it out. Give it a filter of its own, if a name is to have it.
 - The prefix is kept in the source's file, so a restart keeps it, and shown in `/status.json`.
 

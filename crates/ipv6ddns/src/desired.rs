@@ -90,7 +90,7 @@ fn build(
         let taken: Vec<(&Host, BTreeSet<IpAddr>)> = hosts
             .hosts
             .values()
-            .map(|host| (&**host, matched(task, host, given)))
+            .map(|host| (&**host, matched(task, host, hosts, given)))
             .filter(|(_, addresses)| !addresses.is_empty())
             .collect();
         for (zone, specs) in &task.names {
@@ -165,13 +165,13 @@ fn build(
 }
 
 /// The addresses of the host that any filter of the task matches.
-fn matched(task: &Task, host: &Host, given: &Given) -> BTreeSet<IpAddr> {
+fn matched(task: &Task, host: &Host, hosts: &Snapshot, given: &Given) -> BTreeSet<IpAddr> {
     host.addresses
         .values()
         .filter(|address| {
             task.hosts
                 .iter()
-                .any(|filter| verdict(filter, host, address, given).is_none())
+                .any(|filter| verdict(filter, host, address, hosts, given).is_none())
         })
         .map(|address| address.ip)
         .collect()
@@ -179,18 +179,46 @@ fn matched(task: &Task, host: &Host, given: &Given) -> BTreeSet<IpAddr> {
 
 /// Why one filter of a task leaves an address of a host: none, when it takes it. What
 /// [`desired`] takes by, so the reason is always the one that left the address.
-pub fn verdict(filter: &Filter, host: &Host, address: &Address, given: &Given) -> Option<Why> {
+pub fn verdict(
+    filter: &Filter,
+    host: &Host,
+    address: &Address,
+    hosts: &Snapshot,
+    given: &Given,
+) -> Option<Why> {
     if let Some(refusal) = filter.refusal(host, address) {
         return Some(Why::Filter(refusal));
     }
-    // A filter with prefix_source takes only the IPv6 addresses in the prefix that source's
-    // router sent last: an IPv4 address passes, and every address until a prefix is sent.
-    let source = filter.address.prefix_source.as_ref()?;
-    let prefix = given.prefixes.get(source)?;
-    (address.ip.is_ipv6() && !prefix.contains(address.ip)).then(|| Why::Prefix {
-        source: source.clone(),
-        prefix: *prefix,
-    })
+    let prefix = filter.address.prefix.as_ref()?;
+    // The prefix a push source's router sent last: no address is in it until it sends one.
+    if let Some(source) = &prefix.source {
+        let sent = given.prefixes.get(source).copied();
+        if !sent.is_some_and(|sent| sent.contains(address.ip)) {
+            return Some(Why::Source {
+                source: source.clone(),
+                prefix: sent,
+            });
+        }
+    }
+    // A network the router of one of the plugins advertises.
+    if !prefix.plugin.is_empty() {
+        let within = |plugin: &String| {
+            let std::net::IpAddr::V6(ip) = address.ip.to_canonical() else {
+                return false;
+            };
+            hosts
+                .networks_of(plugin)
+                .iter()
+                .any(|network| network.contains(ip))
+        };
+        if !prefix.plugin.iter().any(within) {
+            return Some(Why::Plugin {
+                plugins: prefix.plugin.clone(),
+                network: hosts.prefix_of(address.ip).map(|prefix| prefix.network),
+            });
+        }
+    }
+    None
 }
 
 /// Why a filter of a task leaves an address.
@@ -198,10 +226,17 @@ pub fn verdict(filter: &Filter, host: &Host, address: &Address, given: &Given) -
 pub enum Why {
     /// A rule of the filter doesn't hold.
     Filter(Refusal),
-    /// The address is outside the IPv6 prefix that the router of the push source sent last.
-    Prefix {
+    /// The address is outside the IPv6 prefix that the router of the push source sent last, or
+    /// the router sent none yet.
+    Source {
         source: String,
-        prefix: values::Prefix,
+        prefix: Option<values::Prefix>,
+    },
+    /// The address is in no network that the router of one of the plugins advertises: in this
+    /// one, if any is known to hold it.
+    Plugin {
+        plugins: Vec<String>,
+        network: Option<discovery::Network>,
     },
 }
 
@@ -210,7 +245,8 @@ impl Why {
     pub fn stage(&self) -> u8 {
         match self {
             Self::Filter(refusal) => refusal.stage(),
-            Self::Prefix { .. } => u8::MAX,
+            Self::Source { .. } => u8::MAX - 1,
+            Self::Plugin { .. } => u8::MAX,
         }
     }
 }
@@ -219,10 +255,27 @@ impl fmt::Display for Why {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Filter(refusal) => refusal.fmt(f),
-            Self::Prefix { source, prefix } => write!(
+            Self::Source {
+                source,
+                prefix: Some(prefix),
+            } => write!(
                 f,
-                "it is not in {prefix}, the prefix {source} sent: prefix_source"
+                "it is not in {prefix}, the prefix {source} sent: prefix source"
             ),
+            Self::Source {
+                source,
+                prefix: None,
+            } => write!(f, "{source} has sent no prefix yet: prefix source"),
+            Self::Plugin { plugins, network } => {
+                let whose = plugins.join(" or ");
+                match network {
+                    Some(network) => write!(
+                        f,
+                        "its network {network} is not one {whose} advertises: prefix plugin"
+                    ),
+                    None => write!(f, "it is in no network {whose} advertises: prefix plugin"),
+                }
+            }
         }
     }
 }
@@ -327,7 +380,7 @@ pub fn sort(task: &Task, hosts: &Snapshot, given: &Given) -> Sorted {
         let mut took = false;
         for address in host.addresses.values() {
             for (i, filter) in task.hosts.iter().enumerate() {
-                match verdict(filter, host, address, given) {
+                match verdict(filter, host, address, hosts, given) {
                     None => {
                         sorted.filters[i].insert(host.mac);
                         took = true;
@@ -476,6 +529,113 @@ tasks:
             );
         }
         table.snapshot()
+    }
+
+    #[test]
+    fn a_prefix_of_a_plugin_takes_the_addresses_in_the_networks_its_router_advertises() {
+        let mut table = Table::new(discovery::Config::default());
+        let now = Instant::now();
+        let on = Interface::new("eth0");
+        let network = |text: &str| discovery::Network::new(text.parse().unwrap(), 64).unwrap();
+        let nas = mac(0x55);
+        for ip in [
+            "2001:db8:a::55",
+            "2001:db8:b::55",
+            "2001:db8:c::55",
+            "192.168.1.5",
+        ] {
+            let origin = Origin::Protocol {
+                protocol: Protocol::Ndp,
+                way: Way::Answered,
+                on: on.clone(),
+            };
+            table.apply(
+                Event::Seen(Sighting::now(nas, ip.parse().unwrap(), origin)),
+                now,
+            );
+        }
+        // The main line's router advertises a, and the backup's b, as no longer preferred. The
+        // backup's plugin reads b of its router's lan, and c of an interface it doesn't
+        // advertise on; nobody reads the main line's router.
+        let advertised = |from: &str, m: Mac, of: &str, preferred: u64| {
+            Event::Advertised(discovery::Advertisement {
+                on: on.clone(),
+                from: from.parse().unwrap(),
+                mac: Some(m),
+                router: true,
+                managed: false,
+                prefixes: vec![discovery::Advertised {
+                    network: network(of),
+                    on_link: true,
+                    autonomous: true,
+                    valid: Some(std::time::Duration::from_secs(7200)),
+                    preferred: Some(std::time::Duration::from_secs(preferred)),
+                }],
+            })
+        };
+        table.apply(advertised("fe80::9", mac(9), "2001:db8:a::", 600), now);
+        table.apply(advertised("fe80::1", mac(1), "2001:db8:b::", 0), now);
+        let listed = |of: &str, interface: &str, m: Option<Mac>, advertised| discovery::Listed {
+            network: network(of),
+            interface: interface.into(),
+            mac: m,
+            advertised,
+        };
+        table.apply(
+            Event::Networks {
+                by: discovery::Reporter::plugin("backup", "mikrotik"),
+                networks: vec![
+                    listed("2001:db8:b::", "lan", Some(mac(1)), Some(true)),
+                    listed("2001:db8:c::", "tunnel", None, Some(false)),
+                ],
+            },
+            now,
+        );
+        let snapshot = table.snapshot();
+        let host = &snapshot.hosts[&nas];
+        let said = |yaml: &str| -> Vec<String> {
+            let filter: Filter = serde_json::from_value(config::yaml::tree(yaml).unwrap()).unwrap();
+            host.addresses
+                .values()
+                .map(|address| {
+                    let why = verdict(&filter, host, address, &snapshot, &Given::default());
+                    format!(
+                        "{}: {}",
+                        address.ip,
+                        why.map_or("taken".into(), |w| w.to_string())
+                    )
+                })
+                .collect()
+        };
+        // The backup line's address is deprecated: left by default, whatever else is written.
+        assert_eq!(
+            said("address:\n  prefix:\n    plugin: backup"),
+            [
+                "192.168.1.5: it is in no network backup advertises: prefix plugin",
+                "2001:db8:a::55: its network 2001:db8:a::/64 is not one backup advertises: prefix plugin",
+                "2001:db8:b::55: it is deprecated, its network no longer preferred, which type doesn't ask for",
+                "2001:db8:c::55: its network 2001:db8:c::/64 is not one backup advertises: prefix plugin",
+            ]
+        );
+        assert_eq!(
+            said("address:\n  type: [deprecated]\n  prefix:\n    plugin: backup")[2],
+            "2001:db8:b::55: taken"
+        );
+        // Once the backup is the line in use, its address is taken with nothing more written.
+        table.apply(advertised("fe80::1", mac(1), "2001:db8:b::", 600), now);
+        let snapshot = table.snapshot();
+        let host = &snapshot.hosts[&nas];
+        let filter: Filter = serde_json::from_value(
+            config::yaml::tree("address:\n  prefix:\n    plugin: [other, backup]").unwrap(),
+        )
+        .unwrap();
+        let taken: Vec<String> = host
+            .addresses
+            .values()
+            .filter(|a| verdict(&filter, host, a, &snapshot, &Given::default()).is_none())
+            .map(|a| a.ip.to_string())
+            .collect();
+        assert_eq!(taken, ["2001:db8:b::55"]);
     }
 
     fn of(desired: &Desired, zone: &str) -> Vec<String> {
@@ -673,7 +833,7 @@ tasks:
             ]
         );
         // A filter that takes the prefix a router sent: the address of the prefix before goes.
-        let text = WITH_SOURCES.replace("      - mac: 00:11:22:33:44:55\n    sources: [wan]", "      - mac: 00:11:22:33:44:55\n        address:\n          family: [4, 6]\n          prefix_source: wan\n    sources: [wan]");
+        let text = WITH_SOURCES.replace("      - mac: 00:11:22:33:44:55\n    sources: [wan]", "      - mac: 00:11:22:33:44:55\n        address:\n          family: [4, 6]\n          prefix:\n            source: wan\n    sources: [wan]");
         let config_with_rule = config::load(
             &text.replace("type: dns", "type: push\n    password: x"),
             &Sources::none(),
@@ -689,21 +849,22 @@ tasks:
         );
         let www = |given: &Given| {
             of(&desired(&config_with_rule, &both, given), "public")
-                .pop()
-                .unwrap()
+                .into_iter()
+                .filter(|name| name.starts_with("www "))
+                .collect::<Vec<_>>()
         };
         assert_eq!(
             www(&Given::default()),
-            "www = 192.168.1.5 2001:db8:1::55 2001:db8:2::55",
-            "until a prefix is sent"
+            ["www = "],
+            "no address is in it until a prefix is sent"
         );
         let mut sent = Given::default();
         sent.prefixes
             .insert("wan".into(), "2001:db8:2::/64".parse().unwrap());
         assert_eq!(
             www(&sent),
-            "www = 192.168.1.5 2001:db8:2::55",
-            "an IPv4 address passes"
+            ["www = 2001:db8:2::55"],
+            "an address of the other family is not in it"
         );
 
         // The host goes: the name keeps the source's address.
@@ -823,7 +984,7 @@ tasks:
             &WITH_SOURCES
                 .replace(
                     "      - mac: 00:11:22:33:44:55\n    sources: [wan]",
-                    "      - mac: 00:11:22:33:44:55\n        address:\n          prefix_source: wan\n    sources: [wan]",
+                    "      - mac: 00:11:22:33:44:55\n        address:\n          prefix:\n            source: wan\n    sources: [wan]",
                 )
                 .replace("type: dns", "type: push\n    password: x"),
             &Sources::none(),
@@ -839,7 +1000,7 @@ tasks:
         );
         assert_eq!(
             sorted.left[0].1.as_ref().map(|(_, why)| why.to_string()),
-            Some("it is not in 2001:db8:2::/64, the prefix wan sent: prefix_source".to_string())
+            Some("it is not in 2001:db8:2::/64, the prefix wan sent: prefix source".to_string())
         );
     }
 }

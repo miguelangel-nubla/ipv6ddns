@@ -38,6 +38,59 @@ pub struct Filter {
     pub service: Option<ServiceFilter>,
 }
 
+/// The networks a filter takes an address by: it is in every one that is written.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PrefixFilter {
+    pub address: Option<Prefix>,
+    pub source: Option<String>,
+    pub plugin: Vec<String>,
+}
+
+/// A filter of networks written out.
+#[derive(Clone, Debug, Deserialize, PartialEq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PrefixWritten {
+    /// It is in this network, as `2001:db8::/32`.
+    #[serde(default)]
+    pub address: Option<Prefix>,
+    /// It is in the IPv6 prefix that the router of this push source sent last. No address is,
+    /// until the router sends one, and no IPv4 address.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// It is in an IPv6 network that the router of one of these plugins advertises: one whose
+    /// advertisement is heard from the router, or that the plugin reads of it. No IPv4 address
+    /// is.
+    #[serde(default, deserialize_with = "one_or_many")]
+    #[schemars(schema_with = "crate::schema::one_or_many::<String>")]
+    pub plugin: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for PrefixFilter {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let filter = match value {
+            serde_json::Value::Object(_) => {
+                let written = PrefixWritten::deserialize(value).map_err(de::Error::custom)?;
+                Self {
+                    address: written.address,
+                    source: written.source,
+                    plugin: written.plugin,
+                }
+            }
+            one => Self {
+                address: Some(Prefix::deserialize(one).map_err(de::Error::custom)?),
+                ..Self::default()
+            },
+        };
+        if filter == Self::default() {
+            return Err(de::Error::custom(
+                "a prefix has nothing in it: write a network, as 2001:db8::/32, or address, source or plugin",
+            ));
+        }
+        Ok(filter)
+    }
+}
+
 /// The services a filter takes a host by: of one of its types, and of an instance whose name
 /// matches its pattern, if it has one.
 #[derive(Clone, Debug, PartialEq)]
@@ -180,13 +233,10 @@ pub struct AddressFilter {
     /// It is of every one of these kinds, and of none of those written with a `!` before.
     #[serde(default, rename = "type")]
     pub kinds: Vec<KindRule>,
-    /// It is in this network.
+    /// It is in this network: one written as it is, as `2001:db8::/32`, or `address`, `source`
+    /// and `plugin`, for the network a router has now.
     #[serde(default)]
-    pub prefix: Option<Prefix>,
-    /// It is in the IPv6 prefix that the router of this push source sent last: an IPv4 address
-    /// passes, and every address until the router sends one.
-    #[serde(default)]
-    pub prefix_source: Option<String>,
+    pub prefix: Option<PrefixFilter>,
     /// Its bits are those of every one of these, where the mask has a one: as
     /// `::1/::ffff:ffff:ffff:ffff`, for the addresses that end in `::1` in any network. For one
     /// mask or another, write a filter for each.
@@ -685,7 +735,12 @@ impl AddressFilter {
         if !asks_deprecated && is_kind(Kind::Deprecated, mac, address) {
             return Some(Refusal::Deprecated);
         }
-        if let Some(prefix) = self.prefix.filter(|prefix| !prefix.contains(ip)) {
+        if let Some(prefix) = self
+            .prefix
+            .as_ref()
+            .and_then(|prefix| prefix.address)
+            .filter(|prefix| !prefix.contains(ip))
+        {
             return Some(Refusal::Prefix(prefix));
         }
         // Every rule of a filter must hold: one or another is a filter for each.

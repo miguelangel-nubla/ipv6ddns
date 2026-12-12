@@ -285,11 +285,64 @@ pub fn read(status: &Value, config: &Config) -> Result<(Snapshot, Given), String
             given.prefixes.insert(name.clone(), prefix);
         }
     }
+    // The networks, with who told of each: what a filter's prefix plugin is told by.
+    let mut prefixes = BTreeMap::new();
+    for network in status["networks"].as_array().into_iter().flatten() {
+        let Some(of) = network["network"].as_str().and_then(|text| {
+            let (address, length) = text.split_once('/')?;
+            discovery::Network::new(address.parse().ok()?, length.parse().ok()?)
+        }) else {
+            continue;
+        };
+        let told = network["told"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|told| {
+                let mac = told["mac"].as_str().and_then(|mac| mac.parse().ok());
+                let text = |key: &str| told[key].as_str().unwrap_or_default();
+                let by = match text("how") {
+                    "advertised" => discovery::Teller::Advertised {
+                        on: Interface::new(text("on")),
+                        from: text("from").parse().ok()?,
+                        mac,
+                        on_link: told["on_link"].as_bool().unwrap_or(false),
+                        autonomous: told["autonomous"].as_bool().unwrap_or(false),
+                        managed: told["managed"].as_bool().unwrap_or(false),
+                        router: told["default_router"].as_bool().unwrap_or(false),
+                        preferred: told["preferred_in_seconds"]
+                            .as_u64()
+                            .map(|left| now + Duration::from_secs(left)),
+                        valid: told["valid_in_seconds"]
+                            .as_u64()
+                            .and_then(|left| now.checked_add(Duration::from_secs(left))),
+                    },
+                    "reported" => discovery::Teller::Reported {
+                        by: discovery::Reporter::plugin(text("by"), ""),
+                        interface: text("interface").into(),
+                        mac,
+                        advertised: told["advertised"].as_bool(),
+                    },
+                    "own" => discovery::Teller::Own {
+                        on: Interface::new(text("on")),
+                    },
+                    _ => return None,
+                };
+                Some(discovery::Told {
+                    by,
+                    first_seen: now,
+                    last_seen: now,
+                    expires: Some(later),
+                })
+            })
+            .collect();
+        prefixes.insert(of, discovery::Prefix { network: of, told });
+    }
     Ok((
         Snapshot {
             generation: 0,
             hosts,
-            ..Snapshot::default()
+            prefixes: Arc::new(prefixes),
         },
         given,
     ))
@@ -376,7 +429,7 @@ pub fn explain(
             for (n, filter) in task.hosts.iter().enumerate() {
                 let _ = writeln!(out, "        filter {}:", n + 1);
                 for address in host.addresses.values() {
-                    let said = match desired::verdict(filter, host, address, given) {
+                    let said = match desired::verdict(filter, host, address, snapshot, given) {
                         None => {
                             let names: Vec<&str> = trace
                                 .of(host.mac, address.ip)
@@ -509,6 +562,34 @@ tasks:
             error.contains("written as networks, of no address of this machine"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn the_networks_are_read_back_with_who_told_of_each() {
+        let status = serde_json::json!({
+            "hosts": [],
+            "networks": [
+                {"network": "2001:db8:b::/64", "told": [
+                    {"how": "reported", "by": "backup", "interface": "lan", "advertised": true, "mac": "00:11:22:33:44:01"},
+                ]},
+                {"network": "2001:db8:d::/64", "told": [
+                    {"how": "advertised", "on": "eth0", "from": "fe80::1", "mac": "00:11:22:33:44:01", "preferred_in_seconds": 0, "valid_in_seconds": 60},
+                    {"how": "own", "on": "eth0", "mac": null},
+                ]},
+                {"network": "2001:db8:c::/64", "told": [
+                    {"how": "reported", "by": "backup", "interface": "tunnel", "advertised": false, "mac": null},
+                ]},
+            ],
+        });
+        let (snapshot, _) = read(&status, &config()).unwrap();
+        let of: Vec<String> = snapshot
+            .networks_of("backup")
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        // What it reads and advertises, and what is heard from a MAC it read: not the tunnel's.
+        assert_eq!(of, ["2001:db8:b::/64", "2001:db8:d::/64"]);
+        assert!(snapshot.networks_of("other").is_empty());
     }
 
     #[test]

@@ -988,10 +988,31 @@ fn tasks(
             }
         }
         for (i, filter) in task.hosts.iter().enumerate() {
-            let Some(source) = &filter.address.prefix_source else {
+            let Some(prefix) = &filter.address.prefix else {
                 continue;
             };
-            let at = format!("{path}.hosts[{i}].address.prefix_source");
+            for (k, plugin) in prefix.plugin.iter().enumerate() {
+                if plugins.iter().any(|name| name == plugin) {
+                    continue;
+                }
+                let mut at = format!("{path}.hosts[{i}].address.prefix.plugin");
+                if prefix.plugin.len() > 1 {
+                    at.push_str(&format!("[{k}]"));
+                }
+                let which = if plugins.is_empty() {
+                    "there are no plugins: write one under plugins:".to_string()
+                } else {
+                    format!("the plugins are {}", plugins.join(", "))
+                };
+                problems.push(Problem::at(
+                    &at,
+                    format!("there is no plugin {plugin}: {which}"),
+                ));
+            }
+            let Some(source) = &prefix.source else {
+                continue;
+            };
+            let at = format!("{path}.hosts[{i}].address.prefix.source");
             match kinds.iter().find(|(name, _)| name == source) {
                 None => problems.push(Problem::at(&at, format!("there is no source {source}: write the name of a push source of sources:"))),
                 Some((_, Some(kind))) if *kind != "push" => problems.push(Problem::at(&at, format!("the source {source} is of type {kind}, which has no prefix: only a push source has one, sent by its router"))),
@@ -1174,6 +1195,12 @@ fn reword(message: &str, path: &mut String) -> String {
             })
             .unwrap_or_default()
     };
+    if message.starts_with("unknown field `prefix_source`") {
+        if !path.ends_with(".prefix_source") {
+            path.push_str(".prefix_source");
+        }
+        return "prefix_source is now source under prefix: write prefix: and, under it, source: with the source's name. No address is in it until the router sends its prefix, and no IPv4 address".to_string();
+    }
     if message.starts_with("unknown field")
         && let Some(key) = quoted(message)
     {
