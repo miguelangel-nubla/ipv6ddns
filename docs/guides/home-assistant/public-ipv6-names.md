@@ -77,7 +77,7 @@ Restart the app. Its page lists both names under `DNS`, each with its addresses 
 
 ## Which address, and the firewall
 
-A device can have several global addresses. The plain guide says [which of the device's addresses](../public-ipv6-names.md#which-of-the-devices-addresses) a name can take, and how to [open the firewall](../public-ipv6-names.md#open-the-firewall) on your router.
+A device can have several global addresses. The plain guide says [which of the device's addresses](../public-ipv6-names.md#which-of-the-devices-addresses) a name can take, what happens [when the provider changes the prefix](../public-ipv6-names.md#when-the-provider-changes-the-prefix), and how to [open the firewall](../public-ipv6-names.md#open-the-firewall) on your router.
 
 For Home Assistant itself, the port to allow is `8123`, to the Home Assistant machine. A Home Assistant that the internet can reach needs a strong password and two-factor authentication, at the least.
 
