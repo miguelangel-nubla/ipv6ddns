@@ -3460,13 +3460,14 @@
         "allow": {
           "anyOf": [
             {
-              "$ref": "#/$defs/OneOrMany"
+              "$ref": "#/$defs/ListenerAllow"
             },
             {
               "type": "null"
             }
           ],
-          "description": "The clients its servers answer, each a network, as `192.168.1.0/24`: the web server's,\nHome Assistant's device's and the resolver's. A resolver's own `allow` replaces it for\nDNS. Without any, every client that reaches it: `listen` says where that is."
+          "description": "The clients its servers answer: the web server's, Home Assistant's device's and the\nresolver's. Each a network, as `192.168.1.0/24`, an address, or `task:` and a task's name,\nfor the addresses it takes now. Or the clients of each server apart, by `dns`, `web` and\n`homeassistant`, one for each server that uses the listener. A resolver's own `allow`\nreplaces it for DNS. Without any, every client that reaches it: `listen` says where that\nis.",
+          "default": null
         },
         "tls": {
           "type": [
@@ -3513,6 +3514,97 @@
         }
       ]
     },
+    "ListenerAllow": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Clients"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "dns": {
+              "description": "The clients the resolver answers on the listener, DNS over HTTPS included. Written when a resolver uses the listener and has no `allow` of its own.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/Clients"
+                }
+              ]
+            },
+            "web": {
+              "description": "The clients the web server answers on the listener. Written when the web server uses it.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/Clients"
+                }
+              ]
+            },
+            "homeassistant": {
+              "description": "The clients Home Assistant's device answers on the listener. Written when the device uses it.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/Clients"
+                }
+              ]
+            }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Clients": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "task": {
+                  "type": "string",
+                  "description": "A task, one of `tasks`: the addresses it takes now, of its hosts and its sources. While it takes none, as after a start until the discovery finds its hosts, it admits no one."
+                }
+              },
+              "required": [
+                "task"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "task": {
+                    "type": "string",
+                    "description": "A task, one of `tasks`: the addresses it takes now, of its hosts and its sources. While it takes none, as after a start until the discovery finds its hosts, it admits no one."
+                  }
+                },
+                "required": [
+                  "task"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      ]
+    },
     "ResolverSection": {
       "type": "object",
       "additionalProperties": false,
@@ -3528,13 +3620,13 @@
         "allow": {
           "anyOf": [
             {
-              "$ref": "#/$defs/OneOrMany"
+              "$ref": "#/$defs/Clients"
             },
             {
               "type": "null"
             }
           ],
-          "description": "The clients it answers with DNS, on all its listeners, each a network, as\n`192.168.1.0/24`: without it, each listener's. It replaces theirs, wider or narrower; the\nweb server keeps the listener's."
+          "description": "The clients it answers with DNS, on all its listeners: each a network, as\n`192.168.1.0/24`, an address, or `task:` and a task's name, for the addresses it takes\nnow. Without it, each listener's. It replaces theirs, wider or narrower; the web server\nkeeps the listener's."
         },
         "upstream": {
           "anyOf": [
@@ -3794,13 +3886,13 @@
         "allow": {
           "anyOf": [
             {
-              "$ref": "#/$defs/OneOrMany"
+              "$ref": "#/$defs/Clients"
             },
             {
               "type": "null"
             }
           ],
-          "description": "Where the keys may be used from, each a network: a key's own replaces it. Without\neither, the clients the resolver answers. It may be wider than those: a client outside\nthem can use a key, and is refused every other query."
+          "description": "Where the keys may be used from, each a network, an address, or `task:` and a task's\nname: a key's own replaces it. Without either, the clients the resolver answers. It may\nbe wider than those: a client outside them can use a key, and is refused every other\nquery."
         },
         "keys": {
           "type": "object",
@@ -3823,13 +3915,13 @@
         "allow": {
           "anyOf": [
             {
-              "$ref": "#/$defs/OneOrMany"
+              "$ref": "#/$defs/Clients"
             },
             {
               "type": "null"
             }
           ],
-          "description": "Where it may be used from, each a network, wider or narrower than that of `updates`:\nwithout it, that of `updates`."
+          "description": "Where it may be used from, each a network, an address, or `task:` and a task's name,\nwider or narrower than that of `updates`: without it, that of `updates`."
         },
         "permissions": {
           "type": "array",
@@ -4068,12 +4160,9 @@
               "$ref": "#/$defs/NameOfTask"
             }
           },
-          "description": "The names that get them, by zone."
+          "description": "The names that get them, by zone. A task that an `allow` names may have none: it then\nonly says whose addresses those are."
         }
-      },
-      "required": [
-        "names"
-      ]
+      }
     },
     "Filter": {
       "type": "object",

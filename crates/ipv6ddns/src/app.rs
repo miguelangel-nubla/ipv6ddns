@@ -54,6 +54,8 @@ pub struct State {
     pub home_assistant: Option<watch::Receiver<bool>>,
     /// What happened lately, and the warnings.
     pub events: crate::events::Events,
+    /// The addresses each task that an `allow` names takes now.
+    pub admitted: crate::dns::Admitted,
 }
 
 /// A socket that is open: whose it is, and where.
@@ -105,6 +107,7 @@ impl State {
             device: None,
             home_assistant: None,
             events: crate::events::Events::default(),
+            admitted: watch::channel(Arc::default()).1,
         }
     }
 
@@ -176,6 +179,8 @@ pub async fn run_with(
     let mut tasks = JoinSet::new();
     let events = crate::events::Events::default();
     let (desired_tx, desired_rx) = watch::channel(Arc::new(Desired::default()));
+    // Empty until the discovery finds the tasks' hosts: till then, a task admits no one.
+    let (admitted_tx, admitted) = watch::channel(Arc::default());
     let update_now = Arc::new(watch::channel(0).0);
     let mut zones = IndexMap::new();
     // Each zone's provider, for the keys that write challenges there.
@@ -306,6 +311,7 @@ pub async fn run_with(
         device: device.as_ref().map(|made| Arc::clone(&made.server)),
         home_assistant: device.as_ref().map(|made| made.connected.subscribe()),
         events,
+        admitted,
     };
     tasks.spawn(crate::events::follow(state.clone(), stop.clone()));
     if let Some(made) = device {
@@ -405,7 +411,7 @@ pub async fn run_with(
                     }
                 });
             }
-            let allow = key.allow.clone().map(Arc::new);
+            let allow = crate::dns::allow_of(key.allow.as_ref(), &state.admitted);
             let key = crate::updates::KeyAtWork::new(key_name, key.secret.clone(), allow, grants)
                 .map_err(|error| format!("{}: {error}", at(key_name)))?;
             for expiry in key.expiries(&stop) {
@@ -416,7 +422,7 @@ pub async fn run_with(
         if let Some(runtime) = state.resolvers.get(name) {
             runtime.set_updates(crate::updates::Updates {
                 keys,
-                allow: settings.updates.allow.clone().map(Arc::new),
+                allow: crate::dns::allow_of(settings.updates.allow.as_ref(), &state.admitted),
             });
         }
     }
@@ -484,6 +490,7 @@ pub async fn run_with(
         state.clone(),
         given_changed,
         desired_tx,
+        admitted_tx,
         stop.clone(),
     ));
     if state.zones.is_empty() && state.resolvers.is_empty() {
@@ -510,9 +517,11 @@ async fn follow(
     state: State,
     given_changed: Arc<Notify>,
     desired_tx: watch::Sender<Arc<Desired>>,
+    admitted_tx: watch::Sender<Arc<crate::dns::TaskAddresses>>,
     stop: CancellationToken,
 ) {
     let (sources, resolvers, lists) = (state.sources, state.resolvers, state.blocklists);
+    let admitted_tasks = crate::desired::admitted_tasks(&config);
     let mut snapshot = hosts.now();
     let mut names = std::collections::BTreeMap::new();
     loop {
@@ -523,6 +532,18 @@ async fn follow(
         }
         let given = crate::desired::given_of(&sources);
         let now = desired(&config, &snapshot, &given);
+        // The clients the tasks admit, before the names: a host found now may ask at once.
+        if !admitted_tasks.is_empty() {
+            let admitted =
+                crate::desired::task_addresses(&config, &admitted_tasks, &snapshot, &given);
+            admitted_tx.send_if_modified(|current| {
+                let changed = **current != admitted;
+                if changed {
+                    *current = Arc::new(admitted);
+                }
+                changed
+            });
+        }
         // The resolvers read the same records, with when each address ends: nothing is
         // written, so nothing waits and nothing fails.
         if !resolvers.is_empty() {

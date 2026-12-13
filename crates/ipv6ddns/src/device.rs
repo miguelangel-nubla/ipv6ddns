@@ -16,7 +16,6 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
-use values::Prefix;
 
 use crate::app::State;
 
@@ -637,7 +636,7 @@ pub async fn run(
 pub async fn serve(
     listener: TcpListener,
     server: Arc<Server>,
-    allow: Option<Arc<Vec<Prefix>>>,
+    allow: Option<crate::dns::Allow>,
     stop: CancellationToken,
 ) {
     let places = Arc::new(tokio::sync::Semaphore::new(PLACES));
