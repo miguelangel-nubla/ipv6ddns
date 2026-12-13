@@ -4,7 +4,6 @@
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -16,7 +15,7 @@ use sha1::{Digest, Sha1};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep};
 use tracing::{debug, warn};
-use values::{Fqdn, Secret};
+use values::{Fqdn, KeyFile, Secret};
 
 use crate::records::verify;
 use crate::{Error, Provider, Values, parse_address, record_type};
@@ -45,9 +44,10 @@ pub struct Settings {
     /// The password of the user: not needed with `identity_file`.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The file of a private key of the user, tried before the password.
+    /// The file of a private key of the user, tried before the password: read once, at the
+    /// start, relative to the configuration's folder unless absolute.
     #[serde(default)]
-    pub identity_file: Option<PathBuf>,
+    pub identity_file: Option<KeyFile>,
     /// The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host
     /// that shows none with it. Without it any host is believed, and the log tells the
     /// fingerprint to write here.

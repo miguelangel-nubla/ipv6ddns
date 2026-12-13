@@ -17,6 +17,7 @@ pub mod insight;
 pub mod listen;
 pub mod live;
 pub mod metrics;
+pub mod privilege;
 pub mod push;
 pub mod reconcile;
 pub mod report;

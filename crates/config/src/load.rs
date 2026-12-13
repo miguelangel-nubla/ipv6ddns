@@ -111,7 +111,7 @@ pub(crate) const TOP: &[(&str, &str)] = &[
     ),
     (
         "state_dir",
-        "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: the configuration's folder.",
+        "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as, and must not hold the configuration.",
     ),
 ];
 
@@ -187,9 +187,12 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         _ => Vec::new(),
     };
     let plugins = plugins(top.remove("plugins"), &mut problems);
-    // From the configuration's folder, when it doesn't start at the root.
+    // From the configuration's folder, when it doesn't start at the root: its folder state,
+    // without it, apart from the configuration, which the user ipv6ddns runs as must not
+    // be able to replace.
+    let state_dir_written = top.contains_key("state_dir");
     let state_dir = match top.remove("state_dir") {
-        None => sources.folder.clone(),
+        None => sources.folder.join("state"),
         Some(Value::String(folder)) if !folder.trim().is_empty() => sources.folder.join(folder),
         Some(_) => {
             problems.push(Problem::at("state_dir", "not a folder: write the path of the folder ipv6ddns keeps its files in, as /var/lib/ipv6ddns"));
@@ -363,6 +366,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         web,
         homeassistant: device,
         state_dir,
+        state_dir_written,
     })
 }
 

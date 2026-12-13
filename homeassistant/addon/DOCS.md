@@ -141,8 +141,8 @@ The starting configuration makes ipv6ddns a device of Home Assistant's ESPHome
 integration, with `key_provisioning: true`. Home Assistant finds the device
 under *Settings → Devices & services → Discovered*. When you add it, Home
 Assistant makes its encryption key and gives the key to the device, as it does
-for ESPHome devices. The app keeps the key in `homeassistant.state` in its
-folder, where it survives restarts and updates.
+for ESPHome devices. The app keeps the key in `homeassistant.state`, in the
+folder `state` of its folder, where it survives restarts and updates.
 
 The device shows each name's addresses, its last update and any problem with
 the update. It also shows the number of hosts discovered, and has a button to

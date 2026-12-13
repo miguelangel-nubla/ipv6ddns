@@ -142,7 +142,7 @@ OpenWrt, over SSH: the names are the `domain` sections of dnsmasq's configuratio
 | `address` | string | **Required.** The router: a name or an address, with a port or without, as `192.168.1.1`. |
 | `username` | string | **Required.** A user of the router that may change its configuration: root, as OpenWrt has it. |
 | `password` | secret | The password of the user: not needed with `identity_file`. |
-| `identity_file` | string | The file of a private key of the user, tried before the password. |
+| `identity_file` | string | The file of a private key of the user, tried before the password: read once, at the start, relative to the configuration's folder unless absolute. |
 | `host_key` | string | The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host that shows none with it. Without it any host is believed, and the log tells the fingerprint to write here. |
 | `zone` | DNS name | **Required.** The zone the names are of, as `lan`: dnsmasq has none, so it only completes a name written without it. |
 
@@ -289,6 +289,6 @@ The DNS server of Windows, by its PowerShell cmdlets: run over SSH, or on the se
 | `address` | string | The server, reached over SSH: a name or an address, with a port or without. Without it, the cmdlets are run on this machine, which is the server itself. |
 | `username` | string | A user of the server that may change the zone's records. |
 | `password` | secret | The user's password: not needed with `identity_file`. |
-| `identity_file` | string | The file of a private key of the user, tried before the password. |
+| `identity_file` | string | The file of a private key of the user, tried before the password: read once, at the start, relative to the configuration's folder unless absolute. |
 | `host_key` | string | The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host that shows none with it. Without it any host is believed, and the log tells the fingerprint to write here. |
 | `ttl` | duration | The TTL of the records. Without it they get the zone's own. |

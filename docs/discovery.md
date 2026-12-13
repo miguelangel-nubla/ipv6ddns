@@ -19,7 +19,7 @@ The IPv4 addresses told otherwise are kept either way: those of the kernel's nei
 
 The protocols have no switches: each runs where the system has it. What they need:
 
-- **On Linux**, the right to raw sockets: run ipv6ddns as root, as the packages' service does, or give it the capability `CAP_NET_RAW`. Without it, ipv6ddns doesn't start, and says why.
+- **On Linux**, the right to raw sockets, the capability `CAP_NET_RAW`, which ipv6ddns keeps when it gives root up at its start: see [what it runs as](installation.md#what-it-runs-as). Without it, ipv6ddns doesn't start, and says why.
 - **On macOS**, root, for the packet filter that ARP and what is heard of DHCP and LLDP use, and for the neighbors' MACs: macOS gives those to root alone, and to a program signed by a developer Apple knows, which the releases are not. Without root, ipv6ddns has this machine's own addresses and what a [plugin](#plugins) reports, and the log says why.
 
 ## Names

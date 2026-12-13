@@ -49,9 +49,39 @@ pub struct Config {
     pub web: Option<Web>,
     /// The device of Home Assistant: none, without the block.
     pub homeassistant: Option<HomeAssistant>,
-    /// The folder of the files ipv6ddns writes and reads back at its start: the
+    /// The folder of the files ipv6ddns writes and reads back at its start: `state` in the
     /// configuration's, without `state_dir`.
     pub state_dir: std::path::PathBuf,
+    /// Whether `state_dir` was written: without it, the files ipv6ddns kept beside the
+    /// configuration before 0.35 are moved into `state`.
+    pub state_dir_written: bool,
+}
+
+impl Config {
+    /// Reads the private keys of the SSH logins, each `identity_file`, relative to `folder`,
+    /// the configuration's: once, at the start, while ipv6ddns still has the rights to, so that
+    /// nothing that runs after reads the file. What can't be read is said at its key.
+    pub fn read_keys(&mut self, folder: &std::path::Path) -> Vec<String> {
+        let mut problems = Vec::new();
+        let plugins = self.plugins.iter_mut().map(|(name, plugin)| {
+            (
+                format!("plugins.{name}"),
+                plugin.settings.identity_file_mut(),
+            )
+        });
+        let zones = self
+            .zones
+            .iter_mut()
+            .map(|(name, zone)| (format!("zones.{name}"), zone.settings.identity_file_mut()));
+        for (at, file) in plugins.chain(zones) {
+            if let Some(file) = file
+                && let Err(error) = file.read(folder)
+            {
+                problems.push(format!("{at}.identity_file: {error}"));
+            }
+        }
+        problems
+    }
 }
 
 /// A plugin: a router, and how often it is read.
