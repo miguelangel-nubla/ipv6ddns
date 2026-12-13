@@ -62,8 +62,32 @@ async fn it_reads_a_real_router_with_tls_and_without() {
         );
         settings.check().unwrap();
         let report = Mikrotik::new(&settings).read().await.unwrap();
+        // The IPv6 networks of its interfaces go with them, each with whether it is advertised.
+        let mut networks: Vec<String> = report
+            .networks
+            .clone()
+            .unwrap()
+            .iter()
+            .map(|n| {
+                format!(
+                    "{} {} {:?} {:?}",
+                    n.network, n.interface, n.mac, n.advertised
+                )
+            })
+            .filter(|n| n.starts_with("2001:db8:") || n.starts_with("fd00:9:"))
+            .collect();
+        networks.sort();
+        assert_eq!(
+            networks,
+            [
+                "2001:db8:9::/64 lan Some(02:00:00:00:00:01) Some(true)",
+                "fd00:9::/64 wg-live Some(02:00:00:00:00:99) Some(false)",
+            ],
+            "the one it advertises, and the one it doesn't"
+        );
         let mut own: Vec<String> = report
             .own
+            .clone()
             .unwrap()
             .iter()
             // Its port's own, of QEMU's network, is whatever QEMU gave.

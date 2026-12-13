@@ -56,6 +56,8 @@ impl Schema {
                 "AddressKind" => Some("kind of address"),
                 "Family" => Some("`4` or `6`"),
                 "OneOrMany" => Some("one or a list"),
+                "Clients" => Some("one or a list of clients"),
+                "ListenerAllow" => Some("clients, or by server"),
                 _ => None,
             };
             if let Some(words) = words {

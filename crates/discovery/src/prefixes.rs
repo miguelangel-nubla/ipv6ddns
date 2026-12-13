@@ -81,6 +81,11 @@ fn shown(by: &Teller, now: Instant) -> (Teller, bool) {
     }
 }
 
+/// Whether the router takes the network back: it says it holds for no time at all.
+fn withdrawn(said: &crate::model::Advertised) -> bool {
+    said.valid == Some(Duration::ZERO)
+}
+
 impl Prefixes {
     /// The networks as they are now.
     pub(crate) fn view(&mut self) -> Arc<BTreeMap<Network, Prefix>> {
@@ -222,7 +227,9 @@ impl Prefixes {
     }
 
     /// A router advertised the networks of its link. One of a lifetime of zero is taken back:
-    /// it goes at once.
+    /// it is no longer preferred from now, and kept for as long as a host keeps an address of
+    /// it, which is not at once but up to two hours (RFC 4862, 5.5.3). Its addresses are found
+    /// meanwhile, and are on their way out: forgotten, the network would say so of none.
     pub(crate) fn advertised(
         &mut self,
         advertisement: &Advertisement,
@@ -238,19 +245,18 @@ impl Prefixes {
                 autonomous: said.autonomous,
                 managed: advertisement.managed,
                 router: advertisement.router,
-                preferred: said.preferred.map(|left| now + left.min(ADVERTISED_MOST)),
+                preferred: match withdrawn(said) {
+                    true => Some(now),
+                    false => said.preferred.map(|left| now + left.min(ADVERTISED_MOST)),
+                },
                 valid: said.valid.and_then(|left| now.checked_add(left)),
             };
-            if said.valid == Some(Duration::ZERO) {
-                self.drop_where(
-                    |network, told| *network == said.network && same(&told.by, &by),
-                    effects,
-                );
-                continue;
-            }
-            let left = said
-                .valid
-                .map_or(ADVERTISED_MOST, |v| v.min(ADVERTISED_MOST));
+            let left = match withdrawn(said) {
+                true => ADVERTISED_MOST,
+                false => said
+                    .valid
+                    .map_or(ADVERTISED_MOST, |v| v.min(ADVERTISED_MOST)),
+            };
             self.tell(said.network, by, Some(now + left), now, effects);
         }
     }

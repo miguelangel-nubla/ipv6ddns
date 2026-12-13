@@ -801,7 +801,7 @@ mod tests {
             server_name: None,
             certificate: Arc::clone(&certificate),
             resolver: Some(crate::dns::Runtime::new("r", &config.resolvers["r"])),
-            dns_allow: Arc::new(vec!["127.0.0.0/8".parse().unwrap()]),
+            dns_allow: Arc::new(vec!["127.0.0.0/8".parse().unwrap()].into()),
             web: false,
             web_allow: None,
         };

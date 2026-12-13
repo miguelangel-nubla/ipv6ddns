@@ -616,15 +616,20 @@ fn as_the_peer<T: Send + 'static>(lan: &Lan, f: impl FnOnce() -> T + Send + 'sta
     .unwrap()
 }
 
-/// A router advertisement of the other host's: of one network, with its lifetime, which it
-/// says is on the link, and no more, so that this machine's kernel makes no address of it and
-/// takes no route.
-fn router_advertisement(lan: &Lan, network: std::net::Ipv6Addr, valid: u32) -> Vec<u8> {
+/// A router advertisement of the other host's: of one network, with its valid and preferred
+/// lifetimes, which it says is on the link, and no more, so that this machine's kernel makes
+/// no address of it and takes no route.
+fn router_advertisement(
+    lan: &Lan,
+    network: std::net::Ipv6Addr,
+    valid: u32,
+    preferred: u32,
+) -> Vec<u8> {
     let mut packet = vec![134, 0, 0, 0, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1];
     packet.extend_from_slice(&lan.their_mac().bytes());
     packet.extend_from_slice(&[3, 4, 64, 0x80]);
     packet.extend_from_slice(&valid.to_be_bytes());
-    packet.extend_from_slice(&valid.to_be_bytes());
+    packet.extend_from_slice(&preferred.to_be_bytes());
     packet.extend_from_slice(&[0; 4]);
     packet.extend_from_slice(&network.octets());
     packet
@@ -692,7 +697,7 @@ async fn it_asks_the_routers_of_a_link_and_hears_the_networks_they_advertise() {
         loop {
             let _ = router
                 .send(
-                    &router_advertisement(&lan, network, 3600),
+                    &router_advertisement(&lan, network, 3600, 3600),
                     all_nodes,
                     index,
                     from,
@@ -739,21 +744,70 @@ async fn it_asks_the_routers_of_a_link_and_hears_the_networks_they_advertise() {
         "{prefix:?}"
     );
 
-    // Taken back: it goes at once, and this machine's own stays.
-    router
-        .send(
-            &router_advertisement(&lan, network, 0),
-            all_nodes,
-            index,
-            from,
-        )
-        .await
-        .unwrap();
+    // The addresses found in the network, of this machine and of the other host: each says
+    // whether its network is on its way out.
+    let on_their_way_out = |s: &Snapshot| -> Vec<bool> {
+        s.hosts
+            .values()
+            .flat_map(|host| host.addresses.values())
+            .filter(|a| matches!(a.ip, IpAddr::V6(ip) if network_of.contains(ip)))
+            .map(|a| a.deprecated)
+            .collect()
+    };
+    let now = on_their_way_out(&snapshot);
+    assert!(!now.is_empty() && now.iter().all(|out| !out), "{now:?}");
+    let says = |valid: u32, preferred: u32| {
+        let packet = router_advertisement(&lan, network, valid, preferred);
+        let router = &router;
+        async move {
+            router.send(&packet, all_nodes, index, from).await.unwrap();
+        }
+    };
+
+    // No longer preferred: its addresses are on their way out, and the network stays.
+    says(3600, 0).await;
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the addresses deprecated",
+        |s| on_their_way_out(s).iter().all(|out| *out),
+    )
+    .await;
+    // Preferred again: they no longer are.
+    says(3600, 3600).await;
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the addresses preferred again",
+        |s| on_their_way_out(s).iter().all(|out| !out),
+    )
+    .await;
+    // Taken back, whatever it says of preferring it: the hosts keep their addresses of it for
+    // a while, so the network stays, no longer preferred, and its addresses are on their way
+    // out. This machine's own tells of it still.
+    says(0, 3600).await;
     let snapshot = until(&mut discovery.hosts, SOON, "the network taken back", |s| {
-        advertised(s).is_none()
+        let out = on_their_way_out(s);
+        !out.is_empty() && out.iter().all(|out| *out)
     })
     .await;
-    assert_eq!(snapshot.prefixes[&network_of].told.len(), 1);
+    let told = advertised(&snapshot).expect("the router's word of the network is kept");
+    let Teller::Advertised {
+        preferred, valid, ..
+    } = &told.by
+    else {
+        unreachable!()
+    };
+    assert!(preferred.is_some() && preferred == valid, "{told:?}");
+    let left = told
+        .expires
+        .unwrap()
+        .duration_since(tokio::time::Instant::now());
+    assert!(
+        left > Duration::from_secs(7000) && left <= Duration::from_secs(7200),
+        "{left:?}"
+    );
+    assert_eq!(snapshot.prefixes[&network_of].told.len(), 2);
 
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");

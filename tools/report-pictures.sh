@@ -1,7 +1,8 @@
 #!/bin/sh
 # The sources of the report's pictures, docs/images/*.report, of a real run: ipv6ddns on a link
 # of network namespaces, in a privileged container that is removed at the end, with two hosts
-# of documentation's addresses and MACs, so that nothing of a real network is in them. Its
+# and a router that advertises the link's network, of documentation's addresses and MACs, so
+# that nothing of a real network is in them. Its
 # page at / is kept, the lines of its <pre>; cargo xtask pictures draws them.
 #
 #   tools/report-pictures.sh [binary]
@@ -23,7 +24,7 @@ binary=${1:-binaries/$target/ipv6ddns}
 
 docker run --rm --privileged -v "$PWD/$binary":/usr/local/bin/ipv6ddns:ro -v "$PWD/docs/images":/out debian:stable sh -euc '
 	apt-get update -qq >/dev/null
-	apt-get install -yqq --no-install-recommends iproute2 avahi-daemon curl dnsutils ca-certificates >/dev/null 2>&1
+	apt-get install -yqq --no-install-recommends iproute2 avahi-daemon radvd procps curl dnsutils ca-certificates >/dev/null 2>&1
 	echo 0 >/proc/sys/net/ipv6/conf/all/disable_ipv6
 	echo 0 >/proc/sys/net/ipv6/conf/default/disable_ipv6
 
@@ -51,6 +52,12 @@ docker run --rm --privileged -v "$PWD/$binary":/usr/local/bin/ipv6ddns:ro -v "$P
 	}
 	host nas 00:11:22:33:44:55 192.168.1.50 fd12:3456:789a::50
 	host laptop 00:11:22:33:44:66 192.168.1.60 fd12:3456:789a::60
+	# The router: a host that forwards, and advertises the network of the link. The hosts have
+	# their addresses already, so it leaves them to: the picture has those written here alone.
+	host router 00:11:22:33:44:01 192.168.1.1 fd12:3456:789a::1
+	ip netns exec router sysctl -qw net.ipv6.conf.all.forwarding=1
+	printf "interface eth0 {\n\tAdvSendAdvert on;\n\tMaxRtrAdvInterval 30;\n\tprefix fd12:3456:789a::/64 {\n\t\tAdvOnLink on;\n\t\tAdvAutonomous off;\n\t};\n};\n" >/tmp/radvd.conf
+	ip netns exec router radvd -C /tmp/radvd.conf -p /tmp/radvd.pid -m stderr
 
 	common="
 discovery:
@@ -107,7 +114,9 @@ state_dir: /tmp/state
 		for _ in $(seq 20); do
 			ip netns exec nas ping -c1 -W1 192.168.1.2 >/dev/null 2>&1 || true
 			ip netns exec laptop ping -c1 -W1 192.168.1.2 >/dev/null 2>&1 || true
-			if curl -fsS http://127.0.0.1:8053/status.txt | grep -q "laptop.lan.example.com:$"; then break; fi
+			ip netns exec router ping -c1 -W1 192.168.1.2 >/dev/null 2>&1 || true
+			if curl -fsS http://127.0.0.1:8053/status.txt | grep -q "laptop.lan.example.com:$" &&
+				curl -fsS http://127.0.0.1:8053/status.txt | grep -q "of router$"; then break; fi
 			sleep 2
 		done
 		for name in nas.lan.example.com laptop.lan.example.com example.com example.com nothing.lan.example.com; do
@@ -119,11 +128,10 @@ state_dir: /tmp/state
 			tail -20 /tmp/log >&2
 			exit 1
 		}
-		# Without what the page wraps the link-local addresses in, to hide them: a picture has no
-		# toggle.
+		# The lines of the page as they are, with its links and what folds it and hides the
+		# link-local addresses: the pictures are drawn without them.
 		# Written in /out only when there is a report, so that a failure keeps the one there is.
-		sed -n "/<pre>/,/<\/pre>/p" /tmp/page | sed "1s/.*<pre>//; \$s/<\/pre>.*//" |
-			sed "s/^\(<\/span>\)*//; s/^<span class=\"link-local\">//" >/tmp/report
+		sed -n "/<pre>/,/<\/pre>/p" /tmp/page | sed "1s/.*<pre>//; \$s/<\/pre>.*//" >/tmp/report
 		[ -s /tmp/report ] || {
 			echo "report-pictures: the page has no report" >&2
 			exit 1
@@ -176,10 +184,10 @@ resolvers:
       - 9.9.9.9
 "
 	# The README shows the report but its summary of the configuration.
-	sed "/^<span[^>]*>Config:<\/span>/,\$d" /out/report.report | sed -e :a -e "/^\n*\$/{\$d;N;ba" -e "}" >/tmp/report
+	sed "/<span class=\"heading\">Config:<\/span>/,\$d" /out/report.report | sed -e :a -e "/^\n*\$/{\$d;N;ba" -e "}" >/tmp/report
 	cat /tmp/report >/out/report.report
 	# The resolver page shows the resolvers alone.
-	sed -n "/^<span[^>]*>Resolvers:/,/^\$/p" /out/resolvers.report | sed "\${/^\$/d}" >/tmp/resolvers
+	sed -n "/<span class=\"[a-z]*\">Resolvers:/,/^\$/p" /out/resolvers.report | sed "\${/^\$/d}" >/tmp/resolvers
 	cat /tmp/resolvers >/out/resolvers.report
 '
 echo "report-pictures: docs/images/report.report and resolvers.report; cargo xtask pictures draws them"

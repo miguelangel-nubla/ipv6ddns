@@ -206,14 +206,30 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         _ => Vec::new(),
     };
     let given = given(top.remove("sources"), &mut problems);
-    let listeners = crate::dns::listeners(top.remove("listeners"), &mut problems);
+    // An allow that names a task whose settings are wrong has no second problem for it.
+    let written_tasks: Vec<String> = match top.get("tasks") {
+        Some(Value::Object(map)) => map.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    let listeners = crate::dns::listeners(top.remove("listeners"), &written_tasks, &mut problems);
     let blocklists = crate::dns::blocklists(top.remove("blocklists"), &mut problems);
     let resolvers = crate::dns::resolvers(
         top.remove("resolvers"),
         &listeners,
         &blocklists,
+        &written_tasks,
         &mut problems,
     );
+    // The tasks an allow names, which need no names of their own.
+    let admitted: Vec<String> = crate::dns::admitted_tasks(listeners.values(), resolvers.values())
+        .into_iter()
+        .collect();
+    // A task an allow names wrong may be any of them: none has a second problem for it.
+    let admitted = if admitted.iter().any(|task| !written_tasks.contains(task)) {
+        written_tasks.clone()
+    } else {
+        admitted
+    };
     for name in blocklists.keys() {
         if !resolver_lists.contains(name) {
             problems.push(Problem::at(
@@ -290,6 +306,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         &written,
         &kinds,
         &written_plugins,
+        &admitted,
         &mut problems,
     );
     let web = web.and_then(|web| listen(web, &listeners, &mut problems));
@@ -303,6 +320,11 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
             }
         }
     }
+    let own_allow: Vec<String> = resolvers
+        .values()
+        .filter(|resolver| resolver.allow.is_some())
+        .flat_map(|resolver| resolver.listeners.iter().cloned())
+        .collect();
     crate::dns::check(
         &listeners,
         &resolver_listeners,
@@ -310,6 +332,14 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         &device_listeners,
         &certificates,
         &written_certificates,
+        &mut problems,
+    );
+    crate::dns::apart(
+        &listeners,
+        &resolver_listeners,
+        &web_listeners,
+        &device_listeners,
+        &own_allow,
         &mut problems,
     );
     // A zone's records are of the names no task publishes.
@@ -952,7 +982,9 @@ pub(crate) struct TaskSection {
     /// The sources whose addresses it takes too.
     #[serde(default)]
     sources: Vec<String>,
-    /// The names that get them, by zone.
+    /// The names that get them, by zone. A task that an `allow` names may have none: it then
+    /// only says whose addresses those are.
+    #[serde(default)]
     names: IndexMap<String, Vec<NameSpec>>,
 }
 
@@ -964,6 +996,8 @@ fn tasks(
     kinds: &[(String, Option<&'static str>)],
     // Each plugin written.
     plugins: &[String],
+    // The tasks an allow names.
+    admitted: &[String],
     problems: &mut Vec<Problem>,
 ) -> IndexMap<String, Task> {
     let mut tasks = IndexMap::new();
@@ -1050,8 +1084,8 @@ fn tasks(
         {
             problems.push(Problem::at(&format!("{path}.sources"), "the task's names are all templates, which a host fills in, and a source has no host: so its addresses would go to no name. Write a name as it is, as - www"));
         }
-        if task.names.is_empty() {
-            problems.push(Problem::at(&format!("{path}.names"), "it is empty, so the task writes no name: write a zone of zones:, and under it the names, each after a dash"));
+        if task.names.is_empty() && !admitted.contains(&name) {
+            problems.push(Problem::at(&format!("{path}.names"), "it is empty, so the task writes no name, and no allow names it: write a zone of zones:, and under it the names, each after a dash, or name the task in an allow, as - task: nas"));
         }
         for (zone, names) in &task.names {
             let path = format!("{path}.names.{zone}");
