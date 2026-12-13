@@ -11,6 +11,16 @@ configure) [ -z "${2:-}" ] || upgrade=yes ;;
 2) upgrade=yes ;;
 esac
 
+# The user it runs as, made once, before the service restarts: by systemd's own way where it
+# is, which the package's sysusers.d file is for, and by useradd where it isn't.
+if ! getent passwd ipv6ddns >/dev/null; then
+	if command -v systemd-sysusers >/dev/null; then
+		systemd-sysusers /usr/lib/sysusers.d/ipv6ddns.conf
+	else
+		useradd --system --user-group --no-create-home --home-dir / --shell /usr/sbin/nologin ipv6ddns
+	fi
+fi
+
 # Without systemd, as in a container, there is no service to tell.
 [ -d /run/systemd/system ] || exit 0
 

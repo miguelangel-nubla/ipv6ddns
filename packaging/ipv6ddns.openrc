@@ -7,13 +7,14 @@ description="DNS names for every device on your network, on the LAN and on the i
 # It stays in the foreground, and its supervisor starts it again when it ends by itself.
 supervisor="supervise-daemon"
 command="/usr/bin/ipv6ddns"
-command_args="--config /etc/ipv6ddns/config.yaml"
+command_args="--config /etc/ipv6ddns/config.yaml --user ipv6ddns"
 respawn_delay=5
 # Every time, as systemd does: by default it gives up after ten.
 respawn_max=0
 
-# It runs as root, for the raw sockets discovery listens and probes with and for a resolver at
-# 53, and so its configuration, which has the credentials, is root's alone to read.
+# It starts as root, reads its configuration, which has the credentials and is root's alone to
+# read, and gives root up at once for the user ipv6ddns, the package's, keeping the raw sockets
+# discovery listens and probes with, and the ports under 1024 for a resolver at 53.
 no_new_privs="yes"
 
 # The log goes to syslog: /var/log/messages, as Alpine has it.
@@ -23,10 +24,9 @@ error_logger="logger -t ipv6ddns -p daemon.info"
 # The updates running get 30 seconds to end, and then the process ends by itself.
 retry="TERM/40/KILL/5"
 
-# The folder of what it keeps, as the documentation gives for state_dir: root's alone, as
-# systemd's StateDirectory makes it.
+# The folder of what it keeps, as the documentation gives for state_dir: its user's alone.
 start_pre() {
-	checkpath --directory --mode 0700 /var/lib/ipv6ddns
+	checkpath --directory --mode 0700 --owner ipv6ddns:ipv6ddns /var/lib/ipv6ddns
 }
 
 depend() {

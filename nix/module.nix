@@ -89,6 +89,14 @@ in
       state_dir = lib.mkDefault "/var/lib/ipv6ddns";
     };
 
+    # The user it gives root up for, at its start, as the packages' sysusers.d file makes it.
+    users.users.ipv6ddns = {
+      isSystemUser = true;
+      group = "ipv6ddns";
+      description = "ipv6ddns";
+    };
+    users.groups.ipv6ddns = { };
+
     # The command, for its --version and its --live, and its manual page.
     environment.systemPackages = [ cfg.package ];
 
@@ -102,7 +110,7 @@ in
         # In place of the unit's, with the configuration of this module.
         ExecStart = [
           ""
-          "${lib.getExe cfg.package} --config ${configFile}"
+          "${lib.getExe cfg.package} --config ${configFile} --user ipv6ddns"
         ];
         EnvironmentFile = lib.mkIf (cfg.environmentFile != null) cfg.environmentFile;
         # The state is not beside the configuration, which is in the store: the unit's folder
