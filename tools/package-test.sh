@@ -52,12 +52,10 @@ systemd='
 	service_start() { systemctl enable -q --now ipv6ddns.service; }
 	service_pid() { systemctl show -P MainPID ipv6ddns.service; }
 	service_log() { journalctl -u ipv6ddns.service --no-pager; }
-	# The unit has nothing systemd would warn of, and the process has its two capabilities, raw
-	# sockets and the ports under 1024, and no other.
+	# The unit has nothing systemd would warn of.
 	service_limits() {
 		verified=$(systemd-analyze verify --man=no "$service_file" 2>&1) || fail "the unit: $verified"
 		[ -z "$verified" ] || fail "the unit: $verified"
-		grep -q "^CapEff:.0000000000002400$" "/proc/$(service_pid)/status" || fail "the capabilities: $(grep ^CapEff "/proc/$(service_pid)/status")"
 	}
 	# Debian starts the one it installs, which would be the one of this machine, not the host'"'"'s.
 	systemctl disable -q --now avahi-daemon.socket avahi-daemon.service 2>/dev/null || true
@@ -90,6 +88,19 @@ inside='
 	}
 	config=/etc/ipv6ddns/config.yaml
 	status() { curl -fsS http://127.0.0.1:8053/status.json; }
+	# The process gave root up for the user of the package, with raw sockets alone: the configuration
+	# listens on no port under 1024. Nothing can give it more, nor back.
+	runs_as_its_user() {
+		process=/proc/$(service_pid)/status
+		uid=$(id -u ipv6ddns) gid=$(id -g ipv6ddns)
+		grep -q "^Uid:.$uid.$uid.$uid.$uid$" "$process" || fail "the user: $(grep ^Uid "$process")"
+		grep -q "^Gid:.$gid.$gid.$gid.$gid$" "$process" || fail "the group: $(grep ^Gid "$process")"
+		for set in CapEff CapPrm CapBnd; do
+			grep -q "^$set:.0000000000002000$" "$process" || fail "the capabilities: $(grep ^Cap "$process")"
+		done
+		grep -q "^NoNewPrivs:.1$" "$process" || fail "it may gain privileges"
+		[ "$(stat -c "%U %a" /etc/ipv6ddns/state)" = "ipv6ddns 700" ] || fail "the state folder is not of its user alone: $(stat -c "%U %a" /etc/ipv6ddns/state)"
+	}
 	healthy() {
 		for _ in $(seq 30); do
 			[ "$(curl -fsS http://127.0.0.1:8053/healthz 2>/dev/null)" = ok ] && return
@@ -105,6 +116,7 @@ inside='
 	zcat /usr/share/man/man1/ipv6ddns.1.gz | grep -q "^\.TH IPV6DDNS 1 " || fail "no manual page"
 	! service_enabled || fail "the install enabled the service"
 	! service_active || fail "the install started the service"
+	[ "$(id -u ipv6ddns)" -gt 0 ] || fail "the install made no user ipv6ddns"
 
 	# A host on a link with this machine, in a network namespace: with an address of each
 	# family, which are not checked for duplicates, so that they are there at once, and an mDNS
@@ -126,15 +138,16 @@ inside='
 	printf "[server]\nhost-name=pkgpeer\nuse-ipv4=yes\nuse-ipv6=yes\nenable-dbus=no\nallow-interfaces=eth0\n[publish]\npublish-workstation=no\n" >/tmp/avahi/avahi-daemon.conf
 	ip netns exec peer avahi-daemon -f /tmp/avahi/avahi-daemon.conf -D
 
-	# The service, with the configuration the package brings, and IPv4, which it leaves off. And
-	# with the state_dir the documentation gives, which the service must be let to make and write.
+	# The service, with the configuration the package brings, and IPv4, which it leaves off. Its
+	# state folder is the default, /etc/ipv6ddns/state, which the service makes and gives its
+	# user: the upgrade starts it again, as root without the right to read what its user owns.
 	# A sweep of IPv4 is spread over a tenth of rediscover: of 30s, the /24 of the peer is asked in 3s,
 	# where of the default it takes two minutes, past the wait below.
-	printf "\ndiscovery:\n  ipv4: true\n  rediscover: 30s\nstate_dir: /var/lib/ipv6ddns\n" >>"$config"
+	printf "\ndiscovery:\n  ipv4: true\n  rediscover: 30s\n" >>"$config"
 	service_start
 	healthy || fail "the service does not answer"
-	[ -d /var/lib/ipv6ddns ] || fail "the service did not make its state_dir, /var/lib/ipv6ddns"
 	service_limits
+	runs_as_its_user
 	pid=$(service_pid)
 
 	# It discovers the host as it would anywhere: nothing of the service is in the way of its
@@ -164,6 +177,7 @@ inside='
 	grep -q "^# mine$" "$config" || fail "the upgrade replaced the configuration"
 	healthy || fail "the service does not answer after the upgrade"
 	[ "$(service_pid)" != "$pid" ] || fail "the upgrade did not restart the service"
+	runs_as_its_user
 	service_enabled || fail "the upgrade disabled the service"
 
 	# A removal: stopped and gone, but for the configuration.
@@ -246,6 +260,7 @@ else
 		eval "$EXTRACT"
 		$PACMAN -U "/dist/$PKG" >/dev/null 2>&1 || fail "the install"
 		ipv6ddns --version | grep -q "^ipv6ddns " || fail "the command does not say its version"
+		id ipv6ddns >/dev/null || fail "the install made no user ipv6ddns"
 		[ "$(stat -c "%a %U" "$config")" = "600 root" ] || fail "the configuration is not of root alone"
 		[ -s /usr/share/man/man1/ipv6ddns.1.gz ] && [ -s /usr/lib/systemd/system/ipv6ddns.service ] || fail "no manual page, or no unit"
 		echo "# mine" >>"$config"
