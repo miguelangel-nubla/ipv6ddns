@@ -554,16 +554,33 @@ mod linux {
         left: &mut Vec<String>,
         depth: usize,
     ) -> Result<(), String> {
+        // The folder becomes the user's last, after what is in it: root, without
+        // CAP_DAC_OVERRIDE, can't look into a folder of mode 700 that is no longer its own.
         let stat = fstat(folder.as_fd()).map_err(|error| error.to_string())?;
+        if depth < DEEPEST {
+            walk_in(&folder, path, device, uid, gid, owned, left, depth)?;
+        } else {
+            left.push(format!("{}: deeper than {DEEPEST} folders", path.display()));
+        }
         if stat.st_uid != uid.as_raw() || stat.st_gid != gid.as_raw() {
             chown(&folder, uid, gid)?;
             *owned += 1;
         }
-        if depth >= DEEPEST {
-            left.push(format!("{}: deeper than {DEEPEST} folders", path.display()));
-            return Ok(());
-        }
-        let names = names(&folder)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn walk_in(
+        folder: &OwnedFd,
+        path: &Path,
+        device: u64,
+        uid: Uid,
+        gid: Gid,
+        owned: &mut usize,
+        left: &mut Vec<String>,
+        depth: usize,
+    ) -> Result<(), String> {
+        let names = names(folder)?;
         for name in names {
             let at = path.join(&name);
             // A handle that reads nothing, and of a link the link itself.
