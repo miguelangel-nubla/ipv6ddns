@@ -45,6 +45,12 @@ struct Sent {
     at: BTreeMap<IpAddr, u64>,
     prefix_at: u64,
     updates: u64,
+    /// The second, of the clock of the wall, anything was last sent: none, of a source sent
+    /// nothing since its file was first written.
+    last: Option<u64>,
+    /// When the source has had nothing sent for its whole lifetime, of one with a lifetime
+    /// that was sent anything: it fails from then.
+    lapses: Option<Instant>,
 }
 
 /// What the file of a push source has: each address and the prefix, with the second it was sent.
@@ -56,6 +62,10 @@ struct Kept {
     prefix: Option<Prefix>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prefix_at: Option<u64>,
+    /// When anything was last sent: kept apart, as an update that took every address away
+    /// leaves none to tell it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last: Option<u64>,
 }
 
 fn seconds_now() -> u64 {
@@ -85,6 +95,24 @@ fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     result
 }
 
+/// A time as a lifetime is written: `15m`, `1h30m`, `2d4h`, `40s`.
+fn written(time: Duration) -> String {
+    let seconds = time.as_secs();
+    let (days, hours, minutes, rest) = (
+        seconds / 86400,
+        seconds % 86400 / 3600,
+        seconds % 3600 / 60,
+        seconds % 60,
+    );
+    let mut text = String::new();
+    for (value, unit) in [(days, "d"), (hours, "h"), (minutes, "m"), (rest, "s")] {
+        if value > 0 {
+            text.push_str(&format!("{value}{unit}"));
+        }
+    }
+    if text.is_empty() { "0s".into() } else { text }
+}
+
 impl Sent {
     fn addresses(&self, now: Instant) -> BTreeSet<IpAddr> {
         let lasts = |until: &Option<Instant>| until.is_none_or(|until| until > now);
@@ -106,6 +134,7 @@ impl Sent {
             .values()
             .copied()
             .chain(self.prefix.map(|(_, until)| until))
+            .chain([self.lapses])
             .flatten()
             .filter(|until| *until > now)
             .min()
@@ -169,6 +198,18 @@ impl Push {
                         .filter(|left| !left.is_zero())
                         .map(|left| Some(now + left)),
                 };
+                sent.last = kept
+                    .addresses
+                    .values()
+                    .copied()
+                    .chain(kept.prefix_at)
+                    .chain(kept.last)
+                    .max();
+                sent.lapses = sent.last.and_then(|last| {
+                    let lifetime = lifetime?;
+                    let ago = Duration::from_secs(wall.saturating_sub(last));
+                    Some(now + lifetime.saturating_sub(ago))
+                });
                 for (ip, at) in kept.addresses {
                     if let Some(until) = until(at) {
                         sent.addresses.insert(ip.to_canonical(), until);
@@ -217,6 +258,7 @@ impl Push {
                 .collect(),
             prefix: sent.prefix(now),
             prefix_at: sent.prefix(now).map(|_| sent.prefix_at),
+            last: sent.last,
         };
         let written = serde_json::to_string(&kept)
             .map_err(std::io::Error::other)
@@ -274,6 +316,8 @@ impl Push {
             sent.prefix_at = wall;
         }
         sent.updates += 1;
+        sent.last = Some(wall);
+        sent.lapses = until;
         let after = (sent.addresses(now), sent.prefix(now));
         self.publish(&sent, now);
         self.keep(&sent, now);
@@ -308,6 +352,8 @@ impl Push {
             }
         }
         sent.updates += 1;
+        sent.last = Some(wall);
+        sent.lapses = until;
         let changed = before != sent.addresses(now);
         self.publish(&sent, now);
         self.keep(&sent, now);
@@ -318,16 +364,33 @@ impl Push {
 
     fn publish(&self, sent: &Sent, now: Instant) {
         let (addresses, prefix) = (sent.addresses(now), sent.prefix(now));
+        let error = self.lapsed(sent, now);
         let mut differs = false;
         self.status.send_modify(|status| {
             differs = status.addresses != addresses || status.prefix != prefix;
             status.addresses = addresses;
             status.prefix = prefix;
             status.asked = sent.updates;
+            status.last_success = sent.last;
+            status.error = error;
         });
         if differs {
             self.changed.notify_one();
         }
+    }
+
+    /// Why the source fails: of one with a lifetime that has had nothing sent within it, as of
+    /// a script or a router that stopped. One never sent anything waits, and one without a
+    /// lifetime keeps what it was sent: neither fails.
+    fn lapsed(&self, sent: &Sent, now: Instant) -> Option<String> {
+        let (lifetime, lapses, last) = (self.lifetime?, sent.lapses?, sent.last?);
+        (now >= lapses).then(|| {
+            format!(
+                "nothing was sent within its lifetime, {}: the last update was {} ago. Is what sends it still running?",
+                written(lifetime),
+                written(Duration::from_secs(seconds_now().saturating_sub(last)))
+            )
+        })
     }
 
     /// Takes away what expires, when it does, until `stop`.
@@ -361,9 +424,13 @@ impl Push {
                 info!(source = %self.name, "source {}: the prefix its router sent expired: the filters that take it let every address pass until it is sent again", self.name);
             }
             if !gone.is_empty() {
-                warn!(source = %self.name, "source {}: {} expired, as its router did not send it again within the lifetime", self.name, gone.join(", "));
+                warn!(source = %self.name, "source {}: {} expired, as it was not sent again within the lifetime", self.name, gone.join(", "));
             }
+            let failed = self.status.borrow().error.is_some();
             self.publish(&sent, now);
+            if !failed && let Some(error) = &self.status.borrow().error {
+                warn!(source = %self.name, "source {}: {error}", self.name);
+            }
             self.keep(&sent, now);
         }
     }
@@ -729,5 +796,76 @@ mod tests {
             .filter(|name| name.ends_with(".new"))
             .collect();
         assert_eq!(left, Vec::<String>::new());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_source_sent_nothing_within_its_lifetime_fails_until_it_is_sent_again() {
+        let (push, mut status, _) = source(Some("1h"), &folder("lapse"));
+        let stop = CancellationToken::new();
+        let task = tokio::spawn(Arc::clone(&push).run(stop.clone()));
+        assert_eq!(status.borrow().error, None, "never sent anything: it waits");
+        assert_eq!(status.borrow().last_success, None);
+        push.update(&ips(&["203.0.113.5"]), None);
+        assert!(status.borrow().last_success.is_some());
+        // Sent none, on purpose, as a script with no address: the lifetime starts again.
+        tokio::time::sleep(Duration::from_secs(1800)).await;
+        assert_eq!(
+            push.change(|_| Ok::<_, ()>((BTreeSet::new(), BTreeSet::new()))),
+            Ok(true)
+        );
+        tokio::time::sleep(Duration::from_secs(3599)).await;
+        assert_eq!(
+            status.borrow().error,
+            None,
+            "none, sent within the lifetime"
+        );
+        let start = Instant::now();
+        status
+            .wait_for(|status| status.error.is_some())
+            .await
+            .unwrap();
+        assert_eq!(
+            start.elapsed(),
+            Duration::from_secs(1),
+            "an hour after the last update"
+        );
+        let error = status.borrow().error.clone().unwrap();
+        assert!(
+            error.contains("within its lifetime, 1h") && error.contains("still running"),
+            "{error}"
+        );
+        push.update(&ips(&["203.0.113.6"]), None);
+        assert_eq!(status.borrow().error, None, "sent again");
+        stop.cancel();
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn without_a_lifetime_a_source_never_lapses_and_a_restart_tells_when_it_lapsed() {
+        let folder = folder("lapse-restart");
+        let (push, status, _) = source(None, &folder);
+        push.update(&ips(&["203.0.113.5"]), None);
+        tokio::time::sleep(Duration::from_secs(86400 * 30)).await;
+        assert_eq!(status.borrow().error, None);
+        drop(push);
+        // Its last update two hours before a start, of a lifetime of one: it failed then.
+        let two_hours_ago = seconds_now() - 7200;
+        std::fs::write(
+            folder.join("push-wan.json"),
+            format!(r#"{{"addresses":{{}},"last":{two_hours_ago}}}"#),
+        )
+        .unwrap();
+        let (_, status, _) = source(Some("1h"), &folder);
+        assert_eq!(status.borrow().last_success, Some(two_hours_ago));
+        let error = status.borrow().error.clone().unwrap_or_default();
+        assert!(error.contains("2h"), "{error}");
+        // Of one with a lifetime the restart started within, it doesn't.
+        std::fs::write(
+            folder.join("push-wan.json"),
+            format!(r#"{{"addresses":{{}},"last":{}}}"#, seconds_now() - 60),
+        )
+        .unwrap();
+        let (_, status, _) = source(Some("1h"), &folder);
+        assert_eq!(status.borrow().error, None);
     }
 }

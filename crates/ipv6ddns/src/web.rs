@@ -475,6 +475,7 @@ pub fn status(state: &State) -> Value {
                 "asked": status.asked,
                 "failed": status.failed,
                 "error": status.error,
+                "last_success_seconds_ago": status.last_success.map(|at| seconds_now().saturating_sub(at)),
                 "waiting_for": status.waiting.as_ref().map(|waiting| &waiting.what),
                 "waiting_seconds": status.waiting.as_ref().map(|waiting| seconds_now().saturating_sub(waiting.since)),
             });
