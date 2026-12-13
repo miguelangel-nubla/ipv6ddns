@@ -465,7 +465,8 @@ pub enum Teller {
         /// Until when new connections use its addresses: none, for ever. Past it, the network
         /// is on its way out.
         preferred: Option<Instant>,
-        /// Until when the router says its addresses hold, as it said last: none, for ever. The
+        /// Until when the router says its addresses hold, as it said last: none, for ever; and
+        /// the time it said so, of a network it takes back, which is then no longer preferred. The
         /// network is kept no longer than `ADVERTISED_MOST` after it was last heard, whatever
         /// this says.
         valid: Option<Instant>,

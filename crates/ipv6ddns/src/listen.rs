@@ -21,7 +21,7 @@ use values::Prefix;
 
 use crate::app::State;
 use crate::certs::Cert;
-use crate::dns::{Allow, Runtime};
+use crate::dns::{Admitted, Allow, Clients, Runtime};
 use crate::encrypted::Member;
 
 /// How often the machine's addresses are read again.
@@ -127,13 +127,13 @@ struct Plan {
     /// The resolver of its listener, and the clients written for it: the resolver's own, or
     /// else the listener's.
     resolver: Option<Arc<Runtime>>,
-    dns_allow: Option<Vec<Prefix>>,
+    dns_allow: Option<config::Clients>,
     /// Whether the web server answers on its listener, and the clients written for it.
     web: bool,
-    /// The clients its listener answers: the web server's and the device's.
-    web_allow: Option<Vec<Prefix>>,
-    /// Whether it is the device's of Home Assistant.
+    web_allow: Option<config::Clients>,
+    /// Whether it is the device's of Home Assistant, and the clients written for it.
     device: bool,
+    device_allow: Option<config::Clients>,
     /// What its listener shows on its encrypted entries.
     certificate: Option<Arc<Cert>>,
     server_name: Option<String>,
@@ -441,9 +441,10 @@ pub async fn bind(
                     .cloned(),
                 dns_allow: resolver
                     .and_then(|(_, settings)| settings.allow.clone())
-                    .or_else(|| listener.allow.clone()),
+                    .or_else(|| listener.allow.dns.clone()),
                 web: web && entry.scheme.of_web(),
-                web_allow: listener.allow.clone(),
+                web_allow: listener.allow.web.clone(),
+                device_allow: listener.allow.homeassistant.clone(),
                 device: entry.scheme == Scheme::Esphome
                     && config
                         .homeassistant
@@ -593,7 +594,7 @@ where
 }
 
 /// The listeners of an encrypted socket, each with its servers.
-fn members(want: &Want<'_>) -> Vec<Member> {
+fn members(want: &Want<'_>, admitted: &Admitted) -> Vec<Member> {
     want.plans
         .iter()
         .filter_map(|plan| {
@@ -602,28 +603,25 @@ fn members(want: &Want<'_>) -> Vec<Member> {
                 server_name: plan.server_name.clone(),
                 certificate: plan.certificate.clone()?,
                 resolver: plan.resolver.clone(),
-                dns_allow: Arc::new(plan.dns_allow.clone().unwrap_or_else(everyone)),
+                dns_allow: dns_allow(plan, admitted),
                 web: plan.web,
-                web_allow: plan.web_allow.clone().map(Arc::new),
+                web_allow: crate::dns::allow_of(plan.web_allow.as_ref(), admitted),
             })
         })
         .collect()
 }
 
-/// The clients of a resolver without an `allow`: every one. Its `listen` says where it can be
-/// reached; an `allow` alone refuses anyone.
-fn everyone() -> Vec<Prefix> {
-    vec![
-        Prefix::new(std::net::Ipv4Addr::UNSPECIFIED.into(), 0).expect("a prefix of no bits"),
-        Prefix::new(std::net::Ipv6Addr::UNSPECIFIED.into(), 0).expect("a prefix of no bits"),
-    ]
+/// The clients the resolver answers on an entry. Without any written, every one: its `listen`
+/// says where it can be reached.
+fn dns_allow(plan: &Plan, admitted: &Admitted) -> Allow {
+    crate::dns::allow_of(plan.dns_allow.as_ref(), admitted)
+        .unwrap_or_else(|| Arc::new(Clients::everyone()))
 }
 
 /// Serves a socket, until its token is cancelled.
 fn serve(want: &Want<'_>, open: Open, state: &State, stop: CancellationToken) {
     let plan = want.plans[0];
-    // Without clients written, a resolver answers everyone: where it listens says who reaches it.
-    let dns_allow: Allow = Arc::new(plan.dns_allow.clone().unwrap_or_else(everyone));
+    let dns_allow = dns_allow(plan, &state.admitted);
     match (want.scheme, open, &plan.resolver) {
         (Scheme::Dns, Open::Udp(socket), Some(runtime)) => {
             info!(at = %want.at, resolver = %runtime.name, "the resolver {} listens", runtime.name);
@@ -645,11 +643,11 @@ fn serve(want: &Want<'_>, open: Open, state: &State, stop: CancellationToken) {
         (Scheme::Http, Open::Tcp(listener), _) => {
             info!(address = %want.at, "the web server listens");
             // Without clients written, everyone.
-            let allow = plan.web_allow.clone().map(Arc::new);
+            let allow = crate::dns::allow_of(plan.web_allow.as_ref(), &state.admitted);
             tokio::spawn(crate::web::serve(listener, state.clone(), allow, stop));
         }
         (Scheme::Tls | Scheme::Https, Open::Tcp(listener), _) => {
-            let members = members(want);
+            let members = members(want, &state.admitted);
             let listeners: Vec<&str> = members
                 .iter()
                 .map(|member| member.listener.as_str())
@@ -668,11 +666,11 @@ fn serve(want: &Want<'_>, open: Open, state: &State, stop: CancellationToken) {
                 return;
             };
             info!(at = %want.at, "the device of Home Assistant listens");
-            let allow = plan.web_allow.clone().map(Arc::new);
+            let allow = crate::dns::allow_of(plan.device_allow.as_ref(), &state.admitted);
             tokio::spawn(crate::device::serve(listener, server, allow, stop));
         }
         (Scheme::Quic, Open::Udp(socket), _) => {
-            let members = members(want);
+            let members = members(want, &state.admitted);
             let (at, scheme) = (want.at, want.scheme);
             info!(at = %at, "{}://{at} is listened on", scheme.name());
             tokio::spawn(async move {
@@ -801,7 +799,7 @@ impl Bound {
                                         },
                                         at: key.1,
                                         every: matches!(plan.entry.at, At::Every),
-                                        allow: Arc::new(plan.dns_allow.clone().unwrap_or_else(everyone)),
+                                        allow: dns_allow(plan, &state.admitted),
                                         certificate,
                                         server_name: plan.server_name.clone(),
                                     });
@@ -867,6 +865,7 @@ mod tests {
             web: resolver.is_none(),
             device: false,
             web_allow: None,
+            device_allow: None,
             certificate: None,
             server_name: None,
             host: Vec::new(),
@@ -1029,7 +1028,7 @@ mod tests {
 
     #[test]
     fn a_resolver_without_an_allow_answers_every_client_that_reaches_it() {
-        let all = everyone();
+        let all = Clients::everyone();
         for client in [
             "192.168.1.9",
             "203.0.113.7",
@@ -1325,6 +1324,13 @@ mod tests {
             (listener, "", Some("10.0.0.0/8"), Some("10.0.0.0/8")),
             ("", resolver, Some("127.0.0.0/8"), None),
             (listener, resolver, Some("127.0.0.0/8"), Some("10.0.0.0/8")),
+            // Of each server apart: a listener no web server uses has dns alone.
+            (
+                "    allow:\n      dns: 10.0.0.0/8\n",
+                "",
+                Some("10.0.0.0/8"),
+                None,
+            ),
         ] {
             let config = config::load(&text(listener, resolver), &config::Sources::none()).unwrap();
             let runtimes: IndexMap<String, Arc<Runtime>> =
@@ -1333,10 +1339,14 @@ mod tests {
                     .collect();
             let bound = bind(&config, &runtimes).await.unwrap();
             let plan = &bound.plans[0];
-            let of = |allow: &Option<Vec<Prefix>>| {
-                allow
-                    .as_ref()
-                    .map(|allow| allow.iter().map(ToString::to_string).collect::<Vec<_>>())
+            let of = |allow: &Option<config::Clients>| {
+                allow.as_ref().map(|allow| {
+                    allow
+                        .networks
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                })
             };
             assert_eq!(
                 (of(&plan.dns_allow), of(&plan.web_allow)),

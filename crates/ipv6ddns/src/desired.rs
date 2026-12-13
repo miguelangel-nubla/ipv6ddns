@@ -164,6 +164,41 @@ fn build(
     desired
 }
 
+/// The tasks some `allow` names, each once.
+pub fn admitted_tasks(config: &Config) -> BTreeSet<String> {
+    config::dns::admitted_tasks(config.listeners.values(), config.resolvers.values())
+}
+
+/// The addresses each of `tasks` takes now: those its filters match, of every host, and those
+/// of its sources. The same that the names of a task written as it is get.
+pub fn task_addresses(
+    config: &Config,
+    tasks: &BTreeSet<String>,
+    hosts: &Snapshot,
+    given: &Given,
+) -> crate::dns::TaskAddresses {
+    tasks
+        .iter()
+        .filter_map(|name| Some((name, config.tasks.get(name)?)))
+        .map(|(name, task)| {
+            let addresses = hosts
+                .hosts
+                .values()
+                .flat_map(|host| matched(task, host, hosts, given))
+                .chain(
+                    task.sources
+                        .iter()
+                        .filter_map(|source| given.addresses.get(source))
+                        .flatten()
+                        .copied(),
+                )
+                .map(|ip| ip.to_canonical())
+                .collect();
+            (name.clone(), addresses)
+        })
+        .collect()
+}
+
 /// The addresses of the host that any filter of the task matches.
 fn matched(task: &Task, host: &Host, hosts: &Snapshot, given: &Given) -> BTreeSet<IpAddr> {
     host.addresses
@@ -532,6 +567,121 @@ tasks:
     }
 
     #[test]
+    fn a_task_takes_a_host_by_its_routers_network_and_leaves_what_is_deprecated() {
+        let config = config::load(
+            r#"
+plugins:
+  fibre:
+    type: mikrotik
+    address: 192.168.1.1
+    username: ipv6ddns
+    password: x
+    own_addresses:
+      enabled: true
+zones:
+  public:
+    provider: cloudflare
+    token: t
+    zone: example.com
+tasks:
+  line:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+          prefix:
+            plugin: fibre
+    names:
+      public:
+        - nas.fibre
+  any:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+    names:
+      public:
+        - nas
+  both:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+            - deprecated
+    names:
+      public:
+        - nas.all
+"#,
+            &Sources::none(),
+        )
+        .unwrap_or_else(|problems| panic!("{problems:#?}"));
+        let mut table = Table::new(discovery::Config::default());
+        let now = Instant::now();
+        let on = Interface::new("eth0");
+        let network = |text: &str| discovery::Network::new(text.parse().unwrap(), 64).unwrap();
+        for ip in ["2001:db8:a::55", "2001:db8:b::55", "2001:db8:c::55"] {
+            let origin = Origin::Protocol {
+                protocol: Protocol::Ndp,
+                way: Way::Answered,
+                on: on.clone(),
+            };
+            table.apply(
+                Event::Seen(Sighting::now(mac(0x55), ip.parse().unwrap(), origin)),
+                now,
+            );
+        }
+        // The fibre router advertises a, and b, the prefix it had before, as taken back; c is
+        // another router's, which no plugin reads.
+        let advertised = |from: &str, m: Mac, of: &str, valid: u64| {
+            Event::Advertised(discovery::Advertisement {
+                on: on.clone(),
+                from: from.parse().unwrap(),
+                mac: Some(m),
+                router: true,
+                managed: false,
+                prefixes: vec![discovery::Advertised {
+                    network: network(of),
+                    on_link: true,
+                    autonomous: true,
+                    valid: Some(std::time::Duration::from_secs(valid)),
+                    preferred: Some(std::time::Duration::from_secs(600)),
+                }],
+            })
+        };
+        table.apply(advertised("fe80::1", mac(1), "2001:db8:a::", 7200), now);
+        table.apply(advertised("fe80::1", mac(1), "2001:db8:b::", 0), now);
+        table.apply(advertised("fe80::2", mac(2), "2001:db8:c::", 7200), now);
+        table.apply(
+            Event::Networks {
+                by: discovery::Reporter::plugin("fibre", "mikrotik"),
+                networks: vec![discovery::Listed {
+                    network: network("2001:db8:a::"),
+                    interface: "lan".into(),
+                    mac: Some(mac(1)),
+                    advertised: Some(true),
+                }],
+            },
+            now,
+        );
+        let wanted = desired(&config, &table.snapshot(), &Given::default());
+        assert_eq!(
+            of(&wanted, "public"),
+            [
+                "nas = 2001:db8:a::55 2001:db8:c::55",
+                "nas.all = 2001:db8:a::55 2001:db8:b::55 2001:db8:c::55",
+                "nas.fibre = 2001:db8:a::55",
+            ]
+        );
+    }
+
+    #[test]
     fn a_prefix_of_a_plugin_takes_the_addresses_in_the_networks_its_router_advertises() {
         let mut table = Table::new(discovery::Config::default());
         let now = Instant::now();
@@ -798,6 +948,42 @@ tasks:
             desired(&config(), &hosts(&seen, &[(0x01, "a")]), &Given::default()),
             desired(&config(), &hosts(&seen, &[(0x01, "a")]), &Given::default())
         );
+    }
+
+    #[test]
+    fn a_task_an_allow_names_admits_the_addresses_its_names_get() {
+        let text = format!(
+            "{WITH_SOURCES}listeners:\n  lan:\n    listen: dns://127.0.0.1\nresolvers:\n  lan:\n    listeners: [lan]\n    upstream: 127.0.0.1:1\n    allow:\n      - 10.0.0.0/8\n      - task: web\n      - task: only\n"
+        );
+        let config = config::load(&text, &Sources::none()).unwrap();
+        let tasks = admitted_tasks(&config);
+        assert_eq!(tasks.iter().collect::<Vec<_>>(), ["only", "web"]);
+        let seen = hosts(
+            &[(0x55, "2001:db8::55"), (0x66, "2001:db8::66")],
+            &[(0x55, "nas")],
+        );
+        let mut given = Given::default();
+        given
+            .addresses
+            .insert("wan".into(), ["203.0.113.5".parse().unwrap()].into());
+        let admitted = task_addresses(&config, &tasks, &seen, &given);
+        let of = |task: &str| -> Vec<String> {
+            admitted[task].iter().map(ToString::to_string).collect()
+        };
+        // The host its filter takes, and its source: the addresses the name www gets.
+        assert_eq!(of("web"), ["203.0.113.5", "2001:db8::55"]);
+        assert_eq!(
+            desired(&config, &seen, &given).zones["public"]["www"]
+                .addresses
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            of("web")
+        );
+        // A source that told nothing yet gives nothing: the task admits no one by it.
+        assert_eq!(of("only"), ["203.0.113.5"]);
+        let nothing = task_addresses(&config, &tasks, &hosts(&[], &[]), &Given::default());
+        assert!(nothing.values().all(BTreeSet::is_empty), "{nothing:?}");
     }
 
     #[test]

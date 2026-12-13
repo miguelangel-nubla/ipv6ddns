@@ -1,7 +1,7 @@
 # ipv6ddns
 
-[![ci](https://github.com/miguelangel-nubla/ipv6ddns/actions/workflows/ci.yaml/badge.svg)](https://github.com/miguelangel-nubla/ipv6ddns/actions/workflows/ci.yaml)
-[![release](https://img.shields.io/github/v/release/miguelangel-nubla/ipv6ddns)](https://github.com/miguelangel-nubla/ipv6ddns/releases/latest)
+[![build](https://img.shields.io/github/actions/workflow/status/miguelangel-nubla/ipv6ddns/release.yaml?label=build)](https://github.com/miguelangel-nubla/ipv6ddns/actions/workflows/release.yaml)
+[![release](https://img.shields.io/github/v/release/miguelangel-nubla/ipv6ddns?color=blue)](https://github.com/miguelangel-nubla/ipv6ddns/releases/latest)
 
 **DNS names for every device on your network, on the LAN and on the internet, wherever its addresses move.**
 
@@ -99,14 +99,23 @@ There is more in the [guides](docs/guides/README.md), and in the [guides for the
 
 ## What it looks like
 
-The web report, or `--live` in a terminal, shows each name, with its addresses, the tasks that give it, and the state of its updates, then the built-in DNS server if you use it, and each host found, with its names, how each address was seen, and the network it is in with the router that network belongs to.
+The web report, or `--live` in a terminal, shows each name, with its addresses, the tasks that give it, and the state of its updates, then what each task took, each host found, with its names, how each address was seen, and the network it is in with the router that network belongs to, and the built-in DNS server if you use it.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.svg">
-  <img src="docs/images/report-light.svg" alt="The report: every name with its addresses, the names in green, then the built-in DNS server, serving, in green, with its queries and its cache, then the listeners, then the hosts found, each with its names and addresses and how each was seen.">
+  <img src="docs/images/report-light.svg" alt="The report: every name with its addresses, the names in green, then what happened lately, what each task took and left, the network of the link with the router that advertises it, the hosts found, each with its names and addresses, how each was seen, and the network it is in, then the built-in DNS server, serving, in green, with its queries and its cache, and the listeners.">
 </picture>
 
-Under the hosts found, the two times of each name and address are how long ago it was first seen, and how long it has left before it expires. Under them is what discovery sent and received, and the most it sent in one second: see [what it sends](docs/discovery.md#what-it-sends). In a browser and in a terminal the report has colors: red for what fails, amber for what waits or has no address, green for what works; the titles in bold, names in blue, addresses in purple, and the details, such as the times, in grey. The words say the same without them. Above the names are the warnings, what in the configuration does nothing, if any, and after the blocklists what happened lately: see [what it serves](docs/installation.md#what-it-serves). The page draws itself again every 5 seconds. The same state is served as JSON at `/status.json`, and as Prometheus metrics at `/metrics`.
+How to read it:
+
+- **Colors:** a state is red when it fails, amber when it waits or has no address, and green when it works; every state is also written out in words. The other colors only tell the kinds of things apart: [host names](docs/discovery.md#names) in green, [MACs](docs/filtering.md#mac-and-mac_type) in orange, [addresses](docs/filtering.md#address) in cyan, [interfaces](docs/discovery.md#interfaces) in blue, [zones](docs/reference/configuration.md#zones) in violet and [tasks](docs/reference/configuration.md#tasks) in pink.
+- **Links:** in a browser, what names a thing leads to that thing's own lines: a host's name or MAC to the host, a task to what it took, an address to the host that has it.
+- **Folding and the filter:** in a browser, every section, zone, name, host and task folds to one line, and those of a large network start folded. The filter box shows only what has the text you type, as a name, a MAC or an address.
+- **The two times** beside a host's name or address are how long ago it was first seen, and how long it has left before it expires.
+- **Warnings**, at the top, are the parts of the configuration that do nothing. **Recent**, after the names, is what happened lately.
+- **Traffic**, near the end, is what discovery sent and received: see [what it sends](docs/discovery.md#what-it-sends).
+
+The page refreshes every 5 seconds. The same state is at `/status.json` as JSON and at `/metrics` for Prometheus: see [what it serves](docs/installation.md#what-it-serves).
 
 ## How it works
 
@@ -115,22 +124,38 @@ Under the hosts found, the two times of each name and address are how long ago i
 3. **Sources** add addresses that have no MAC: the network's public IPv4, what a router or a script pushes, or a Home Assistant entity.
 4. **The names are kept up to date** wherever you choose, as the addresses change:
    - at a DNS provider, a router or the DNS server you already run: Cloudflare, Route 53, deSEC, Hetzner, Porkbun, DigitalOcean, Gandi, OVH, DuckDNS, MikroTik, OpenWrt, pfSense, OPNsense, UniFi, AdGuard Home, Pi-hole, Technitium, Windows DNS, Gravity, and any server that takes RFC 2136 updates, such as BIND;
-   - or in a zone of ipv6ddns's own [resolver](docs/resolver.md), which the LAN's devices query.
+   - or in ipv6ddns itself, which is then the LAN's DNS server: its [resolver](docs/resolver.md) answers the names to the devices that use it, and asks an upstream server for every other name.
 
 [How it works](docs/how-it-works.md) explains the problem with DDNS on IPv6, why ipv6ddns is designed this way, and what else it can do, such as a name on a network with several ISPs: see [multi-WAN](docs/guides/multi-wan.md).
 
 ## Quick start
 
-This `config.yaml` keeps one server's global addresses at Cloudflare:
+This `config.yaml` keeps one server's global addresses at Cloudflare, for the internet, and answers the LAN for its name there, with every address it has:
 
 ```yaml
 listeners:
-  web:
+  lan:
     listen:
-      - http://127.0.0.1:8053
+      - dns://53               # DNS, on every address of this machine, IPv4 and IPv6
+      - http://8053            # the report
+    allow:                     # for these clients alone: the private networks
+      - 127.0.0.0/8
+      - ::1
+      - 10.0.0.0/8
+      - 172.16.0.0/12
+      - 192.168.0.0/16
+      - fd00::/8
+      - fe80::/10
 web:
   listeners:
-    - web
+    - lan
+
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream:
+      - 9.9.9.9                # asked for every other name
 
 tasks:
   webserver:
@@ -141,7 +166,13 @@ tasks:
             - global
     names:
       cloudflare:
-        - www           # www.example.com
+        - www                  # www.example.com
+  webserver-lan:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      lan:
+        - localonly            # localonly.example.com
 
 zones:
   cloudflare:
@@ -149,9 +180,14 @@ zones:
     token: ${CLOUDFLARE_TOKEN}
     zone: example.com
     ttl: 1h
+  lan:
+    provider: resolver         # answered by ipv6ddns itself as dns server
+    zone: example.com
 ```
 
-Run it with Docker, on the host's network and with `CLOUDFLARE_TOKEN` in its environment: see [installation](docs/installation.md#with-docker-compose). The report is then at `http://127.0.0.1:8053`.
+Run it with Docker, on the host's network and with `CLOUDFLARE_TOKEN` in its environment: see [installation](docs/installation.md#with-docker-compose). The report is then at port 8053 of the machine, as `http://192.168.1.2:8053`.
+
+The devices of the LAN get `localonly.example.com` once they ask this machine: give them its address as their DNS server, in the router's DHCP settings. The [resolver](docs/resolver.md) has the rest, and [network-wide names](docs/guides/network-wide-names.md) names every device this way. A machine that already runs a DNS server, as systemd-resolved does on most Linux systems, has port 53 taken on some address: write the listener the machine's network in its place, as `dns://192.168.1.0/24`. For the public name alone, leave out `resolvers`, the `dns://53` line, the `webserver-lan` task and the `lan` zone.
 
 For a complete setup, pick a [guide](docs/guides/README.md) instead. Upgrading from 0.31, whose configuration 0.32 doesn't read: see [upgrading to 0.32](docs/migration.md).
 
