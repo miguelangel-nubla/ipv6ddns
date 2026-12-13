@@ -83,7 +83,7 @@ homeassistant:
 
 **When you add the device**, Home Assistant makes a key and gives it to the device. The device keeps the key, and from then on only accepts connections that use it. Only a client that has the key can change it. Home Assistant does so when you delete the device there: the device is left without a key, ready to be added again.
 
-**The state file** is what's written to disk: `homeassistant.state`, in the [state folder](configuration.md#state), which is the configuration's folder unless `state_dir` gives another.
+**The state file** is what's written to disk: `homeassistant.state`, in the [state folder](configuration.md#state), which is `state`, beside the configuration, unless `state_dir` gives another.
 
 - It holds the device's identity, which is made at the first start and which the device's MAC comes from. It also holds the key, once Home Assistant has given it.
 - It's written when the identity or the key changes, and only its owner can read it.

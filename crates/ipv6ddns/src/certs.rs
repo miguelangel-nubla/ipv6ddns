@@ -63,6 +63,18 @@ pub fn is_for(of_certificate: &str, asked: &str) -> bool {
 }
 
 fn read(files: &config::Certificate) -> Result<Shown, String> {
+    // Read again at each renewal, after root is given up: a file root alone reads would be
+    // said as a certificate that isn't one.
+    for file in [&files.certificate, &files.key] {
+        if let Err(error) = std::fs::File::open(file)
+            && error.kind() == std::io::ErrorKind::PermissionDenied
+        {
+            return Err(format!(
+                "{} can't be read: {error}. ipv6ddns reads a certificate again when it is renewed, as the user it runs as: make the file readable by that user, or by its group",
+                file.display()
+            ));
+        }
+    }
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(&files.certificate)
         .and_then(Iterator::collect)
         .map_err(|error| {

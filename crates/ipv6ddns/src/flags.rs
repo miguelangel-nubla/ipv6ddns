@@ -15,6 +15,10 @@ pub struct Flags {
     /// starting configuration, as Home Assistant's app has.
     #[arg(long, value_name = "FILE", requires = "config")]
     pub starter: Option<PathBuf>,
+    /// The user ipv6ddns runs as, on Linux, after its start as root: a name, or a uid with a
+    /// gid after a colon. Never root.
+    #[arg(long, value_name = "USER", default_value = crate::privilege::DEFAULT_USER)]
+    pub user: String,
     /// Read the configuration, tell what is wrong with it, and end without starting.
     #[arg(long)]
     pub check: bool,

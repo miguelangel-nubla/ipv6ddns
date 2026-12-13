@@ -40,11 +40,25 @@
 
 Coming from 0.31: [upgrading to 0.32](migration.md).
 
+## What it runs as
+
+On Linux, ipv6ddns starts as root, and gives root up at once, before it opens a socket or reads a byte from the network. It runs the same way everywhere: in a container, as the packages' service, as Home Assistant's app, and started by hand with `sudo`.
+
+1. **As root**, it reads the configuration, every [secret](configuration.md#secrets) it names and each SSH login's `identity_file`, and makes its [state folder](configuration.md#state) its user's. None of them is read as root again, so they stay readable by root alone.
+2. **Then it becomes its user**: uid and gid 65532, or the one `--user` names, as `--user ipv6ddns` or `--user 1000:1000`. Never root: `--user 0` is refused.
+3. **It keeps two capabilities at the most**: `CAP_NET_RAW`, for discovery's raw sockets, and `CAP_NET_BIND_SERVICE` only when a listener's port is under the lowest one the kernel lets any user open, as 53 or 443. It empties its bounding set, and sets *no new privileges*, so it can't get root or another capability back, not even by running a program, and it runs none.
+
+The log says what it became: `runs as uid 65532 and gid 65532, with CAP_NET_RAW`. `grep -E 'Uid|Cap|NoNewPrivs' /proc/$(pidof ipv6ddns)/status` shows it.
+
+- **Started without root,** it doesn't start, and says so. So does a start without the capabilities it keeps, as a container started with fewer.
+- **What it reads while it runs** must be readable by its user: the files of a [certificate you give](resolver.md#the-certificate-it-shows), which it reads again when they are renewed. Give the user, or its group, read access to them.
+- **The state folder must not hold the configuration**: the user owns what is in it, and could put a configuration of its own in place of the one root reads at the next start. ipv6ddns refuses one that does.
+
 ## What discovery needs
 
 Local discovery listens to the network and sends probes. Both need raw sockets:
 
-- **As a binary, on Linux:** run it as root, or give it the `CAP_NET_RAW` capability. `sudo setcap cap_net_raw+ep $(command -v ipv6ddns)` lets another user run it. Without it, ipv6ddns doesn't start, and says why.
+- **On Linux:** `CAP_NET_RAW`, which ipv6ddns keeps from its start as root: see [what it runs as](#what-it-runs-as). Without it, ipv6ddns doesn't start, and says why.
 - **On macOS:** as root. Without root, macOS tells ipv6ddns no other host's MAC, so it has this machine's own addresses and what a plugin reports: see [what discovery needs](discovery.md).
 - **In Docker:**
   - **Use the host's network**, `network_mode: host` or `--network host`. On a Docker network of its own, the container sees none of the hosts. You don't need Docker's `"ipv6": true` in `daemon.json`: it only affects the networks Docker creates, not the host's.

@@ -401,3 +401,109 @@ web:
         .unwrap()
         .unwrap();
 }
+
+/// What a process is, by its status: its uid, its capabilities and whether it may gain more.
+fn status_of(pid: u32) -> BTreeMap<String, String> {
+    std::fs::read_to_string(format!("/proc/{pid}/status"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .map(|(key, value)| (key.to_string(), value.trim().to_string()))
+        .collect()
+}
+
+#[test]
+fn the_program_gives_root_up_at_its_start_and_its_state_folder_alone_becomes_its_users() {
+    let folder = std::env::temp_dir().join(format!("ipv6ddns-root-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(folder.join("blocklists")).unwrap();
+    // Closed to others, as /etc/ipv6ddns: the user goes through it, and reads nothing there.
+    Command::new("chmod")
+        .args(["711", folder.to_str().unwrap()])
+        .status()
+        .unwrap();
+    let config = folder.join("config.yaml");
+    std::fs::write(
+        &config,
+        "listeners:\n  web:\n    listen:\n      - http://127.0.0.1:18053\n      - dns://127.0.0.1:53\nweb:\n  listeners: [web]\nresolvers:\n  r:\n    listeners: [web]\n    upstream: [192.0.2.1]\nsources:\n  wan:\n    type: push\n    password: s3cret\n",
+    )
+    .unwrap();
+    Command::new("chmod")
+        .args(["600", config.to_str().unwrap()])
+        .status()
+        .unwrap();
+    // A file of before, which moves into state, and what a user of before could have left in
+    // what moves: a link to a file of root's, and a second name of another.
+    std::fs::write(folder.join("push-wan.json"), r#"{"addresses":{}}"#).unwrap();
+    std::os::unix::fs::symlink("/etc/shadow", folder.join("blocklists/link")).unwrap();
+    std::fs::hard_link("/etc/passwd", folder.join("blocklists/second")).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ipv6ddns"))
+        .args([
+            "--config",
+            config.to_str().unwrap(),
+            "--user",
+            "65532:65533",
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Until it listens: it gave root up before.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::net::TcpStream::connect("127.0.0.1:18053").is_err() {
+        assert!(std::time::Instant::now() < deadline, "it never listened");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let status = status_of(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(status["Uid"], "65532\t65532\t65532\t65532", "{status:?}");
+    assert_eq!(status["Gid"], "65533\t65533\t65533\t65533", "{status:?}");
+    assert_eq!(status["Groups"], "", "no group of root's is kept");
+    assert_eq!(status["NoNewPrivs"], "1");
+    assert_eq!(status["CapAmb"], "0000000000000000");
+    assert_eq!(status["CapInh"], "0000000000000000");
+    // CAP_NET_RAW is bit 13 and CAP_NET_BIND_SERVICE bit 10: the second only where the kernel
+    // keeps port 53 from any user.
+    let unprivileged: u32 =
+        std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+    let kept = if unprivileged > 53 {
+        "0000000000002400"
+    } else {
+        "0000000000002000"
+    };
+    for set in ["CapPrm", "CapEff", "CapBnd"] {
+        assert_eq!(status[set], kept, "{set}: {status:?}");
+    }
+
+    use std::os::unix::fs::MetadataExt;
+    let state = folder.join("state");
+    let owner = |path: &std::path::Path| {
+        let metadata = std::fs::symlink_metadata(path).unwrap();
+        (metadata.uid(), metadata.gid())
+    };
+    assert_eq!(owner(&state), (65532, 65533));
+    assert_eq!(owner(&state.join("push-wan.json")), (65532, 65533));
+    assert!(!folder.join("push-wan.json").exists(), "it moved");
+    // Root's files stay root's, whatever named them, and so does the configuration.
+    assert_eq!(owner(std::path::Path::new("/etc/shadow")).0, 0);
+    assert_eq!(owner(std::path::Path::new("/etc/passwd")).0, 0);
+    assert_eq!(owner(&config), (0, 0));
+
+    // A state folder that holds the configuration is refused, before anything is its user's.
+    let mut text = std::fs::read_to_string(&config).unwrap();
+    text.push_str("state_dir: .\n");
+    std::fs::write(&config, text).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ipv6ddns"))
+        .args(["--config", config.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(78));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("holds the configuration"));
+    assert_eq!(owner(&config), (0, 0));
+    let _ = std::fs::remove_dir_all(&folder);
+}

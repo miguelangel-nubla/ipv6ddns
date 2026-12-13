@@ -20,7 +20,7 @@ The configuration file is YAML. Every text takes `${NAME}`, an environment varia
 | [`tasks`](#tasks) | by name | Which hosts' addresses go to which names: by a name of your choice. A task without hosts takes those of its sources alone. |
 | [`web`](#web) | object | The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources. |
 | [`homeassistant`](#homeassistant) | object | Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems. |
-| `state_dir` | string | The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: the configuration's folder. |
+| `state_dir` | string | The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as, and must not hold the configuration. |
 
 ## log
 
@@ -77,7 +77,7 @@ How a router is reached over SSH.
 | `address` | string | **Required.** The router: a name or an address, with a port or without, as `192.168.1.1` or `[fd00::1]:2222`. |
 | `username` | string | **Required.** A user of the router that can read its tables of neighbors and of leases. |
 | `password` | secret | The password of the user: not needed with `identity_file`. |
-| `identity_file` | string | The file of a private key of the user, tried before the password. |
+| `identity_file` | string | The file of a private key of the user, tried before the password: read once, at the start, relative to the configuration's folder unless absolute. |
 | `host_key` | string | The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host that shows none with it. Without it any host is believed, and the log tells the fingerprint to write here. |
 | `own_addresses` | object | The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and `ifconfig -a` on FreeBSD, each at the MAC of its interface. |
 
@@ -103,7 +103,7 @@ How a router is reached over SSH.
 | `address` | string | **Required.** The router: a name or an address, with a port or without, as `192.168.1.1` or `[fd00::1]:2222`. |
 | `username` | string | **Required.** A user of the router that can read its tables of neighbors and of leases. |
 | `password` | secret | The password of the user: not needed with `identity_file`. |
-| `identity_file` | string | The file of a private key of the user, tried before the password. |
+| `identity_file` | string | The file of a private key of the user, tried before the password: read once, at the start, relative to the configuration's folder unless absolute. |
 | `host_key` | string | The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host that shows none with it. Without it any host is believed, and the log tells the fingerprint to write here. |
 | `own_addresses` | object | The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and `ifconfig -a` on FreeBSD, each at the MAC of its interface. |
 

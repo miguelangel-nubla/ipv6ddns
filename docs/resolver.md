@@ -1191,11 +1191,10 @@ The report's `Listeners:` section lists each listener's sockets, plain DNS first
 
 ## Port 53
 
-A port under 1024 needs root, or the `CAP_NET_BIND_SERVICE` capability.
+A port under 1024 needs the `CAP_NET_BIND_SERVICE` capability, where the kernel keeps such ports from other users, as it does by default. ipv6ddns keeps it when it gives root up at its start, for a listener of such a port alone: see [what it runs as](installation.md#what-it-runs-as).
 
-- **As a binary run by another user:** `sudo setcap 'cap_net_raw,cap_net_bind_service+ep' $(command -v ipv6ddns)` gives the binary that capability, together with the one discovery needs.
-- **In Docker:** the container runs as root, and Docker grants `NET_BIND_SERVICE` by default, as it does `NET_RAW`. A runtime, or a Kubernetes `securityContext`, that drops capabilities must keep it. The image needs nothing more. On the host's network, the resolver listens on the host's addresses.
-- **As the Home Assistant app:** the app runs as root on the host's network, with Docker's capabilities and `NET_RAW`, so it can open port 53 with no change to the app. Home Assistant's own DNS is on its internal network, not on the host's LAN address. The host's LAN address is the one to give the resolver.
+- **In Docker:** on a network of Docker's own, any user may open any port, and the capability isn't kept. On the host's network, it is: Docker grants `NET_BIND_SERVICE` by default, and a container started with `cap_drop: ALL` must add it back. On the host's network, the resolver listens on the host's addresses.
+- **As the Home Assistant app:** the app is on the host's network, with Docker's capabilities and `NET_RAW`, so it can open port 53 with no change to the app. Home Assistant's own DNS is on its internal network, not on the host's LAN address. The host's LAN address is the one to give the resolver.
 
 ### Another DNS server on the same machine
 

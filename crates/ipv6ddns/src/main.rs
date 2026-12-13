@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use config::{Config, LogFormat, LogLevel, Sources};
 use ipv6ddns::flags::Flags;
+use ipv6ddns::privilege::RunAs;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
@@ -32,12 +33,31 @@ fn main() -> ExitCode {
         eprintln!("ipv6ddns: {problem}");
         return ExitCode::from(EXIT_CONFIGURATION);
     }
-    let (path, config) = match read(flags.config.as_deref()) {
+    let (path, mut config) = match read(flags.config.as_deref()) {
         Ok(read) => read,
         Err(problems) => {
             for problem in problems {
                 eprintln!("ipv6ddns: {problem}");
             }
+            return ExitCode::from(EXIT_CONFIGURATION);
+        }
+    };
+    if let Some(query) = flags.explain.as_deref() {
+        return explain(&config, query);
+    }
+    // The keys are read now, while ipv6ddns still has the rights to: --check says what it
+    // can't read, as the start would.
+    let problems = config.read_keys(&folder_of(&path));
+    if !problems.is_empty() {
+        for problem in problems {
+            eprintln!("ipv6ddns: {}: {problem}", path.display());
+        }
+        return ExitCode::from(EXIT_CONFIGURATION);
+    }
+    let run_as = match RunAs::parse(&flags.user) {
+        Ok(run_as) => run_as,
+        Err(problem) => {
+            eprintln!("ipv6ddns: {problem}");
             return ExitCode::from(EXIT_CONFIGURATION);
         }
     };
@@ -50,15 +70,23 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    if let Some(query) = flags.explain.as_deref() {
-        return explain(&config, query);
-    }
+    // As root, before a socket is open and before a second thread: then root is given up.
+    ipv6ddns::dns::raise_open_files();
+    let started = match start(&config, &path, &run_as) {
+        Ok(started) => started,
+        Err(problem) => {
+            eprintln!("ipv6ddns: {problem}");
+            return ExitCode::from(EXIT_CONFIGURATION);
+        }
+    };
     if flags.live {
         return live(config);
     }
     log(&config);
-    ipv6ddns::dns::raise_open_files();
     info!(version = env!("CARGO_PKG_VERSION"), configuration = %path.display(), "ipv6ddns starts");
+    for said in started {
+        info!("{said}");
+    }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -84,6 +112,38 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// What ipv6ddns does as root: its state folder made ready, and, on Linux, root given up for
+/// the user it runs as. It returns what it did, for the log, which starts after it.
+fn start(config: &Config, path: &Path, run_as: &RunAs) -> Result<Vec<String>, String> {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut said = ipv6ddns::privilege::prepare_state(config, &folder_of(path))?;
+    #[cfg(target_os = "linux")]
+    {
+        let given = ipv6ddns::privilege::give_up(config, path, run_as)?;
+        said.push(format!(
+            "runs as uid {} and gid {}, with {}{}",
+            given.uid,
+            given.gid,
+            given.kept.join(" and "),
+            if given.owned > 0 {
+                format!(
+                    "; {} files and folders of {} made its own",
+                    given.owned,
+                    config.state_dir.display()
+                )
+            } else {
+                String::new()
+            }
+        ));
+        for left in given.left {
+            said.push(format!("state_dir: left as it is: {left}"));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = run_as;
+    Ok(said)
 }
 
 /// How long the end waits for blocking work still running (a lookup of a host name, on Apple a
