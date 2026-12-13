@@ -557,7 +557,55 @@ A client set to use the resolver's plain address can find its encrypted transpor
 
 A listener's **`server_name`** is the name its clients use, as `kids.dns.local.example.com` of a certificate for `*.dns.local.example.com`: it must be a name of its certificate, which is checked at start. A renewed certificate that is no longer for it is logged once, and the certificate's own name is told instead. On a port that [several listeners share](#several-listeners-on-one-port), each resolver tells its own listener's name: a client of each finds its own. Other types at `_dns.resolver.arpa` have no data, and other names under `resolver.arpa` don't exist. A resolver without encrypted entries forwards these names as any other.
 
-Windows 11 and Apple's systems ask it. The limit is the certificate: verified discovery (RFC 9462, section 4.2), the only one most clients accept, needs the certificate to hold the IP address of the plain resolver the client asked, and a public authority doesn't sign a private address such as `192.168.1.2`. On a LAN, that leaves opportunistic discovery (section 4.3), which a client may use when the encrypted resolver has the same private address as the plain one, without checking the certificate's name, and which few clients do. For the rest, set the name in the client, as above.
+Windows 11 and Apple's systems ask it. The limit is the certificate: verified discovery (RFC 9462, section 4.2), the only one most clients accept, needs the certificate to hold the IP address of the plain resolver the client asked, and a public authority doesn't sign a private address such as `192.168.1.2`. On a LAN, that leaves opportunistic discovery (section 4.3), which a client may use when the encrypted resolver has the same private address as the plain one, without checking the certificate's name, and which few clients do. For the rest, have the network tell the name, as [below](#discovery-by-the-network), or set it in the client, as above.
+
+### Discovery by the network
+
+The network can tell its clients the encrypted resolver, with its name, by Discovery of Network-designated Resolvers, DNR ([RFC 9463](https://www.rfc-editor.org/rfc/rfc9463)): in DHCPv4's option 162, DHCPv6's option 144, and the option 144 of IPv6's router advertisements. ipv6ddns sends none of them: your DHCP server and your router do, and the resolver answers the clients they send, as any other.
+
+The client is given the name to check, and checks the certificate for that name alone. So, unlike [DDR](#discovery-by-the-clients), a certificate from Let's Encrypt for `dns.lan.example.com` is enough, at a private address. macOS asks for the DHCPv4 option, and then uses DNS over TLS. A DHCP server sends the option to the clients that ask for it, so the others see no change.
+
+Each option holds one or more instances, each of them:
+
+| What | | In the example |
+|---|---|---|
+| The priority | Lower first: a client that can't use one tries the next | `1` |
+| The name | What the client checks the certificate for: the listener's [`server_name`](#discovery-by-the-clients), or a name of its certificate | `dns.lan.example.com` |
+| The addresses | The resolver's, of the option's family | `192.168.1.2` |
+| `alpn` | The transports: `dot` for TLS, `h2` for HTTPS, `doq` for QUIC. One instance can tell several, and the client picks one it speaks | `dot,h2` |
+| `port` | Only for a port other than the transport's default | |
+| `dohpath` | With `h2`, always `/dns-query{?dns}` | `/dns-query{?dns}` |
+
+A DHCP server that takes an option by its code and its bytes, as RouterOS does, is given the instance as they go, each number in hexadecimal:
+
+```text
+003c                                     the instance's length, 60 bytes
+0001                                     the priority, 1
+15 03 dns 03 lan 07 example 03 com 00    the name, 21 bytes, as in a DNS message
+04 c0a80102                              4 bytes of addresses: 192.168.1.2
+0001 0007 03 dot 02 h2                   alpn, 7 bytes
+0007 0010 /dns-query{?dns}               dohpath, 16 bytes
+```
+
+On RouterOS, where `dhcp-option` is the network's whole list, so write its other options before `dnr`, if it has any:
+
+```text
+/ip dhcp-server option add name=dnr code=162 value=0x003c00011503646e73036c616e076578616d706c6503636f6d0004c0a801020001000703646f74026832000700102f646e732d71756572797b3f646e737d
+/ip dhcp-server network set [find address="192.168.1.0/24"] dhcp-option=dnr
+```
+
+For IPv6, the router advertises it. radvd does, after its version 2.21, in the LAN's `interface` block:
+
+```text
+DNR dns.lan.example.com {
+    AdvDNRPriority 1;
+    AdvDNRAddr fd00::2;
+    AdvDNRSvcAlpn "dot,h2";
+    AdvDNRSvcDohpath "/dns-query{?dns}";
+};
+```
+
+RouterOS 7.24 has no setting for it in its advertisements.
 
 ### Ports
 

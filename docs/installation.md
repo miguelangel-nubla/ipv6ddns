@@ -222,6 +222,7 @@ The alternative is `key_provisioning: true`, where Home Assistant provides the k
 | `--check` | Read the configuration, tell what is wrong with it, and end without starting. It ends with the exit code 78 when the configuration can't be used |
 | `--live` | Show the report in the terminal, as it changes, instead of the log. It needs a terminal. `q`, Esc or Ctrl-C ends it |
 | `--explain HOST` | Say why each task's filters take or leave each address of a host, given by its MAC, an address, or a name, and the names each address goes to. It reads the configuration as it is now, and asks the running ipv6ddns for its hosts: see [why an address is taken or left](filtering.md#why-an-address-is-taken-or-left) |
+| `--health URL` | Ask a running ipv6ddns's web server whether it is well, at a URL of `http://`, as `http://127.0.0.1:8053/healthz`, and end with 0 when it answers 200 within 5 seconds, or else 1: a container's health check, for an image that has no `curl`. See [`/healthz`](#what-it-serves) |
 | `--version` | Print the version |
 | `--help` | Print the flags |
 
