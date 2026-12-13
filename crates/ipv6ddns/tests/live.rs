@@ -552,6 +552,18 @@ fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_w
     let config = folder.join("config.yaml");
     let text = "listeners:\n  web:\n    listen:\n      - http://127.0.0.1:18054\nweb:\n  listeners: [web]\nsources:\n  wan:\n    type: push\n    password: s3cret\n";
     std::fs::write(&config, text).unwrap();
+    // A state folder of before, root's and private, with files and a folder in it, as a
+    // container's volume is: root without CAP_DAC_OVERRIDE gives it to its user whole.
+    let state = folder.join("state");
+    std::fs::create_dir_all(state.join("blocklists/deeper")).unwrap();
+    std::fs::write(state.join("push-wan.json"), r#"{"addresses":{}}"#).unwrap();
+    std::fs::write(state.join("blocklists/deeper/list.txt"), "x").unwrap();
+    for (mode, path) in [("700", &state), ("700", &state.join("blocklists"))] {
+        Command::new("chmod")
+            .args([mode, path.to_str().unwrap()])
+            .status()
+            .unwrap();
+    }
     // Twice: the second start finds the state folder its user's, mode 700, which root without
     // CAP_DAC_OVERRIDE can't read.
     for _ in 0..2 {
@@ -559,6 +571,23 @@ fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_w
         assert_eq!(status["Uid"], "65532\t65532\t65532\t65532", "{status:?}");
         assert_eq!(status["CapEff"], "0000000000002000", "{status:?}");
         assert_eq!(status["CapBnd"], "0000000000002000", "{status:?}");
+    }
+    {
+        use std::os::unix::fs::MetadataExt;
+        for path in [
+            "",
+            "push-wan.json",
+            "blocklists",
+            "blocklists/deeper",
+            "blocklists/deeper/list.txt",
+        ] {
+            let metadata = std::fs::metadata(state.join(path)).unwrap();
+            assert_eq!(
+                (metadata.uid(), metadata.gid()),
+                (65532, 65532),
+                "state/{path}"
+            );
+        }
     }
     std::fs::write(folder.join("state/kept"), "x").unwrap();
     assert!(start_hardened(&config, 18054)["Uid"].starts_with("65532"));
