@@ -1,5 +1,6 @@
-//! The web server: the report at `/` and `/status.txt`, `/status.json`, `/healthz`, and
-//! `/nic/update`, where a router sends the addresses of a push source.
+//! The web server: the report at `/` and `/status.txt`, `/status.json`, `/healthz`,
+//! `/nic/update`, where a router sends the addresses of a push source, and `/push/<source>`,
+//! where a script puts them.
 
 use std::convert::Infallible;
 
@@ -96,7 +97,117 @@ pub async fn respond(
     if request.uri().path() == crate::push::PATH {
         return update(request, state, from).await;
     }
+    if let Some(name) = request.uri().path().strip_prefix(crate::push::PUT_PREFIX) {
+        let name = name.to_string();
+        return put(request, state, &name, from).await;
+    }
     answer(&request, state)
+}
+
+/// The password of an `Authorization` header: a Bearer token, or what follows the first colon
+/// of HTTP's basic authentication.
+fn password_of<B>(request: &Request<B>) -> Option<String> {
+    let (scheme, value) = request
+        .headers()
+        .get(hyper::header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .split_once(' ')?;
+    if scheme.eq_ignore_ascii_case("bearer") {
+        return Some(value.trim().to_string());
+    }
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(value.trim())
+        .ok()?;
+    let both = String::from_utf8(bytes).ok()?;
+    both.split_once(':')
+        .map(|(_, password)| password.to_string())
+}
+
+/// A plain answer of the push endpoints: never cached, and with the scheme of a password where
+/// one was refused.
+fn pushed(status: u16, kind: &'static str, body: String) -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::new(Bytes::from(body)));
+    *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
+    let headers = response.headers_mut();
+    headers.insert(
+        hyper::header::CONTENT_TYPE,
+        hyper::header::HeaderValue::from_static(kind),
+    );
+    headers.insert(
+        hyper::header::CACHE_CONTROL,
+        hyper::header::HeaderValue::from_static("no-store"),
+    );
+    if status == 401 {
+        headers.insert(
+            hyper::header::WWW_AUTHENTICATE,
+            hyper::header::HeaderValue::from_static(
+                "Bearer realm=\"ipv6ddns\", Basic realm=\"ipv6ddns\"",
+            ),
+        );
+    }
+    response
+}
+
+/// A source's addresses, put whole: PUT with them, one per line, or DELETE to take them away.
+async fn put(
+    request: Request<Incoming>,
+    state: &State,
+    name: &str,
+    from: std::net::IpAddr,
+) -> Response<Full<Bytes>> {
+    const JSON: &str = "application/json";
+    let error =
+        |status: u16, why: &str| pushed(status, JSON, format!("{}\n", json!({ "error": why })));
+    let deleting = request.method() == Method::DELETE;
+    if !deleting && request.method() != Method::PUT {
+        return error(
+            405,
+            "only PUT, with the addresses, and DELETE are answered here",
+        );
+    }
+    let family = match crate::push::Family::of_query(request.uri().query()) {
+        Ok(family) => family,
+        Err(why) => return error(400, &why),
+    };
+    let token = password_of(&request);
+    // Read before any password, and so bounded and in time, as an update of /nic/update.
+    let body = match tokio::time::timeout(
+        READ_WAIT,
+        Limited::new(request.into_body(), crate::push::LONGEST).collect(),
+    )
+    .await
+    {
+        Ok(Ok(body)) => body.to_bytes(),
+        Ok(Err(_)) => {
+            return error(
+                413,
+                "the body is too long: it is the addresses, one per line",
+            );
+        }
+        Err(_) => return error(408, "the body did not come in time"),
+    };
+    let text = if deleting {
+        String::new()
+    } else {
+        match String::from_utf8(body.to_vec()) {
+            Ok(text) => text,
+            Err(_) => {
+                return error(
+                    400,
+                    "the body is not text: it is the addresses, one per line",
+                );
+            }
+        }
+    };
+    let answer = crate::push::put(&state.pushes, name, &text, token.as_deref(), family, from);
+    if answer.status == 401 {
+        tokio::time::sleep(REFUSED_WAIT).await;
+    }
+    pushed(answer.status, JSON, answer.body)
 }
 
 /// How long a refused password waits for its answer: it slows guessing.
@@ -131,23 +242,15 @@ async fn update(
     if ![Method::GET, Method::POST].contains(request.method()) {
         return reply(405, "911\n".into());
     }
-    // The password of HTTP's basic authentication: what follows the first colon.
+    // The password of HTTP's basic authentication: what follows the first colon. A Bearer
+    // token is no router's, and dyndns2 knows none.
     let basic = request
         .headers()
         .get(hyper::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split_once(' '))
-        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("basic"))
-        .and_then(|(_, encoded)| {
-            base64::engine::general_purpose::STANDARD
-                .decode(encoded.trim())
-                .ok()
-        })
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|both| {
-            both.split_once(':')
-                .map(|(_, password)| password.to_string())
-        });
+        .is_some_and(|value| value.len() > 6 && value[..6].eq_ignore_ascii_case("basic "))
+        .then(|| password_of(&request))
+        .flatten();
     let mut params: Vec<(String, String)> =
         url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
             .into_owned()
@@ -995,5 +1098,65 @@ tasks:
         );
         stop.cancel();
         server.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_script_puts_the_addresses_with_its_token() {
+        let state = with_push("put");
+        let pushes = state.pushes.clone();
+        let (address, stop) = server(state, None).await;
+        let put = |method: &str, path: &str, body: &str, auth: &str| {
+            format!(
+                "{method} {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n{auth}Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes()
+        };
+        let bearer = "Authorization: Bearer s3cret\r\n";
+        let answer = ask(
+            address,
+            &put("PUT", "/push/wan", "198.51.100.5\n2001:db8::5\n", bearer),
+        )
+        .await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(
+            answer.contains("application/json") && answer.contains("\"changed\":true"),
+            "{answer}"
+        );
+        assert_eq!(pushes["wan"].addresses().len(), 2);
+        // Basic, as curl -u sends it, and one family.
+        let answer = ask(
+            address,
+            &put("PUT", "/push/wan?family=6", "", &basic("script:s3cret")),
+        )
+        .await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert_eq!(pushes["wan"].addresses().len(), 1);
+        // A wrong token, waited for, and told how to send one.
+        let answer = ask(
+            address,
+            &put(
+                "PUT",
+                "/push/wan",
+                "198.51.100.6",
+                "Authorization: Bearer guess\r\n",
+            ),
+        )
+        .await;
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+        assert!(
+            answer
+                .to_ascii_lowercase()
+                .contains("www-authenticate: bearer"),
+            "{answer}"
+        );
+        // GET, as of a browser, puts nothing.
+        let answer = ask(address, &put("GET", "/push/wan", "", bearer)).await;
+        assert!(answer.starts_with("HTTP/1.1 405"), "{answer}");
+        // DELETE takes them all away, whatever its body.
+        let answer = ask(address, &put("DELETE", "/push/wan", "198.51.100.6", bearer)).await;
+        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+        assert!(pushes["wan"].addresses().is_empty());
+        stop.cancel();
     }
 }

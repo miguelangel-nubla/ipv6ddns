@@ -103,7 +103,7 @@ pub(crate) const TOP: &[(&str, &str)] = &[
     ),
     (
         "web",
-        "The web server: the report, /status.json, /metrics, and /nic/update for the push sources.",
+        "The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources.",
     ),
     (
         "homeassistant",
