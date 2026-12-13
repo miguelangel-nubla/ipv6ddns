@@ -41,7 +41,7 @@ zones:
 | `command` | The addresses that a `command`, run with its `args`, prints one per line. The command runs in the configuration's folder, with no shell |
 | `static` | The `addresses` you list. Use it for an address that doesn't change, or that discovery can't reach |
 | `homeassistant` | The addresses in the state of a Home Assistant `entity`, or of its `attribute`: see the [Home Assistant integration](home-assistant-integration.md#an-entitys-addresses) |
-| `push` | The addresses your router sends, as it would to a DynDNS service: see [a router's updates](#a-routers-updates). Or those a host sends as dynamic updates, signed with a key: see [a key's updates](#a-keys-updates) |
+| `push` | The addresses your router sends, as it would to a DynDNS service: see [a router's updates](#a-routers-updates). Or those a script puts: see [a script's updates](#a-scripts-updates). Or those a host sends as dynamic updates, signed with a key: see [a key's updates](#a-keys-updates) |
 
 A `dns` or `http` source asks its services in order until one answers. Each service gets its share of the time a run has. So a service that hangs doesn't stop the next one from being asked.
 
@@ -217,6 +217,42 @@ tasks:
 - The prefix is kept in the source's file, so a restart keeps it, and shown in `/status.json`.
 
 The web server has no other authentication, so give it an address of the LAN, not one the internet reaches. UniFi's dynamic DNS sends IPv4 alone; the IPv6 addresses of the devices come from discovery anyway.
+
+## A script's updates
+
+A script, a program or a cron job puts a push source's addresses at `/push/<source>` of the [web server](installation.md#the-web-report), with an HTTP `PUT` whose body has them, one per line:
+
+```yaml
+listeners:
+  web:
+    listen:
+      - http://192.168.1.2:8053
+
+web:
+  listeners:
+    - web
+
+sources:
+  wan:
+    type: push
+    password: ${file:wan_push_password}
+    lifetime: 15m
+```
+
+Run as often as the address may change, as by cron every 5 minutes, wherever the script's tools are:
+
+```sh
+./wan_address.sh | curl --fail --silent --show-error -X PUT \
+  -H "Authorization: Bearer $(cat /etc/wan_push_password)" \
+  --data-binary @- http://192.168.1.2:8053/push/wan
+```
+
+- **The body is all the addresses the source has**: those it had and the body doesn't are taken away, unlike a router's update, which replaces only the families it sends. `?family=4` or `?family=6` replaces those of one family alone, and leaves the other. An empty body, or a `DELETE`, takes them away.
+- **A line that is not an address refuses the whole update**, and changes nothing: a script that prints an error where its address would be takes nothing away. Blank lines, and spaces around an address, are passed over.
+- **The password** is the source's, as a Bearer token, or as HTTP basic's, as `curl -u script:password` sends it. It is never read from the URL, which logs keep. A refused one waits a second for its answer.
+- **The answer** is JSON: `{"source": "wan", "changed": true, "addresses": [...]}` with 200, and `{"error": "..."}` with 400, 401, 404 or 405.
+- **A `lifetime`** takes away what isn't put again within it: give one a little longer than the script's interval, so that a script that stopped leaves no old address behind. The report then says the source has had none within its lifetime, and `ipv6ddns_source_last_success_timestamp_seconds` tells when it was last sent anything.
+- What a script puts stays across a restart, as a router's, in `push-<source>.json`.
 
 ## A key's updates
 
