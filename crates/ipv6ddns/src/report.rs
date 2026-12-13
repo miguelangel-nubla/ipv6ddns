@@ -825,10 +825,19 @@ fn sources(state: &State) -> Option<Line> {
                 addresses.push(Line::new("the prefix ").part(Role::Address, prefix.to_string()));
             }
             let given = if addresses.is_empty() { "" } else { "; gives:" };
+            // A push source is sent, not asked: when it last was tells one whose sender stopped.
+            let last = match (*kind, status.last_success) {
+                ("push", Some(at)) => format!(
+                    ", last sent {} ago",
+                    lasting(Duration::from_secs(now.saturating_sub(at)))
+                ),
+                ("push", None) => ", never sent".to_string(),
+                _ => String::new(),
+            };
             Line::empty()
                 .part(Role::Object, name)
                 .text(format!(
-                    " ({kind}): {told}{none}asked {}, failed {}{given}",
+                    " ({kind}): {told}{none}asked {}, failed {}{last}{given}",
                     status.asked, status.failed
                 ))
                 .mood(mood)
@@ -2200,6 +2209,20 @@ mod tests {
         state
             .sources
             .insert("ha".into(), ("homeassistant", watch::channel(waiting).1));
+        let now = u64::try_from(seconds_now()).unwrap();
+        let lapsed = sources::Status {
+            asked: 9,
+            last_success: Some(now - 7200),
+            error: Some("nothing was sent within its lifetime, 15m".into()),
+            ..sources::Status::default()
+        };
+        state
+            .sources
+            .insert("script".into(), ("push", watch::channel(lapsed).1));
+        state.sources.insert(
+            "router".into(),
+            ("push", watch::channel(sources::Status::default()).1),
+        );
         let plugin = plugins::Status {
             readings: 2,
             error: Some("ssh: the host key differs".into()),
@@ -2222,6 +2245,8 @@ mod tests {
             "    public: its name is not known yet: asking for it failed, at cloudflare\n        no answer from 192.0.2.1\n",
             "    wan (http): it failed; asked 3, failed 1; gives:\n        api.ipify.org: the connection timed out\n        203.0.113.5\n",
             "    ha (homeassistant): waiting for Home Assistant to connect, for 0s; asked 0, failed 0; gives:\n        203.0.113.7\n",
+            "    script (push): it failed; no address; asked 9, failed 0, last sent 2h0m ago\n        nothing was sent within its lifetime, 15m\n",
+            "    router (push): no address; asked 0, failed 0, never sent\n",
             "    router (openwrt): it failed; read 2 times\n        ssh: the host key differs\n",
             "; its last download failed\n        the server answered 404\n",
         ] {
