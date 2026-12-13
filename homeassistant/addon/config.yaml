@@ -14,7 +14,8 @@ arch:
   - amd64
 init: false
 # Discovery listens to the network, and probes it, with raw sockets. Binding port 53 needs
-# nothing added: the app runs as root, and Docker's default capabilities keep NET_BIND_SERVICE.
+# nothing added: Docker's default capabilities have NET_BIND_SERVICE, and those ipv6ddns gives
+# root up with, as it starts, for its user: it keeps the two, and no other.
 host_network: true
 privileged:
   - NET_RAW

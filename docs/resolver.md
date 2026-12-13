@@ -397,7 +397,7 @@ There's no option to turn verification off. A server whose certificate doesn't v
 
 On Linux, ipv6ddns reads the system's certificate authorities from the usual places of each distribution. To use others instead, for a server whose certificate comes from your own authority, set the environment variable `SSL_CERT_FILE` (a file of PEM certificates) or `SSL_CERT_DIR` (directories of them). On macOS and Windows, the system checks the certificate.
 
-The packages depend on `ca-certificates`, and the Docker image has Alpine's. On a machine with no certificate authorities at all, ipv6ddns says so once in the log, and every server of HTTPS and of DNS over TLS fails its check.
+The packages depend on `ca-certificates`, and the Docker image has Alpine's, in its one file, `/etc/ssl/certs/ca-certificates.crt`. On a machine with no certificate authorities at all, ipv6ddns says so once in the log, and every server of HTTPS and of DNS over TLS fails its check.
 
 ### Connections
 
