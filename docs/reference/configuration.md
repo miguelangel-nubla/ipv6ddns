@@ -20,7 +20,7 @@ The configuration file is YAML. Every text takes `${NAME}`, an environment varia
 | [`tasks`](#tasks) | by name | Which hosts' addresses go to which names: by a name of your choice. A task without hosts takes those of its sources alone. |
 | [`web`](#web) | object | The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources. |
 | [`homeassistant`](#homeassistant) | object | Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems. |
-| `state_dir` | string | The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as, and must not hold the configuration. |
+| `state_dir` | string | The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as: it must be private, of mode 700, or empty, and hold no file root reads at the start, as the configuration. |
 
 ## log
 
