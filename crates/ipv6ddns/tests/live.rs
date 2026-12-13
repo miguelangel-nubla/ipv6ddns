@@ -540,11 +540,15 @@ fn start_hardened(config: &std::path::Path, port: u16) -> BTreeMap<String, Strin
 }
 
 #[test]
-fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_would_give_it_more() {
+fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_would_give_it_more()
+{
     let folder = std::env::temp_dir().join(format!("ipv6ddns-again-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
-    Command::new("chmod").args(["711", folder.to_str().unwrap()]).status().unwrap();
+    Command::new("chmod")
+        .args(["711", folder.to_str().unwrap()])
+        .status()
+        .unwrap();
     let config = folder.join("config.yaml");
     let text = "listeners:\n  web:\n    listen:\n      - http://127.0.0.1:18054\nweb:\n  listeners: [web]\nsources:\n  wan:\n    type: push\n    password: s3cret\n";
     std::fs::write(&config, text).unwrap();
@@ -570,11 +574,17 @@ fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_w
         assert!(stderr.contains(says), "{stderr}");
     };
     // A folder of the system, and one others use, with files in it, never become its user's.
-    refused(&format!("{text}state_dir: /var\n"), "a folder of the system");
+    refused(
+        &format!("{text}state_dir: /var\n"),
+        "a folder of the system",
+    );
     let shared = folder.join("shared");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("theirs"), "x").unwrap();
-    Command::new("chmod").args(["755", shared.to_str().unwrap()]).status().unwrap();
+    Command::new("chmod")
+        .args(["755", shared.to_str().unwrap()])
+        .status()
+        .unwrap();
     refused(&format!("{text}state_dir: shared\n"), "is not private");
     use std::os::unix::fs::MetadataExt;
     assert_eq!(std::fs::metadata(shared.join("theirs")).unwrap().uid(), 0);
