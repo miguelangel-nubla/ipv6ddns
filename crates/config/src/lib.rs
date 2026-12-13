@@ -61,11 +61,10 @@ pub struct Plugin {
     pub every: Duration,
 }
 
-/// A source of addresses, and the folder a command of it runs in: the configuration's.
+/// A source of addresses.
 #[derive(Clone, Debug)]
 pub struct Source {
     pub settings: sources::Settings,
-    pub folder: std::path::PathBuf,
 }
 
 /// A zone at a provider, with the access to it.

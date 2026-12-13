@@ -26,20 +26,18 @@ sources:
     family:
       - 4
     every: 3m
-  # Or from an echo service over HTTPS, or a command of yours:
+  # Or from an echo service over HTTPS:
   wan-http:
     type: http
     family:
       - 4
       - 6
-  wan-command:
-    type: command
-    command: curl
-    args:
-      - -s
-      - --ipv4
-      - ifconfig.me
-    every: 3m
+  # Or what a script of yours puts at the web server's /push/wan-script, with its password:
+  #   ./wan_address.sh | curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @- http://192.168.1.2:8053/push/wan-script
+  wan-script:
+    type: push
+    password: ${WAN_SCRIPT_TOKEN}
+    lifetime: 15m
   # Addresses that don't change, or that discovery can't reach.
   fixed:
     type: static

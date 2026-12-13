@@ -201,7 +201,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         Some(Value::Object(map)) => map.keys().cloned().collect(),
         _ => Vec::new(),
     };
-    let given = given(top.remove("sources"), &sources.folder, &mut problems);
+    let given = given(top.remove("sources"), &mut problems);
     let listeners = crate::dns::listeners(top.remove("listeners"), &mut problems);
     let blocklists = crate::dns::blocklists(top.remove("blocklists"), &mut problems);
     let resolvers = crate::dns::resolvers(
@@ -751,11 +751,7 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
 }
 
 /// The sources of addresses, of `sources:`.
-fn given(
-    value: Option<Value>,
-    folder: &std::path::Path,
-    problems: &mut Vec<Problem>,
-) -> IndexMap<String, Source> {
+fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, Source> {
     let mut sources = IndexMap::new();
     let Some(map) = named(value, "sources", "a source", problems) else {
         return sources;
@@ -789,6 +785,15 @@ fn given(
                     &path,
                     &track.path().to_string(),
                     &error.to_string(),
+                ));
+                continue;
+            }
+            // A program of the configuration's ran with the program's rights and secrets: what
+            // it found is put at /push/<source> now, by what runs it.
+            None if kind == "command" => {
+                problems.push(Problem::at(
+                    &format!("{path}.type"),
+                    "command sources are gone: ipv6ddns runs no program. Make the source type: push, and send what the script prints to its /push/<source>, from cron or a timer, as docs/migration.md says under \"Upgrading to 0.35\"",
                 ));
                 continue;
             }
@@ -826,13 +831,7 @@ fn given(
                 continue;
             }
         }
-        sources.insert(
-            name,
-            Source {
-                settings: read,
-                folder: folder.to_path_buf(),
-            },
-        );
+        sources.insert(name, Source { settings: read });
     }
     sources
 }

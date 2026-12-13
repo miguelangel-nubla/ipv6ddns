@@ -3616,7 +3616,6 @@ version = "0.34.0"
 dependencies = [
  "async-trait",
  "hickory-proto",
- "nix 0.32.0",
  "reqwest",
  "routers",
  "rustls",

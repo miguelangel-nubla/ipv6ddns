@@ -1,6 +1,6 @@
 [package]
 name = "sources"
-description = "The addresses that are not found on the network: asked of a service, a command, or written"
+description = "The addresses that are not found on the network: asked of a service, sent, or written"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,13 +17,10 @@ routers = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "sync", "time"] }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
 values = { workspace = true }
-
-[target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["signal"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }

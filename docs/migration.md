@@ -1,3 +1,40 @@
+# Upgrading to 0.35
+
+ipv6ddns 0.35 runs nothing it doesn't need to: no program of its own, and none of its work as root. `ipv6ddns --check` says what to change in a configuration of before.
+
+## Command sources are gone
+
+A `command` source ran a program of yours, with the rights and the secrets of ipv6ddns. ipv6ddns runs no program now: the script runs where its tools are, from cron or a timer, and puts what it prints at a push source's [`/push/<source>`](sources.md#a-scripts-updates). A configuration with a `command` source is refused, and says so.
+
+<!-- part -->
+```yaml
+# 0.34
+# sources:
+#   wan:
+#     type: command
+#     command: ./wan_address.sh
+#     every: 5m
+sources:
+  wan:
+    type: push
+    password: ${file:wan_push_password}
+    lifetime: 15m
+```
+
+And, where the script runs, every 5 minutes:
+
+```sh
+#!/bin/sh
+set -eu
+./wan_address.sh | curl --fail --silent --show-error -X PUT \
+  -H "Authorization: Bearer $(cat /etc/ipv6ddns-wan-token)" \
+  --data-binary @- http://192.168.1.2:8053/push/wan
+```
+
+- **The web server must listen where the script reaches it**, as a router's [dyndns2 updates](sources.md#a-routers-updates) need.
+- **A `lifetime` a little longer than the interval** takes away what the script stops sending, and makes the source fail in the report, as a failing command did.
+- **What the script must print** is as before: the addresses, one per line. A line that is not an address refuses the update, as a command's made its run fail; an empty output takes the addresses away.
+
 # Upgrading to 0.32
 
 ipv6ddns 0.32 is a rewrite, in Rust. It does what 0.31 does, and its configuration says it in other words: 0.32 doesn't read a configuration of 0.31, nor the files 0.31 kept in its state folder. Write the configuration again before you upgrade, with this page beside you.

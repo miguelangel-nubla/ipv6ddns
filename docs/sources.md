@@ -38,7 +38,6 @@ zones:
 |---|---|
 | `dns` | The network's public address for each `family`, as public resolvers see it. It asks OpenDNS for `myip.opendns.com`, or Google for `o-o.myaddr.l.google.com` if OpenDNS fails. Each query goes out over its own family, so it gets that family's public address |
 | `http` | The same public address, from services of the web. It asks ipify, icanhazip and ident.me in turn, or the `urls` you give, which must answer with the address alone |
-| `command` | The addresses that a `command`, run with its `args`, prints one per line. The command runs in the configuration's folder, with no shell |
 | `static` | The `addresses` you list. Use it for an address that doesn't change, or that discovery can't reach |
 | `homeassistant` | The addresses in the state of a Home Assistant `entity`, or of its `attribute`: see the [Home Assistant integration](home-assistant-integration.md#an-entitys-addresses) |
 | `push` | The addresses your router sends, as it would to a DynDNS service: see [a router's updates](#a-routers-updates). Or those a script puts: see [a script's updates](#a-scripts-updates). Or those a host sends as dynamic updates, signed with a key: see [a key's updates](#a-keys-updates) |
@@ -100,7 +99,7 @@ A source runs at start, and then every `every`, five minutes by default. A `home
 
 No source's addresses expire by time, but a `push` source's with a `lifetime`. A source keeps its addresses until a run that works, or a new state, takes their place, however long it fails meanwhile.
 
-A run may take most of the time until the next, and a minute at most. A command that is still running then is ended, along with anything it started, and the run fails.
+A run may take most of the time until the next, and a minute at most.
 
 Each run ends in one of these ways:
 
@@ -108,26 +107,23 @@ Each run ends in one of these ways:
 |---|---|
 | **Works** | The source has the addresses the run gives. An address it no longer gives goes at once, such as the public address from before the ISP changed it. If the run gives none, the source has none, and a name with no other address loses its record |
 | **Fails** | The source keeps the addresses it had, however long it fails. So a service that is down for days doesn't take the record away. The report shows the error |
-| **Fails in part**, such as one `family` of two, or a line of a command's output that isn't an address | Each family the run gives an address of, IPv4 or IPv6, has the run's addresses of it, in place of the old ones. Each family it gives none of keeps the addresses it had. The report shows the error |
+| **Fails in part**, such as one `family` of two | Each family the run gives an address of, IPv4 or IPv6, has the run's addresses of it, in place of the old ones. Each family it gives none of keeps the addresses it had. The report shows the error |
 
-So with `family` `4` and `6`, a run whose IPv6 service is down still changes the IPv4 address, and keeps the IPv6 one. A command that prints `203.0.113.5` and a line that isn't an address changes the IPv4 addresses to `203.0.113.5` alone, and keeps the IPv6 ones: the line could have been either. A command that fails, exiting non-zero, keeps them all, whatever it printed.
+So with `family` `4` and `6`, a run whose IPv6 service is down still changes the IPv4 address, and keeps the IPv6 one.
 
-An error is logged when it starts, and when it is over: not at each run while it lasts. An old configuration's `lifetime` in an `http`, `dns` or `command` source is refused as a key it doesn't take: remove it. A static source takes no `every`.
+An error is logged when it starts, and when it is over: not at each run while it lasts. An old configuration's `lifetime` in an `http` or `dns` source is refused as a key it doesn't take: remove it. A static source takes no `every`.
 
 A run that gives no address means different things for different sources:
 
 | Source | Gives no address when | Which counts as |
 |---|---|---|
-| `command` | The command exits 0 and prints nothing | No addresses: the old ones go at once |
 | `homeassistant` | The state is empty, such as a cleared `input_text` | No addresses: the old ones go at once |
 | | The entity has no value yet, or Home Assistant isn't connected | A wait: the addresses are kept, however long it lasts |
 | `http`, `dns` | The service doesn't answer with an address | A failure. A network always has a public address, so a missing answer is the service's fault |
 
 A static source always gives its `addresses`. A static source without any is refused when the configuration is read.
 
-A command that can't tell what the addresses are, for example because the service it asks is down, should exit non-zero. That's a failure, which keeps the addresses. Printing nothing means there are none.
-
-The report shows each source's addresses, its runs and its failures, with its last error under it, and what it waits for. `/status.json` has them as `addresses`, `asked`, `failed`, `error`, and `waiting_for` with `waiting_seconds`.
+The report shows each source's addresses, its runs and its failures, with its last error under it, and what it waits for. `/status.json` has them as `addresses`, `asked`, `failed`, `error`, `last_success_seconds_ago`, and `waiting_for` with `waiting_seconds`.
 
 ## A router's updates
 
@@ -321,22 +317,12 @@ EOF
 
 ## A script of yours
 
-For anything else, a command source runs your script:
+ipv6ddns runs no program of its own: a script runs where its tools are, from cron or a timer, and puts what it finds at the source's `/push/<source>`, as [a script's updates](#a-scripts-updates) says. That keeps the script's rights its own: it reaches ipv6ddns with the source's password alone, and can change that source's addresses and nothing else.
 
-```yaml
-sources:
-  from-the-router:
-    type: command
-    command: ./wan_address.sh
-    every: 1m
-```
+What the script must do, with `set -euo pipefail` and `curl --fail`:
 
-What the script must do:
+- **With addresses to give:** print them, one per line. The `PUT` replaces the source's addresses with them.
+- **With none to give:** print nothing. The `PUT` of an empty body takes the addresses away.
+- **When it can't tell**, for example because the service it asks doesn't answer: fail, and put nothing. The addresses stay, for their `lifetime` if the source has one. With `pipefail`, a failing `curl` before the pipe's end does that for you.
 
-- **With addresses to give:** print them, one per line, and exit 0.
-- **With none to give:** print nothing and exit 0. The addresses go.
-- **When it can't tell**, for example because the service it asks doesn't answer: exit non-zero. The addresses stay until a run tells them again. With `set -euo pipefail`, a failing `curl` does that for you.
-
-A line that isn't an address is an error. One example is the `null` that `jq` prints for a missing field. Use `jq -e`, which exits non-zero there instead.
-
-The image has the [tools](installation.md#with-docker-compose) such scripts usually need.
+A line that isn't an address refuses the update. One example is the `null` that `jq` prints for a missing field: use `jq -e`, which exits non-zero there instead.
