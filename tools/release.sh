@@ -131,7 +131,7 @@ images() {
 		platforms=${platforms:+$platforms,}$platform
 	done
 	mkdir -p "$context/homeassistant"
-	cp homeassistant/run.sh homeassistant/starter.config.yaml "$context/homeassistant/"
+	cp homeassistant/starter.config.yaml "$context/homeassistant/"
 	# The tags the releases have always had: a prerelease, as 1.0.0-rc.1, has its own alone.
 	tags="--tag $IMAGE:v$version --tag $IMAGE:$version"
 	app_tags="--tag $IMAGE-addon:$version"

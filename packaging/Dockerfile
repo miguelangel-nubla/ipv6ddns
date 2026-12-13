@@ -25,7 +25,8 @@ ENTRYPOINT ["ipv6ddns"]
 
 FROM ipv6ddns AS addon
 
-COPY homeassistant/run.sh /run.sh
 COPY homeassistant/starter.config.yaml /usr/share/ipv6ddns/config.yaml
 
-ENTRYPOINT ["/run.sh"]
+# The configuration is config.yaml in the app's folder, addon_configs/<id>_ipv6ddns
+# (app_configs in recent versions), at /config here: the starting one where there is none yet.
+ENTRYPOINT ["ipv6ddns", "--config", "/config/config.yaml", "--starter", "/usr/share/ipv6ddns/config.yaml"]
