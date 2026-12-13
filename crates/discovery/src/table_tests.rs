@@ -1808,7 +1808,7 @@ fn a_router_that_tells_no_mac_is_the_host_that_has_its_address_on_that_link() {
 }
 
 #[test]
-fn a_network_goes_at_once_when_taken_back_and_is_on_its_way_out_when_no_longer_preferred() {
+fn a_network_is_on_its_way_out_when_no_longer_preferred_or_taken_back() {
     let (mut t, now) = table();
     let both = [
         ("2001:db8:1::/64", Some(3600), 600),
@@ -1836,20 +1836,74 @@ fn a_network_goes_at_once_when_taken_back_and_is_on_its_way_out_when_no_longer_p
         panic!("not advertised");
     };
     assert_eq!(*preferred, Some(now + secs(1)));
-    // Taken back by one router: the other tells of it still.
+    // Taken back by one router, whatever preferred time it says with it: it is kept, as the
+    // hosts keep their addresses of it, and is no longer preferred. The other router prefers
+    // the first network still, so that one is not on its way out.
+    t.apply(seen(mac(5), "2001:db8:1::5", ndp(0)), now + secs(2));
+    t.apply(seen(mac(5), "fd00:1::5", ndp(0)), now + secs(2));
+    t.apply(
+        advertised("fe80::1", Some(mac(1)), &[("fd00:1::/64", Some(3600), 600)]),
+        now + secs(2),
+    );
+    let taken_back = now + secs(3);
     let effects = t.apply(
         advertised(
             "fe80::1",
             Some(mac(1)),
-            &[("2001:db8:1::/64", Some(0), 0), ("fd00:1::/64", Some(0), 0)],
+            &[
+                ("2001:db8:1::/64", Some(0), 600),
+                ("fd00:1::/64", Some(0), 600),
+            ],
         ),
-        now + secs(2),
+        taken_back,
     );
     assert!(effects.changed);
     assert_eq!(
         prefixes(&mut t),
-        ["2001:db8:1::/64: advertised by fe80::2 on eth0"]
+        [
+            "2001:db8:1::/64: advertised by fe80::1 on eth0; advertised by fe80::2 on eth0",
+            "fd00:1::/64: advertised by fe80::1 on eth0",
+        ]
     );
+    let snapshot = t.snapshot();
+    let told = &snapshot.prefixes[&network("fd00:1::/64")].told[0];
+    let Teller::Advertised {
+        preferred, valid, ..
+    } = &told.by
+    else {
+        panic!("not advertised");
+    };
+    assert_eq!((*preferred, *valid), (Some(taken_back), Some(taken_back)));
+    assert_eq!(told.expires, Some(taken_back + secs(7200)));
+    let addresses = &snapshot.hosts[&mac(5)].addresses;
+    assert!(addresses[&ip("fd00:1::5")].deprecated);
+    assert!(!addresses[&ip("2001:db8:1::5")].deprecated);
+    // Two hours after it was last taken back, with nothing more heard of it, it goes: an
+    // address a host has of it still is then of no network, and not on its way out.
+    run(&mut t, taken_back + secs(7199));
+    assert!(
+        prefixes(&mut t)
+            .iter()
+            .any(|p| p.starts_with("fd00:1::/64"))
+    );
+    run(&mut t, taken_back + secs(7200));
+    assert!(
+        prefixes(&mut t).is_empty(),
+        "the other router's ended before"
+    );
+    // Advertised again as it was, it is preferred again at once.
+    let again = taken_back + secs(7300);
+    t.apply(seen(mac(5), "fd00:1::5", ndp(0)), again);
+    t.apply(
+        advertised("fe80::1", Some(mac(1)), &[("fd00:1::/64", Some(0), 0)]),
+        again,
+    );
+    assert!(t.snapshot().hosts[&mac(5)].addresses[&ip("fd00:1::5")].deprecated);
+    t.apply(
+        advertised("fe80::1", Some(mac(1)), &[("fd00:1::/64", Some(3600), 600)]),
+        again + secs(1),
+    );
+    assert!(!t.snapshot().hosts[&mac(5)].addresses[&ip("fd00:1::5")].deprecated);
 }
 
 #[test]

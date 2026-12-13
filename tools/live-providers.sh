@@ -357,7 +357,7 @@ if [ -n "${ROUTEROS:-}" ]; then
 	routeros_api interface/wireguard/add -d '{"name":"wg-live"}' >/dev/null
 	routeros_api interface/wireguard/add -d '{"name":"wg-other"}' >/dev/null
 	routeros_api ip/address/add -d '{"address":"192.0.2.1/24","interface":"lan"}' >/dev/null
-	routeros_api ipv6/address/add -d '{"address":"2001:db8:9::1/64","interface":"lan","advertise":"no"}' >/dev/null
+	routeros_api ipv6/address/add -d '{"address":"2001:db8:9::1/64","interface":"lan","advertise":"yes"}' >/dev/null
 	routeros_api ipv6/address/add -d '{"address":"2001:db8:9::2/64","interface":"lan","advertise":"no","disabled":"yes"}' >/dev/null
 	routeros_api ipv6/address/add -d '{"address":"2001:db8:9::3/64","interface":"off","advertise":"no"}' >/dev/null
 	routeros_api ip/address/add -d '{"address":"10.9.0.1/24","interface":"wg-live"}' >/dev/null
