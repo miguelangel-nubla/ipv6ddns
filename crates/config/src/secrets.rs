@@ -41,21 +41,23 @@ impl Sources {
 
 /// Puts the value of each reference in every text of the tree. Before a brace, each pair of
 /// dollar signs is one, so a reference written with two is left as it is, with one.
+/// Each file read, as `${file:}` names it, goes in `read`.
 pub(crate) fn expand(
     value: &mut Value,
     path: &str,
     sources: &Sources,
     problems: &mut Vec<Problem>,
+    read: &mut Vec<PathBuf>,
 ) {
     match value {
-        Value::String(text) => match expand_text(text, sources) {
+        Value::String(text) => match expand_text(text, sources, read) {
             Ok(Some(expanded)) => *text = expanded,
             Ok(None) => {}
             Err(message) => problems.push(Problem::at(path, message)),
         },
         Value::Array(items) => {
             for (i, item) in items.iter_mut().enumerate() {
-                expand(item, &format!("{path}[{i}]"), sources, problems);
+                expand(item, &format!("{path}[{i}]"), sources, problems, read);
             }
         }
         Value::Object(map) => {
@@ -65,14 +67,18 @@ pub(crate) fn expand(
                 } else {
                     format!("{path}.{key}")
                 };
-                expand(item, &path, sources, problems);
+                expand(item, &path, sources, problems, read);
             }
         }
         _ => {}
     }
 }
 
-fn expand_text(text: &str, sources: &Sources) -> Result<Option<String>, String> {
+fn expand_text(
+    text: &str,
+    sources: &Sources,
+    files: &mut Vec<PathBuf>,
+) -> Result<Option<String>, String> {
     if !text.contains(OPEN) {
         return Ok(None);
     }
@@ -97,7 +103,7 @@ fn expand_text(text: &str, sources: &Sources) -> Result<Option<String>, String> 
         })?;
         let inside = &rest[at + OPEN.len()..at + close];
         out.push_str(&match inside.strip_prefix("file:") {
-            Some(path) => read(path, sources)?,
+            Some(path) => read(path, sources, files)?,
             None => variable(inside, sources)?,
         });
         rest = &rest[at + close + 1..];
@@ -115,13 +121,14 @@ fn variable(name: &str, sources: &Sources) -> Result<String, String> {
     (sources.variable)(name).ok_or_else(|| format!("the environment has no variable {name}: set it where ipv6ddns is started, or write the value here"))
 }
 
-fn read(path: &str, sources: &Sources) -> Result<String, String> {
+fn read(path: &str, sources: &Sources, files: &mut Vec<PathBuf>) -> Result<String, String> {
     if path.is_empty() {
         return Err(format!(
             "{OPEN}file:}} names no file: write {OPEN}file:PATH}}"
         ));
     }
     let full = sources.folder.join(path);
+    files.push(full.clone());
     let text = std::fs::read_to_string(&full)
         .map_err(|error| format!("the file {} can't be read: {error}", full.display()))?;
     // Without the line's end a file made with an editor, or with echo, has after its text.
@@ -148,7 +155,7 @@ mod tests {
 
     fn expanded(mut value: Value) -> (Value, Vec<String>) {
         let mut problems = Vec::new();
-        expand(&mut value, "", &sources(), &mut problems);
+        expand(&mut value, "", &sources(), &mut problems, &mut Vec::new());
         (value, problems.iter().map(ToString::to_string).collect())
     }
 
@@ -235,7 +242,7 @@ mod tests {
             reference(""),
         ]);
         let mut problems = Vec::new();
-        expand(&mut value, "", &sources, &mut problems);
+        expand(&mut value, "", &sources, &mut problems, &mut Vec::new());
         let _ = std::fs::remove_file(&file);
         assert_eq!(value[0], "abs");
         assert_eq!(value[1], "a-abs");

@@ -503,7 +503,86 @@ fn the_program_gives_root_up_at_its_start_and_its_state_folder_alone_becomes_its
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(78));
-    assert!(String::from_utf8_lossy(&output.stderr).contains("holds the configuration"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("which ipv6ddns reads as root"));
     assert_eq!(owner(&config), (0, 0));
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Starts the program as root with no capability but those its service and its container
+/// start it with, until it serves its web server, and returns what it became.
+fn start_hardened(config: &std::path::Path, port: u16) -> BTreeMap<String, String> {
+    let mut child = Command::new("setpriv")
+        .args([
+            "--inh-caps=-all",
+            "--bounding-set=-all,+net_raw,+net_bind_service,+setuid,+setgid,+setpcap,+chown",
+            "--",
+            env!("CARGO_BIN_EXE_ipv6ddns"),
+            "--config",
+            config.to_str().unwrap(),
+        ])
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        if let Ok(Some(_)) = child.try_wait() {
+            let mut said = String::new();
+            std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut said).unwrap();
+            panic!("it ended: {said}");
+        }
+        assert!(std::time::Instant::now() < deadline, "it never listened");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let status = status_of(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+    status
+}
+
+#[test]
+fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_would_give_it_more() {
+    let folder = std::env::temp_dir().join(format!("ipv6ddns-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    Command::new("chmod").args(["711", folder.to_str().unwrap()]).status().unwrap();
+    let config = folder.join("config.yaml");
+    let text = "listeners:\n  web:\n    listen:\n      - http://127.0.0.1:18054\nweb:\n  listeners: [web]\nsources:\n  wan:\n    type: push\n    password: s3cret\n";
+    std::fs::write(&config, text).unwrap();
+    // Twice: the second start finds the state folder its user's, mode 700, which root without
+    // CAP_DAC_OVERRIDE can't read.
+    for _ in 0..2 {
+        let status = start_hardened(&config, 18054);
+        assert_eq!(status["Uid"], "65532\t65532\t65532\t65532", "{status:?}");
+        assert_eq!(status["CapEff"], "0000000000002000", "{status:?}");
+        assert_eq!(status["CapBnd"], "0000000000002000", "{status:?}");
+    }
+    std::fs::write(folder.join("state/kept"), "x").unwrap();
+    assert!(start_hardened(&config, 18054)["Uid"].starts_with("65532"));
+
+    let refused = |text: &str, says: &str| {
+        std::fs::write(&config, text).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_ipv6ddns"))
+            .args(["--config", config.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(78), "{stderr}");
+        assert!(stderr.contains(says), "{stderr}");
+    };
+    // A folder of the system, and one others use, with files in it, never become its user's.
+    refused(&format!("{text}state_dir: /var\n"), "a folder of the system");
+    let shared = folder.join("shared");
+    std::fs::create_dir_all(&shared).unwrap();
+    std::fs::write(shared.join("theirs"), "x").unwrap();
+    Command::new("chmod").args(["755", shared.to_str().unwrap()]).status().unwrap();
+    refused(&format!("{text}state_dir: shared\n"), "is not private");
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(std::fs::metadata(shared.join("theirs")).unwrap().uid(), 0);
+    // Nor is a file root reads at the start in the folder its user owns.
+    std::fs::write(folder.join("state/token"), "s3cret").unwrap();
+    refused(
+        &text.replace("password: s3cret", "password: ${file:state/token}"),
+        "which ipv6ddns reads as root",
+    );
     let _ = std::fs::remove_dir_all(&folder);
 }

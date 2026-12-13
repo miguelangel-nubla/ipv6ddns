@@ -92,7 +92,9 @@ state_dir: /var/lib/ipv6ddns
 ```
 
 - **On Linux, the folder is the user's ipv6ddns runs as.** At its start, as root, ipv6ddns makes it and what is in it that user's, unless it already is: see [what it runs as](installation.md#what-it-runs-as). A link in it is left as it is, and so is a file of more than one name, so that nothing outside the folder becomes the user's.
-- **It must not hold the configuration**, as the configuration's own folder would: the user owns what is in it. ipv6ddns refuses such a `state_dir`, and says so.
+- **It must not hold a file root reads at the start**: the configuration, as the configuration's own folder would, a file a [`${file:}`](#secrets) names, or an `identity_file`. The user owns what is in it, and could put another file in its place, or a link to one of root's. ipv6ddns refuses such a `state_dir`, and says which file.
+- **A folder becomes the user's only when it is private, or empty**: one of mode `0700`, as ipv6ddns, systemd's `StateDirectory` and the packages' OpenRC service make it, or a new, empty volume. A `state_dir` that is not private and has files in it, as a folder others use, is refused before anything in it changes: if it is ipv6ddns's own, `chmod 700` it. A folder of the system, as `/var` or `/etc`, is refused always.
+- **What is mounted in it**, and what can't be made the user's, is left as it is, and the log says which.
 - **Each folder above it must let the user through**: a folder above it that is closed to the user, as one of mode `0700`, stops the start, and the log says which. Open it with `chmod o+x`, which lets the user through and read nothing there.
 - **Before 0.35 the files were beside the configuration.** Where `state_dir` is not written and `state` is not there yet, ipv6ddns moves them into `state` at its start, and the log says each.
 

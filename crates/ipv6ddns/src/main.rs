@@ -126,6 +126,9 @@ fn main() -> ExitCode {
 /// What ipv6ddns does as root: its state folder made ready, and, on Linux, root given up for
 /// the user it runs as. It returns what it did, for the log, which starts after it.
 fn start(config: &Config, path: &Path, run_as: &RunAs) -> Result<Vec<String>, String> {
+    // Nothing is done as root that a start which can't give it up would leave done.
+    #[cfg(target_os = "linux")]
+    ipv6ddns::privilege::ready(run_as)?;
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut said = ipv6ddns::privilege::prepare_state(config, &folder_of(path))?;
     #[cfg(target_os = "linux")]
@@ -280,12 +283,16 @@ fn health(url: &str) -> Result<(), String> {
     stream
         .write_all(request.as_bytes())
         .map_err(|error| error.to_string())?;
-    let mut first = [0u8; 12];
+    // "HTTP/1.1 200 ", to the end of the status: of three digits, and then a space or the
+    // line's end.
+    let mut first = [0u8; 13];
     stream
         .read_exact(&mut first)
         .map_err(|error| error.to_string())?;
-    let line = String::from_utf8_lossy(&first);
-    match line.split_whitespace().nth(1) {
+    if !first.starts_with(b"HTTP/1.") || first[8] != b' ' || !matches!(first[12], b' ' | b'\r') {
+        return Err("it answered what is no HTTP".into());
+    }
+    match std::str::from_utf8(&first[9..12]).ok() {
         Some("200") => Ok(()),
         Some(status) => Err(format!("it answered {status}")),
         None => Err("it answered what is no HTTP".into()),

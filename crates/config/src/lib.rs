@@ -55,6 +55,9 @@ pub struct Config {
     /// Whether `state_dir` was written: without it, the files ipv6ddns kept beside the
     /// configuration before 0.35 are moved into `state`.
     pub state_dir_written: bool,
+    /// The files the configuration's `${file:}` read, as root at the start: none of them may
+    /// be in the state folder, which the user ipv6ddns runs as owns.
+    pub files_read: Vec<std::path::PathBuf>,
 }
 
 impl Config {
@@ -73,13 +76,16 @@ impl Config {
             .zones
             .iter_mut()
             .map(|(name, zone)| (format!("zones.{name}"), zone.settings.identity_file_mut()));
+        let mut read = Vec::new();
         for (at, file) in plugins.chain(zones) {
-            if let Some(file) = file
-                && let Err(error) = file.read(folder)
-            {
-                problems.push(format!("{at}.identity_file: {error}"));
+            if let Some(file) = file {
+                read.push(folder.join(&file.path));
+                if let Err(error) = file.read(folder) {
+                    problems.push(format!("{at}.identity_file: {error}"));
+                }
             }
         }
+        self.files_read.extend(read);
         problems
     }
 }

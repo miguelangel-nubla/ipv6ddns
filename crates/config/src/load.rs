@@ -111,7 +111,7 @@ pub(crate) const TOP: &[(&str, &str)] = &[
     ),
     (
         "state_dir",
-        "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as, and must not hold the configuration.",
+        "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as: it must be private, of mode 700, or empty, and hold no file root reads at the start, as the configuration.",
     ),
 ];
 
@@ -132,7 +132,8 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         }]
     })?;
     let mut problems = Vec::new();
-    expand(&mut tree, "", sources, &mut problems);
+    let mut files_read = Vec::new();
+    expand(&mut tree, "", sources, &mut problems, &mut files_read);
 
     let mut top = match tree {
         Value::Object(map) => map,
@@ -367,6 +368,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         homeassistant: device,
         state_dir,
         state_dir_written,
+        files_read,
     })
 }
 
