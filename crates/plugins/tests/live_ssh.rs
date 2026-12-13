@@ -147,7 +147,9 @@ async fn it_logs_in_with_a_key_or_a_password_and_says_which_was_refused() {
     let Some(server) = server() else { return };
     let with_key = Settings {
         password: None,
-        identity_file: Some(server["identity_file"].as_str().unwrap().into()),
+        identity_file: Some(values::KeyFile::new(
+            server["identity_file"].as_str().unwrap(),
+        )),
         ..settings(&server)
     };
     let with_key = read(&with_key).await;

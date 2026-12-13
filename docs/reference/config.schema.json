@@ -57,12 +57,15 @@
                 ]
               },
               "identity_file": {
-                "description": "The file of a private key of the user, tried before the password.",
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
+                "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/KeyFile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "host_key": {
                 "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
@@ -130,12 +133,15 @@
                 ]
               },
               "identity_file": {
-                "description": "The file of a private key of the user, tried before the password.",
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
+                "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/KeyFile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "host_key": {
                 "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
@@ -1093,12 +1099,15 @@
                 ]
               },
               "identity_file": {
-                "description": "The file of a private key of the user, tried before the password.",
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
+                "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/KeyFile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "host_key": {
                 "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
@@ -1846,12 +1855,15 @@
                 ]
               },
               "identity_file": {
-                "description": "The file of a private key of the user, tried before the password.",
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
+                "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/KeyFile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "host_key": {
                 "description": "The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
@@ -1977,7 +1989,7 @@
     },
     "state_dir": {
       "type": "string",
-      "description": "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: the configuration's folder."
+      "description": "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as, and must not hold the configuration."
     }
   },
   "$defs": {
@@ -2147,12 +2159,15 @@
           "description": "The password of the user: not needed with `identity_file`."
         },
         "identity_file": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyFile"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "description": "The file of a private key of the user, tried before the password.",
-          "default": null
+          "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute."
         },
         "host_key": {
           "type": [
@@ -2182,6 +2197,10 @@
     },
     "Secret": {
       "description": "A secret, never shown: best as `${NAME}`, of the environment, or `${file:PATH}`, of a file.",
+      "type": "string"
+    },
+    "KeyFile": {
+      "description": "The path of a file of a private key, relative to the configuration's folder unless absolute: read once, at the start.",
       "type": "string"
     },
     "OwnAddresses": {
@@ -2819,12 +2838,15 @@
           "description": "The password of the user: not needed with `identity_file`."
         },
         "identity_file": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyFile"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "description": "The file of a private key of the user, tried before the password.",
-          "default": null
+          "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute."
         },
         "host_key": {
           "type": [
@@ -3302,12 +3324,15 @@
           "description": "The user's password: not needed with `identity_file`."
         },
         "identity_file": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyFile"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "description": "The file of a private key of the user, tried before the password.",
-          "default": null
+          "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute."
         },
         "host_key": {
           "type": [

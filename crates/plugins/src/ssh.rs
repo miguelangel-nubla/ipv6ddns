@@ -1,12 +1,10 @@
 //! The routers read by a command over SSH: a Linux one, as OpenWrt, and a FreeBSD one, as
 //! pfSense and OPNsense.
 
-use std::path::PathBuf;
-
 use routers::ssh::Ssh;
 use serde::Deserialize;
 use tracing::warn;
-use values::Secret;
+use values::{KeyFile, Secret};
 
 use crate::own::{OwnAddresses, assign};
 use crate::parse::{freebsd, linux};
@@ -24,9 +22,10 @@ pub struct Settings {
     /// The password of the user: not needed with `identity_file`.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The file of a private key of the user, tried before the password.
+    /// The file of a private key of the user, tried before the password: read once, at the
+    /// start, relative to the configuration's folder unless absolute.
     #[serde(default)]
-    pub identity_file: Option<PathBuf>,
+    pub identity_file: Option<KeyFile>,
     /// The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host
     /// that shows none with it. Without it any host is believed, and the log tells the
     /// fingerprint to write here.

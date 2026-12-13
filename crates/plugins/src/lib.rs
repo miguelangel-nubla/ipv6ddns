@@ -90,6 +90,14 @@ pub const TYPES: &[&str] = &["linux", "freebsd", "mikrotik", "unifi"];
 pub const OWN_ADDRESSES: &[&str] = &["linux", "freebsd", "mikrotik"];
 
 impl Settings {
+    /// The file of the private key its SSH login has, read once at the start.
+    pub fn identity_file_mut(&mut self) -> Option<&mut values::KeyFile> {
+        match self {
+            Self::Linux(ssh) | Self::Freebsd(ssh) => ssh.identity_file.as_mut(),
+            Self::Mikrotik(_) | Self::Unifi(_) => None,
+        }
+    }
+
     /// Reads the settings of the plugin of that type: none, of a name that is no type's. The
     /// type's own settings read them, so what is wrong is said at its key.
     pub fn read<'de, D: serde::Deserializer<'de>>(

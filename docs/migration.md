@@ -1,6 +1,20 @@
 # Upgrading to 0.35
 
-ipv6ddns 0.35 runs nothing it doesn't need to: no program of its own, and none of its work as root. `ipv6ddns --check` says what to change in a configuration of before.
+ipv6ddns 0.35 runs nothing it doesn't need to: no program of its own, and none of its work as root. `ipv6ddns --check` says what to change in a configuration of before, and the start moves what it kept by itself.
+
+## It gives root up at its start
+
+On Linux, ipv6ddns starts as root, reads what it needs, and then runs as a user of its own, uid and gid 65532 unless `--user` names another, with `CAP_NET_RAW` and, for a port under 1024, `CAP_NET_BIND_SERVICE`, and nothing else: see [what it runs as](installation.md#what-it-runs-as). What changes:
+
+- **Started without root, it doesn't start**: a binary given `CAP_NET_RAW` with `setcap` and started by another user, as before, starts as root now, and names that user in `--user`.
+- **A certificate you give**, which it reads again when it is renewed, must be readable by its user, or by its group. Its log says which file it can't read.
+- **Each `identity_file`** is read once, at the start, as root: it may stay readable by root alone. A relative path is of the configuration's folder now, as `${file:}`'s, and no longer of the folder ipv6ddns was started in.
+
+## The state folder is state, beside the configuration
+
+Without `state_dir`, what ipv6ddns writes goes in the folder `state`, beside the configuration, and no longer beside the configuration itself: its user owns what is in the state folder, and must not be able to replace the configuration. At the first start, ipv6ddns moves into `state` the files it kept beside the configuration, and the log says each. A `state_dir` that holds the configuration is refused.
+
+A `state_dir` you give stays where it is, and becomes the user's at the first start, with what is in it.
 
 ## Command sources are gone
 
