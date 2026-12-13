@@ -1003,11 +1003,8 @@ plugins:
     host_key: SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8
 sources:
   script:
-    type: command
-    command: ./wan.sh
-    args:
-      - --key
-      - c0mmandkey
+    type: push
+    password: pushp4ssword
   web:
     type: http
     urls:
@@ -1043,7 +1040,7 @@ tasks:
         for said in &shown {
             for secret in [
                 "pl4ginpass",
-                "c0mmandkey",
+                "pushp4ssword",
                 "us3r",
                 "p4ssword",
                 "urlt0ken",

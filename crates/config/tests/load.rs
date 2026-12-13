@@ -661,11 +661,6 @@ sources:
       - 4
       - 6
     every: 1m
-  script:
-    type: command
-    command: ./wan.sh
-    args:
-      - --json
   fixed:
     type: static
     addresses:
@@ -694,14 +689,13 @@ tasks:
 "#;
     let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
     let kinds: Vec<&str> = config.sources.values().map(|s| s.settings.kind()).collect();
-    assert_eq!(kinds, ["dns", "http", "command", "static", "push"]);
+    assert_eq!(kinds, ["dns", "http", "static", "push"]);
     let times = |name: &str| {
         let settings = &config.sources[name].settings;
         settings.every().as_secs()
     };
     assert_eq!(times("wan"), 300);
     assert_eq!(times("both"), 60);
-    assert_eq!(times("script"), 300);
     assert_eq!(config.tasks["web"].sources, ["wan", "fixed"]);
     assert_eq!(
         config.tasks["web"].hosts[0]
@@ -740,12 +734,14 @@ sources:
     addresses:
       - home
   f:
-    type: command
-    command: ./wan.sh
+    type: dns
     every: 10m
     lifetime: 1h
   j:
     type: dns
+  k:
+    type: command
+    command: ./wan.sh
 zones:
   public:
     provider: cloudflare
@@ -805,16 +801,17 @@ tasks:
     assert_eq!(
         problems,
         [
-            "sources.a.type: it is missing: write the source's type, one of static, http, dns, command, push, homeassistant",
-            "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, command, push, homeassistant",
+            "sources.a.type: it is missing: write the source's type, one of static, http, dns, push, homeassistant",
+            "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, push, homeassistant",
             "sources.g,h: the name of a push source is the hostname its router sends: it has no comma, no slash, no backslash and no space around it",
             "sources.c.addresses: there is no such key here: the keys are family, urls, every",
             "sources.d.family: 5 is no family of addresses: write 4 or 6",
             "sources.e.addresses: \"home\" is not an address: write it as 203.0.113.5 or 2001:db8::1",
-            "sources.f.lifetime: there is no such key here: the keys are command, args, every",
+            "sources.f.lifetime: there is no such key here: the keys are family, every",
+            "sources.k.type: command sources are gone: ipv6ddns runs no program. Make the source type: push, and send what the script prints to its /push/<source>, from cron or a timer, as docs/migration.md says under \"Upgrading to 0.35\"",
             "sources.i.password: it is missing, and no key's permission of addresses names the source: write the password its router sends, or such a permission",
             "tasks.none.hosts: it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:",
-            "tasks.other.sources[0]: there is no source wan: the sources are a, b, g,h, i, c, d, e, f, j",
+            "tasks.other.sources[0]: there is no source wan: the sources are a, b, g,h, i, c, d, e, f, j, k",
             "tasks.rule.hosts[0].address.prefix.source: the source j is of type dns, which has no prefix: only a push source has one, sent by its router",
             "tasks.rule.hosts[1].address.prefix.plugin: there is no plugin router: there are no plugins: write one under plugins:",
             "tasks.rule.hosts[1].address.prefix.source: there is no source lan: write the name of a push source of sources:",
