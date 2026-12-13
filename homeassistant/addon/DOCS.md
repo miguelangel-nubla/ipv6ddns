@@ -200,6 +200,11 @@ certificates:
     key: /ssl/privkey.pem
 ```
 
+The app reads the two files as its user, uid 65532, as it reads them again
+when they are renewed: see
+[what it runs as](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/installation.md#what-it-runs-as).
+A key readable by root alone stops its start, and the log says which file.
+
 The certificate must be for the name the clients use, such as
 `dns.lan.example.com`: ask the Let's Encrypt app for it with its DNS
 challenge. Or let ipv6ddns get it and renew it itself, with

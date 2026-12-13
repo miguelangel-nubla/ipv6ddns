@@ -161,24 +161,38 @@ services:
     restart: unless-stopped
     command:
       - "--config"
-      - "/config.yaml"
+      - "/config/config.yaml"
     volumes:
-      - ./config.yaml:/config.yaml:ro
+      - ./config:/config
     environment:
       CLOUDFLARE_TOKEN: ${CLOUDFLARE_TOKEN}
+    # It starts as root, and gives root up at once: these are what it needs for that, and the
+    # two it keeps. NET_BIND_SERVICE is for a port under 1024, as a resolver's 53.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+      - NET_BIND_SERVICE
+      - SETUID
+      - SETGID
+      - SETPCAP
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
     healthcheck:
       test:
         - "CMD"
-        - "curl"
-        - "-fsS"
+        - "/usr/local/bin/ipv6ddns"
+        - "--health"
         - "http://127.0.0.1:8053/healthz"
 ```
 
-The health check needs to reach the web server at `127.0.0.1:8053`, so give the web server a listener with `http://8053` or `http://127.0.0.1:8053`.
+`./config` has `config.yaml`, readable by root alone (`chmod 600`), and the files it names. ipv6ddns keeps what it writes in `./config/state`, the [state folder](configuration.md#state), which it makes its user's, uid 65532, at its start.
 
-The image includes `bash`, `curl`, `jq`, `dig`, `ping` and `ip`, for the scripts that [command sources](sources.md) run.
-
-A configuration mounted read-only needs a [`state_dir`](configuration.md#state) of a writable volume for what ipv6ddns keeps, or nothing to keep.
+- **The image is ipv6ddns alone**, with the certificates the system trusts: no shell, no `curl`, nothing a break-in could use. The health check is ipv6ddns's own `--health`, which asks the web server, so give the web server a listener with `http://8053` or `http://127.0.0.1:8053`.
+- **What it runs as:** root at its start, and then uid and gid 65532 with `CAP_NET_RAW`, and `CAP_NET_BIND_SERVICE` for a port under 1024 on the host's network: see [what it runs as](#what-it-runs-as). Don't give the container a `user:`: it must start as root to read root's files and give that up. `SETUID` and `SETGID` change its user, `SETPCAP` empties its bounding set, and `CHOWN` makes the state folder its user's when it isn't yet. None of them is left after its start.
+- **A configuration mounted read-only**, as a secret, needs a [`state_dir`](configuration.md#state) of a writable volume, outside it.
 
 To make the container a [Home Assistant](home-assistant-integration.md) device, give it the device's key yourself. Generate the key once with `openssl rand -base64 32`. Then pass it in the container's environment, as `HOMEASSISTANT_KEY: ${HOMEASSISTANT_KEY}` next to the token, and use it in the configuration:
 

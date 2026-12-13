@@ -27,6 +27,15 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
     let flags = Flags::parse();
+    if let Some(url) = flags.health.as_deref() {
+        return match health(url) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(problem) => {
+                eprintln!("ipv6ddns: {url}: {problem}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if let (Some(config), Some(starter)) = (&flags.config, &flags.starter)
         && let Err(problem) = write_starter(config, starter)
     {
@@ -127,14 +136,19 @@ fn start(config: &Config, path: &Path, run_as: &RunAs) -> Result<Vec<String>, St
             given.uid,
             given.gid,
             given.kept.join(" and "),
-            if given.owned > 0 {
-                format!(
-                    "; {} files and folders of {} made its own",
-                    given.owned,
+            // The count is of the folder and of what is in it.
+            match given.owned {
+                0 => String::new(),
+                1 => format!("; {} made its own", config.state_dir.display()),
+                2 => format!(
+                    "; {} made its own, and the one file or folder in it",
                     config.state_dir.display()
-                )
-            } else {
-                String::new()
+                ),
+                owned => format!(
+                    "; {} made its own, and the {} files and folders in it",
+                    config.state_dir.display(),
+                    owned - 1
+                ),
             }
         ));
         for left in given.left {
@@ -222,6 +236,59 @@ fn explain(config: &Config, query: &str) -> ExitCode {
             eprintln!("ipv6ddns: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// How long the health check waits for the answer, all of it.
+const HEALTH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Asks a web server of http:// for that URL, and whether it answered 200. No TLS, no
+/// redirect: the health check asks its own machine's web server.
+fn health(url: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::net::ToSocketAddrs;
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or("the URL is of http://, as http://127.0.0.1:8053/healthz")?;
+    let (host, path) = rest
+        .split_once('/')
+        .map_or((rest, "/".to_string()), |(host, path)| {
+            (host, format!("/{path}"))
+        });
+    let at = if host
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
+        && !host.ends_with(']')
+    {
+        host.to_string()
+    } else {
+        format!("{host}:80")
+    };
+    let address = at
+        .to_socket_addrs()
+        .map_err(|error| error.to_string())?
+        .next()
+        .ok_or("the host has no address")?;
+    let mut stream = std::net::TcpStream::connect_timeout(&address, HEALTH_WAIT)
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_read_timeout(Some(HEALTH_WAIT))
+        .and_then(|()| stream.set_write_timeout(Some(HEALTH_WAIT)))
+        .map_err(|error| error.to_string())?;
+    // In one write: a request in pieces is read in pieces.
+    let request = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| error.to_string())?;
+    let mut first = [0u8; 12];
+    stream
+        .read_exact(&mut first)
+        .map_err(|error| error.to_string())?;
+    let line = String::from_utf8_lossy(&first);
+    match line.split_whitespace().nth(1) {
+        Some("200") => Ok(()),
+        Some(status) => Err(format!("it answered {status}")),
+        None => Err("it answered what is no HTTP".into()),
     }
 }
 
@@ -360,6 +427,37 @@ async fn wait_for_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_health_check_is_well_of_200_alone() {
+        let serve = |status: &'static str| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut asked = [0u8; 256];
+                let read = stream.read(&mut asked).unwrap();
+                assert!(
+                    String::from_utf8_lossy(&asked[..read])
+                        .starts_with("GET /healthz HTTP/1.0\r\n")
+                );
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+            });
+            format!("http://127.0.0.1:{port}/healthz")
+        };
+        assert_eq!(health(&serve("200 OK")), Ok(()));
+        assert_eq!(
+            health(&serve("503 Service Unavailable")),
+            Err("it answered 503".into())
+        );
+        assert!(health("https://127.0.0.1/healthz").is_err());
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert!(health(&format!("http://{closed}/healthz")).is_err());
+    }
 
     #[test]
     fn a_starter_is_written_where_there_is_no_configuration_and_never_over_one() {
