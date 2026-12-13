@@ -19,6 +19,11 @@ pub struct Flags {
     /// gid after a colon. Never root.
     #[arg(long, value_name = "USER", default_value = crate::privilege::DEFAULT_USER)]
     pub user: String,
+    /// Ask a running ipv6ddns's web server whether it is well, as http://127.0.0.1:8053/healthz,
+    /// and end with 0 when it answers 200: a container's health check, which has no curl. It
+    /// reads no configuration.
+    #[arg(long, value_name = "URL", conflicts_with_all = ["config", "check", "live", "explain", "starter"])]
+    pub health: Option<String>,
     /// Read the configuration, tell what is wrong with it, and end without starting.
     #[arg(long)]
     pub check: bool,

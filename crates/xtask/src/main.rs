@@ -340,7 +340,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             entry,
-            r#"ENTRYPOINT ["ipv6ddns", "--config", "/config/config.yaml", "--starter", "/usr/share/ipv6ddns/config.yaml"]"#
+            r#"ENTRYPOINT ["/usr/local/bin/ipv6ddns", "--config", "/config/config.yaml", "--starter", "/usr/share/ipv6ddns/config.yaml"]"#
         );
         let docs = std::fs::read_to_string(root().join("homeassistant/addon/DOCS.md")).unwrap();
         for line in [
