@@ -18,7 +18,7 @@ The configuration file is YAML. Every text takes `${NAME}`, an environment varia
 | [`blocklists`](#blocklists) | by name | Lists of names that resolvers answer as blocked, of ads, trackers or malware: by a name of your choice, which a resolver's block names. |
 | [`certificates`](#certificates) | by name | The certificates the encrypted listeners show: of files, or got from Let's Encrypt by ACME. By a name of your choice. |
 | [`tasks`](#tasks) | by name | Which hosts' addresses go to which names: by a name of your choice. A task without hosts takes those of its sources alone. |
-| [`web`](#web) | object | The web server: the report, /status.json, /metrics, and /nic/update for the push sources. |
+| [`web`](#web) | object | The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources. |
 | [`homeassistant`](#homeassistant) | object | Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems. |
 | `state_dir` | string | The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: the configuration's folder. |
 
@@ -199,12 +199,12 @@ The addresses a program prints, one on each line. What it printed stays while it
 
 ### type: push
 
-The addresses a router sends, as it would to a DynDNS service, to the web server's `/nic/update`, or by a dynamic update of a resolver: the name it sends is the source's.
+The addresses a router sends, as it would to a DynDNS service, to the web server's `/nic/update`, a script puts at `/push/<source>`, or a dynamic update of a resolver sends: the name it sends is the source's.
 
 | Key | Takes | |
 |---|---|---|
 | `type` | string | **Required:** `push`. |
-| `password` | secret | What the router sends as its password: the name it sends is the source's. Without it, the source takes the updates of a key alone, and none at the web server. |
+| `password` | secret | What the router sends as its password, or a script as its token: the name it sends is the source's. Without it, the source takes the updates of a key alone, and none at the web server. |
 | `lifetime` | duration | How long an address stays without being sent again: until the next update, without it, as some routers send only when the address changes. |
 
 ### type: homeassistant
@@ -478,7 +478,7 @@ The same keys as [`seen`](#seen).
 
 `web`
 
-The web server: the report, /status.json, /metrics, and /nic/update for the push sources.
+The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources.
 
 | Key | Takes | |
 |---|---|---|

@@ -458,14 +458,14 @@
           },
           {
             "title": "push",
-            "description": "The addresses a router sends, as it would to a DynDNS service, to the web server's\n`/nic/update`, or by a dynamic update of a resolver: the name it sends is the source's.",
+            "description": "The addresses a router sends, as it would to a DynDNS service, to the web server's\n`/nic/update`, a script puts at `/push/<source>`, or a dynamic update of a resolver sends:\nthe name it sends is the source's.",
             "type": "object",
             "properties": {
               "type": {
                 "const": "push"
               },
               "password": {
-                "description": "What the router sends as its password: the name it sends is the source's. Without it,\nthe source takes the updates of a key alone, and none at the web server.",
+                "description": "What the router sends as its password, or a script as its token: the name it sends is\nthe source's. Without it, the source takes the updates of a key alone, and none at the\nweb server.",
                 "anyOf": [
                   {
                     "$ref": "#/$defs/Secret"
@@ -2007,7 +2007,7 @@
     },
     "web": {
       "$ref": "#/$defs/WebSection",
-      "description": "The web server: the report, /status.json, /metrics, and /nic/update for the push sources."
+      "description": "The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources."
     },
     "homeassistant": {
       "$ref": "#/$defs/HomeAssistantSection",
@@ -2485,7 +2485,7 @@
               "type": "null"
             }
           ],
-          "description": "What the router sends as its password: the name it sends is the source's. Without it,\nthe source takes the updates of a key alone, and none at the web server."
+          "description": "What the router sends as its password, or a script as its token: the name it sends is\nthe source's. Without it, the source takes the updates of a key alone, and none at the\nweb server."
         },
         "lifetime": {
           "anyOf": [
@@ -2499,7 +2499,7 @@
           "description": "How long an address stays without being sent again: until the next update, without it,\nas some routers send only when the address changes."
         }
       },
-      "description": "The addresses a router sends, as it would to a DynDNS service, to the web server's\n`/nic/update`, or by a dynamic update of a resolver: the name it sends is the source's."
+      "description": "The addresses a router sends, as it would to a DynDNS service, to the web server's\n`/nic/update`, a script puts at `/push/<source>`, or a dynamic update of a resolver sends:\nthe name it sends is the source's."
     },
     "HomeAssistant": {
       "type": "object",
