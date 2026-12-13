@@ -35,10 +35,17 @@ pkgs.testers.runNixOSTest {
         f"curl -fsS http://127.0.0.1:8053/status.json | grep -i '{mac}'", timeout=180
     )
 
-    # Its limits are the unit's of the packages, which it runs by: the two capabilities, and a
+    # Its limits are the unit's of the packages, which it runs by: what it starts with, and a
     # file system it can't write, but for its state.
     capabilities = machine.succeed("systemctl show ipv6ddns.service -p CapabilityBoundingSet --value").split()
-    assert sorted(capabilities) == ["cap_net_bind_service", "cap_net_raw"], capabilities
+    assert sorted(capabilities) == ["cap_chown", "cap_net_bind_service", "cap_net_raw", "cap_setgid", "cap_setpcap", "cap_setuid"], capabilities
+    # And it gave root up for its user, with raw sockets alone, which nothing gives back.
+    process = machine.succeed("cat /proc/$(systemctl show -P MainPID ipv6ddns.service)/status")
+    uid = machine.succeed("id -u ipv6ddns").strip()
+    assert f"Uid:\t{uid}\t{uid}\t{uid}\t{uid}\n" in process, process
+    for line in ["CapEff:\t0000000000002000", "CapPrm:\t0000000000002000", "CapBnd:\t0000000000002000", "NoNewPrivs:\t1"]:
+        assert line in process, process
+    assert machine.succeed("stat -c %U /var/lib/ipv6ddns").strip() == "ipv6ddns"
     assert machine.succeed("systemctl show ipv6ddns.service -p ProtectSystem --value").strip() == "strict"
     assert machine.succeed("systemctl show ipv6ddns.service -p NoNewPrivileges --value").strip() == "yes"
     machine.succeed("systemctl cat ipv6ddns.service | grep -q 'man:ipv6ddns(1)'")

@@ -31,6 +31,16 @@ contents:
   - src: packaging/ipv6ddns.service
     dst: /usr/lib/systemd/system/ipv6ddns.service
     packager: archlinux
+  # The user it runs as, which systemd-sysusers makes: and on Alpine, apk-user.sh.
+  - src: packaging/ipv6ddns.sysusers
+    dst: /usr/lib/sysusers.d/ipv6ddns.conf
+    packager: deb
+  - src: packaging/ipv6ddns.sysusers
+    dst: /usr/lib/sysusers.d/ipv6ddns.conf
+    packager: rpm
+  - src: packaging/ipv6ddns.sysusers
+    dst: /usr/lib/sysusers.d/ipv6ddns.conf
+    packager: archlinux
   - src: packaging/ipv6ddns.openrc
     dst: /etc/init.d/ipv6ddns
     packager: apk
@@ -59,6 +69,7 @@ scripts:
 overrides:
   apk:
     scripts:
+      preinstall: packaging/apk-user.sh
       postinstall: packaging/apk-postinstall.sh
       preremove: packaging/apk-preremove.sh
   archlinux:
@@ -68,6 +79,7 @@ overrides:
       postremove: packaging/arch-postremove.sh
 apk:
   scripts:
+    preupgrade: packaging/apk-user.sh
     postupgrade: packaging/apk-postupgrade.sh
 archlinux:
   scripts:

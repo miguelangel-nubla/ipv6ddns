@@ -51,7 +51,7 @@ On Linux, ipv6ddns starts as root, and gives root up at once, before it opens a 
 The log says what it became: `runs as uid 65532 and gid 65532, with CAP_NET_RAW`. `grep -E 'Uid|Cap|NoNewPrivs' /proc/$(pidof ipv6ddns)/status` shows it.
 
 - **Started without root,** it doesn't start, and says so. So does a start without the capabilities it keeps, as a container started with fewer.
-- **What it reads while it runs** must be readable by its user: the files of a [certificate you give](resolver.md#the-certificate-it-shows), which it reads again when they are renewed. Give the user, or its group, read access to them.
+- **What it reads while it runs** must be readable by its user: the files of a [certificate you give](resolver.md#the-certificate-it-shows), which it reads again when they are renewed. Give the user, or one of its groups, read access to them. A user given by name keeps the groups the system gives it, as `ssl-cert` on Debian: `sudo usermod -aG ssl-cert ipv6ddns`. One given by number has its own group alone.
 - **The state folder must not hold the configuration**: the user owns what is in it, and could put a configuration of its own in place of the one root reads at the next start. ipv6ddns refuses one that does.
 
 ## What discovery needs
@@ -83,8 +83,10 @@ The packages, and Homebrew, install ipv6ddns as a service, with a starting confi
 - **A failure restarts it**, 5 seconds later, under systemd and OpenRC: as when a port it listens on is another program's. A configuration it can't use ends it with the exit code 78. systemd doesn't restart it then, as it would fail again: the error is in the log, and the service starts again once you fix the configuration and restart it. OpenRC restarts it either way.
 - **An upgrade** keeps your configuration, and restarts the service if it runs.
 - **A removal** stops the service and leaves the configuration you changed.
-- **Under systemd, the service runs as root with two capabilities only**, `CAP_NET_RAW` for discovery and `CAP_NET_BIND_SERVICE` for a [resolver](resolver.md) on port 53. The file system is read-only to it, except `/etc/ipv6ddns`, where it keeps [what it writes](configuration.md#state), and `/var/lib/ipv6ddns`, for a [`state_dir`](configuration.md#state) there. A [`command` source](sources.md) runs inside those limits. To loosen them, use `sudo systemctl edit ipv6ddns` rather than editing the unit, which an upgrade replaces.
-- **Under OpenRC, and with Homebrew, the service runs as root**, without those limits. OpenRC makes `/var/lib/ipv6ddns` for it, as systemd does. On macOS, raw sockets are root's alone.
+- **The service runs as the user `ipv6ddns`**, which the package makes, a system user with no home and no login. It starts as root, and gives root up at once, `--user ipv6ddns`, keeping `CAP_NET_RAW` for discovery and `CAP_NET_BIND_SERVICE` for a [resolver](resolver.md) on port 53, and nothing else: see [what it runs as](#what-it-runs-as). Under systemd and OpenRC alike.
+- **Under systemd, it starts with what it needs for that alone**: the two it keeps, and `CAP_SETUID`, `CAP_SETGID`, `CAP_SETPCAP` and `CAP_CHOWN`, which it gives up with root. The file system is read-only to it, except `/etc/ipv6ddns`, where its [state folder](configuration.md#state) is, `/etc/ipv6ddns/state`, and `/var/lib/ipv6ddns`, for a [`state_dir`](configuration.md#state) there. To loosen them, use `sudo systemctl edit ipv6ddns` rather than editing the unit, which an upgrade replaces.
+- **OpenRC makes `/var/lib/ipv6ddns`** for it, the user's, as systemd does.
+- **With Homebrew, the service runs as root**: macOS gives raw sockets to root alone, and ipv6ddns gives root up on Linux alone.
 
 The packages have no repository yet, so `apt`, `dnf`, `pacman` and `apk` don't upgrade them by themselves: install the new release's package over the old one.
 
@@ -188,7 +190,7 @@ services:
         - "http://127.0.0.1:8053/healthz"
 ```
 
-`./config` has `config.yaml`, readable by root alone (`chmod 600`), and the files it names. ipv6ddns keeps what it writes in `./config/state`, the [state folder](configuration.md#state), which it makes its user's, uid 65532, at its start.
+`./config` has `config.yaml`, readable by root alone (`chmod 600`), and the files it names. The folder and the files are root's, `sudo chown -R root: config`: root in the container has no right to read another user's files, nor to write in their folders. ipv6ddns keeps what it writes in `./config/state`, the [state folder](configuration.md#state), which it makes its user's, uid 65532, at its start.
 
 - **The image is ipv6ddns alone**, with the certificates the system trusts: no shell, no `curl`, nothing a break-in could use. The health check is ipv6ddns's own `--health`, which asks the web server, so give the web server a listener with `http://8053` or `http://127.0.0.1:8053`.
 - **What it runs as:** root at its start, and then uid and gid 65532 with `CAP_NET_RAW`, and `CAP_NET_BIND_SERVICE` for a port under 1024 on the host's network: see [what it runs as](#what-it-runs-as). Don't give the container a `user:`: it must start as root to read root's files and give that up. `SETUID` and `SETGID` change its user, `SETPCAP` empties its bounding set, and `CHOWN` makes the state folder its user's when it isn't yet. None of them is left after its start.
