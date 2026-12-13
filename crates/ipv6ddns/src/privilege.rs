@@ -24,6 +24,8 @@ pub const DEFAULT_USER: &str = "65532:65532";
 pub struct RunAs {
     pub uid: u32,
     pub gid: u32,
+    /// The user's name, of one given by name: its groups are kept too.
+    pub name: Option<String>,
     /// As `--user` gave it, for what is said of it.
     pub written: String,
 }
@@ -37,11 +39,11 @@ impl RunAs {
             Some((user, group)) => (user, Some(group)),
             None => (written, None),
         };
-        let (uid, named_gid) = match user.parse::<u32>() {
-            Ok(uid) => (uid, None),
+        let (uid, named_gid, name) = match user.parse::<u32>() {
+            Ok(uid) => (uid, None, None),
             Err(_) => {
                 let (uid, gid) = lookup(user)?;
-                (uid, Some(gid))
+                (uid, Some(gid), Some(user.to_string()))
             }
         };
         let gid = match group {
@@ -58,6 +60,7 @@ impl RunAs {
         Ok(Self {
             uid,
             gid,
+            name,
             written: written.to_string(),
         })
     }
@@ -137,11 +140,9 @@ pub fn prepare_state(config: &Config, folder: &Path) -> Result<Vec<String>, Stri
             .into_iter()
             .flatten()
             {
-                if let Ok(inside) = file.strip_prefix(state)
-                    && let Some(std::path::Component::Normal(top)) = inside.components().next()
-                {
-                    let before = folder.join(top);
-                    if before.exists() && !moving.contains(&before) {
+                if let Ok(inside) = file.strip_prefix(state) {
+                    let before = folder.join(inside);
+                    if before.is_file() && !moving.contains(&before) {
                         moving.push(before);
                     }
                 }
@@ -151,10 +152,14 @@ pub fn prepare_state(config: &Config, folder: &Path) -> Result<Vec<String>, Stri
     }
     make_folder(state)?;
     for from in moving {
-        let Some(name) = from.file_name() else {
+        // Where it was, beside the configuration, is where it goes, in the state folder.
+        let Ok(inside) = from.strip_prefix(folder) else {
             continue;
         };
-        let to = state.join(name);
+        let to = state.join(inside);
+        if let Some(parent) = to.parent() {
+            make_folder(parent)?;
+        }
         std::fs::rename(&from, &to).map_err(|error| {
             format!(
                 "{} can't be moved to {}, the state folder now: {error}. Move it by hand, or write state_dir: with the configuration's folder's place",
@@ -163,6 +168,14 @@ pub fn prepare_state(config: &Config, folder: &Path) -> Result<Vec<String>, Stri
             )
         })?;
         done.push(format!("{} moved to {}", from.display(), to.display()));
+        // A folder of tls the move left empty goes too.
+        let mut above = from.parent();
+        while let Some(parent) = above
+            && parent != folder
+            && std::fs::remove_dir(parent).is_ok()
+        {
+            above = parent.parent();
+        }
     }
     Ok(done)
 }
@@ -207,7 +220,7 @@ pub struct GivenUp {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux::give_up;
+pub use linux::{give_up, ready};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -222,7 +235,7 @@ mod linux {
     use nix::dir::Dir;
     use nix::fcntl::{AtFlags, OFlag, openat};
     use nix::sys::stat::{Mode, SFlag, fstat};
-    use nix::unistd::{Gid, Uid, fchownat, setgroups, setresgid, setresuid};
+    use nix::unistd::{Gid, Uid, fchownat, getgrouplist, setgroups, setresgid, setresuid};
 
     use super::{GivenUp, RunAs, ports};
 
@@ -230,6 +243,15 @@ mod linux {
     /// file, which the state folder must not hold. It runs while the process has one thread:
     /// capabilities are a thread's own, and each thread started before would keep root's.
     pub fn give_up(config: &Config, config_path: &Path, run_as: &RunAs) -> Result<GivenUp, String> {
+        ready(run_as)?;
+        apart(config, config_path)?;
+        let (owned, left) = own(&config.state_dir, run_as)?;
+        drop_to(config, run_as, owned, left)
+    }
+
+    /// Whether root can be given up: before anything is done as root, as the files of before
+    /// moved into the state folder.
+    pub fn ready(run_as: &RunAs) -> Result<(), String> {
         if !Uid::effective().is_root() {
             return Err(format!(
                 "ipv6ddns starts as root, and gives that up at once for the user it runs as, {}: start it as root, as its service, its image and Home Assistant's app do. It runs as uid {} now",
@@ -244,9 +266,15 @@ mod linux {
                 threads.map_or_else(|| "an unknown number".to_string(), |n| n.to_string())
             ));
         }
-        apart(&config.state_dir, config_path)?;
-        let (owned, left) = own(&config.state_dir, run_as)?;
+        Ok(())
+    }
 
+    fn drop_to(
+        config: &Config,
+        run_as: &RunAs,
+        owned: usize,
+        left: Vec<String>,
+    ) -> Result<GivenUp, String> {
         // Discovery's sockets, always: NDP's and ARP's. And the ports under the first one the
         // kernel lets any user open, of a listener that has one.
         let mut needed = HashSet::from([Capability::CAP_NET_RAW]);
@@ -302,7 +330,23 @@ mod linux {
         // Kept across the change of user, which would clear them all, and then left alone.
         nix::sys::prctl::set_keepcaps(true).map_err(|error| failed("keeping them", &error))?;
         let (uid, gid) = (Uid::from_raw(run_as.uid), Gid::from_raw(run_as.gid));
-        setgroups(&[]).map_err(|error| failed("its groups", &error))?;
+        // A user given by name keeps the groups the system gives it, as ssl-cert for the keys
+        // of certificates; one given by number, none but its own.
+        let groups = match &run_as.name {
+            Some(name) => {
+                let name = std::ffi::CString::new(name.as_str())
+                    .map_err(|error| failed("its groups", &error))?;
+                getgrouplist(&name, gid).map_err(|error| failed("its groups", &error))?
+            }
+            None => Vec::new(),
+        };
+        if groups.iter().any(|group| group.as_raw() == 0) {
+            return Err(format!(
+                "--user {}: the user is of root's group, which ipv6ddns gives up at its start: take it out of that group",
+                run_as.written
+            ));
+        }
+        setgroups(&groups).map_err(|error| failed("its groups", &error))?;
         setresgid(gid, gid, gid).map_err(|error| failed("its group", &error))?;
         setresuid(uid, uid, uid).map_err(|error| failed("its user", &error))?;
         nix::sys::prctl::set_keepcaps(false).map_err(|error| failed("keeping them", &error))?;
@@ -352,22 +396,46 @@ mod linux {
             .ok()
     }
 
-    /// Refuses a state folder that holds the configuration: the user ipv6ddns runs as owns
-    /// what is in it, and could put a configuration of its own in the place of the one root
-    /// reads at the next start.
-    fn apart(state: &Path, config_path: &Path) -> Result<(), String> {
-        let (Ok(state), Ok(config)) = (
-            std::fs::canonicalize(state),
-            std::fs::canonicalize(config_path),
-        ) else {
-            return Ok(());
-        };
-        if config.starts_with(&state) {
+    /// The folders a state folder can't be: those of the system, which would become the
+    /// user's with all that is in them.
+    const SYSTEM: &[&str] = &[
+        "/", "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/media", "/mnt", "/opt",
+        "/proc", "/root", "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var", "/var/lib",
+        "/var/tmp",
+    ];
+
+    /// Refuses a state folder that holds a file root reads at the start, the configuration
+    /// and what its `${file:}` and `identity_file` name: the user ipv6ddns runs as owns what
+    /// is in it, and could put a file of its own, or a link to one of root's, in its place for
+    /// the next start. A file is where its folder is, and not where it links to.
+    fn apart(config: &Config, config_path: &Path) -> Result<(), String> {
+        let state = std::fs::canonicalize(&config.state_dir)
+            .map_err(|error| format!("state_dir: {}: {error}", config.state_dir.display()))?;
+        if SYSTEM.iter().any(|system| state == Path::new(system)) {
             return Err(format!(
-                "state_dir: {} holds the configuration, {}, and the user ipv6ddns runs as owns what is in it: give a folder of its own, as the default, state, beside the configuration",
-                state.display(),
-                config.display()
+                "state_dir: {} is a folder of the system, which would become the user's ipv6ddns runs as: give a folder of its own, as the default, state, beside the configuration",
+                state.display()
             ));
+        }
+        let place = |file: &Path| -> Option<std::path::PathBuf> {
+            let parent = match file.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent,
+                _ => Path::new("."),
+            };
+            Some(std::fs::canonicalize(parent).ok()?.join(file.file_name()?))
+        };
+        for file in
+            std::iter::once(config_path).chain(config.files_read.iter().map(|f| f.as_path()))
+        {
+            if let Some(place) = place(file)
+                && place.starts_with(&state)
+            {
+                return Err(format!(
+                    "state_dir: {} holds {}, which ipv6ddns reads as root at its start, and the user it runs as owns what is in it: give a folder of its own, as the default, state, beside the configuration, and keep the file out of it",
+                    state.display(),
+                    file.display()
+                ));
+            }
         }
         Ok(())
     }
@@ -379,9 +447,11 @@ mod linux {
     /// wrote all that is in it as that user, and root needs no right to read what it owns.
     fn own(state: &Path, run_as: &RunAs) -> Result<(usize, Vec<String>), String> {
         let (uid, gid) = (Uid::from_raw(run_as.uid), Gid::from_raw(run_as.gid));
+        // A handle that reads nothing first: root, without CAP_DAC_OVERRIDE as its service and
+        // its container start it, can't read the folder it gave its user at the last start.
         let top = nix::fcntl::open(
             state,
-            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+            OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
             Mode::empty(),
         )
         .map_err(|error| {
@@ -394,8 +464,43 @@ mod linux {
         if stat.st_uid == uid.as_raw() && stat.st_gid == gid.as_raw() {
             return Ok((0, Vec::new()));
         }
+        let readable = openat(
+            top.as_fd(),
+            ".",
+            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| {
+            format!(
+                "state_dir: {} is another user's, uid {}, and can't be read to be made the user's, {}: {error}. Make it that user's, or root's",
+                state.display(),
+                stat.st_uid,
+                run_as.written
+            )
+        })?;
+        // A folder becomes the user's with what is in it only when it is private, as ipv6ddns,
+        // systemd's StateDirectory and OpenRC make it, or empty, as a new volume: a state_dir
+        // written by mistake, as a folder others use, is refused before anything in it changes.
+        if stat.st_mode & 0o077 != 0 && !names(&readable)?.is_empty() {
+            return Err(format!(
+                "state_dir: {} is not private, of mode {:o}, and has files in it: ipv6ddns makes a folder its user's, {}, with what is in it, only when its mode is 700 or it is empty, so that a folder others use doesn't become it. If it is ipv6ddns's own: chmod 700 it",
+                state.display(),
+                stat.st_mode & 0o7777,
+                run_as.written
+            ));
+        }
         let (mut owned, mut left) = (0, Vec::new());
-        walk(top, state, uid, gid, &mut owned, &mut left, 0).map_err(|error| {
+        walk(
+            readable,
+            state,
+            stat.st_dev,
+            uid,
+            gid,
+            &mut owned,
+            &mut left,
+            0,
+        )
+        .map_err(|error| {
             format!(
                 "state_dir: {} can't be made the user's, {}: {error}",
                 state.display(),
@@ -421,9 +526,28 @@ mod linux {
         .map_err(|error| error.to_string())
     }
 
+    /// The names in a folder, of a handle that reads it.
+    fn names(folder: &OwnedFd) -> Result<Vec<std::ffi::OsString>, String> {
+        let dup = folder
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|error| error.to_string())?;
+        let mut dir = Dir::from_fd(dup).map_err(|error| error.to_string())?;
+        Ok(dir
+            .iter()
+            .flatten()
+            .map(|entry| std::ffi::OsStr::from_bytes(entry.file_name().to_bytes()).to_owned())
+            .filter(|name| name != "." && name != "..")
+            .collect())
+    }
+
+    /// Only the top folder's failures stop the start: one of what is in it is left as it is,
+    /// and the log says which and why.
+    #[allow(clippy::too_many_arguments)]
     fn walk(
         folder: OwnedFd,
         path: &Path,
+        device: u64,
         uid: Uid,
         gid: Gid,
         owned: &mut usize,
@@ -439,18 +563,7 @@ mod linux {
             left.push(format!("{}: deeper than {DEEPEST} folders", path.display()));
             return Ok(());
         }
-        let names: Vec<std::ffi::OsString> = {
-            let dup = folder
-                .as_fd()
-                .try_clone_to_owned()
-                .map_err(|error| error.to_string())?;
-            let mut dir = Dir::from_fd(dup).map_err(|error| error.to_string())?;
-            dir.iter()
-                .flatten()
-                .map(|entry| std::ffi::OsStr::from_bytes(entry.file_name().to_bytes()).to_owned())
-                .filter(|name| name != "." && name != "..")
-                .collect()
-        };
+        let names = names(&folder)?;
         for name in names {
             let at = path.join(&name);
             // A handle that reads nothing, and of a link the link itself.
@@ -466,23 +579,37 @@ mod linux {
                     continue;
                 }
             };
-            let stat = fstat(file.as_fd()).map_err(|error| error.to_string())?;
+            let stat = match fstat(file.as_fd()) {
+                Ok(stat) => stat,
+                Err(error) => {
+                    left.push(format!("{}: {error}", at.display()));
+                    continue;
+                }
+            };
             let kind = SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT;
-            if kind == SFlag::S_IFDIR {
+            if stat.st_dev != device {
+                // What is mounted in it is another's to own.
+                left.push(format!("{}: of another file system", at.display()));
+            } else if kind == SFlag::S_IFDIR {
                 // Opened again to be read: the folder that is there now is the one made the
                 // user's, as walk looks at it again.
-                let inner = openat(
+                let walked = openat(
                     folder.as_fd(),
                     name.as_os_str(),
                     OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
                     Mode::empty(),
                 )
-                .map_err(|error| format!("{}: {error}", at.display()))?;
-                walk(inner, &at, uid, gid, owned, left, depth + 1)?;
+                .map_err(|error| error.to_string())
+                .and_then(|inner| walk(inner, &at, device, uid, gid, owned, left, depth + 1));
+                if let Err(error) = walked {
+                    left.push(format!("{}: {error}", at.display()));
+                }
             } else if kind == SFlag::S_IFREG && stat.st_nlink == 1 {
                 if stat.st_uid != uid.as_raw() || stat.st_gid != gid.as_raw() {
-                    chown(&file, uid, gid)?;
-                    *owned += 1;
+                    match chown(&file, uid, gid) {
+                        Ok(()) => *owned += 1,
+                        Err(error) => left.push(format!("{}: {error}", at.display())),
+                    }
                 }
             } else {
                 left.push(format!(

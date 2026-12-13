@@ -14,7 +14,7 @@ On Linux, ipv6ddns starts as root, reads what it needs, and then runs as a user 
 
 Without `state_dir`, what ipv6ddns writes goes in the folder `state`, beside the configuration, and no longer beside the configuration itself: its user owns what is in the state folder, and must not be able to replace the configuration. At the first start, ipv6ddns moves into `state` the files it kept beside the configuration, and the log says each. A `state_dir` that holds the configuration is refused.
 
-A `state_dir` you give stays where it is, and becomes the user's at the first start, with what is in it.
+A `state_dir` you give stays where it is, and becomes the user's at the first start, with what is in it, when it is private, of mode `0700`, or empty. One that has files of before and another mode is refused, so that a folder others use doesn't become the user's: `chmod 700` it, once. A `${file:}` or an `identity_file` in it is refused too: move the file out of it.
 
 ## Command sources are gone
 
