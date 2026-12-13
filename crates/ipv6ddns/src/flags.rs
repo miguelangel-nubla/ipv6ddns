@@ -11,6 +11,10 @@ pub struct Flags {
     /// The configuration file: config.yaml, or else /etc/ipv6ddns/config.yaml, without it.
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
+    /// Where --config has no file yet, write this one there first, and start with it: a
+    /// starting configuration, as Home Assistant's app has.
+    #[arg(long, value_name = "FILE", requires = "config")]
+    pub starter: Option<PathBuf>,
     /// Read the configuration, tell what is wrong with it, and end without starting.
     #[arg(long)]
     pub check: bool,
@@ -42,6 +46,10 @@ mod tests {
         assert!(flags.check && flags.live);
         let flags = parse(&[]).unwrap();
         assert!(flags.config.is_none() && !flags.check && !flags.live);
+        let flags = parse(&["--config", "a.yaml", "--starter", "s.yaml"]).unwrap();
+        assert_eq!(flags.starter, Some(PathBuf::from("s.yaml")));
+        // A starter is written where --config says: there is no default place to write it.
+        assert!(parse(&["--starter", "s.yaml"]).is_err());
         assert!(flags.explain.is_none());
         let flags = parse(&["--explain", "nas.lan"]).unwrap();
         assert_eq!(flags.explain.as_deref(), Some("nas.lan"));

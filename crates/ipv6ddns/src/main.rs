@@ -26,6 +26,12 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
     let flags = Flags::parse();
+    if let (Some(config), Some(starter)) = (&flags.config, &flags.starter)
+        && let Err(problem) = write_starter(config, starter)
+    {
+        eprintln!("ipv6ddns: {problem}");
+        return ExitCode::from(EXIT_CONFIGURATION);
+    }
     let (path, config) = match read(flags.config.as_deref()) {
         Ok(read) => read,
         Err(problems) => {
@@ -159,6 +165,43 @@ fn explain(config: &Config, query: &str) -> ExitCode {
     }
 }
 
+/// Writes the starting configuration at `config`, where there is none yet: readable by the
+/// owner alone, as it will have secrets. One already there is left as it is, whatever it has.
+fn write_starter(config: &Path, starter: &Path) -> Result<(), String> {
+    use std::io::Write;
+    if config.exists() {
+        return Ok(());
+    }
+    let text = std::fs::read(starter).map_err(|error| {
+        format!(
+            "{}: the starting configuration can't be read: {error}",
+            starter.display()
+        )
+    })?;
+    let mut options = std::fs::OpenOptions::new();
+    // Never over a file that came between: the user's is theirs.
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(config)
+        .and_then(|mut file| {
+            file.write_all(&text)?;
+            file.sync_all()
+        })
+        .map_err(|error| {
+            format!(
+                "{}: the starting configuration can't be written there: {error}",
+                config.display()
+            )
+        })?;
+    eprintln!(
+        "ipv6ddns: there was no configuration yet: wrote a starting one, {}. Edit it, and restart ipv6ddns.",
+        config.display()
+    );
+    Ok(())
+}
+
 /// Reads the configuration of that path, or of the first of the default ones that is there.
 fn read(path: Option<&Path>) -> Result<(PathBuf, Config), Vec<String>> {
     let path = match path {
@@ -257,6 +300,36 @@ async fn wait_for_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_starter_is_written_where_there_is_no_configuration_and_never_over_one() {
+        let folder = std::env::temp_dir().join(format!("ipv6ddns-starter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (config, starter) = (folder.join("config.yaml"), folder.join("starter.yaml"));
+        std::fs::write(&starter, "log:\n  level: info\n").unwrap();
+        write_starter(&config, &starter).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "log:\n  level: info\n"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(
+                &std::fs::metadata(&config).unwrap().permissions()
+            ) & 0o777,
+            0o600
+        );
+        std::fs::write(&config, "mine\n").unwrap();
+        write_starter(&config, &starter).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "mine\n");
+        // A starter that isn't there stops the start only where it would be written.
+        let missing = folder.join("none.yaml");
+        assert!(write_starter(&config, &missing).is_ok());
+        let error = write_starter(&folder.join("other.yaml"), &missing).unwrap_err();
+        assert!(error.contains("none.yaml"), "{error}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn a_configuration_given_without_its_folder_is_of_the_folder_ipv6ddns_runs_in() {
