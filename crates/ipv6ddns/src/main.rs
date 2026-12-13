@@ -183,9 +183,9 @@ fn read(path: Option<&Path>) -> Result<(PathBuf, Config), Vec<String>> {
     }
 }
 
-/// The folder of the configuration, which its relative paths and a command source's run are of:
-/// of `config.yaml`, given without one, the folder ipv6ddns runs in, as `.`. The empty path
-/// `Path::parent` gives there is no folder a program can be run in.
+/// The folder of the configuration, which its relative paths are of: of `config.yaml`, given
+/// without one, the folder ipv6ddns runs in, as `.`. The empty path `Path::parent` gives is no
+/// folder a path can be joined to and opened.
 fn folder_of(path: &Path) -> PathBuf {
     match path.parent() {
         Some(folder) if !folder.as_os_str().is_empty() => folder.to_path_buf(),
@@ -260,15 +260,9 @@ mod tests {
 
     #[test]
     fn a_configuration_given_without_its_folder_is_of_the_folder_ipv6ddns_runs_in() {
-        // The empty path, which Path::parent gives of config.yaml, is no folder a command
-        // source's program can be run in: every run failed with "No such file or directory".
+        // The empty path, which Path::parent gives of config.yaml, is no folder: a command
+        // source's program, of before, could not be run in it.
         assert_eq!(folder_of(Path::new("config.yaml")), PathBuf::from("."));
-        assert!(
-            std::process::Command::new("true")
-                .current_dir(folder_of(Path::new("config.yaml")))
-                .status()
-                .is_ok()
-        );
         assert_eq!(
             folder_of(Path::new("/etc/ipv6ddns/config.yaml")),
             PathBuf::from("/etc/ipv6ddns")

@@ -70,8 +70,8 @@ crates/
                   the RouterOS API, UniFi's API, SSH with its pinned host key
   config/         the configuration: loading, secrets, the checks across keys, the schema
   providers/      the DNS providers: the trait, and a module for each provider
-  sources/        the addresses that are not found on the network: asked of a service, a
-                  command, or written
+  sources/        the addresses that are not found on the network: asked of a service, sent,
+                  or written
   resolver/       the DNS server: zones, forwarding, the cache, blocking, DDR, updates
   esphome/        the Home Assistant device: ESPHome's native API, over Noise
   ipv6ddns/       the command: the desired records, the reconcilers, the sources, the listeners,
@@ -191,7 +191,7 @@ plugins:                     # what asks a router for the hosts it knows
     every: 1m
 sources:                     # addresses that are not found on the network
   wan:
-    type: dns                # or http, command, static, push: each with its own keys
+    type: dns                # or http, static, push: each with its own keys
     family:                  # IPv4 alone, without it
       - 4
     every: 5m                # was interval: what it told stays while it fails, however long

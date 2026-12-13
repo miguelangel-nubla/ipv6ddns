@@ -46,7 +46,7 @@ Under the hosts found, the two times of each name and address are how long ago i
 
 1. **Discovery** finds the hosts on the network and their addresses, each identified by its MAC. It listens to the network, probes it, and reads your routers' tables, for IPv6 and for local IPv4. It also learns what each host calls itself, from mDNS, DHCP, NetBIOS and other protocols.
 2. **Tasks** give names their addresses. A task's filters choose which addresses it takes: this MAC, only global addresses, only the stable one. A task's name can also be a template, such as `{hostname}`, which makes a name for every host the task matches.
-3. **Sources** add addresses that have no MAC: the network's public IPv4, a command's output, or a Home Assistant entity.
+3. **Sources** add addresses that have no MAC: the network's public IPv4, what a router or a script pushes, or a Home Assistant entity.
 4. **The names are kept up to date** wherever you choose, as the addresses change:
    - at a DNS provider, a router or the DNS server you already run: Cloudflare, Route 53, deSEC, Hetzner, Porkbun, DigitalOcean, Gandi, OVH, DuckDNS, MikroTik, OpenWrt, pfSense, OPNsense, UniFi, AdGuard Home, Pi-hole, Technitium, Windows DNS, Gravity, and any server that takes RFC 2136 updates, such as BIND;
    - or in a zone of ipv6ddns's own [resolver](docs/resolver.md), which the LAN's devices query.

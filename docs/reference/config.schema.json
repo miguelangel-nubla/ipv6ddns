@@ -419,44 +419,6 @@
             ]
           },
           {
-            "title": "command",
-            "description": "The addresses a program prints, one on each line. What it printed stays while it fails,\nhowever long.",
-            "type": "object",
-            "properties": {
-              "type": {
-                "const": "command"
-              },
-              "command": {
-                "description": "The program that prints the addresses, one on each line. It is run as it is, with no\nshell, in the folder of the configuration.",
-                "type": "string"
-              },
-              "args": {
-                "description": "Its arguments, each as the program gets it.",
-                "type": "array",
-                "items": {
-                  "type": "string"
-                },
-                "default": []
-              },
-              "every": {
-                "description": "How often it is run. Default: 5m.",
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Duration"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "type",
-              "command"
-            ]
-          },
-          {
             "title": "push",
             "description": "The addresses a router sends, as it would to a DynDNS service, to the web server's\n`/nic/update`, a script puts at `/push/<source>`, or a dynamic update of a resolver sends:\nthe name it sends is the source's.",
             "type": "object",
@@ -2438,39 +2400,6 @@
         }
       },
       "description": "The network's public address, as a public resolver tells it: asked directly, over each\nfamily. What it told of a family stays while it can't tell it, however long."
-    },
-    "Command": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "command": {
-          "type": "string",
-          "description": "The program that prints the addresses, one on each line. It is run as it is, with no\nshell, in the folder of the configuration."
-        },
-        "args": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Its arguments, each as the program gets it.",
-          "default": []
-        },
-        "every": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How often it is run. Default: 5m."
-        }
-      },
-      "required": [
-        "command"
-      ],
-      "description": "The addresses a program prints, one on each line. What it printed stays while it fails,\nhowever long."
     },
     "Settings4": {
       "type": "object",

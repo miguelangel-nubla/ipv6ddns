@@ -163,7 +163,7 @@ pub async fn run_with(
             sources::Settings::Push(_) | sources::Settings::HomeAssistant(_) => None,
             settings => Some(
                 settings
-                    .source(&source.folder)
+                    .source()
                     .map_err(|error| format!("sources.{name}: {error}"))?,
             ),
         });

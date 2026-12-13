@@ -186,17 +186,6 @@ The network's public address, as a public resolver tells it: asked directly, ove
 | `family` | list of number | The families asked about, each `4` or `6`: IPv4 alone, without it. |
 | `every` | duration | How often it is asked. Default: 5m. |
 
-### type: command
-
-The addresses a program prints, one on each line. What it printed stays while it fails, however long.
-
-| Key | Takes | |
-|---|---|---|
-| `type` | string | **Required:** `command`. |
-| `command` | string | **Required.** The program that prints the addresses, one on each line. It is run as it is, with no shell, in the folder of the configuration. |
-| `args` | list of string | Its arguments, each as the program gets it. |
-| `every` | duration | How often it is run. Default: 5m. |
-
 ### type: push
 
 The addresses a router sends, as it would to a DynDNS service, to the web server's `/nic/update`, a script puts at `/push/<source>`, or a dynamic update of a resolver sends: the name it sends is the source's.
