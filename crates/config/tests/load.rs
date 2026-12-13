@@ -878,7 +878,10 @@ web:
     assert_eq!(resolver.bootstrap, ["9.9.9.9:53".parse().unwrap()]);
     assert_eq!((resolver.cache.size, resolver.records.len()), (10000, 1));
     assert_eq!(resolver.private_reverse, resolver::PrivateReverse::Forward);
-    assert_eq!(config.listeners["lan"].allow.as_ref().unwrap().len(), 2);
+    let allow = &config.listeners["lan"].allow;
+    assert_eq!(allow.dns.as_ref().unwrap().networks.len(), 2);
+    assert!(!allow.apart);
+    assert_eq!((&allow.web, &allow.homeassistant), (&allow.dns, &allow.dns));
     let home = &config.local_zones["home"];
     assert_eq!(
         (home.zone.as_str(), home.ttl, home.records.len()),
@@ -1357,8 +1360,8 @@ tasks:
     );
     assert_eq!(
         (
-            updates.allow.as_ref().unwrap().len(),
-            updates.keys["vps"].allow.as_ref().unwrap().len()
+            updates.allow.as_ref().unwrap().networks.len(),
+            updates.keys["vps"].allow.as_ref().unwrap().networks.len()
         ),
         (1, 1)
     );
@@ -1877,13 +1880,17 @@ fn an_address_of_allow_is_that_address_alone() {
     )));
     let resolver_ = &config.resolvers["lan"];
     assert_eq!(
-        format!("{:?}", resolver_.allow.as_ref().unwrap()),
+        format!("{:?}", resolver_.allow.as_ref().unwrap().networks),
         "[10.0.0.7/32, fd00::7/128]"
     );
     assert_eq!(
         format!(
             "{:?}",
-            resolver_.updates.keys["nas"].allow.as_ref().unwrap()
+            resolver_.updates.keys["nas"]
+                .allow
+                .as_ref()
+                .unwrap()
+                .networks
         ),
         "[192.168.1.1/32]"
     );
@@ -2465,4 +2472,130 @@ zones:
             "zones.lan.records: a zone at a provider has no records of its own, as a zone of the resolver has: a name with fixed addresses there is a task's, whose source is of type static, with the addresses"
         ]
     );
+}
+
+/// A listener of a resolver and the web server, with `allow`, and the task laptop, whose
+/// addresses go to no name; the resolver with `more` of its keys.
+fn served(allow: &str, more: &str) -> String {
+    format!(
+        "listeners:\n  lan:\n    listen:\n      - dns://192.168.1.2\n      - http://192.168.1.2\n{allow}resolvers:\n  lan:\n    listeners: [lan]\n    upstream: 192.168.1.1\n{more}web:\n  listeners: [lan]\ntasks:\n  laptop:\n    hosts:\n      - mac: 00:11:22:33:44:55\n"
+    )
+}
+
+#[test]
+fn an_allow_admits_a_tasks_addresses_by_its_name() {
+    let config = loads(&served(
+        "    allow:\n      - 10.0.0.0/8\n      - task: laptop\n",
+        "    updates:\n      allow:\n        task: laptop\n      keys:\n        nas:\n          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\n          allow:\n            - task: laptop\n          permissions:\n            - names:\n                zone: lan.example.com\n",
+    ));
+    let allow = &config.listeners["lan"].allow;
+    let dns = allow.dns.as_ref().unwrap();
+    assert_eq!(
+        (dns.networks.len(), dns.tasks.as_slice()),
+        (1, ["laptop".to_string()].as_slice())
+    );
+    assert_eq!((&allow.web, allow.apart), (&allow.dns, false));
+    let updates = &config.resolvers["lan"].updates;
+    assert_eq!(updates.allow.as_ref().unwrap().tasks, ["laptop"]);
+    assert_eq!(
+        updates.keys["nas"].allow.as_ref().unwrap().tasks,
+        ["laptop"]
+    );
+    // A task that an allow names needs no names: it says whose addresses those are.
+    assert!(config.tasks["laptop"].names.is_empty());
+}
+
+#[test]
+fn an_allow_names_a_task_there_is() {
+    let said = problems(&served("    allow:\n      - task: phone\n", ""));
+    // The task meant, laptop, has no second problem for it: of its names, say.
+    assert_eq!(
+        said,
+        ["listeners.lan.allow[0].task: there is no task phone: the tasks are laptop"]
+    );
+    said_at(
+        &served("", "    allow:\n      - task: phone\n"),
+        "resolvers.lan.allow[0].task",
+    );
+    // A task is written alone, and by a name.
+    said_at(
+        &served(
+            "    allow:\n      - task: laptop\n        mac: 00:11:22:33:44:55\n",
+            "",
+        ),
+        "listeners.lan.allow[0]",
+    );
+    said_at(
+        &served("    allow:\n      - task: [laptop]\n", ""),
+        "listeners.lan.allow[0].task",
+    );
+    said_at(
+        &served("    allow:\n      - true\n", ""),
+        "listeners.lan.allow[0]",
+    );
+    // A task no allow names still writes a name.
+    said_at(&served("", ""), "tasks.laptop.names");
+}
+
+#[test]
+fn a_listeners_allow_may_be_of_each_server_apart() {
+    let config = loads(&served(
+        "    allow:\n      dns: [10.0.0.0/8, task: laptop]\n      web: 10.2.3.0/24\n",
+        "",
+    ));
+    let allow = &config.listeners["lan"].allow;
+    assert!(allow.apart);
+    assert_eq!(allow.dns.as_ref().unwrap().tasks, ["laptop"]);
+    assert_eq!(
+        allow.web.as_ref().unwrap().networks,
+        ["10.2.3.0/24".parse().unwrap()]
+    );
+    assert_eq!(allow.homeassistant, None);
+}
+
+#[test]
+fn a_listeners_allow_of_each_server_has_each_that_uses_it_and_no_other() {
+    // A server left out would answer everyone, which is not what writing allow says.
+    let said = problems(&served("    allow:\n      dns: 10.0.0.0/8\n", ""));
+    assert!(
+        said.iter().any(|p| p.starts_with(
+            "listeners.lan.allow: the web server uses the listener, and allow has no web"
+        )),
+        "{said:#?}"
+    );
+    said_at(
+        &served("    allow:\n      web: 10.0.0.0/8\n", ""),
+        "listeners.lan.allow",
+    );
+    said_at(
+        &served(
+            "    allow:\n      dns: 10.0.0.0/8\n      web: 10.0.0.0/8\n      homeassistant: 10.0.0.0/8\n",
+            "",
+        ),
+        "listeners.lan.allow.homeassistant",
+    );
+    said_at(
+        &served(
+            "    allow:\n      dns: 10.0.0.0/8\n      web: 10.0.0.0/8\n      mqtt: 10.0.0.0/8\n",
+            "",
+        ),
+        "listeners.lan.allow.mqtt",
+    );
+    said_at(
+        &served("    allow:\n      dns: 10.0.0.0/8\n      web: []\n", ""),
+        "listeners.lan.allow.web",
+    );
+    // The resolver's own allow replaces dns: one of the two, and then web alone.
+    said_at(
+        &served(
+            "    allow:\n      dns: 10.0.0.0/8\n      web: 10.0.0.0/8\n",
+            "    allow: 10.0.0.0/8\n",
+        ),
+        "listeners.lan.allow.dns",
+    );
+    let config = loads(&served(
+        "    allow:\n      web: 10.0.0.0/8\n",
+        "    allow: [10.2.3.0/24, task: laptop]\n",
+    ));
+    assert_eq!(config.listeners["lan"].allow.dns, None);
 }

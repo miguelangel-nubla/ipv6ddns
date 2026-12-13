@@ -27,7 +27,7 @@ const CONNECTIONS: usize = 512;
 pub async fn serve(
     listener: TcpListener,
     state: State,
-    allow: Option<std::sync::Arc<Vec<values::Prefix>>>,
+    allow: Option<crate::dns::Allow>,
     stop: CancellationToken,
 ) {
     let open = std::sync::Arc::new(tokio::sync::Semaphore::new(CONNECTIONS));
@@ -664,7 +664,7 @@ mod tests {
         tokio::spawn(serve(
             listener,
             state,
-            allow.map(std::sync::Arc::new),
+            allow.map(|allow| std::sync::Arc::new(allow.into())),
             stop.clone(),
         ));
         (address, stop)
@@ -770,7 +770,7 @@ mod tests {
         assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
         stop.cancel();
         // A link-local client is told by its address: its scope is no part of it.
-        let link: Vec<values::Prefix> = vec!["fe80::/10".parse().unwrap()];
+        let link: crate::dns::Clients = vec!["fe80::/10".parse().unwrap()].into();
         let scoped: std::net::SocketAddrV6 = "[fe80::1%2]:80".parse().unwrap();
         assert!(crate::dns::allows(&link, (*scoped.ip()).into()));
         assert!(!crate::dns::allows(&link, "2001:db8::1".parse().unwrap()));

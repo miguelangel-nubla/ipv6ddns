@@ -118,6 +118,83 @@ Here:
 
 A key's `allow`, or that of `updates`, can be wider than the resolver's: a client outside the resolver's `allow` can then use the key, and gets `REFUSED` for every other query.
 
+#### A device by its task
+
+A client whose address changes, as a laptop with temporary IPv6 addresses, is written as `task:` and the name of a [task](configuration.md) that takes its addresses. The `allow` admits the addresses the task takes at the moment of each query: those its filters match, of every host, and those of its sources. They are the same addresses its names get. Any `allow` can name a task, beside networks and addresses.
+
+```yaml
+listeners:
+  lan:
+    listen:
+      - dns://192.168.1.2
+      - http://192.168.1.2
+    allow:
+      - 192.168.1.0/24
+      - task: laptop            # wherever the laptop is: its VPN address too
+
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream:
+      - 192.168.1.1
+
+web:
+  listeners:
+    - lan
+
+tasks:
+  laptop:
+    hosts:
+      - mac: 00:11:22:33:44:55
+```
+
+Some things to know:
+
+- **A task named in an `allow` needs no `names`.** It can say whose addresses those are and nothing more, as `laptop` does here. One with names gives them its addresses as well.
+- **It is the MAC that admits.** A filter by MAC takes the addresses the discovery finds for that MAC, so a device on the same network that copies the MAC is admitted too. A filter by host name is weaker: a device tells its own name, and any device can tell any name.
+- **After a start, a task admits no one** until the discovery finds its hosts again: see [after a start](discovery.md#after-a-start). A device that must always reach the server is written by its network or its address as well.
+- **An address the task no longer takes** is refused from the next query or connection. A connection open already keeps going.
+
+#### Each server's clients apart
+
+A listener's `allow` is one list for all its servers. To give each one its own clients, write it by server: `dns` for the resolver, `web` for the web server, `homeassistant` for Home Assistant's device. Each takes the same entries as a list, tasks included.
+
+```yaml
+listeners:
+  lan:
+    listen:
+      - dns://192.168.1.2
+      - https://192.168.1.2     # DNS over HTTPS, and the report
+    tls: home
+    allow:
+      dns:                      # the guests' network asks names too
+        - 192.168.1.0/24
+        - 192.168.50.0/24
+      web:                      # the report: the LAN alone
+        - 192.168.1.0/24
+
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream:
+      - 192.168.1.1
+
+web:
+  listeners:
+    - lan
+
+certificates:
+  home:
+    certificate: /etc/ipv6ddns/home.crt
+    key: /etc/ipv6ddns/home.key
+```
+
+A guest at `192.168.50.7` gets answers at `/dns-query` and `403` from the report, on the same address and port.
+
+Each server that uses the listener has its key, and no other server does. A server left out would answer every client, which is what an `allow` left out does, and not what writing one says; so `--check` asks for it. When the resolver has an `allow` of its own, it replaces `dns`, so the listener has no `dns` key: write `web` and `homeassistant` alone.
+
 ### `upstream` (required)
 
 One or more servers the resolver asks for every name that isn't its own. Each is an address or a host name, with or without a port:
