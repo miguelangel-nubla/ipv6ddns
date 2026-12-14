@@ -1,5 +1,5 @@
 ---
-title: ipv6ddns
+title: DNS names for every device on your network
 description: DNS names for every device on your network, on the LAN and on the internet, wherever its addresses move.
 hide:
   - navigation
