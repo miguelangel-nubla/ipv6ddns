@@ -75,7 +75,7 @@ Names are cleaned before use. Each becomes one DNS label of lower-case letters, 
 
 When discovery lets a host go, at the end of its [lifetime](discovery.md#lifetimes), the host's names lose its addresses. A name left with no address has its records removed, and is then forgotten. A resolver stops answering the name straight away. From then on it asks its upstream servers for it, as for any name it doesn't have.
 
-ipv6ddns can't know about the names it created before it was last started. If a host left while ipv6ddns wasn't running, the host's records stay at the DNS provider, and nothing removes them. The records of hosts that are still there are corrected as the hosts are found. A resolver doesn't have this problem, since it keeps its names in memory. If a name must be exactly right at a provider across restarts, write it in a task.
+ipv6ddns can't know about the names it created before it was last started. If a host left while ipv6ddns wasn't running, the host's records stay at the DNS provider, and nothing removes them. With [`discovery.remember`](discovery.md#after-a-start), a host that left less than its lifetime before the start comes back from the file, and expires as it would have, and its records are removed then. The records of hosts that are still there are corrected as the hosts are found. A resolver doesn't have this problem, since it keeps its names in memory. If a name must be exactly right at a provider across restarts, write it in a task.
 
 ## What it doesn't do
 

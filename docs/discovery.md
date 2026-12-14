@@ -307,11 +307,27 @@ A name's records are not touched before its first address is found. After a star
 
 ### After a start
 
-After a start, ipv6ddns knows nothing of what it found before. It publishes only what it has found since.
+After a start, ipv6ddns knows nothing of what it found before, unless `remember` is on (below). It publishes only what it has found since.
 
 This matters for a host with several addresses. A host answers the ping from one address, its preferred one, and sends nothing from the others. So an address the host keeps beside the one it uses, such as a stable address beside temporary ones, is found only when the host sends from it. Until then, that address's record is removed, and the name has only the addresses found so far.
 
 Probing more often, or sooner, doesn't help, because every ping is answered from the same address. A router [plugin](#plugins) does: the router's neighbor table has every address in use on the link, quiet ones included, and the plugin finds them at its next read.
+
+With `remember`, a restart starts from what was found before it instead:
+
+```yaml
+discovery:
+  remember: true
+```
+
+- **The hosts are kept** in `discovery.json` of the [state folder](configuration.md#state): each address with how it was found and when it was last seen, and each name with what said it. The file is written every five minutes, and when ipv6ddns stops.
+- **At the start**, each comes back for what is left of its lifetime, as if ipv6ddns had kept running: one whose lifetime ended while it was stopped is not taken. One not seen again is asked for, as any address is before it expires, and goes at the end of its lifetime if it doesn't answer.
+- **An address of an IPv6 network waits until the network is known** again, from a router's advertisement, a [plugin](#plugins), or this machine's own addresses. If the ISP changed the prefix while ipv6ddns was stopped, the old network is never known again, and its addresses are never published.
+- **An address another device took since** stays with that device: what was seen after the start counts over what the file says.
+- **A file that can't be read** is passed over, and the log says why: the discovery finds the hosts again, as without `remember`.
+- **Two instances** that keep the same names each keep their own file, and agree again sooner after a restart. See [one name kept by two instances](installation.md#one-name-kept-by-two-instances).
+
+It is off by default, as it writes to disk every five minutes: on a router's internal flash, that is wear to weigh.
 
 ## Plugins
 

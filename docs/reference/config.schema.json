@@ -2090,6 +2090,11 @@
         "solicit": {
           "$ref": "#/$defs/SolicitSection",
           "description": "Asking for addresses that no traffic shows."
+        },
+        "remember": {
+          "type": "boolean",
+          "description": "Whether the hosts found are kept in `discovery.json` of `state_dir`, so that a restart\nfinds them again at once, each for what is left of its lifetime. Off by default: it\nwrites the file every five minutes, and at the stop.",
+          "default": false
         }
       }
     },
