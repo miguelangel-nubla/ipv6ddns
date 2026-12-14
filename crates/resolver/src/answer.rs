@@ -1,7 +1,7 @@
 //! How a query is answered: from the resolver's own records, a zone or the reverse names, or by
 //! asking upstream.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::time::Instant;
 
@@ -20,7 +20,7 @@ const EXTENDED_ERROR: EdnsCode = EdnsCode::Unknown(15);
 /// How many CNAMEs are followed among local names.
 const CNAMES: usize = 8;
 /// How long a client caches a zone's "no data": a host that shows up gets its name a moment later.
-const NO_DATA: u32 = 10;
+pub(crate) const NO_DATA: u32 = 10;
 
 /// How a query was answered, for the counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -418,25 +418,23 @@ impl View {
         kind: RecordType,
         now: Instant,
     ) -> Option<Reply> {
+        let address = reverse::address_of(asked);
+        let private = reverse::private_zone_of(asked);
+        // Any other name is asked upstream: the names here aren't walked for it.
+        if address.is_none() && private.is_none() {
+            return None;
+        }
         let named = self.named(now);
-        if let Some(ip) = reverse::address_of(asked) {
-            let mut names: BTreeMap<Name, u32> = BTreeMap::new();
-            for (_, name, ttl) in named.iter().filter(|(of, _, _)| *of == ip) {
-                names.entry(name.clone()).or_insert(*ttl);
-            }
-            if !names.is_empty() {
-                // One TTL for the set: the shortest.
-                let ttl = named
-                    .iter()
-                    .filter(|(of, _, _)| *of == ip)
-                    .map(|(_, _, ttl)| *ttl)
-                    .min()
-                    .unwrap_or(NO_DATA);
+        if let Some(ip) = address {
+            let of_ip = || named.iter().filter(|(of, _, _)| *of == ip);
+            // One TTL for the set: the shortest.
+            if let Some(ttl) = of_ip().map(|(_, _, ttl)| *ttl).min() {
+                let names: BTreeSet<&Name> = of_ip().map(|(_, name, _)| name).collect();
                 let mut reply = base(query, ResponseCode::NoError);
                 reply.metadata.authoritative = true;
                 if matches!(kind, RecordType::PTR | RecordType::ANY) {
                     reply.answers = names
-                        .keys()
+                        .into_iter()
                         .map(|name| {
                             Record::from_rdata(asked.clone(), ttl, RData::PTR(PTR(name.clone())))
                         })
@@ -453,7 +451,7 @@ impl View {
                 });
             }
         }
-        let zone = reverse::private_zone_of(asked)?;
+        let zone = private?;
         // A forwarded reverse zone is asked of its servers, not answered here.
         if self.private_reverse == PrivateReverse::Forward || self.route(asked) != Route::Upstream {
             return None;
@@ -566,34 +564,27 @@ impl View {
                 }
                 // Not the resolver's: the name asked, or where the local CNAMEs led. A blocklisted
                 // one is answered as blocked, after the CNAMEs, and not asked upstream.
-                if self.blocked(&current) {
-                    let block = self
-                        .block
-                        .as_ref()
-                        .map(|block| (block.answer, block.ttl))
-                        .unwrap_or_default();
-                    reply.authorities.push(soa(&current, block.1));
-                    match (block.0, kind) {
-                        (BlockedAnswer::NxDomain, _) => {
-                            reply.metadata.response_code = ResponseCode::NXDomain
+                if let Some(block) = &self.block
+                    && self.blocked(&current)
+                {
+                    let unspecified = match (block.answer, kind) {
+                        (BlockedAnswer::Null, RecordType::A) => {
+                            Some(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
                         }
-                        (BlockedAnswer::Null, RecordType::A) => reply.answers.push(address(
-                            &current,
-                            block.1,
-                            IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-                        )),
-                        (BlockedAnswer::Null, RecordType::AAAA) => reply.answers.push(address(
-                            &current,
-                            block.1,
-                            IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
-                        )),
-                        (BlockedAnswer::Null, _) => {}
-                    }
-                    if !reply.authorities.is_empty()
-                        && reply.metadata.response_code == ResponseCode::NoError
-                        && matches!(kind, RecordType::A | RecordType::AAAA)
-                    {
-                        reply.authorities.clear();
+                        (BlockedAnswer::Null, RecordType::AAAA) => {
+                            Some(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED))
+                        }
+                        _ => None,
+                    };
+                    match unspecified {
+                        Some(ip) => reply.answers.push(address(&current, block.ttl, ip)),
+                        // No such name, or no data: with an SOA, for how long it is cached.
+                        None => {
+                            if block.answer == BlockedAnswer::NxDomain {
+                                reply.metadata.response_code = ResponseCode::NXDomain;
+                            }
+                            reply.authorities.push(soa(&current, block.ttl));
+                        }
                     }
                     return done(reply, Kind::Blocked);
                 }

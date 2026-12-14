@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use discovery::{HostName, Mac};
+use discovery::Mac;
 use serde::{Deserialize, Deserializer};
 use values::{Fqdn, ParseFqdnError};
 
@@ -144,11 +144,6 @@ impl<'de> Deserialize<'de> for NameSpec {
         let text = String::deserialize(deserializer)?;
         Self::parse(&text).map_err(serde::de::Error::custom)
     }
-}
-
-/// A host's names, for a template, in name order.
-pub fn hostnames(names: impl Iterator<Item = HostName>) -> Vec<String> {
-    names.map(|name| name.to_string()).collect()
 }
 
 #[cfg(test)]

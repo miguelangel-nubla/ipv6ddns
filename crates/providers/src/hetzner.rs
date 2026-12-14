@@ -11,7 +11,7 @@ use tokio::time::sleep;
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, check, kinds, quoted, relative, unquoted};
+use crate::records::{canonical_set, check, kinds, relative, unquoted, written};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://api.hetzner.cloud/v1";
@@ -204,18 +204,11 @@ impl Provider for Hetzner {
                 .rrset(&zone, &sub, kind)
                 .await
                 .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?;
-            let mut has = BTreeSet::new();
-            for record in current.iter().flat_map(|set| &set.records) {
-                has.insert(canonical(kind, &record.value).ok_or_else(|| {
-                    Error::new(format!(
-                        "{name} has a {kind} record whose value, {:?}, isn't valid for its type",
-                        record.value
-                    ))
-                })?);
-            }
+            let listed = current.iter().flat_map(|set| &set.records);
+            let has = canonical_set(name, kind, listed.map(|record| &record.value))?;
             let records: Vec<Value> = wanted
                 .iter()
-                .map(|value| json!({"value": if kind == "TXT" { quoted(value) } else { value.clone() }}))
+                .map(|value| json!({"value": written(kind, value)}))
                 .collect();
             let set = format!("/zones/{zone}/rrsets/{sub}/{kind}");
             let writing =

@@ -94,20 +94,7 @@ pub fn client4(packet: &[u8]) -> Option<Client4> {
         return None;
     }
     let (mut kind, mut host_name, mut fqdn, mut requested) = (None, None, None, None);
-    let mut rest = options;
-    loop {
-        let (&code, after) = rest.split_first()?;
-        match code {
-            0 => {
-                rest = after;
-                continue;
-            }
-            255 => break,
-            _ => {}
-        }
-        let (&length, after) = after.split_first()?;
-        let value = after.get(..usize::from(length))?;
-        rest = &after[usize::from(length)..];
+    for (code, value) in options4(options)? {
         match code {
             OPTION_MESSAGE_TYPE => kind = value.first().copied(),
             OPTION_HOST_NAME if host_name.is_none() => host_name = text(value),
@@ -116,9 +103,6 @@ pub fn client4(packet: &[u8]) -> Option<Client4> {
                 requested = <[u8; 4]>::try_from(value).ok().map(Ipv4Addr::from);
             }
             _ => {}
-        }
-        if rest.is_empty() {
-            break;
         }
     }
     let kind = kind.filter(|kind| [DISCOVER, REQUEST, INFORM].contains(kind))?;
@@ -133,6 +117,27 @@ pub fn client4(packet: &[u8]) -> Option<Client4> {
         name: host_name.or(fqdn),
         address,
     })
+}
+
+/// The options of an IPv4 message, after its cookie: each its code and value, up to the end option
+/// or the end of the message, without the padding. None when one runs past the end.
+fn options4(mut rest: &[u8]) -> Option<Vec<(u8, &[u8])>> {
+    let mut options = Vec::new();
+    while let Some((&code, after)) = rest.split_first() {
+        match code {
+            0 => {
+                rest = after;
+                continue;
+            }
+            255 => break,
+            _ => {}
+        }
+        let (&length, after) = after.split_first()?;
+        let value = after.get(..usize::from(length))?;
+        rest = &after[usize::from(length)..];
+        options.push((code, value));
+    }
+    Some(options)
 }
 
 /// A DHCP server's answer to a host, as seen on the link: what the guard checks.
@@ -163,19 +168,7 @@ pub fn server4(packet: &[u8]) -> Option<Server> {
         return None;
     }
     let (mut kind, mut id) = (None, None);
-    let mut rest = options;
-    while let Some((&code, after)) = rest.split_first() {
-        match code {
-            0 => {
-                rest = after;
-                continue;
-            }
-            255 => break,
-            _ => {}
-        }
-        let (&length, after) = after.split_first()?;
-        let value = after.get(..usize::from(length))?;
-        rest = &after[usize::from(length)..];
+    for (code, value) in options4(options)? {
         match code {
             OPTION_MESSAGE_TYPE => kind = value.first().copied(),
             OPTION_SERVER_ID => id = <[u8; 4]>::try_from(value).ok().map(Ipv4Addr::from),
@@ -617,6 +610,25 @@ mod tests {
             assert_eq!(client4(&packet), None, "{why}");
         }
         assert_eq!(client4(&good[..good.len() - 4]), None, "cut short");
+    }
+
+    #[test]
+    fn options_padded_to_the_end_without_an_end_option_are_read_as_without_padding() {
+        let mut padded = message4(REQUEST, mac(), [0; 4], &[(OPTION_HOST_NAME, b"laptop")]);
+        // The end option, as padding instead.
+        *padded.last_mut().unwrap() = 0;
+        assert_eq!(
+            client4(&padded).unwrap().name.as_deref(),
+            Some("laptop"),
+            "a host's"
+        );
+        let mut offer = reply4(OFFER, [192, 168, 1, 50], None);
+        *offer.last_mut().unwrap() = 0;
+        assert_eq!(
+            server4(&offer).unwrap().said,
+            "offered 192.168.1.50",
+            "a server's"
+        );
     }
 
     #[test]

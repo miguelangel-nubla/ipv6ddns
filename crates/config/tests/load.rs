@@ -2056,6 +2056,11 @@ fn a_bootstrap_and_the_upstream_servers_it_looks_up() {
         &named("tls://dns.example.net", ""),
         "resolvers.lan.upstream",
     );
+    // An empty list looks up nothing either.
+    said_at(
+        &named("dns.example.net", "    bootstrap: []\n"),
+        "resolvers.lan.upstream",
+    );
     said_at(
         &named("https://dns.example.net/dns-query", ""),
         "resolvers.lan.upstream",
@@ -2788,4 +2793,13 @@ sources:
             .any(|p| p.contains("sources.office/wan") && p.contains("can't contain / or")),
         "{found:#?}"
     );
+    // With remember, its file is source-<name>.json: two names that differ only in case would be
+    // one file on macOS and Windows.
+    let remembered = |also: &str| {
+        format!(
+            "sources:\n  wan:\n    type: dns\n    remember: true\n  WAN:\n    type: http\n    remember: {also}\n"
+        )
+    };
+    said_at(&remembered("true"), "sources.WAN");
+    loads(&remembered("false"));
 }

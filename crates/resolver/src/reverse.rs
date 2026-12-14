@@ -2,6 +2,7 @@
 //! nobody owns on the internet, whose reverse names are answered here.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::sync::LazyLock;
 
 use hickory_proto::rr::Name;
 
@@ -57,7 +58,9 @@ pub fn address_of(name: &Name) -> Option<IpAddr> {
 }
 
 /// The reverse zones of the networks nobody owns on the internet (RFC 6303), plus the carriers'
-/// shared one (RFC 7793).
+/// shared one (RFC 7793). Made once: every name asked upstream is checked against them.
+static PRIVATE_ZONES: LazyLock<Vec<String>> = LazyLock::new(private_zones);
+
 fn private_zones() -> Vec<String> {
     let mut zones: Vec<String> = [
         "10",
@@ -91,10 +94,13 @@ fn private_zones() -> Vec<String> {
 /// as it would upstream.
 pub fn private_zone_of(name: &Name) -> Option<Name> {
     let text = name.to_ascii().to_ascii_lowercase();
-    private_zones()
-        .into_iter()
-        .filter(|zone| text == *zone || text.ends_with(&format!(".{zone}")))
-        .max_by_key(String::len)
+    PRIVATE_ZONES
+        .iter()
+        .filter(|zone| {
+            text.strip_suffix(zone.as_str())
+                .is_some_and(|before| before.is_empty() || before.ends_with('.'))
+        })
+        .max_by_key(|zone| zone.len())
         .and_then(|zone| Name::from_ascii(zone).ok())
 }
 
@@ -147,6 +153,11 @@ mod tests {
             zone("168.192.in-addr.arpa.").as_deref(),
             Some("168.192.in-addr.arpa.")
         );
+        // An escaped dot is compared as a dot: the name is inside the zone, as upstream would say.
+        assert_eq!(
+            zone("a\\.1.168.192.in-addr.arpa.").as_deref(),
+            Some("168.192.in-addr.arpa.")
+        );
         assert_eq!(
             zone("1.2.20.172.in-addr.arpa.").as_deref(),
             Some("20.172.in-addr.arpa.")
@@ -169,6 +180,7 @@ mod tests {
             "1.2.32.172.in-addr.arpa.",
             "1.2.128.100.in-addr.arpa.",
             "192.in-addr.arpa.",
+            "x168.192.in-addr.arpa.",
             "nas.lan.",
         ] {
             assert_eq!(zone(public), None, "{public}");

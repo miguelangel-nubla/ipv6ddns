@@ -311,7 +311,7 @@ mod network {
             ports.insert(socket.at.port());
             let link = match ip {
                 IpAddr::V4(v4) => v4.is_link_local(),
-                IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+                IpAddr::V6(v6) => v6.is_unicast_link_local(),
             };
             if ip.is_loopback() || link {
                 continue;
@@ -574,7 +574,7 @@ mod network {
                 !local.ip.is_loopback()
                     && match local.ip {
                         IpAddr::V4(v4) => !v4.is_link_local(),
-                        IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 != 0xfe80,
+                        IpAddr::V6(v6) => !v6.is_unicast_link_local(),
                     }
             }) else {
                 return;

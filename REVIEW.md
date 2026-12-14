@@ -58,6 +58,8 @@ The parts:
 - **An IPv4-mapped IPv6 reverse name, or a class other than IN for a local name.** No host has a mapped address and it is in no private reverse zone, so it is asked upstream like any public reverse name; a CH query for a local name is asked upstream with no local record in the chain. `a_mapped_address_or_a_class_other_than_in_is_asked_upstream_without_local_data` (`answer.rs`).
 - **TTL arithmetic going below zero.** `left()` gives nothing at or past the end before it takes any time away; the cache saturates. Doc comment of `left()` (`answer.rs`).
 - **An UPDATE or TSIG reply that can't be encoded.** It is never unwrapped: an empty reply or the unsigned one is sent. Comment above `refused` in `signed()` (`update.rs`).
+- **CNAMEs in an update.** `apply` doesn't follow RFC 2136 3.4.2.2 for a CNAME, and needn't: no grant allows the CNAME type (`Grant::types`, `crates/ipv6ddns/src/updates.rs`).
+- **A stale answer's `keep` added to an `Instant`.** The configuration bounds `stale.keep` to 7 days (`crates/config/src/dns.rs`).
 
 #### Open questions
 
@@ -65,6 +67,7 @@ The parts:
 - **An empty non-terminal with no wildcard above is asked upstream.** As `docs/resolver.md` says; whether a zone's empty non-terminals should get no data is the owner's call. The zone's apex with nothing written at `@` is the same case: `dig SOA lan.example.com` is asked upstream, though the zone's no-data answers carry an SOA owned by that apex, so upstream's NXDOMAIN there contradicts it. Answering it locally would hide a public apex's records upstream. Settled by the owner: handle `name == zone.origin` in `data_at` before `wildcard()` (the SOA for SOA, no data otherwise), or say in `docs/resolver.md` that the apex is forwarded.
 - **A zone's record under a deeper zone is silently dead.** It could be refused at load, with a message saying to write it in the deeper zone.
 - **UDP answers are capped at 1232 bytes.** The Go entry "UDP answers sent up to the client's EDNS size" no longer holds. `a_reply_too_long_for_udp_says_so_and_edns_is_the_resolvers_own`; `docs/resolver.md` now says so.
+- **An SOA query for `resolver.arpa.` gets no data, with that same SOA in its authority section** (`ddr.rs`). The same shape as the zone's apex above; RFC 9462 doesn't say.
 
 #### Fixed
 
@@ -76,6 +79,7 @@ The parts:
 - **A TSIG signature was accepted within the client's whole fudge.** A fudge of 65535 meant 18 hours. Now the smaller of the fudge and five minutes, both ends included. `a_signature_is_believed_within_the_clients_fudge_and_five_minutes_at_most` (`update.rs`).
 - **A client's AD bit was not sent upstream.** A client asking with AD and without DO (dig, or glibc with `trust-ad`) never got AD, as a validating upstream sets it only when asked (RFC 6840 5.7). Now `Pending` keeps the bit and `upstream()` sets it; the cache key leaves it out, as the comment on `Key` says. `the_clients_ad_bit_is_asked_upstream_for_its_answer_to_have_it` (`answer.rs`).
 - **The cache was bounded by count alone.** 10000 answers of up to 64 KiB could hold hundreds of MiB. Now each entry keeps its length on the wire and the cache a running total; the bound is 4 KiB times `cache.size`, 1 MiB at the least, and `put` drops stale entries, then the least asked, while the count or the bytes would go over. An answer longer than the whole bound is not kept. `a_cache_of_long_answers_keeps_so_many_bytes_at_the_most` (`cache.rs`, `BYTES_EACH`, `BYTES_LEAST`).
+- **Every forwarded query walked all local names and built the private reverse zones again.** `reverse()` now returns before `named()` for a name that is no reverse name, and the zones are built once (`PRIVATE_ZONES`, `reverse.rs`). The reverse tests, and two lines added to `the_private_networks_have_zones_of_their_own` for a zone's suffix.
 
 #### What a user can notice
 
@@ -107,7 +111,7 @@ The parts:
 - **The web server: slow clients, refused clients, secrets.** 30 s for headers and for a body, 403 before any password, no secret on the pages. `a_request_whose_headers_never_end_is_let_go`, `an_update_whose_body_never_ends_is_let_go`, `a_client_outside_those_allowed_is_refused`, `no_secret_of_the_configuration_is_shown` (`web.rs`).
 - **A socket opened at bind and not used.** Bounded by what bind opened, and freed with the task. Comment above `ready` in `Bound::run` (`listen.rs`).
 - **ACME: challenges left, half-written pairs, a failed attempt, a nameless zone.** Challenges are removed on every path and at start, a pair that doesn't match is ordered again, a failure waits an hour, a nameless zone a minute. `the_challenges_a_run_before_left_are_removed_at_the_start`, `an_attempt_that_fails_is_kept_with_its_error_and_made_again_an_hour_later`, `the_names_are_looked_at_again_a_minute_after_the_zone_did_not_tell_its_name` (`acme.rs`); `a_renewal_writes_the_key_first_and_the_certificate_after` (`certs.rs`).
-- **Blocklists: bombs, redirects, pages, the time of a copy, tokens, parsing.** 64 MiB after decoding, five redirects and never to http, a page or an error keeps the copy, a copy dated in the future is due within `every`, logs name only the host, one list parsed at a time. `a_download_longer_than_any_list_is_refused`, `more_than_5_redirects_are_refused`, `a_copy_that_is_due_is_asked_whether_it_changed_and_what_is_no_list_is_not_taken`, `a_log_says_a_lists_server_alone`, `one_list_is_read_at_a_time_even_when_the_task_that_asked_is_stopped` (`blocklists.rs`); doc comment of `write_whole` (the copies hold only public data).
+- **Blocklists: bombs, redirects, pages, the time of a copy, tokens, parsing.** 64 MiB after decoding, five redirects and never to http, a page or an error keeps the copy, a copy dated in the future is due within `every`, logs name only the host, one list parsed at a time. `a_download_longer_than_any_list_is_refused`, `more_than_5_redirects_are_refused`, `a_copy_that_is_due_is_asked_whether_it_changed_and_what_is_no_list_is_not_taken`, `a_log_says_a_lists_server_alone`, `one_list_is_read_at_a_time_even_when_the_task_that_asked_is_stopped` (`blocklists.rs`); comment above its `use crate::files` (the copies hold only public data).
 - **A response, or a frame that is no message, is answered.** `answer_to` returns nothing for both, and the connection ends. Comment in `answer_to` and doc of `Runtime::answer` (`dns.rs`).
 - **The UDP socket's own address is the wildcard.** `listen.rs` opens one socket per address of the machine. Comment above `let at` in `serve_udp` (`dns.rs`).
 - **A provider's `zone()` not raced with the stop.** Each provider bounds its requests in time. Comment above the origin loop in `run` (`zone.rs`).
@@ -116,6 +120,7 @@ The parts:
 - **HEAD on the report.** Answered as GET; hyper leaves out the body. Comment above the method check in `answer()` (`web.rs`).
 - **A `.new` copy taken for an unused list.** The stem is taken before the first dot. Comment above `let stem` in `remove_unused` (`blocklists.rs`).
 - **A directory file that fails to write after a certificate was got.** Only when something other than a file sits at its path. Comment above the writes (`acme.rs`).
+- **A `listen` on a name with uppercase letters, or two listeners of one `server_name`.** `is_for` lowercases the name asked for and certificate names are kept lowercase; the configuration refuses a repeated `server_name`.
 
 #### Open questions
 
@@ -123,6 +128,8 @@ The parts:
 - **`listen.rs`:** a failed `getifaddrs` closing every socket, a collision freezing every listener, a served socket keeping its old members, the first listener's `allow` alone answering a shared socket, and a stop that doesn't wait for queries in flight. Making the pass in `Bound::run` testable comes first.
 - **Others:** idle DoT connections closed only when the next question comes, the plain web server's write timeout, three in `acme` (the renewal wait, a limit on each attempt, a longer retry), the key folder made only at the end, per-client TCP limits, and a Host check against DNS rebinding (the last two are the owner's call).
 - **The test `a_bootstrap_that_goes_on_failing_is_warned_of_once_until_it_tells_again` sometimes sees no warning when run with the others** (`forward.rs`). It passes alone. Likely tracing's per-callsite interest cache, shared with threads that log with no subscriber. Settled by capturing the warning without tracing's global state.
+- **A new TLS server setup for each DoT or DoH connection** (`encrypted.rs: serve`), so session resumption never works. Settled by keeping the setup for each certificate key.
+- **`forward::ask_at` reads UDP into 4096 bytes.** A server that ignores the EDNS size of 1232 and sends more reads as no answer until the timeout.
 
 #### Fixed
 
@@ -132,7 +139,7 @@ The parts:
 - **A DoT connection that read a wrong answer was kept.** Now it is put back only after the answer is taken. No test; `forward.rs: over_tls`.
 - **Certificate files that failed to read were read again only when their time changed.** Now they are read at every look while the error stands, so a `chown` or `chmod` is seen within seconds. No test; `certs.rs: renew`.
 - **A blocklist copy that failed to write still saved the new ETag.** Now the `.json` is written empty, so the whole list is asked again. No test; `blocklists.rs`.
-- **Blocklist copies were written without a sync.** Now synced before the rename. `blocklists.rs: write_whole`.
+- **Blocklist copies were written without a sync.** Now synced before the rename. `files.rs: write_whole_public`.
 - **DNS over QUIC answered a query whose id was not 0.** RFC 9250 says to end the connection; the Go did. Now it is not answered and the connection closes with DOQ_PROTOCOL_ERROR. `a_quic_query_whose_id_is_not_0_is_not_answered_and_ends_its_connection` (`encrypted.rs`).
 - **A bootstrap server that kept failing was warned of every 10 s.** Now once, when it goes from working to failing. `a_bootstrap_that_goes_on_failing_is_warned_of_once_until_it_tells_again` (`forward.rs`).
 - **A wall clock far ahead ordered a certificate again right after each one.** The due time came out in the past. Now the next attempt is at least an hour after the last success. `a_certificate_just_got_is_not_asked_for_again_within_the_hour_whatever_the_clock` (`acme.rs: not_again_before`).
@@ -148,6 +155,7 @@ The parts:
 - **DNS over QUIC had no connection limit, and a stream could wait for its query forever.** Now 512 connections, as TLS and HTTPS, and 10 s for a query. `dns_over_quic_has_so_many_connections_at_once_at_the_most` (`encrypted.rs`).
 - **An HTTPS connection had no time limit after its handshake.** Now 30 s for headers and between requests, HTTP/2 pings, and 30 s for a POST body (then 408). `a_client_of_https_that_stalls_is_let_go` (`encrypted.rs`).
 - **The plain web server had no connection limit.** Now 512; past them a connection is closed unanswered. `the_web_server_has_so_many_connections_at_once_at_the_most` (`web.rs`).
+- **The same code written out several times.** `forward.rs`: the answer check (`answer_of`), the timeout with its extended code (`within`) and the TCP framing (`exchange`) once each; a reqwest error without its URL is `forward::said`, shared with `blocklists.rs`. `web.rs`: one `pushed` for both kinds of push. `listen.rs`: the report part of `Bound::run`'s pass is `sockets()` and `encrypted_of()`. The writing of whole files and `seconds_now` are in `files.rs`, once; a link-local check is `Ipv6Addr::is_unicast_link_local`. No change in behavior; `a_file_is_written_whole_or_not_at_all` moved to `files.rs`, beside `a_private_file_is_its_owners_alone_and_a_public_one_follows_the_umask`.
 
 #### What a user can notice
 
@@ -170,10 +178,10 @@ The parts:
 - **Two permissions of names for one zone in one key.** `lan` and `lan.` are one grant of one file. Comment "a zone written twice is one grant" at `names_of` (`app.rs`).
 - **Names gone, never addressed, passed twice, or a template's host leaking.** `a_name_whose_first_pass_failed_is_emptied_when_its_host_goes`, `a_name_that_never_had_an_address_is_forgotten_at_once`, `a_change_during_a_pass_makes_another_after_it`, `a_template_never_names_the_zone` (`reconcile.rs`).
 - **Tasks left after a late start error.** Dropping the `JoinSet` aborts them. Comment at `let mut tasks = JoinSet::new()` (`app.rs`).
-- **Sixty challenges a minute.** The 61st is refused. The loop "Past sixty updates of challenges in a minute" in the tests of `updates.rs`.
+- **Sixty challenges a minute.** The 61st is refused. The loop "Past sixty updates of challenges in a minute" in `updates_tests.rs`.
 - **A wall clock stepped back gives a longer lease.** A future `sent` counts as now. Comment at the lease in `load_names` (`updates.rs`).
 - **`/nic/update` says nohost before badauth.** Harmless: the names are on the report. Comment before the nohost check (`push.rs`).
-- **HTML in a name on the page; a subtraction in `/metrics`.** `escaped()` covers `&`, `<` and `>`, tested in `report.rs`; the counters grow together. Comments at the two subtractions (`metrics.rs`).
+- **HTML in a name on the page; a subtraction in `/metrics`.** `escaped()` covers `&`, `<` and `>`, tested in `report_tests.rs`; the counters grow together. Comments at the two subtractions (`metrics.rs`).
 - **The device's key file.** Opened 0600, and a test asserts it (`device.rs`).
 - **A notify of a change lost between its reading and the select.** `notify_one` keeps a permit while no task waits. Comment above `let given_changed` (`app.rs: run_with`); comments above the selects of `Written::expire` and `Held::expire` (`updates.rs`).
 - **Host names in events carrying terminal escapes.** Discovery turns control characters into `?` where it reads them. Comment above the "host {mac} named" loop (`events.rs`).
@@ -183,6 +191,7 @@ The parts:
 - **The device's addresses past 255 characters.** An address is at most 45 characters, so the first always fits. `a_names_addresses_are_one_state_of_255_characters_at_the_most` (`device.rs`).
 - **The device's own mDNS query taken as a conflict.** Only a response can conflict. Comment at the top of `Announced::conflicts`.
 - **A subtraction in the report's line of time.** The text is built from it. Comment above `when_at` (`report.rs`).
+- **`is_public` with an IPv4-mapped address.** It is judged as its IPv4 address. `an_address_is_public_when_the_internet_reaches_it` (`push.rs`, `::ffff:100.64.0.7`).
 
 #### Open questions
 
@@ -203,15 +212,17 @@ The parts:
 - **On Windows, `--live` took each key twice.** Key releases are now dropped. No test; `live.rs`.
 - **A provider's Retry-After had no ceiling.** One huge value held a name's writes for that long. Now at most an hour, or the retry if longer; "update now" still goes past it. `a_provider_that_asks_for_a_year_is_left_alone_for_an_hour` (`reconcile.rs`, `ASKED_AT_MOST`).
 - **The stop could wait forever on blocking threads, and a second Ctrl-C did nothing.** A look-up or an `ndp` run still going held the runtime. Now the runtime ends with a 1 s `shutdown_timeout`. No test; `main.rs: LEFT`.
-- **Warnings of unsigned or refused updates were not limited.** Each message was logged, from any source. Now each kind is logged once per client, and the set is cleared past 4096. `a_refusal_that_needs_no_key_is_told_once_a_client` (`updates.rs`).
-- **A challenge value sent again kept its first time,** and was removed an hour after the first add, in the middle of a validation. Now a value sent again starts its hour again. `a_challenge_sent_again_starts_its_time_again` (`updates.rs`).
-- **A due removal could take out a value written again while it waited for the lock.** Now what is due is worked out under the lock. `a_value_written_again_while_its_removal_waited_stays` (`updates.rs: change_texts_held`).
-- **The DHCP names file was written without a sync, readable by all.** Now written atomically, mode 0600. `the_names_file_is_its_owners_alone` (`updates.rs`).
-- **Signed TXT reads of a challenge were outside the 60 a minute.** Now they share the window with the updates, and past it get REFUSED. `past_sixty_reads_of_a_challenge_in_a_minute_a_key_is_refused` (`updates.rs: once_more`).
+- **Warnings of unsigned or refused updates were not limited.** Each message was logged, from any source. Now each kind is logged once per client, and the set is cleared past 4096. `a_refusal_that_needs_no_key_is_told_once_a_client` (`updates_tests.rs`).
+- **A challenge value sent again kept its first time,** and was removed an hour after the first add, in the middle of a validation. Now a value sent again starts its hour again. `a_challenge_sent_again_starts_its_time_again` (`updates_tests.rs`).
+- **A due removal could take out a value written again while it waited for the lock.** Now what is due is worked out under the lock. `a_value_written_again_while_its_removal_waited_stays` (`updates_tests.rs`; `updates.rs: change_texts_held`).
+- **The DHCP names file was written without a sync, readable by all.** Now written atomically, mode 0600. `the_names_file_is_its_owners_alone` (`updates_tests.rs`).
+- **Signed TXT reads of a challenge were outside the 60 a minute.** Now they share the window with the updates, and past it get REFUSED. `past_sixty_reads_of_a_challenge_in_a_minute_a_key_is_refused` (`updates_tests.rs`; `updates.rs: once_more`).
 - **An announcement still going could follow the goodbye at the stop.** Now a new one ends the one before, and the stop ends it before the goodbye. `nothing_of_an_announcement_goes_once_it_is_ended` (`announce.rs`).
 - **The several-ports warning was logged every 10 s, and said "the first".** Now once, naming the lowest. No test of the once; `the_port_and_the_interfaces_announced_are_those_the_device_listens_on` (`announce.rs`).
 - **An mDNS question asked twice was answered twice.** Now each answer is sent once. `a_question_asked_twice_is_answered_once` (`announce.rs`).
 - **`--explain` said there was no web server when its entries were networks.** Now it asks at this machine's addresses in them, or says why it can't. `a_web_server_written_as_networks_is_asked_at_this_machines_addresses_in_them` (`explain.rs`).
+- **A clock behind the challenge file held a left-behind challenge for years.** `Written::expire` slept until the wall-clock time it was due, and a start before NTP made that decades, which setting the clock didn't shorten. Now it looks again at least every `expiry`. `a_clock_behind_the_files_times_holds_no_removal_past_its_expiry` (`updates_tests.rs`).
+- **`report.rs` and `updates.rs` were 4100 and 3500 lines, two thirds tests.** The tests are in `report_tests.rs` and `updates_tests.rs`, as `discovery`'s `table_tests.rs`. The zone's warning text is `Warning::THE_ZONE`, once.
 
 #### What a user can notice
 
@@ -225,6 +236,7 @@ The parts:
 - `names-<key>,<zone>.json` is readable only by its owner.
 - After a stop, Home Assistant no longer sees the device announced again after its goodbye.
 - `--explain` works with web listeners written as networks.
+- After a start before the clock is set, a challenge a client left behind is still removed about an hour after it was written.
 
 ### The discovery: `crates/discovery`
 
@@ -248,6 +260,8 @@ The parts:
 - **A kernel neighbor with a zero or group MAC.** `Table::seen` refuses it. Comment at `Change::Neighbor` (`links.rs: Links::apply`).
 - **NDP targets not held to the link's prefixes.** Hop limit 255 proves the sender is on the link, and an off-link target only adds to the sender's own MAC. Doc of `ndp::interpret`.
 - **Browse answers making the worker send without bound.** Only `_x._tcp` and `_udp` types, each once a round. Comment above `browse_type` (`names/worker.rs`).
+- **The guard's `quiet` added to an `Instant`.** Durations are capped at 10 years (`LONGEST`, `values/src/duration.rs`).
+- **Interface-name patterns with multibyte names.** They are matched by chars, not bytes. `links::of`.
 
 #### Open questions
 
@@ -255,6 +269,8 @@ The parts:
 - **macOS: each join after a link drop adds a `groups` entry and a SIOCADDMULTI** (`sys/apple/bpf.rs: join`). Three per carrier drop. Skipping a pair already held settles it, seen first as root in `tests/live_macos.rs`.
 - **The live test `it_sends_within_its_budget_on_a_busy_network` fails in the container.** The ARP sweep sent 34, not 253. Not yet run on a tree before the last change, nor in CI's live job.
 - **An address refused past the table's bounds is not logged.** Whether to log it is the owner's call.
+- **`Guard::new`'s `now` is unused**, since learning starts for each interface in `seen_interface`. Dropping it changes a public signature and 17 tests.
+- **The packet socket doesn't check the hardware address's length** (`sys/linux/packet.rs: receive`). Harmless for ARP, DHCP and LLDP; a change needs the live test.
 
 #### Fixed
 
@@ -276,6 +292,8 @@ The parts:
 - **An mDNS message with an empty TXT record was dropped whole.** Now read record by record; any other malformed record still refuses the message. `a_record_of_no_data_is_read_with_the_others` (`wire/dns.rs`).
 - **A name announced again kept every address its host ever had.** Now it has only the addresses the host still has. `a_name_said_again_is_of_the_addresses_its_host_still_has` (`table_tests.rs`).
 - **A reverse answer through a CNAME (RFC 2317) was read as no name.** Now CNAMEs are followed within the answer, four names at most. `a_name_given_by_an_alias_of_a_smaller_zone_is_followed` (`names/pointer.rs`).
+- **A DHCPv4 host message whose options ended in padding, with no end option, was dropped whole.** `server4` read it, and `client4` read it without the padding. Now one walk, `options4`, reads both. `options_padded_to_the_end_without_an_end_option_are_read_as_without_padding` (`wire/dhcp.rs`).
+- **Each datagram from a name socket kept a 9000-byte buffer while it waited for the worker.** Now only its length is copied out, as `icmp6.rs` and `packet.rs` do. No test; `sys/unix/udp.rs: receive`, with `tools/live-test.sh`.
 
 #### What a user can notice
 
@@ -309,6 +327,8 @@ The parts:
 
 - **SSH: a non-zero exit status is not looked at** (`routers/ssh.rs: run_on`). A cut connection now fails, but exit 1 with empty output is taken as the output. Which commands refuse a non-zero status is a choice per caller: OpenWrt's `uci` and the Windows read should; the SSH plugin's may not.
 - **Windows: a failed read is taken as no records.** `-ErrorAction SilentlyContinue` prints `[]`; needs a real Windows DNS server to check.
+- **Gravity and Hetzner read a list they can't parse as no records** (`unwrap_or_default`). Gravity may answer `records: null`; a strict parse needs the real API's shapes.
+- **Porkbun's rate-limit wait is lost when a 503 isn't JSON** (`call` parses the body first). Unverified against Porkbun.
 
 #### Fixed
 
@@ -328,6 +348,9 @@ The parts:
 - **The 1 MiB answer limit cut whole-server listings.** Listings now read 16 MiB. `an_answer_is_read_up_to_a_mebibyte_and_a_listing_up_to_16` (`http.rs: send_listing`).
 - **AdGuard Home, Pi-hole, UniFi and Windows removed records before adding.** Now missing addresses are added first. `a_new_address_is_made_before_the_old_one_goes` (`adguardhome.rs`, `pihole.rs`, `unifi.rs`), `a_record_of_another_ttl_is_made_again_and_the_names_under_it_are_left` (`windows.rs`).
 - **OpenWrt: a removed address that a lease still serves failed the update.** Now, when every wanted address is served, it is taken as served from elsewhere; a reload that didn't take is no longer seen by the look-up for a removal alone. `an_address_removed_that_a_lease_still_serves_is_no_failure` (`openwrt.rs`).
+- **Cloudflare wrote a TXT text with quotes or backslashes unescaped, and compared what it had with the escapes kept.** Such a text was removed and written again at each pass. Now it is written with `quoted` and read with `unquoted`, as the other providers do. `a_text_with_quotes_is_written_escaped_and_read_as_the_same` (`cloudflare.rs`); the fake keeps the content as given, so how Cloudflare itself reads it is not shown.
+- **SSH with `host_key`: a host that showed the pinned key and then failed was told as having another key.** Now that arm takes only a key other than the pinned one, and the failure itself is told. No test: the fake SSH server can't fail after showing its key. `routers/src/ssh.rs: connect`.
+- **The same code in several providers.** `PerRecord::delete` takes the name, so Gravity's wrapper is gone; `canonical_set` and `written` (`records.rs`) are the one place for a set's canonical values and its TXT quoting; `Http::build` makes the client once; `routers::ssh::check_host_key` is the one check of `host_key`, for OpenWrt, Windows and the SSH plugin.
 
 #### What a user can notice
 
@@ -362,6 +385,8 @@ The parts:
 
 - **The schema and the loader disagree on times in quotes ("300") and families as text.** Which side wins is the owner's call.
 - **`0.0.0.0` and `[::]` in `listen` load but bind nothing.** Read them as every address, or refuse them with a hint.
+- **Small loader gaps.** `type:` or `provider:` written as a non-string says `"" is not a plugin type`; `family: [4, 4]` asks twice; the schema allows `_TCP` but not `_Tcp`, which the loader takes.
+- **`crates/config/src/dns.rs` is 2270 lines** along clear seams (listeners, certificates, resolvers, zones and loops, permissions). A split into `dns/` with `pub use` keeps the paths.
 
 #### Fixed
 
@@ -377,6 +402,9 @@ The parts:
 - **An empty section was reported with a Rust type name.** Now described in words. `a_section_or_an_entry_that_is_no_mapping_is_said_at_its_key`.
 - **One wrong key in a resolver, web or homeassistant section also asked to delete the listeners and blocklists it uses.** The section was left out of the checks of use. Now what it names is read from the raw tree. `a_section_whose_settings_are_wrong_still_uses_what_it_names` (`tests/load.rs`; `load.rs: written_names`).
 - **A key written as `8` and as `"8"` in one map merged silently.** Now the YAML is read by its own visitor, which refuses it with its line. `a_name_written_as_a_number_and_in_quotes_is_written_twice` (`yaml.rs`).
+- **`bootstrap: []` let a host-name upstream load that could never be looked up.** It is now refused as with no bootstrap. `a_bootstrap_and_the_upstream_servers_it_looks_up` (`tests/load.rs`).
+- **Two sources with `remember` whose names differ only in case shared one file on a case-insensitive file system.** Now refused, as push sources already were. `a_sources_name_names_a_file_and_has_no_slash`.
+- **The "there is no X" text was written out nine times.** Now `no_such()` (`load.rs`), with the same messages; `config::names::hostnames`, used by nothing, is gone.
 
 #### What a user can notice
 
@@ -385,6 +413,7 @@ The parts:
 - New load errors: push names, ACME files, times over ten years, https:// in a device listener, plugin names.
 - A wrong key in a resolver, web or homeassistant section is reported on its own, without "no ... uses it".
 - A map that writes one key both as a number and in quotes fails to load.
+- `bootstrap: []` with a host-name upstream is now an error, and so are two `remember` sources whose names differ only in case.
 
 ### The sources and the plugins: `crates/sources`, `crates/plugins`
 
@@ -405,6 +434,7 @@ The parts:
 - **A homeassistant source can say "sent no state" of a state it took.** A race with the device task; it needs a `connected()` called from `device.rs`.
 - **The UniFi plugin's `ipv6_address` was never checked against a real console.**
 - **Kea rows are taken without their expire time.** Needs a live run against Kea.
+- **MikroTik ARP and neighbor rows marked `invalid` or `disabled` are still reported** (`mikrotik.rs: neighbors`), though `own()` leaves both out. Needs a RouterOS check of what such rows carry.
 
 #### Fixed
 
@@ -416,6 +446,8 @@ The parts:
 - **What a command prints was read without bound.** Now at most 64 KiB, then the program is ended. `a_program_is_run_and_one_that_fails_or_hangs_is_an_error` (`command.rs`).
 - **A UniFi answer of JSON that is not a list read as a router with no clients.** Now an error with what the console said. `an_answer_that_is_no_list_is_an_error_and_not_a_router_with_no_clients` (`plugins/src/unifi.rs`).
 - **A Kea lease released or deleted was read as live.** Kea writes the row again with `valid_lifetime` 0. Now such a row holds no lease. `kea_tells_its_columns_and_its_last_row_holds` (`plugins/src/parse/leases.rs`).
+- **Kea's DHCPv6 prefix delegations were read as host addresses,** and the router that got one was given an AAAA record of the prefix. A row with `lease_type` 2 is now left out. `kea_tells_its_columns_and_its_last_row_holds` (`parse/leases.rs`).
+- **The wall clock in seconds was written four times in `sources`.** Now `seconds_now()` in `lib.rs`.
 
 #### What a user can notice
 
@@ -423,6 +455,7 @@ The parts:
 - RouterOS 6 without the ipv6 package reports its ARP neighbors and leases.
 - A UniFi plugin whose console answers an error shows failing, not 0 neighbors.
 - On pfSense or OPNsense with Kea, a host that releases its lease stops being reported with its DHCP name.
+- With Kea's DHCPv6, delegated prefixes no longer become AAAA records.
 
 ### ESPHome: `crates/esphome`
 
@@ -461,6 +494,7 @@ Nothing at present.
 - **A name's entities, one set per name, were all added enabled.** They are listed `disabled_by_default`, for the user to enable the ones wanted; the device's own stay enabled. `tools/esphome-program.py`, run by `tools/live-esphome.sh`, checks it against aioesphomeapi.
 - **A restart of ipv6ddns removed every zone's device from Home Assistant, with the entities a user had turned on, and their names came back only at Home Assistant's next connection.** Home Assistant connects again within seconds, before the names are known; its ESPHome integration removes a sub-device the device's information doesn't list, and the list didn't grow while it was connected. Every configured zone's sub-device is now listed from the start, and in the first minute the list grows while Home Assistant is connected, at most every 10 s. `every_configured_zone_is_a_sub_device_from_the_start`, `new_entities_wait_while_home_assistant_is_connected` (`device.rs`), `the_device_lists_its_own_sub_devices_with_entities_or_not` (`serve.rs`); found and checked in the HAOS VM, the entity turned on kept through a restart.
 - **No limit on connections per listener, and accept errors retried at once.** Now 32 slots, as in the Go version, past which a connection is dropped, and 100 ms after a failed accept. `a_listener_lets_go_a_connection_past_its_places` (`crates/ipv6ddns/src/device.rs`).
+- **A client that pinged but never said hello held a device's connection slot for good.** `BEGINNING` covered only the handshake. Now a connection with no hello 10 s after it began ends at the next tick. `a_client_that_does_not_say_hello_is_let_go` (`serve.rs`).
 
 #### What a user can notice
 
@@ -546,6 +580,7 @@ What landed between bedab30 and cc38627, reviewed on 2026-12-14: `privilege.rs` 
 - **The router advertisements of DNR had M and O clear.** Linux takes them from the last RA heard (`ndisc_router_discovery`, "Remember the managed/otherconf flags from most recently received RA message"), and NetworkManager's ndisc as well, so on a DHCPv6 network ours turned the hosts' DHCPv6 off until the router's next RA. Now they carry the flags a router on the link sent last (a router being one with a lifetime or a prefix), and the first waits up to 4 seconds for them (`ROUTERS_WAIT`). `what_is_sent_has_the_flags_of_dhcpv6_of_the_links_routers` (`advertise.rs`), `the_flags_of_dhcpv6_are_taken_of_a_router_that_is_one` (`ndp.rs`), and the live `it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks_and_withdraws_it_at_its_stop`.
 - **A frame from another VLAN looked like one from the interface's own network.** On a port that carries VLANs tagged, with no interface of this machine of one of them, Linux takes the tag off, marks the frame of another host and still gives it to a packet socket of its protocol, and to the macvlans of the interface: the NAS guard mistook the house DHCP server on VLAN 100, answering a host there, for a rogue one on the LAN. Now a frame addressed to another host, `PACKET_OTHERHOST`, is ignored, like one this machine sent. A filter on the tag can't do it: the kernel clears the tag before a socket bound to a protocol sees the frame. `a_dhcp_server_of_a_vlan_this_machine_is_not_of_is_no_alarm` (`tests/live.rs`), which raised the alarm before.
 - **The move of the pre-0.35 files took `blocklists.txt` or `homeassistant.state.bak`.** Now those two are matched by name. `the_files_of_before_move_into_state_once_and_the_configurations_own_stay` (`privilege.rs`).
+- **The live test of the privilege drop looked for messages as they were before they were reworded** ("a folder of the system", "is not private"), and failed. It compiles only on Linux, so no other check saw it. Now it looks for the messages of `privilege.rs`. `it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_would_give_it_more` (`tests/live.rs`), with `tools/live-test.sh`.
 
 #### What a user can notice
 
@@ -692,7 +727,7 @@ What landed between bedab30 and cc38627, reviewed on 2026-12-14: `privilege.rs` 
 
 Every test above was seen failing against the old `hostname.go`, `worker.go`, `updates.go`, `status.go` and `certificates.go`, in a copy of the sources.
 
-- **Rewrite: a permission of challenges took its own file for what the zone has.** Its prerequisites were checked against the file, and each update wrote the name's whole TXT set from it, so another writer's values went, a lost file made a client's deletion of one value empty the name, and the hour's expiry emptied it too. The file was named by the permission's place, so another order of the permissions read another's, and a removed key's file stayed. Now each update reads the name's values at the provider (`Provider::texts`, by each provider's own read, none of Duck DNS, where the key's own values are taken as all), checks the prerequisites against them, and adds or removes the client's values. A deletion of the whole set removes the values the key added. The file lists those values alone, each with when, for the hour's removal of them alone; it is `challenges-<resolver>,<key>,<zone>,<hash of the names>.json`, and a file no permission uses is removed at the start, with its values at its zone. Files: `crates/ipv6ddns/src/updates.rs`, `app.rs`, `crates/providers/src/*.rs`, the guide and `docs/configuration.md`. Tests in `updates.rs`: `two_writers_of_one_name_keep_each_others_values`, `a_provider_that_cant_read_has_what_the_key_wrote`, `a_permissions_file_is_of_its_names_and_not_of_its_place`, `the_files_no_permission_uses_are_removed_with_their_values`; and `texts` of each provider in its own test.
+- **Rewrite: a permission of challenges took its own file for what the zone has.** Its prerequisites were checked against the file, and each update wrote the name's whole TXT set from it, so another writer's values went, a lost file made a client's deletion of one value empty the name, and the hour's expiry emptied it too. The file was named by the permission's place, so another order of the permissions read another's, and a removed key's file stayed. Now each update reads the name's values at the provider (`Provider::texts`, by each provider's own read, none of Duck DNS, where the key's own values are taken as all), checks the prerequisites against them, and adds or removes the client's values. A deletion of the whole set removes the values the key added. The file lists those values alone, each with when, for the hour's removal of them alone; it is `challenges-<resolver>,<key>,<zone>,<hash of the names>.json`, and a file no permission uses is removed at the start, with its values at its zone. Files: `crates/ipv6ddns/src/updates.rs`, `app.rs`, `crates/providers/src/*.rs`, the guide and `docs/configuration.md`. Tests in `updates_tests.rs`: `two_writers_of_one_name_keep_each_others_values`, `a_provider_that_cant_read_has_what_the_key_wrote`, `a_permissions_file_is_of_its_names_and_not_of_its_place`, `the_files_no_permission_uses_are_removed_with_their_values`; and `texts` of each provider in its own test.
 
 ### The DNS providers: `ddns`
 

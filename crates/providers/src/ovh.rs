@@ -258,7 +258,7 @@ impl PerRecord for Ovh {
         Ok(())
     }
 
-    async fn delete(&self, id: &u64) -> Result<(), Error> {
+    async fn delete(&self, _: &Fqdn, id: &u64) -> Result<(), Error> {
         self.unpublished.store(true, Ordering::SeqCst);
         self.call(Method::DELETE, &format!("/record/{id}"), &[], None)
             .await?;

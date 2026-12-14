@@ -158,7 +158,7 @@ impl PerRecord for Porkbun {
         Ok(())
     }
 
-    async fn delete(&self, id: &String) -> Result<(), Error> {
+    async fn delete(&self, _: &Fqdn, id: &String) -> Result<(), Error> {
         let path = format!("/dns/delete/{}/{id}", self.settings.zone);
         self.call(&path, json!({})).await?;
         Ok(())
