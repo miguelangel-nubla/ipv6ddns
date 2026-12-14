@@ -195,7 +195,7 @@ impl Keeping {
     async fn save(&mut self, table: &Table) {
         let now = Instant::now();
         self.next = now + SAVE_EVERY;
-        let text = table.memory().to_text(now, remember::wall_now());
+        let text = self.restore.kept(table).to_text(now, remember::wall_now());
         let file = self.file.clone();
         let written = tokio::task::spawn_blocking(move || remember::write(&file, &text))
             .await

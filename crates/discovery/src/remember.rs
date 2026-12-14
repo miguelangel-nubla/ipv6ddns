@@ -40,7 +40,7 @@ pub(crate) struct Memory {
 }
 
 /// One way an address was seen, and when it last was.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Seen {
     pub mac: Mac,
     pub ip: IpAddr,
@@ -60,6 +60,11 @@ pub(crate) struct Named {
 #[derive(Serialize, Deserialize)]
 struct File {
     version: u32,
+    /// When it was written: milliseconds since 1970, by the clock of the wall. A start whose
+    /// clock is behind it, as one before the time is synchronized, reads the file as written
+    /// now: what is in it lasts what was left of it, and no longer.
+    #[serde(default)]
+    written: u64,
     #[serde(default)]
     addresses: Vec<FileSeen>,
     #[serde(default)]
@@ -256,6 +261,7 @@ impl Memory {
     pub(crate) fn to_text(&self, now: Instant, wall: u64) -> String {
         let file = File {
             version: VERSION,
+            written: wall,
             addresses: self
                 .addresses
                 .iter()
@@ -300,6 +306,14 @@ impl Memory {
                 file.version
             ));
         }
+        // The file can't have been written after the start: a clock behind the newest time
+        // it has is taken as at that time.
+        let newest = file
+            .addresses
+            .iter()
+            .map(|seen| seen.last_seen)
+            .fold(file.written, u64::max);
+        let wall = wall.max(newest);
         let mut memory = Self::default();
         let mut passed = 0;
         for seen in file.addresses {
@@ -459,6 +473,14 @@ impl Restore {
     pub(crate) fn is_empty(&self) -> bool {
         self.waiting.is_empty()
     }
+
+    /// What a write of the file keeps: the table's, and the addresses that still wait for their
+    /// network, or a stop before the network is known would lose them.
+    pub(crate) fn kept(&self, table: &Table) -> Memory {
+        let mut memory = table.memory();
+        memory.addresses.extend(self.waiting.iter().cloned());
+        memory
+    }
 }
 
 #[cfg(test)]
@@ -603,6 +625,44 @@ mod tests {
         // Never advertised again, it is dropped once its lifetime is over.
         restore.release(&mut after, now + HOUR);
         assert!(restore.is_empty());
+    }
+
+    #[test]
+    fn an_address_that_waits_for_its_network_is_written_again() {
+        let now = Instant::now();
+        let mut before = Table::new(Config::default());
+        seen(&mut before, 2, "2001:db8:1::2", ndp(), now);
+        let memory = again(&before, now, Duration::from_secs(60));
+
+        // A start that knows no network yet, and a stop before it does.
+        let then = now + Duration::from_secs(60);
+        let after = Table::new(Config::default());
+        let (restore, _) = Restore::start(memory, &mut Table::new(Config::default()), then);
+        let kept = restore.kept(&after);
+        assert_eq!(kept.addresses.len(), 1, "the next start still has it");
+        assert_eq!(kept.addresses[0].last_seen, now);
+    }
+
+    #[test]
+    fn a_clock_behind_the_file_stretches_nothing() {
+        let now = Instant::now();
+        let mut before = Table::new(Config::default());
+        seen(&mut before, 2, "192.168.1.2", ndp(), now);
+        named(&mut before, 2, "nas", now);
+        let wall = 1_800_000_000_000;
+        let text = before.memory().to_text(now, wall);
+
+        // A start a minute later, whose clock is still at 1970: as if written at the start.
+        let then = now + Duration::from_secs(60);
+        let (memory, _) = Memory::from_text(&text, then, 1000).unwrap();
+        assert_eq!(memory.addresses[0].last_seen, then);
+        assert!(
+            memory
+                .names
+                .iter()
+                .all(|named| named.expires <= then + HOUR),
+            "a name lasts what was left of it, and no longer"
+        );
     }
 
     #[test]
