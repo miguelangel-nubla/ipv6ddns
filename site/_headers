@@ -1,0 +1,10 @@
+# The headers of the site's answers, for Cloudflare Workers' static assets.
+
+# The configuration's schema: editors fetch it from anywhere.
+/reference/config.schema.json
+  Access-Control-Allow-Origin: *
+  Cache-Control: public, max-age=3600
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
