@@ -10,6 +10,10 @@ use crate::wire::icmp6::{Message, NEIGHBOR_HOP_LIMIT};
 /// The flags of DHCPv6 of a router's advertisement, as one of ipv6ddns's own tells them on
 /// the link: of a router that is one, a default router or one that tells a network. Another
 /// ipv6ddns's, which is neither, says only what it heard.
+#[cfg_attr(
+    not(any(target_os = "linux", target_vendor = "apple")),
+    allow(dead_code)
+)]
 fn router_flags(data: &[u8], from: Ipv6Addr, hop_limit: u8) -> Option<crate::wire::icmp6::Flags> {
     if hop_limit != NEIGHBOR_HOP_LIMIT || !from.is_unicast_link_local() {
         return None;
