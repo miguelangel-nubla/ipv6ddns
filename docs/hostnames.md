@@ -52,6 +52,60 @@ Quote a template: YAML gives a bare `{` a meaning of its own. You can add text a
 - **`{n}.{hostname}`** tells hosts with the same name apart: `1.printer`, `2.printer`, in MAC order. The number is only the host's position among the hosts present right now: when `1.printer` leaves, `2.printer` becomes `1.printer`. A host alone with its name is `1.printer`, alongside `printer` from `{hostname}`.
 - **`{mac}`** never changes, whichever hosts come and go and whatever the host calls itself. It needs no name at all, so `"dev-{mac}"` names every host the filters match.
 
+## How a claimed name is written
+
+A DNS name is made of letters, digits and hyphens, so each name a device claims is written as one such label:
+
+| The device says | The name |
+|---|---|
+| `nas.local` | `nas`: a dotted name gives its first label |
+| `ESP_1A2B3C` | `esp-1a2b3c`: lower case, and an underscore or a space becomes a hyphen |
+| `Ana's iPhone` | `anas-iphone`: apostrophes are dropped |
+| `Sonos - Kitchen` | `sonos-kitchen`: each run of other punctuation becomes one hyphen |
+| `Salón TV` | `salon-tv`: Latin letters lose their accents |
+| `Кухня` | `xn--j1agri5c`: other scripts are written in punycode |
+| `Philips hue (192.168.1.10)`, an SSDP friendly name | `philips-hue-192-168-1-10`: a friendly name, or a UniFi alias, is free text, so its dots are punctuation |
+
+- **A punycode name works everywhere** written as `xn--j1agri5c`: DNS itself only sees that form. Browsers, and Windows, also take it written as `кухня`; many command-line tools don't. The report shows both.
+- **A name longer than 63 characters** is cut, at a hyphen if there is one near the end.
+- **No name at all** comes from an IP address given as a name, a service's label such as `_http._tcp`, or what devices say when they have none: `localhost`, `(none)` or `null`.
+
+## When a host's name isn't the one you want
+
+A host goes by what it claims, and that is often a model or a serial number, such as `esp-1a2b3c` or `galaxy-s23`. Fix the name where it comes from, in this order:
+
+1. **Rename the device.** It then says the new name over every protocol, and every `{hostname}` name follows. Use plain letters, digits and hyphens, and the name comes through as you wrote it.
+2. **Name it in your router**, for a device you can't rename, if the router's [plugin](discovery.md#plugins) reads that name.
+3. **Write a name in the configuration**, in a task with a [filter by MAC](filtering.md#mac-and-mac_type): see [a name written wins](#a-name-written-wins).
+
+Where to rename common devices:
+
+| Device | Where |
+|---|---|
+| Mac | *System Settings → General → Sharing → Local hostname* |
+| iPhone, iPad | *Settings → General → About → Name* |
+| Android | *Settings → About phone → Device name*. Some versions send their DHCP server a name of their own anyway |
+| Windows | *Settings → System → About → Rename this PC* |
+| Linux | `hostnamectl set-hostname NAME` |
+| ESPHome | `name:` under `esphome:` in the device's configuration |
+| Tasmota | The command `Hostname NAME` |
+| Printers, cameras, NAS | Their web interface, under network settings: *host name* or *device name* |
+
+What the router plugins read:
+
+| Plugin | The names it reads |
+|---|---|
+| `unifi` | The client's host name, and the alias you give the client in UniFi Network |
+| `mikrotik` | The host name each DHCP client sends. A lease's comment is not read |
+| `linux` | The names in dnsmasq's, odhcpd's and Kea's leases. On OpenWrt, a static lease's name is the one dnsmasq writes there |
+| `freebsd` | The host name each DHCP client sends |
+
+Keep in mind:
+
+- **A host can have several names**, one from each source that says one: mDNS, its DHCP request, NetBIOS, the router's leases. A `{hostname}` template makes a name of each. Renaming a device in one place, such as its mDNS name only, leaves the others.
+- **An old name stays a while.** A name stays for its [lifetime](discovery.md#lifetimes), an hour by default, after anything last said it. A router's lease may keep the old name until the device renews it.
+- **A phone's private Wi-Fi address.** Phones, tablets and Windows use a MAC of their own making on each network, and some change it from time to time. A name tied to the MAC, `{mac}`, a written name or a MAC filter, is lost when it changes, and the device turns up as a new host. Set the phone's private address for your network to fixed, or turn it off.
+
 ## A name written wins
 
 Any device on the network can claim to be called `nas` or `router`. So a name written in the configuration always beats a template:

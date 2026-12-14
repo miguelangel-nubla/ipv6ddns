@@ -69,6 +69,7 @@ Where host names come from:
 - Most hosts announce their name over mDNS: computers, phones, printers, Home Assistant and most smart devices.
 - ipv6ddns also hears names in DHCP requests and LLDP (on Linux), and NetBIOS, LLMNR, SSDP and WS-Discovery names.
 - Some devices, often IoT ones, announce no name at all. Name them from your router's DHCP leases with a [plugin](../discovery.md#plugins), or by MAC, as [below](#a-name-that-matters).
+- A name that means nothing, such as `esp-1a2b3c`, is best fixed on the device: rename it, and every name follows. See [when a host's name isn't the one you want](../hostnames.md#when-a-hosts-name-isnt-the-one-you-want).
 
 ## Point the network at it
 
@@ -140,7 +141,8 @@ Each saved host is kept for the rest of its lifetime, and dropped then if it has
 - **A device has no name.** The device announces no name, or none that discovery hears. The web report lists every host found, with the names it has. A host with no name there needs a [plugin](../discovery.md#plugins) that reads the router's leases, or a [written name](#a-name-that-matters).
 - **The names answer when you ask the DNS server directly, as with `dig @192.168.1.2`, but not without.** The device asks another DNS server, such as the router. Check the device's DNS servers with `resolvectl status`, `ipconfig /all`, or its network settings, and renew its lease.
 - **Some names answer nothing for a while after a restart.** The resolver keeps its names in memory, so after a restart a name answers once its host is found again. To have them at once, turn on [`remember`](#across-a-restart).
-- **Two devices with the same name.** Both answer as `printer`. Each also has a name of its own, `1.printer` and `2.printer`, in the order of their MACs. Rename one of the devices, or [write a name](#a-name-that-matters) for the one that matters.
+- **A device's name means nothing to you**, such as `esp-1a2b3c`. Rename the device, or name it in your router, or write a name: see [when a host's name isn't the one you want](../hostnames.md#when-a-hosts-name-isnt-the-one-you-want).
+- **Two devices with the same name.** Both answer as `printer`. Each also has a name of its own, `1.printer` and `2.printer`, in the order of their MACs. [Rename](../hostnames.md#when-a-hosts-name-isnt-the-one-you-want) one of the devices, or [write a name](#a-name-that-matters) for the one that matters.
 - **A device's old name still answers for a while.** A name stays until discovery lets the host go, after the host's [lifetime](../discovery.md#lifetimes), an hour by default. If another device takes its address meanwhile, the old name loses that address at once. Discovery can't tell a host that left from one that is just quiet.
 
 ## Your router's DNS instead
