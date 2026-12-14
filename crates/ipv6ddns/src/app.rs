@@ -28,6 +28,10 @@ pub struct State {
     pub traffic: discovery::Traffic,
     /// What router advertisements tell of the encrypted DNS on each interface.
     pub advertising: watch::Receiver<Arc<Vec<discovery::Advertising>>>,
+    /// The guard's alarms, and the routers and DHCP servers it heard.
+    pub guarded: watch::Receiver<Arc<discovery::guard::Guarded>>,
+    /// How the sending of the alarms to each target goes.
+    pub deliveries: crate::alerts::Deliveries,
     /// When the program started.
     pub started: tokio::time::Instant,
     /// Each zone by the name the configuration calls it, with its provider's name.
@@ -96,6 +100,8 @@ impl State {
             hosts: Hosts::none(),
             traffic: discovery::Traffic::new(),
             advertising: watch::channel(Arc::new(Vec::new())).1,
+            guarded: watch::channel(Arc::default()).1,
+            deliveries: crate::alerts::Deliveries::default(),
             started: tokio::time::Instant::now(),
             zones: IndexMap::new(),
             plugins: IndexMap::new(),
@@ -203,6 +209,17 @@ pub async fn run_with(
         .cloned()
         .zip(providers.iter().cloned())
         .collect();
+    // A name written before the start is an orphan once the discovery would have found its
+    // host again: after its lifetime.
+    let orphans_after = [
+        config.discovery.table.ipv6,
+        config.discovery.table.ipv4,
+        config.discovery.table.names,
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or(Duration::from_secs(3600));
     for ((name, zone), provider) in config.zones.iter().zip(providers) {
         let (status_tx, status_rx) = watch::channel(Arc::new(ZoneStatus::default()));
         zones.insert(name.clone(), (zone.settings.provider(), status_rx));
@@ -215,6 +232,10 @@ pub async fn run_with(
             status: status_tx,
             update_now: update_now.subscribe(),
             events: events.clone(),
+            orphans: zone.remove_orphans.then(|| crate::zone::Orphans {
+                file: crate::zone::published_file(&config.state_dir, name),
+                after: orphans_after,
+            }),
         };
         tasks.spawn(crate::zone::run(zone, stop.clone()));
     }
@@ -251,6 +272,10 @@ pub async fn run_with(
     for ((name, source), asks) in config.sources.iter().zip(asked) {
         let (status_tx, status_rx) = watch::channel(sources::Status::default());
         source_states.insert(name.clone(), (source.settings.kind(), status_rx));
+        let remembered = source
+            .settings
+            .remember()
+            .then(|| sources::Remembered::new(name, &config.state_dir));
         let Some(asks) = asks else {
             if let sources::Settings::Push(settings) = &source.settings {
                 let push = sources::Push::new(
@@ -269,6 +294,7 @@ pub async fn run_with(
                     settings,
                     status_tx,
                     Arc::clone(&given_changed),
+                    remembered,
                 ));
             }
             continue;
@@ -279,6 +305,7 @@ pub async fn run_with(
             source.settings.every(),
             status_tx,
             Arc::clone(&given_changed),
+            remembered,
             stop.clone(),
         ));
     }
@@ -311,6 +338,8 @@ pub async fn run_with(
         hosts: discovery.hosts.clone(),
         traffic: discovery.traffic.clone(),
         advertising: discovery.advertising.clone(),
+        guarded: discovery.guarded.clone(),
+        deliveries: crate::alerts::Deliveries::default(),
         started: tokio::time::Instant::now(),
         plugins: plugin_states,
         sources: source_states,
@@ -328,6 +357,16 @@ pub async fn run_with(
         admitted,
     };
     tasks.spawn(crate::events::follow(state.clone(), stop.clone()));
+    if config.discovery.guard.enabled {
+        tasks.spawn(crate::alerts::run(
+            state.guarded.clone(),
+            config.alerts.notify.clone(),
+            http.client().clone(),
+            state.events.clone(),
+            state.deliveries.clone(),
+            stop.clone(),
+        ));
+    }
     if let Some(made) = device {
         for source in &watched {
             tasks.spawn(Arc::clone(source).run(made.connected.subscribe(), stop.clone()));

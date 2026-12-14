@@ -1639,3 +1639,164 @@ async fn it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks
     );
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
+
+/// The guard's alarms that go on, by kind and subject.
+fn alarms(guarded: &discovery::guard::Guarded) -> Vec<(discovery::guard::Kind, String)> {
+    guarded
+        .alarms
+        .iter()
+        .filter(|alarm| alarm.active)
+        .map(|alarm| (alarm.kind, alarm.subject.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn it_asks_the_dhcp_servers_and_raises_the_alarms_of_a_rogue_router_server_and_spoofer() {
+    use discovery::guard::{Allowed, Guarding, Kind};
+    use discovery::sys::{Icmp6Socket, PacketSocket};
+
+    let lan = Lan::new();
+    let ours = format!("10.79.{}.1", lan.n % 250);
+    let theirs = format!("10.79.{}.2", lan.n % 250);
+    ip(&["addr", "add", &format!("{ours}/24"), "dev", &lan.ours]);
+    lan.peer(&["addr", "add", &format!("{theirs}/24"), "dev", &lan.theirs]);
+    let (name, runtime) = (lan.theirs.clone(), tokio::runtime::Handle::current());
+    let (ipv4, router, index) = as_the_peer(&lan, move || {
+        let _in = runtime.enter();
+        let index = nix::net::if_::if_nametoindex(name.as_str()).unwrap();
+        (
+            PacketSocket::open(0x0800).unwrap(),
+            Icmp6Socket::open().unwrap(),
+            index,
+        )
+    });
+    let server6 = peer_socket(&lan, 547, Some("ff02::1:2"));
+    // Only another router and another server are allowed: the other host is neither.
+    let someone_else = Allowed::Mac(Mac::new([0x02, 0, 0, 0, 0xee, 0xee]));
+    let stop = CancellationToken::new();
+    let settings = Settings {
+        ipv4: true,
+        guard: Guarding {
+            routers: vec![someone_else],
+            dhcp_servers: vec![someone_else],
+            ..Guarding::on()
+        },
+        ..quick(&lan)
+    };
+    let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
+
+    // The servers are asked: over IPv4 a DISCOVER whose answer is to be broadcast, over IPv6
+    // an INFORMATION-REQUEST.
+    let discover = timeout(SOON, async {
+        loop {
+            let frame = ipv4.receive().await.unwrap();
+            let Ok(ip) = etherparse::Ipv4Slice::from_slice(&frame.data) else {
+                continue;
+            };
+            let Ok(udp) = etherparse::UdpSlice::from_slice(ip.payload().payload) else {
+                continue;
+            };
+            if udp.destination_port() == 67 && udp.payload().get(242) == Some(&1) {
+                return (frame.from, udp.payload().to_vec());
+            }
+        }
+    })
+    .await
+    .expect("the DHCP servers are asked over IPv4");
+    assert_eq!(discover.0, lan.our_mac());
+    assert_eq!(discover.1[10], 0x80, "the answer is to be broadcast");
+    let mut buffer = [0u8; 1500];
+    let (length, asker) = timeout(SOON, server6.recv_from(&mut buffer))
+        .await
+        .expect("the DHCP servers are asked over IPv6")
+        .unwrap();
+    assert_eq!(buffer[0], 11, "an INFORMATION-REQUEST");
+    assert!(length > 4);
+
+    // The other host answers both, as a server no one allowed.
+    let mut offer = discover.1.clone();
+    offer[0] = 2;
+    offer[16..20].copy_from_slice(&[10, 79, (lan.n % 250) as u8, 50]);
+    // Its message type: an OFFER.
+    offer[242] = 2;
+    let mut packet = Vec::new();
+    let their_v4: std::net::Ipv4Addr = theirs.parse().unwrap();
+    etherparse::PacketBuilder::ipv4(their_v4.octets(), [255; 4], 64)
+        .udp(67, 68)
+        .write(&mut packet, &offer)
+        .unwrap();
+    let mut reply = vec![7, buffer[1], buffer[2], buffer[3]];
+    reply.extend_from_slice(&buffer[4..length]);
+    // A gratuitous ARP of the other host's, that says this machine's address is its own.
+    let ours_v4: std::net::Ipv4Addr = ours.parse().unwrap();
+    let mut arp = vec![0, 1, 8, 0, 6, 4, 0, 2];
+    arp.extend_from_slice(&lan.their_mac().bytes());
+    arp.extend_from_slice(&ours_v4.octets());
+    arp.extend_from_slice(&[0xff; 6]);
+    arp.extend_from_slice(&ours_v4.octets());
+    let (name, runtime) = (lan.theirs.clone(), tokio::runtime::Handle::current());
+    let arp_socket = as_the_peer(&lan, move || {
+        let _in = runtime.enter();
+        let _ = name;
+        PacketSocket::open(0x0806).unwrap()
+    });
+    let IpAddr::V6(network) = lan.address(0) else {
+        unreachable!()
+    };
+    let all_nodes: std::net::Ipv6Addr = "ff02::1".parse().unwrap();
+    let from: std::net::Ipv6Addr = format!("fe80::ff:fe00:{:02x}02", lan.n as u8)
+        .parse()
+        .unwrap();
+    // As an address is written: without the zeros a group starts with.
+    let their_link_local = from.to_string();
+    let advertisement = router_advertisement(&lan, network, 3600, 3600);
+    let telling = tokio::spawn(async move {
+        loop {
+            let _ = ipv4.send(&packet, index, Mac::new([0xff; 6])).await;
+            let _ = server6.send_to(&reply, asker).await;
+            let _ = arp_socket.send(&arp, index, Mac::new([0xff; 6])).await;
+            let _ = router.send(&advertisement, all_nodes, index, from).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+
+    let wanted = [
+        (
+            Kind::RogueRouter,
+            format!("{their_link_local} on {}", lan.ours),
+        ),
+        (Kind::RogueDhcp, format!("{theirs} on {}", lan.ours)),
+        (
+            Kind::RogueDhcp,
+            format!("{their_link_local} on {}", lan.ours),
+        ),
+        (Kind::Spoofed, ours.clone()),
+    ];
+    let raised = timeout(SOON, async {
+        loop {
+            let now = alarms(&discovery.guarded.borrow_and_update());
+            if wanted.iter().all(|alarm| now.contains(alarm)) {
+                return;
+            }
+            discovery.guarded.changed().await.unwrap();
+        }
+    })
+    .await;
+    let guarded = Arc::clone(&discovery.guarded.borrow());
+    assert!(raised.is_ok(), "the alarms: {:#?}", guarded.alarms);
+    let offered = guarded
+        .alarms
+        .iter()
+        .find(|alarm| alarm.kind == Kind::RogueDhcp && alarm.subject.starts_with(&theirs))
+        .unwrap();
+    assert!(
+        offered
+            .text
+            .contains(&format!("offered 10.79.{}.50", lan.n % 250)),
+        "{offered:?}"
+    );
+    assert!(guarded.routers.iter().all(|router| !router.allowed));
+    telling.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}

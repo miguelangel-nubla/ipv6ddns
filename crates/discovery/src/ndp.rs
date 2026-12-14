@@ -275,15 +275,7 @@ mod worker {
             let current = Arc::clone(&links.borrow());
             let due = advertiser.due();
             tokio::select! {
-                () = stop.cancelled() => {
-                    // The hosts drop at once what is no longer told.
-                    for send in advertiser.stop() {
-                        if let Err(error) = socket.send(&send.packet, ALL_NODES, send.index, send.from).await {
-                            debug!(%error, "discovery: the last router advertisement was not sent");
-                        }
-                    }
-                    return;
-                }
+                () = stop.cancelled() => break,
                 () = tokio::time::sleep_until(due.map_or_else(Instant::now, Instant::from_std)), if due.is_some() => {
                     for send in advertiser.take(std::time::Instant::now()) {
                         let on = current.iter().find(|link| link.index == send.index).map(|link| link.interface.clone());
@@ -355,11 +347,12 @@ mod worker {
                             }
                         }
                     }
-                    None => return,
+                    // The discovery stops: the table ends with it.
+                    None => break,
                 }},
                 changed = links.changed() => {
                     if changed.is_err() {
-                        return;
+                        break;
                     }
                     let current = Arc::clone(&links.borrow_and_update());
                     replan(&mut advertiser, &announcements.borrow(), &current, &socket, &mut joined, &advertising);
@@ -404,6 +397,16 @@ mod worker {
                         }
                     }
                 }
+            }
+        }
+        // The hosts drop at once what is no longer told, however the discovery stops: its
+        // links and its table end with it, and either may be seen gone before `stop` is.
+        for send in advertiser.stop() {
+            if let Err(error) = socket
+                .send(&send.packet, ALL_NODES, send.index, send.from)
+                .await
+            {
+                debug!(%error, "discovery: the last router advertisement was not sent");
             }
         }
     }
