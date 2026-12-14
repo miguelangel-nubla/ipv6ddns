@@ -7,6 +7,27 @@ use crate::links::Link;
 use crate::model::{Advertisement, Event, Hint, Origin, Protocol, Sighting, Way};
 use crate::wire::icmp6::{Message, NEIGHBOR_HOP_LIMIT};
 
+/// The flags of DHCPv6 of a router's advertisement, as one of ipv6ddns's own tells them on
+/// the link: of a router that is one, a default router or one that tells a network. Another
+/// ipv6ddns's, which is neither, says only what it heard.
+fn router_flags(data: &[u8], from: Ipv6Addr, hop_limit: u8) -> Option<crate::wire::icmp6::Flags> {
+    if hop_limit != NEIGHBOR_HOP_LIMIT || !from.is_unicast_link_local() {
+        return None;
+    }
+    match Message::parse(data)? {
+        Message::RouterAdvertisement {
+            router,
+            managed,
+            other,
+            prefixes,
+            ..
+        } if !router.is_zero() || !prefixes.is_empty() => {
+            Some(crate::wire::icmp6::Flags { managed, other })
+        }
+        _ => None,
+    }
+}
+
 /// What an ICMPv6 message that came by `link`, from `from`, tells the table of hosts.
 ///
 /// - **An advertisement** says its sender has the target, and at which MAC. Without the MAC,
@@ -103,6 +124,7 @@ pub fn interpret(
             router,
             managed,
             prefixes,
+            ..
         } => {
             // A router sends them from its address of the link alone (RFC 4861, 6.1.2).
             if hop_limit != NEIGHBOR_HOP_LIMIT || !from.is_unicast_link_local() {
@@ -200,7 +222,7 @@ mod worker {
     use tokio_util::sync::CancellationToken;
     use tracing::{debug, warn};
 
-    use super::{interpret, source_for};
+    use super::{interpret, router_flags, source_for};
     use crate::advertise::{Advertiser, Advertising, Announcement};
     use crate::links::{Link, Swept};
     use crate::model::Protocol;
@@ -305,6 +327,9 @@ mod worker {
                         traffic.received(Some(&link.interface), of(&packet.data));
                         if packet.hop_limit == NEIGHBOR_HOP_LIMIT && is_router_solicitation(&packet.data) {
                             advertiser.solicited(packet.index, std::time::Instant::now());
+                        }
+                        if let Some(flags) = router_flags(&packet.data, packet.from, packet.hop_limit) {
+                            advertiser.heard(packet.index, flags, std::time::Instant::now());
                         }
                         if let Some(event) = interpret(&packet.data, packet.from, packet.hop_limit, link, echo_id) {
                             reports.tell(event).await;
@@ -687,6 +712,43 @@ mod tests {
             )
             .as_deref(),
             Some("hint 2001:db8:1::9 ndp:answered on eth0")
+        );
+    }
+
+    #[test]
+    fn the_flags_of_dhcpv6_are_taken_of_a_router_that_is_one() {
+        use crate::wire::icmp6::Flags;
+        use crate::wire::icmp6::tests::{prefix_option, router_advertisement};
+        let network = prefix_option("2001:db8:1::", 64, 0xc0, 86400, 14400);
+        let flags =
+            |packet: &[u8], from: &str, hop_limit| router_flags(packet, v6(from), hop_limit);
+        // A default router of DHCPv6, and one that tells a network alone.
+        assert_eq!(
+            flags(&router_advertisement(0xc0, 1800, &[]), "fe80::1", 255),
+            Some(Flags {
+                managed: true,
+                other: true
+            })
+        );
+        assert_eq!(
+            flags(&router_advertisement(0x40, 0, &network), "fe80::1", 255),
+            Some(Flags {
+                managed: false,
+                other: true
+            })
+        );
+        // Another ipv6ddns's, which is neither; one that passed a router; one not of the link.
+        assert_eq!(
+            flags(&router_advertisement(0, 0, &[]), "fe80::1", 255),
+            None
+        );
+        assert_eq!(
+            flags(&router_advertisement(0xc0, 1800, &[]), "fe80::1", 64),
+            None
+        );
+        assert_eq!(
+            flags(&router_advertisement(0xc0, 1800, &[]), "2001:db8::1", 255),
+            None
         );
     }
 
