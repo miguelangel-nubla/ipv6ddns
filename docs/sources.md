@@ -89,7 +89,7 @@ tasks:
 - **A task takes every address of its sources.** So a name of one family alone, as `4.printer`, has a source of that family alone, and at a provider its records of the other family are removed.
 - **One task gives a name in several zones,** as `home` and `lan` above: the same records at a provider and in a zone of the resolver, written once.
 - **`*` and `@` are names as any other,** of a wildcard and of the zone itself.
-- **A name you take out stays at the provider.** ipv6ddns keeps no list of what it wrote: remove it there.
+- **A name you take out stays at the provider**, unless the zone has [`remove_orphans`](hostnames.md#when-a-host-leaves), which keeps a list of what ipv6ddns wrote and removes it after a start. Otherwise, remove it there.
 
 A zone of the resolver also takes records written as lines of a zone file, of every type, as a CNAME: see [its records](resolver.md#records).
 

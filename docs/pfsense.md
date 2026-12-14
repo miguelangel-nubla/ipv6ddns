@@ -20,7 +20,7 @@ zones:
     zone: lan.example.com
 ```
 
-The keys are in the [providers reference](reference/providers.md#pfsense). [Every machine on the network by name](guides/network-wide-names.md#your-routers-dns-instead) is the whole setup.
+The keys are in the [providers reference](reference/providers.md#pfsense). [Every device by name, in your router's DNS](guides/router-dns.md) is the whole setup.
 
 - **The certificate.** pfSense's web interface has a certificate signed by itself, unless you gave it another. Give its `tls_fingerprint`, with an `https://` URL: only the certificate with that fingerprint is then accepted, valid or not. One you give it later, or a renewed one, needs its new fingerprint. Without `tls_fingerprint`, the certificate must be one the system trusts. The fingerprint is:
 
