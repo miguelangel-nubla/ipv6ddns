@@ -6,6 +6,8 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 
 ## Getting started
 
+- [Quick start](quick-start.md): one server's name, at Cloudflare and on the LAN, in one configuration.
+- [Features](features.md): everything ipv6ddns does, each with a link to where it is told.
 - [Installation and running](installation.md): binaries, Docker, what discovery needs, flags, the web report, health and metrics, several instances at once.
 - [Upgrading](migration.md): what to change when you update, newest version first, with the configuration of 0.31 key by key in 0.32's words.
 - [Guides](guides/README.md): complete common setups, such as [every machine on the network by name](guides/network-wide-names.md) and [a public name for any device, over IPv6](guides/public-ipv6-names.md). With [AdGuard Home](guides/adguard-home.md) or [Pi-hole](guides/pi-hole.md), ipv6ddns writes the names into the one you already run.

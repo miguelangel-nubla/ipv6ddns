@@ -106,7 +106,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
 </div>
 
-[All the features :octicons-arrow-right-24:](features.md){ .md-button }
+[All the features :octicons-arrow-right-24:](docs/features.md){ .md-button }
 
 ## Install
 

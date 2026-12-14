@@ -5,7 +5,6 @@ The website is the documentation of `docs/`, built by [Zensical](https://zensica
 `docs/` stays the one source, written for GitHub. `stage.py` copies it to `.build/docs` and turns what only GitHub understands into what the site does: links out of `docs/`, the `<picture>` of the light and the dark scheme, and the alerts, `> [!NOTE]`. It adds:
 
 - `home.md` as the home page, with the Compose file of `docs/installation.md` where its `<!-- compose: -->` marker is;
-- the README's Features as `features.md`, their groups as its sections;
 - `docs/README.md` as `documentation.md`, and the Home Assistant app's `DOCS.md` as `home-assistant-app.md`;
 - an `edit_url` on every page, the file it is made of, for its edit button; none on the reference, which is made of the code;
 - the icon, `docs/images/icon.svg`, as PNGs of 32 and 180 pixels, with `rsvg-convert`.

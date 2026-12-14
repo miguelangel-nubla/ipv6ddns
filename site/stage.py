@@ -41,7 +41,7 @@ PAGES: dict[str, str] = {
 }
 
 # Pages the site makes, of no file of the repository: home.md links to them by these names.
-SITE_ONLY = {"features.md"}
+SITE_ONLY: set[str] = set()
 
 # What of docs/ is not copied.
 SKIP_SUFFIXES = {".report"}
@@ -139,22 +139,6 @@ def stage_page(source_repo: str, page: str, source: Path | None = None, edit: st
     dest.write_text(with_edit_url(text, source_repo if edit == "" else edit), encoding="utf-8")
 
 
-def stage_features() -> None:
-    """features.md: the README's Features, as they are, under a title of their own."""
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    m = re.search(r"^## Features\n(.*?)(?=^## )", readme, re.S | re.M)
-    if not m:
-        raise SystemExit("README.md has no ## Features: the site's features page is made of it")
-    text = (
-        "---\ndescription: Everything ipv6ddns does, each with a link to where it is told.\n---\n\n"
-        "# Features\n\nEverything ipv6ddns does, each with a link to where the documentation tells it.\n"
-        # The README's groups, bold lines, are the page's sections.
-        + re.sub(r"^\*\*([^*\n]+)\*\*$", r"## \1", m.group(1), flags=re.M)
-    )
-    # Its links are the README's: from the top of the repository.
-    dest = OUT / "features.md"
-    dest.write_text(with_edit_url(convert(text, "README.md", "features.md"), "README.md"), encoding="utf-8")
-
 
 def fill_compose(home: Path) -> None:
     """The home page's Compose file: the one of docs/installation.md, so there is one to keep."""
@@ -189,7 +173,6 @@ def main() -> int:
             shutil.copy2(file, OUT / page)
 
     stage_page("homeassistant/addon/DOCS.md", PAGES["homeassistant/addon/DOCS.md"])
-    stage_features()
     # The home page is written for the site, in the README's place: its links are
     # the repository's, as if it stood at the top of it.
     stage_page("README.md", "index.md", SITE / "home.md", edit="site/home.md")

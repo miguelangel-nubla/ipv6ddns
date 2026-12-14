@@ -16,6 +16,7 @@ nav = [
   { "Home" = "index.md" },
   { "Getting started" = [
     "documentation.md",
+    "quick-start.md",
     "features.md",
     { "Installation and running" = "installation.md" },
     { "How it works" = "how-it-works.md" },
