@@ -1,0 +1,57 @@
+name: site
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    paths:
+      - docs/**
+      - site/**
+      - homeassistant/addon/DOCS.md
+      - .github/workflows/site.yaml
+  pull_request:
+    paths:
+      - docs/**
+      - site/**
+      - homeassistant/addon/DOCS.md
+      - .github/workflows/site.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build
+        run: |
+          uv venv site/.build/venv
+          uv pip install --python site/.build/venv/bin/python -r site/requirements.txt
+          python3 site/stage.py
+          cd site && .build/venv/bin/zensical build --strict --clean
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: site/.build/site
+
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
