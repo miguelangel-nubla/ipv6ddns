@@ -43,6 +43,10 @@ nav = [
     "hostnames.md",
     "sources.md",
     "resolver.md",
+    "listeners.md",
+    "local-zones.md",
+    "dns-encryption.md",
+    "blocking.md",
     "alerts.md",
   ] },
   { "Platforms" = [

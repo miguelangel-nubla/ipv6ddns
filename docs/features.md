@@ -35,26 +35,26 @@ Everything ipv6ddns does, each with a link to its documentation.
 
 ## Its own DNS server
 
-- **Zones of the names it finds**, updated in memory the moment an address changes, plus records of your own: [a zone](resolver.md#a-zone).
+- **Zones of the names it finds**, updated in memory the moment an address changes, plus records of your own: [a zone](local-zones.md#a-zone).
 - **The same name inside and outside**: the resolver gives the LAN a public name's LAN addresses, and the internet gets its public ones, with no NAT loopback: [the guide](guides/same-name-inside-and-outside.md).
-- **DNS over TLS, over HTTPS (HTTP/1.1 and HTTP/2), and over QUIC** for the clients: [encrypted DNS](resolver.md#encrypted-dns-for-the-clients), [the guide](guides/encrypted-dns.md).
-- **DDR** (RFC 9462): a client set to the plain address finds the encrypted transports by itself: [discovery by the clients](resolver.md#discovery-by-the-clients).
-- **DNR** (RFC 9463): with `announce: true`, ipv6ddns sends router advertisements of its own, beside the router's, that tell clients about its encrypted resolver, so they check the certificate for the resolver's name. The docs also show what to send them by DHCP: [announced by ipv6ddns](resolver.md#announced-by-ipv6ddns), [discovery by the network](resolver.md#discovery-by-the-network).
-- **Several resolvers on one port**, chosen by the name the client asks for in its TLS handshake, such as one for the children with its own blocking: [several listeners on one port](resolver.md#several-listeners-on-one-port).
-- **Encrypted upstream servers**, over TLS or HTTPS: [encrypted upstream servers](resolver.md#encrypted-upstream-servers).
+- **DNS over TLS, over HTTPS (HTTP/1.1 and HTTP/2), and over QUIC** for the clients: [encrypted DNS](dns-encryption.md#encrypted-dns-for-the-clients), [the guide](guides/encrypted-dns.md).
+- **DDR** (RFC 9462): a client set to the plain address finds the encrypted transports by itself: [discovery by the clients](dns-encryption.md#discovery-by-the-clients).
+- **DNR** (RFC 9463): with `announce: true`, ipv6ddns sends router advertisements of its own, beside the router's, that tell clients about its encrypted resolver, so they check the certificate for the resolver's name. The docs also show what to send them by DHCP: [announced by ipv6ddns](dns-encryption.md#announced-by-ipv6ddns), [discovery by the network](dns-encryption.md#discovery-by-the-network).
+- **Several resolvers on one port**, chosen by the name the client asks for in its TLS handshake, such as one for the children with its own blocking: [several listeners on one port](listeners.md#several-listeners-on-one-port).
+- **Encrypted upstream servers**, over TLS or HTTPS: [encrypted upstream servers](dns-encryption.md#encrypted-upstream-servers).
 - **A cache that refreshes answers before they expire, and serves stale answers when upstream fails**: [the cache](resolver.md#the-cache).
-- **Blocklists**, downloaded and kept up to date: [blocking](resolver.md#blocking).
+- **Blocklists**, downloaded and kept up to date: [blocking](blocking.md).
 - **Reverse names** of every address it has a name for: [reverse names](resolver.md#reverse-names).
 - **A domain forwarded** to the server that knows it: [forwarding a domain](resolver.md#forwarding-a-domain).
 - **Who it answers**, by network, or by the addresses a task currently has, such as a laptop's, wherever it is: [`allow`](resolver.md#allow).
-- **RFC 2136 dynamic updates signed with TSIG**, each key allowed only what its permissions say: [dynamic updates](resolver.md#dynamic-updates).
+- **RFC 2136 dynamic updates signed with TSIG**, each key allowed only what its permissions say: [dynamic updates](local-zones.md#dynamic-updates).
 - **The names your DHCP server gives**, from Kea or ISC dhcpd: [the guide](guides/dhcp-server-names.md).
 - **Two or more instances as one DNS service**, in case a machine is down: [several resolvers](resolver.md#several-resolvers).
 
 ## Certificates
 
-- **Its own, from Let's Encrypt**, by the DNS challenge, renewed and reloaded without a restart: [a certificate from Let's Encrypt](resolver.md#a-certificate-from-lets-encrypt).
-- **Your other machines' certificates, each for its own names only.** certbot, lego or acme.sh on a NAS or a reverse proxy gets its certificate through ipv6ddns, with a key of its own. The machine never holds your DNS provider's token, which can change the whole zone, and its key can only write the challenges for its own names: `a.example.com` can't get a certificate for `b.example.com`: [certificates for other machines](guides/certificates-for-other-machines.md), [permissions](resolver.md#permissions).
+- **Its own, from Let's Encrypt**, by the DNS challenge, renewed and reloaded without a restart: [a certificate from Let's Encrypt](dns-encryption.md#a-certificate-from-lets-encrypt).
+- **Your other machines' certificates, each for its own names only.** certbot, lego or acme.sh on a NAS or a reverse proxy gets its certificate through ipv6ddns, with a key of its own. The machine never holds your DNS provider's token, which can change the whole zone, and its key can only write the challenges for its own names: `a.example.com` can't get a certificate for `b.example.com`: [certificates for other machines](guides/certificates-for-other-machines.md), [permissions](local-zones.md#permissions).
 
 ## Running it
 
