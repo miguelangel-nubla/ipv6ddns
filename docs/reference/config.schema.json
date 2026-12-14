@@ -379,6 +379,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remember": {
+                "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+                "type": "boolean",
+                "default": false
               }
             },
             "additionalProperties": false,
@@ -417,6 +422,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remember": {
+                "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+                "type": "boolean",
+                "default": false
               }
             },
             "additionalProperties": false,
@@ -479,6 +489,11 @@
                   "null"
                 ],
                 "default": null
+              },
+              "remember": {
+                "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+                "type": "boolean",
+                "default": false
               }
             },
             "additionalProperties": false,
@@ -2490,6 +2505,11 @@
             }
           ],
           "description": "How often it is asked. Default: 5m."
+        },
+        "remember": {
+          "type": "boolean",
+          "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+          "default": false
         }
       },
       "description": "The network's public address, as a service of the web tells it: asked over each family.\nWhat it told of a family stays while it can't tell it, however long."
@@ -2521,6 +2541,11 @@
             }
           ],
           "description": "How often it is asked. Default: 5m."
+        },
+        "remember": {
+          "type": "boolean",
+          "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+          "default": false
         }
       },
       "description": "The network's public address, as a public resolver tells it: asked directly, over each\nfamily. What it told of a family stays while it can't tell it, however long."
@@ -2569,6 +2594,11 @@
           ],
           "description": "Its attribute that has the addresses: its state, without it.",
           "default": null
+        },
+        "remember": {
+          "type": "boolean",
+          "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+          "default": false
         }
       },
       "required": [

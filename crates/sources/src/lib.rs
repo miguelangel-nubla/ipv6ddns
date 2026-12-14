@@ -11,6 +11,7 @@ mod dns;
 pub mod homeassistant;
 mod http;
 pub mod push;
+mod remember;
 mod run;
 
 use std::collections::BTreeSet;
@@ -21,6 +22,7 @@ use serde::Deserialize;
 use values::Span;
 
 pub use push::Push;
+pub use remember::Remembered;
 pub use run::{Status, Waiting, run};
 
 /// What asking a source gave: the addresses it told, and what went wrong, if something did.
@@ -100,6 +102,11 @@ pub struct Http {
     /// How often it is asked. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
+    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
+    /// has it at once, before it tells it again. Off by default: the file is written when the
+    /// addresses change.
+    #[serde(default)]
+    pub remember: bool,
 }
 
 /// The network's public address, as a public resolver tells it: asked directly, over each
@@ -113,6 +120,11 @@ pub struct Dns {
     /// How often it is asked. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
+    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
+    /// has it at once, before it tells it again. Off by default: the file is written when the
+    /// addresses change.
+    #[serde(default)]
+    pub remember: bool,
 }
 
 /// The addresses in the state of an entity of Home Assistant's, or of its attribute. They
@@ -125,6 +137,11 @@ pub struct HomeAssistant {
     /// Its attribute that has the addresses: its state, without it.
     #[serde(default)]
     pub attribute: Option<String>,
+    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
+    /// has it at once, before it tells it again. Off by default: the file is written when the
+    /// addresses change.
+    #[serde(default)]
+    pub remember: bool,
 }
 
 /// Addresses written here: with a task that takes them, a name of fixed addresses, at a
@@ -202,6 +219,17 @@ impl Settings {
             Self::Dns(s) => s.every,
         };
         every.map_or(EVERY, |span| span.0)
+    }
+
+    /// Whether what it told is kept across a restart, with `remember`. A push source's always
+    /// is, in a file of its own: see [`push`].
+    pub fn remember(&self) -> bool {
+        match self {
+            Self::Http(s) => s.remember,
+            Self::Dns(s) => s.remember,
+            Self::HomeAssistant(s) => s.remember,
+            Self::Static(_) | Self::Push(_) => false,
+        }
     }
 
     /// What the types can't say: said at its key.
