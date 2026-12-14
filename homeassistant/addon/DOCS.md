@@ -16,6 +16,14 @@ All of its documentation is at [ipv6ddns.com](https://ipv6ddns.com).
 
 Home Assistant used to call apps add-ons. This is the same thing.
 
+**Already running ipv6ddns?** You don't need the app. If ipv6ddns runs
+anywhere else on your network, such as in Docker, on a NAS or router, or as a
+plain binary, add a `homeassistant` block to its `config.yaml`. Home Assistant
+then adds it as a device of the ESPHome integration, which every Home
+Assistant already has, so there's nothing to install. See the
+[integration](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/home-assistant-integration.md).
+Use the app only to run ipv6ddns on the Home Assistant machine itself.
+
 ## Installation
 
 1. Add the repository of these apps to Home Assistant, as its
