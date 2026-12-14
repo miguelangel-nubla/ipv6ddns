@@ -5,6 +5,8 @@
 
 **DNS names for every device on your network, on the LAN and on the internet, wherever its addresses move.**
 
+The documentation is at **[ipv6ddns.com](https://ipv6ddns.com)**, and in [docs](docs/README.md).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
   <img src="docs/images/architecture-light.svg" alt="ipv6ddns, a single instance anywhere on the LAN, finds the devices on your network, such as a server, a camera, a laptop or a printer, with no software on them, and keeps a DNS name pointing at each: at your DNS provider, in your router, or in its own DNS server. When a device's address changes, its name follows: server.mydomain.com has its AAAA record move from 2001:db8:1::a to 2001:db8:2::a, and its A record from 203.0.113.7 to 203.0.113.9; and a name on the LAN too: printer.mydomain.com keeps its AAAA record, of the ULA address fd12:3456:789a::20, and has its A record move from 192.168.1.20 to 192.168.1.35.">
@@ -80,6 +82,7 @@ It runs on one machine on the network. It can also run as a [Home Assistant app]
 - **An image of ipv6ddns alone**, with no shell, and its own health check, `--health`: [with Docker Compose](docs/installation.md#with-docker-compose), [flags](docs/installation.md#flags).
 - **A web report, the same in the terminal with `--live`, `/status.json`, and Prometheus metrics at `/metrics`**: [the web report](docs/installation.md#the-web-report).
 - **The report over HTTPS**, on the same port as DNS over HTTPS if you like: [over HTTPS](docs/installation.md#over-https).
+- **What it knew, kept across a restart**, if you like: the hosts found, so a restart publishes them at once, [`discovery.remember`](docs/discovery.md#after-a-start); a source's last addresses, while its service is still down, [`remember`](docs/sources.md#runs); and the records of names that nothing has any more, removed at the start, [`remove_orphans`](docs/hostnames.md#when-a-host-leaves).
 - **`--check`** tells every problem of the configuration at once, each with what to write instead: [validation](docs/configuration.md#validation).
 - **Secrets** from the environment, `${NAME}`, or from files, `${file:PATH}`: [secrets](docs/configuration.md#secrets).
 - **A device in Home Assistant**, through the ESPHome integration it already has: each name's addresses, its last update and its problem, and a button to update now: [the integration](docs/home-assistant-integration.md).
@@ -203,7 +206,7 @@ For a complete setup, pick a [guide](docs/guides/README.md) instead. Upgrading f
 
 ## Documentation
 
-The full index is in [docs](docs/README.md).
+The full index is in [docs](docs/README.md), and the same on [ipv6ddns.com](https://ipv6ddns.com/documentation/).
 
 | | |
 |---|---|
