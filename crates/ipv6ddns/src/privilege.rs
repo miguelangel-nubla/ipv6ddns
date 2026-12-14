@@ -202,6 +202,7 @@ fn make_folder(folder: &Path) -> Result<(), String> {
     if let Some(above) = folder.parent() {
         std::fs::create_dir_all(above).map_err(failed)?;
     }
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
