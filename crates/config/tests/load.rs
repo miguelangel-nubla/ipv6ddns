@@ -1607,6 +1607,27 @@ fn the_discovery_is_kept_in_the_state_folder_when_it_is_asked() {
 }
 
 #[test]
+fn a_zone_removes_orphans_when_it_is_asked_and_a_resolver_s_never() {
+    let config = good();
+    assert!(
+        config.zones.values().all(|zone| !zone.remove_orphans),
+        "off by default"
+    );
+    let text = "zones:\n  home:\n    provider: cloudflare\n    zone: example.com\n    token: t\n    remove_orphans: true\n";
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert!(config.zones["home"].remove_orphans);
+
+    let text = "zones:\n  home:\n    provider: resolver\n    zone: lan.example.com\n    remove_orphans: true\nresolvers:\n  lan:\n    listeners: [lan]\n    upstream: 192.168.1.1\nlisteners:\n  lan:\n    listen: dns://127.0.0.1:5300\n";
+    assert!(
+        problems(text)
+            .iter()
+            .any(|p| p.starts_with("zones.home.remove_orphans: a zone of a resolver has none")),
+        "{:?}",
+        problems(text)
+    );
+}
+
+#[test]
 fn solicitation_asks_for_the_stable_addresses_the_filters_name() {
     let text = "discovery:\n  solicit:\n    ipv6: true\nzones:\n  home:\n    provider: resolver\n    zone: lan.example.com\nresolvers:\n  lan:\n    listeners: [lan]\n    upstream: 192.168.1.1\nlisteners:\n  lan:\n    listen: dns://127.0.0.1:5300\ntasks:\n  nas:\n    hosts:\n      - mac: [00:11:22:33:44:55, 00:11:22:00:00:00/ff:ff:ff:00:00:00]\n        address:\n          type: [eui64]\n      - mac: 00:11:22:33:44:66\n    names:\n      home: [nas]\n";
     let config = load(text, &sources()).unwrap();

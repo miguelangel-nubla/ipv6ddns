@@ -365,6 +365,8 @@ This doesn't work when the instances would give the name different addresses:
 
 Nothing merges the two sets of addresses. The records are whatever was written last, and they flip whenever either instance's addresses change. To give one name the addresses of two machines, let a single instance take both, each with its own `mac` filter.
 
+Leave a zone's [`remove_orphans`](hostnames.md#when-a-host-leaves) off in both. An instance that starts removes the names that it alone doesn't have, and the other one, whose addresses didn't change, doesn't write them again.
+
 ## Stopping
 
 On SIGINT or SIGTERM, ipv6ddns stops discovering and stops scheduling updates. It gives an update in progress up to 10 seconds to end, and the whole stop up to 30. A second signal during that wait stops it at once. With `--live`, a key that quits the view stops it the same way.

@@ -1641,6 +1641,9 @@ pub(crate) fn zones(
                 problems.push(Problem::at(&format!("{path}.{key}"), "a zone of a resolver has none: a change is answered at once, and nothing can fail. Leave it out"));
             }
         }
+        if settings.remove("remove_orphans").is_some() {
+            problems.push(Problem::at(&format!("{path}.remove_orphans"), "a zone of a resolver has none: its names are in memory, and a restart leaves none behind. Leave it out"));
+        }
         if resolvers.is_empty() {
             problems.push(Problem::at(&path, "the provider resolver is a zone that the resolvers answer, and there are none: write one under resolvers:, with its listeners and its upstream"));
             continue;

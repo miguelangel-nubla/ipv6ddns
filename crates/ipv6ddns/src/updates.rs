@@ -510,7 +510,7 @@ fn read_written(file: &Path) -> Result<WrittenFile, String> {
 }
 
 /// A name as a file's name has it: what a file can't have is `_`.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.trim_end_matches('.')
         .chars()
         .map(|c| {

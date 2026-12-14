@@ -59,6 +59,9 @@ struct NameState {
     /// How many passes were made, and how many of them failed.
     updates: u64,
     failures: u64,
+    /// Whether it is a name written before the start that nothing has had since: its records
+    /// are removed when its pass comes, unless something has it by then.
+    orphan: bool,
 }
 
 /// A name's state, for the report.
@@ -128,6 +131,9 @@ pub enum Why {
     Retry,
     /// An update was asked for.
     Asked,
+    /// It was written before the start, and nothing has had it since: its records are removed
+    /// then, unless something has it by then.
+    Orphan,
 }
 
 impl Why {
@@ -137,6 +143,7 @@ impl Why {
             Self::Change => "change",
             Self::Retry => "retry",
             Self::Asked => "asked",
+            Self::Orphan => "orphan",
         }
     }
 }
@@ -214,6 +221,7 @@ impl Reconciler {
         for (name, wanted) in full {
             let state = self.names.entry(name).or_default();
             state.present = true;
+            state.orphan = false;
             state.tasks = wanted.tasks;
             Self::set(state, wanted.addresses, now, self.debounce);
         }
@@ -249,10 +257,38 @@ impl Reconciler {
         state.asked = false;
     }
 
+    /// Takes in the names written before the start: each that nothing has now has its records
+    /// removed at `until`, unless something has it by then. A name of another zone is passed
+    /// over, as of a file of a zone whose name changed. It returns the names it took.
+    pub fn orphans(&mut self, names: impl IntoIterator<Item = Fqdn>, until: Instant) -> Vec<Fqdn> {
+        let mut taken = Vec::new();
+        for name in names {
+            if !name.is_within(&self.zone) || self.names.contains_key(&name) {
+                continue;
+            }
+            self.names.insert(
+                name.clone(),
+                NameState {
+                    had: true,
+                    orphan: true,
+                    due: Some(until),
+                    ..NameState::default()
+                },
+            );
+            taken.push(name);
+        }
+        taken
+    }
+
     /// Asks for a pass of every name now, past any retry. A name that never had an address is
-    /// left alone: a pass would remove its records.
+    /// left alone: a pass would remove its records. So is one written before the start that
+    /// nothing has had since, until its time: the hosts may not all be found again yet.
     pub fn update_now(&mut self, now: Instant) {
-        for state in self.names.values_mut().filter(|state| state.had) {
+        for state in self
+            .names
+            .values_mut()
+            .filter(|state| state.had && !state.orphan)
+        {
             state.due = Some(now);
             state.asked = true;
         }
@@ -336,6 +372,8 @@ impl Reconciler {
                         Why::Asked
                     } else if state.retry_from.is_some_and(|retry| due <= retry) {
                         Why::Retry
+                    } else if state.orphan {
+                        Why::Orphan
                     } else {
                         Why::Change
                     }
@@ -447,6 +485,99 @@ mod tests {
             ["nas.example.com = 2001:db8::1"]
         );
         assert_eq!(r.next(), None);
+    }
+
+    #[test]
+    fn a_name_written_before_the_start_that_nothing_has_is_removed_at_its_time() {
+        let (mut r, now) = reconciler();
+        let until = now + secs(3600);
+        let taken = r.orphans(
+            [
+                name("old.example.com"),
+                name("nas.example.com"),
+                name("other.example.org"),
+            ],
+            until,
+        );
+        assert_eq!(
+            taken,
+            [name("old.example.com"), name("nas.example.com")],
+            "a name of another zone is passed over"
+        );
+        r.want(&want(&[("nas", template(&["2001:db8::1"]))]), now);
+        assert_eq!(
+            write(&mut r, now + DEBOUNCE),
+            ["nas.example.com = 2001:db8::1"],
+            "one a host has again is written as any other"
+        );
+        r.update_now(now + secs(20));
+        assert_eq!(
+            write(&mut r, now + secs(20)),
+            ["nas.example.com = 2001:db8::1"]
+        );
+        let waits: Vec<_> = r
+            .status()
+            .into_iter()
+            .filter_map(|n| n.waits.map(|why| (n.name.to_string(), why)))
+            .collect();
+        assert_eq!(
+            waits,
+            [("old.example.com".to_string(), Why::Orphan)],
+            "an update asked for leaves it to its time"
+        );
+        // Other changes meanwhile keep it.
+        r.want(
+            &want(&[("nas", template(&["2001:db8::2"]))]),
+            now + secs(100),
+        );
+        write(&mut r, now + secs(110));
+        assert!(r.take(until - secs(1)).is_none());
+        assert_eq!(write(&mut r, until), ["old.example.com = "]);
+        assert!(
+            r.status().iter().all(|n| n.name != name("old.example.com")),
+            "forgotten once its records are removed"
+        );
+    }
+
+    #[test]
+    fn a_name_written_before_the_start_that_a_host_has_again_in_time_stays() {
+        let (mut r, now) = reconciler();
+        let until = now + secs(3600);
+        r.orphans([name("tv.example.com")], until);
+        r.want(
+            &want(&[("tv", template(&["2001:db8::7"]))]),
+            now + secs(1800),
+        );
+        assert_eq!(
+            write(&mut r, now + secs(1810)),
+            ["tv.example.com = 2001:db8::7"]
+        );
+        assert!(
+            write(&mut r, until).is_empty(),
+            "nothing is removed at its time"
+        );
+        assert_eq!(r.next(), None);
+    }
+
+    #[test]
+    fn a_name_of_the_configuration_is_no_orphan() {
+        let (mut r, now) = reconciler();
+        r.want(&want(&[("nas", written(&[]))]), now);
+        let taken = r.orphans([name("nas.example.com")], now + secs(3600));
+        assert!(taken.is_empty(), "a task has it, with no address found yet");
+        assert_eq!(r.next(), None, "and it is left alone, as at any start");
+    }
+
+    #[test]
+    fn an_orphan_whose_removal_fails_is_tried_again() {
+        let (mut r, now) = reconciler();
+        let until = now + secs(60);
+        r.orphans([name("old.example.com")], until);
+        let (taken, _) = r.take(until).unwrap();
+        r.done(&taken, failed("refused"), until);
+        assert_eq!(r.next(), Some(until + RETRY));
+        assert_eq!(write(&mut r, until + RETRY), ["old.example.com = "]);
+        assert!(r.status().is_empty());
     }
 
     #[test]
