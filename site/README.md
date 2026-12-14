@@ -11,6 +11,8 @@ The website is the documentation of `docs/`, built by [Zensical](https://zensica
 | `stage.py` | Copies the pages to `.build/docs`. |
 | `assets/site.css` | The home page's style. |
 | `requirements.txt` | Zensical's version. |
+| `wrangler.jsonc` | The Worker that serves the site, and its domain. |
+| `_headers` | The headers of its answers. |
 
 ## Building it
 
@@ -24,4 +26,10 @@ The strict build fails on a link to a page or an anchor that isn't there, and on
 
 ## Publishing
 
-`.github/workflows/site.yaml` builds the site on every push and pull request that changes it, and publishes it to GitHub Pages from `main`, at https://ipv6ddns.com. The repository's Pages settings must have GitHub Actions as their source, and `ipv6ddns.com` as the custom domain: a workflow's deployment takes the domain from there, not from a `CNAME` file.
+The site is served by Cloudflare Workers, as static assets alone: `wrangler.jsonc`. `.github/workflows/site.yaml` builds it on every push and pull request that changes it, deploys `main` to https://ipv6ddns.com, and uploads `dev` as a preview, at `dev-ipv6ddns-site.<account>.workers.dev`, without changing the site. A pull request is built, and not deployed.
+
+- `_headers` is the answers' headers: the schema, at `/reference/config.schema.json`, may be fetched from any origin.
+- `www.ipv6ddns.com` is a redirect rule of the zone, to `https://ipv6ddns.com`, kept in Cloudflare and not here.
+- The repository's secrets `CLOUDFLARE_API_TOKEN`, a token of the template "Edit Cloudflare Workers" for the one account, and `CLOUDFLARE_ACCOUNT_ID` are what the workflow deploys with.
+
+Locally, `npx wrangler@4.173.1 dev` serves `.build/site` as Cloudflare does, with the headers, the redirects to a trailing slash and the 404 page.

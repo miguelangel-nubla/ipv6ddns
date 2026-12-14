@@ -144,6 +144,7 @@ def main() -> int:
 
     for name in ("icon.png",):
         shutil.copy2(ROOT / "homeassistant/addon" / name, OUT / "images" / name)
+    shutil.copy2(SITE / "_headers", OUT / "_headers")
     extra = SITE / "assets"
     if extra.exists():
         shutil.copytree(extra, OUT / "assets", dirs_exist_ok=True)
