@@ -109,7 +109,7 @@ alerts:
   quiet: 15m
 ```
 
-The report lists the alarms that ended in the last day. One that begins again after it ended is sent again.
+`quiet` is 10 minutes or more: an address that goes back and forth is said once in 10 minutes, and a router advertises every 10 minutes at the most by default, so a shorter one would end an alarm that goes on. The report lists the alarms that ended in the last day. One that begins again after it ended is sent again.
 
 ## Turning it off
 
