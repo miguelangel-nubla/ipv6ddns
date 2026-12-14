@@ -10,8 +10,10 @@ use values::{Secret, Span};
 
 use crate::load::Problem;
 
-/// The shortest an alarm may last without another of it.
-const QUIET_LEAST: Duration = Duration::from_secs(60);
+/// The shortest an alarm may last without another of it: an address that goes back and forth
+/// is said once in 10 minutes, and a router advertises every 10 minutes at the most by default,
+/// so a shorter one would end and begin again while it goes on.
+const QUIET_LEAST: Duration = Duration::from_secs(10 * 60);
 
 /// The guard's settings, as they are written.
 #[derive(Default, Deserialize, schemars::JsonSchema)]
@@ -224,7 +226,7 @@ impl AlertsSection {
             if quiet.0 < QUIET_LEAST {
                 problems.push(Problem::at(
                     "alerts.quiet",
-                    "it is shorter than a minute: an alarm would end and begin again as it goes on; write 1m or more",
+                    "it is shorter than 10 minutes: an alarm would end and begin again as it goes on, as an address that goes back and forth is said once in 10 minutes; write 10m or more",
                 ));
             } else {
                 guarding.quiet = quiet.0;
