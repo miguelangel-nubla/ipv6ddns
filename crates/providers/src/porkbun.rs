@@ -1,4 +1,4 @@
-//! Porkbun, by its API: version 3, with the two keys of an account in each request.
+//! Porkbun, through its API (version 3), with the account's two keys in each request.
 
 use std::collections::BTreeSet;
 
@@ -12,7 +12,7 @@ use crate::records::{Kept, PerRecord, apply, relative};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://api.porkbun.com/api/json/v3";
-/// The least TTL Porkbun takes, which is also the one it gives without one.
+/// The lowest TTL Porkbun accepts, which is also its default.
 const LEAST_TTL: u64 = 600;
 
 /// Porkbun, through its API (version 3), with the account's two keys in each request.
@@ -55,7 +55,7 @@ impl Porkbun {
         })
     }
 
-    /// Asks the API: every request is a POST with the keys in its body.
+    /// Calls the API: every request is a POST with the keys in its body.
     async fn call(&self, path: &str, mut fields: Value) -> Result<Answer, Error> {
         let api = self.settings.api.as_deref().unwrap_or(API);
         fields["apikey"] = json!(self.settings.api_key.expose());
@@ -82,7 +82,7 @@ impl Porkbun {
             String::new()
         };
         let mut error = answer.refused(&format!("{said}{hint}"));
-        // Porkbun also says it is asked too often with this status.
+        // Porkbun also uses this status for rate limiting.
         if answer.status.as_u16() == 503 && error.retry_after.is_none() {
             error.retry_after = Some(std::time::Duration::from_secs(1));
         }
@@ -136,7 +136,7 @@ impl PerRecord for Porkbun {
         Ok(listed
             .records
             .into_iter()
-            // The name comes back in full, and is this one's alone.
+            // The name comes back in full, and only this name's records match.
             .filter(|record| {
                 record
                     .name
@@ -213,7 +213,7 @@ mod tests {
     #[derive(Default)]
     struct Server {
         next: u64,
-        /// The identifier, the type, the name in full, the content and the TTL.
+        /// The ID, type, full name, content and TTL.
         records: Vec<(u64, String, String, String, String)>,
         calls: Vec<String>,
     }
@@ -247,7 +247,7 @@ mod tests {
             match parts.as_slice() {
                 ["retrieveByNameType", "example.com", kind, rest @ ..] => {
                     let name = full(rest.first().copied().unwrap_or_default());
-                    // As an API that gives the names under the one asked would.
+                    // Like an API that returns names under the one asked would.
                     let records: Vec<Value> = server
                         .records
                         .iter()
@@ -322,7 +322,7 @@ mod tests {
         let fake = serve(&server);
         let porkbun = provider(&fake, "pk1_key", "example.com");
         let name: Fqdn = "nas.example.com".parse().unwrap();
-        // A record of a name under this one, and one of this name with a TTL of its own.
+        // A record of a name under this one, and one of this name with its own TTL.
         server.lock().unwrap().records.push((
             90,
             "AAAA".into(),
@@ -354,7 +354,7 @@ mod tests {
             ["create 203.0.113.5", "edit 91 600"]
         );
 
-        // Once right, the same addresses are no write.
+        // Once correct, the same addresses cause no write.
         server.lock().unwrap().calls.clear();
         porkbun
             .set(&name, &addresses(&["2001:db8::1", "203.0.113.5"]))
@@ -362,7 +362,7 @@ mod tests {
             .unwrap();
         assert!(server.lock().unwrap().calls.is_empty());
 
-        // The zone itself, a text, and none.
+        // The zone apex, a text, and then an empty set.
         let zone: Fqdn = "example.com".parse().unwrap();
         porkbun
             .set(&zone, &Values::Text(["token".to_string()].into()))

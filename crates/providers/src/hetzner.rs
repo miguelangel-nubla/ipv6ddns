@@ -1,4 +1,4 @@
-//! Hetzner, by the DNS part of its Cloud API, with a project's token.
+//! Hetzner, through the DNS part of its Cloud API, with a project token.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -17,7 +17,7 @@ use crate::{Error, Provider, Values};
 const API: &str = "https://api.hetzner.cloud/v1";
 /// The TTL of a challenge's TXT records, which are read once and removed.
 const TEXT_TTL: u64 = 60;
-/// How many times a change is asked whether it is done, a second apart.
+/// How many times to check whether a change is done, a second apart.
 const WAITS: u32 = 60;
 
 /// Hetzner, through the DNS part of its Cloud API, with a project token.
@@ -40,7 +40,7 @@ pub struct Settings {
 pub struct Hetzner {
     settings: Settings,
     http: Http,
-    /// How long a change is waited for between two questions: a second, but in the tests.
+    /// How long to wait between checks on a change: a second, except in tests.
     pause: Duration,
 }
 
@@ -103,8 +103,8 @@ impl Hetzner {
         Err(answer.refused(&format!("{code}: {said}{hint}")))
     }
 
-    /// The zone's identifier: asked at each update, as a zone deleted and made again has
-    /// another.
+    /// The zone's ID, fetched on each update, since a zone that is deleted and recreated gets a new
+    /// one.
     async fn zone_id(&self) -> Result<String, Error> {
         let zone = &self.settings.zone;
         let listed: Value = self
@@ -127,7 +127,7 @@ impl Hetzner {
         Ok(id)
     }
 
-    /// The set of records of that type the name has, if it has one.
+    /// The name's record set of that type, if it has one.
     async fn rrset(&self, zone: &str, sub: &str, kind: &str) -> Result<Option<Rrset>, Error> {
         let query = [("name", sub.to_string()), ("type", kind.to_string())];
         let listed: Value = self
@@ -135,13 +135,13 @@ impl Hetzner {
             .await?
             .json("Hetzner's API")?;
         let sets: Vec<Rrset> = serde_json::from_value(listed["rrsets"].clone()).unwrap_or_default();
-        // A name is the same in other letters, as DNS has it.
+        // Names are case-insensitive, as in DNS.
         Ok(sets
             .into_iter()
             .find(|set| set.name.eq_ignore_ascii_case(sub)))
     }
 
-    /// Asks for a change, and waits until Hetzner says it is done: each is an action that
+    /// Requests a change and waits until Hetzner reports it done: each change is an action that
     /// runs after its request is answered.
     async fn change(&self, method: Method, path: &str, body: Option<Value>) -> Result<(), Error> {
         let answer: Value = self
@@ -165,7 +165,7 @@ impl Hetzner {
                         said("message")
                     )));
                 }
-                // Done, or a change that is no action.
+                // Done, or a change that isn't an action.
                 _ => return Ok(()),
             }
             sleep(self.pause).await;
@@ -243,8 +243,8 @@ impl Provider for Hetzner {
                         .await
                         .map_err(writing)?;
                     }
-                    // A change of the TTL alone is not read back: the values were read just
-                    // before, and stay; the action is waited on until it is done or failed.
+                    // A TTL-only change isn't read back: the values were just read and stay the
+                    // same. The action is waited on until it succeeds or fails.
                     if ttl.is_some() && current.ttl != ttl {
                         let ttl = json!({"ttl": ttl});
                         self.change(
@@ -257,7 +257,7 @@ impl Provider for Hetzner {
                     }
                 }
             }
-            // What was changed is read back, once Hetzner said the change is done.
+            // The changes are read back once Hetzner reports them done.
             if changed {
                 let after = self.rrset(&zone, &sub, kind).await.map_err(|e| {
                     e.while_doing(format_args!(
@@ -304,7 +304,7 @@ mod tests {
     struct Server {
         sets: BTreeMap<(String, String), (Option<u64>, Vec<String>)>,
         calls: Vec<String>,
-        /// How many times each action is still said to run.
+        /// How many more times each action is reported as running.
         running: u32,
         asked: u32,
         fails: bool,
@@ -439,7 +439,7 @@ mod tests {
         assert_eq!(server.lock().unwrap().calls, ["create nas AAAA"]);
         assert_eq!(server.lock().unwrap().asked, 3, "asked until it is done");
 
-        // Another address, and then another TTL at the server.
+        // Another address, then a different TTL on the server.
         hetzner
             .set(&name, &addresses(&["2001:db8::2"]))
             .await
@@ -464,7 +464,7 @@ mod tests {
             ["set_records nas AAAA", "change_ttl nas AAAA"]
         );
 
-        // The zone itself with a text, and none.
+        // The zone apex with a text, and then an empty set.
         let zone: Fqdn = "example.com".parse().unwrap();
         hetzner
             .set(&zone, &Values::Text(["token".to_string()].into()))

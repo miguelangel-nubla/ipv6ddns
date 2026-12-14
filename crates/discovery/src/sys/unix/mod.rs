@@ -1,4 +1,4 @@
-//! The sockets that Linux and macOS have alike.
+//! The sockets Linux and macOS share.
 
 mod icmp6;
 mod udp;

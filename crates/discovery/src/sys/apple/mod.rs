@@ -1,5 +1,5 @@
-//! macOS: its interfaces, asked every few seconds, as it tells no changes cheaply, and its
-//! neighbor table, as its own commands print it.
+//! macOS: its interfaces, polled every few seconds since it has no cheap change notifications, and
+//! its neighbor table, as its own commands print it.
 
 mod bpf;
 mod links;

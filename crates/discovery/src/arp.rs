@@ -1,5 +1,5 @@
-//! The hosts of each link over IPv4: heard as they ask for each other, found by asking for
-//! every address of the link's networks, and asked again before they expire.
+//! IPv4 hosts on each link: heard as they look each other up, found by asking for every address of
+//! the link's networks, and asked for again before they expire.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -8,18 +8,19 @@ use crate::links::Link;
 use crate::model::{Event, Origin, Protocol, Sighting, Way};
 use crate::wire::arp::Message;
 
-/// The longest prefix whose every address is asked for: a network of more addresses has those
-/// around this machine's own asked for, as many as a /24 has.
+/// The longest prefix whose every address is swept. In a larger network, the addresses around this
+/// machine's own are swept instead, as many as a /24 has.
 const WHOLE_NETWORK: u8 = 22;
 const AROUND: u8 = 24;
 
-/// What an ARP message that came by `link`, in a frame from the MAC `frame_from`, tells the
-/// table of hosts: its sender has the address it says it asks, or answers, from.
+/// What an ARP message received on `link`, in a frame from the MAC `frame_from`, tells the host
+/// table: its sender has the address it asks or answers from.
 ///
-/// - **A sender that is not the frame's** is a proxy's word of another host, or a lie: any host
-///   can write any MAC in a message, and none but its own in the frame a switch lets by.
-/// - **A sender without an address** checks whether one is free, which is not its own yet.
-/// - **An address outside the networks of the link** is nobody's the link can be told to reach.
+/// - **A sender MAC that differs from the frame's** is a proxy speaking for another host, or a lie:
+///   any host can write any MAC in the message, but a switch only lets its own through in the
+///   frame.
+/// - **A sender without an address** is checking whether one is free, so it isn't its own yet.
+/// - **An address outside the link's networks** belongs to nobody the link can reach.
 pub fn interpret(data: &[u8], frame_from: Mac, link: &Link) -> Option<Event> {
     let message = Message::parse(data)?;
     let (mac, ip) = (message.sender_mac, message.sender_ip);
@@ -45,7 +46,7 @@ pub fn interpret(data: &[u8], frame_from: Mac, link: &Link) -> Option<Event> {
             on: link.interface.clone(),
         },
     );
-    // This machine's own, from another MAC: a host that claims it, for the guard.
+    // This machine's own address, from another MAC: a host claiming it, for the guard.
     if networks(link).any(|(own, _)| own == ip) {
         return Some(Event::OwnClaimed(sighting));
     }
@@ -55,7 +56,7 @@ pub fn interpret(data: &[u8], frame_from: Mac, link: &Link) -> Option<Event> {
     Some(Event::Seen(sighting))
 }
 
-/// The IPv4 addresses of the link, each with the length of its prefix.
+/// The link's IPv4 addresses, each with its prefix length.
 pub fn networks(link: &Link) -> impl Iterator<Item = (Ipv4Addr, u8)> {
     link.addresses
         .iter()
@@ -71,39 +72,38 @@ fn mask(prefix_len: u8) -> u32 {
         .unwrap_or(0)
 }
 
-/// Whether `ip` can be another host of the network of `own`: in it, and neither `own`, nor the
-/// address of the network itself, nor the one every host of it takes.
+/// Whether `ip` can be another host in `own`'s network: inside it, and neither `own`, the network
+/// address, nor the broadcast address.
 fn is_host_of(ip: Ipv4Addr, own: Ipv4Addr, prefix_len: u8) -> bool {
     let (ip, own, mask) = (ip.to_bits(), own.to_bits(), mask(prefix_len));
     if ip == own || (ip ^ own) & mask != 0 {
         return false;
     }
-    // A network of two addresses has no address of its own, and none for all.
+    // A two-address network has no network or broadcast address.
     prefix_len >= 31 || (ip & !mask != 0 && ip & !mask != !mask)
 }
 
-/// The shortest time between two ARP questions: a hundred a second at most. The table's go at
-/// it; a sweep's are spread wider, by [`sweep_gap`].
+/// The minimum time between two ARP questions: at most a hundred a second. The table's questions go
+/// at this rate; a sweep's are spread wider, by [`sweep_gap`].
 pub const PACE: std::time::Duration = std::time::Duration::from_millis(10);
 
-/// What part of `rediscover` a sweep is spread over: of the default twenty minutes, two.
+/// The fraction of `rediscover` a sweep is spread over: two minutes of the default twenty.
 const SPREAD: u32 = 10;
 
-/// The longest time between two questions of a sweep, so that a small network is not asked
-/// slower than a second each.
+/// The longest time between two sweep questions, so a small network isn't asked slower than one a
+/// second.
 const SLOWEST: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// The time between two questions of a sweep of `questions` addresses, of every network
-/// together: the sweep spread over a tenth of `rediscover`, so that each broadcast, which
-/// Wi-Fi sends at its slowest rate and every device wakes for, is a small part of the air. A
-/// /24 is asked in two minutes of the default twenty. However many networks, it is never
-/// faster than [`PACE`], and it ends long before the next.
+/// The time between two sweep questions, for `questions` addresses across all networks: the sweep
+/// is spread over a tenth of `rediscover`, so each broadcast, which Wi-Fi sends at its slowest rate
+/// and every device wakes for, uses little airtime. A /24 takes two minutes of the default twenty.
+/// However many networks, it is never faster than [`PACE`], and it ends long before the next sweep.
 pub fn sweep_gap(rediscover: std::time::Duration, questions: usize) -> std::time::Duration {
     let questions = u32::try_from(questions.max(1)).unwrap_or(u32::MAX);
     (rediscover / SPREAD / questions).clamp(PACE, SLOWEST)
 }
 
-/// The questions of a sweep waiting to go out, each [`sweep_gap`] after the last.
+/// The sweep questions waiting to go out, each [`sweep_gap`] after the previous one.
 #[cfg_attr(
     not(any(test, target_os = "linux", target_vendor = "apple")),
     allow(dead_code, reason = "only these systems sweep")
@@ -115,8 +115,8 @@ pub(crate) struct Sweeping<T> {
     next: tokio::time::Instant,
 }
 
-// Not of `test` too, as the struct's: the tests of the other systems leave `clear`, which a
-// sweep alone calls.
+// Not `test` too, unlike the struct: the other systems' tests don't use `clear`, which only a sweep
+// calls.
 #[cfg_attr(
     not(any(target_os = "linux", target_vendor = "apple")),
     allow(dead_code, reason = "only these systems sweep")
@@ -131,8 +131,8 @@ impl<T> Sweeping<T> {
         }
     }
 
-    /// Adds questions, and spreads all that wait over the sweep's time again. A sweep that
-    /// had ended starts at once.
+    /// Adds questions, and spreads all waiting ones over the sweep time again. A sweep that had
+    /// ended restarts at once.
     pub(crate) fn extend(&mut self, questions: impl IntoIterator<Item = T>) {
         if self.waiting.is_empty() {
             self.next = tokio::time::Instant::now();
@@ -149,12 +149,12 @@ impl<T> Sweeping<T> {
         self.waiting.is_empty()
     }
 
-    /// Waits for the time of the next question.
+    /// Waits until the next question is due.
     pub(crate) async fn due(&self) {
         tokio::time::sleep_until(self.next).await;
     }
 
-    /// The next question, if its time came.
+    /// The next question, if it is due.
     pub(crate) fn pop(&mut self) -> Option<T> {
         let now = tokio::time::Instant::now();
         if now < self.next {
@@ -165,22 +165,22 @@ impl<T> Sweeping<T> {
         Some(question)
     }
 
-    /// Puts back a question that could not go yet, to try again after [`PACE`].
+    /// Puts back a question that couldn't go yet, to retry after [`PACE`].
     pub(crate) fn put_back(&mut self, question: T) {
         self.waiting.push_front(question);
         self.next = tokio::time::Instant::now() + PACE;
     }
 }
 
-/// The address the link asks about `target` from: its own of the network `target` is in.
+/// The address the link asks about `target` from: its own address in `target`'s network.
 pub fn source_for(link: &Link, target: Ipv4Addr) -> Option<Ipv4Addr> {
     networks(link)
         .find(|(own, prefix_len)| is_host_of(target, *own, *prefix_len))
         .map(|(own, _)| own)
 }
 
-/// The addresses asked for to find the hosts of the network of `own`: every other one of it,
-/// or those around `own` when it has too many.
+/// The addresses to ask for to find the hosts of `own`'s network: every other address in it, or
+/// those around `own` when it has too many.
 pub fn sweep(own: Ipv4Addr, prefix_len: u8) -> impl Iterator<Item = Ipv4Addr> {
     let prefix_len = prefix_len.min(32);
     let window = if prefix_len < WHOLE_NETWORK {
@@ -220,10 +220,10 @@ mod worker {
     use crate::traffic::Traffic;
     use crate::wire::arp::{BROADCAST, request};
 
-    /// The time between two questions of the table, which comes paced already.
+    /// The time between two of the table's questions, which arrive already paced.
     const PACE: Duration = crate::arp::PACE;
-    /// How many MACs a link is believed to show in a minute. Anyone can send frames from as
-    /// many MACs as it likes: past this, a MAC not seen in that minute waits for the next.
+    /// How many MACs a link is expected to show per minute. Anyone can send frames from as many
+    /// MACs as they like: past this, a MAC not seen in that minute waits for the next.
     const NEW_MACS: usize = 1024;
     const MINUTE: Duration = Duration::from_secs(60);
 
@@ -236,7 +236,7 @@ mod worker {
         to: Mac,
     }
 
-    /// Runs ARP on the interfaces `links` has, until `stop`.
+    /// Runs ARP on the interfaces in `links`, until `stop`.
     pub(crate) async fn run(
         socket: PacketSocket,
         mut links: watch::Receiver<Arc<Vec<Link>>>,
@@ -246,9 +246,9 @@ mod worker {
         rediscover: Duration,
         stop: CancellationToken,
     ) {
-        // The addresses whose network was asked since the interface has them, or shortly before.
+        // Addresses whose network was swept since the interface got them, or shortly before.
         let mut swept: Swept<(u32, Ipv4Addr, u8)> = Swept::default();
-        // What the table asks, at the fastest pace, and the sweep, spread wider.
+        // The table's questions, at the fastest pace, and the sweep, spread wider.
         let mut questions: VecDeque<Question> = VecDeque::new();
         let mut sweeping: Sweeping<Question> = Sweeping::new(rediscover);
         let mut seen: HashMap<u32, HashSet<Mac>> = HashMap::new();
@@ -267,7 +267,8 @@ mod worker {
                         let Some(link) = current.iter().find(|l| l.index == frame.index) else { continue };
                         traffic.received(Some(&link.interface), Protocol::Arp);
                         let Some(event) = interpret(&frame.data, frame.from, link) else { continue };
-                        // A claim of this machine's address is the guard's: the table makes no host of it.
+                        // A claim on this machine's address goes to the guard: the table makes no
+                        // host of it.
                         if matches!(event, Event::OwnClaimed(_)) {
                             reports.tell(event).await;
                             continue;
@@ -289,7 +290,7 @@ mod worker {
                         sleep(Duration::from_secs(1)).await;
                     }
                 },
-                // The links as they are now: a request can come with a change of them.
+                // The links as they are now: a request can arrive along with a change to them.
                 request = requests.recv() => match request {
                     Some(request) => ask(&mut questions, &links.borrow(), request),
                     None => return,
@@ -309,7 +310,7 @@ mod worker {
                     }
                 }
                 _ = again.tick() => {
-                    // What is still to ask of the last time is of networks asked again now.
+                    // What remains of the previous sweep is for networks being swept again now.
                     sweeping.clear();
                     for (link, own, prefix_len) in sources(&current) {
                         swept.mark((link.index, own, prefix_len), Instant::now());
@@ -318,7 +319,7 @@ mod worker {
                 }
                 _ = pace.tick(), if !questions.is_empty() => {
                     let Some(question) = questions.pop_front() else { continue };
-                    // The interface had its share: the question waits for the next turn.
+                    // The interface has had its share: the question waits for the next turn.
                     if budget.try_take(question.index).is_err() {
                         questions.push_front(question);
                         continue;
@@ -337,7 +338,7 @@ mod worker {
         }
     }
 
-    /// Has the socket take the frames of the links, and says of which it can't.
+    /// Makes the socket receive the links' frames, and reports which it can't.
     fn follow(socket: &PacketSocket, links: &[Link]) {
         for (on, error) in socket.follow(links) {
             warn!(%error, %on, "discovery: ARP can't be heard on {on}: its IPv4 hosts are not found");
@@ -372,11 +373,11 @@ mod worker {
         }));
     }
 
-    /// Asks what the table wants to know, before the questions of a sweep: whether a host
-    /// still has an address, of the host alone, or which MAC has an address, of every host.
+    /// Asks what the table wants to know, before the sweep's questions: whether a host still has an
+    /// address (asking that host), or which MAC has an address (asking every host).
     ///
-    /// No more than [`WAITING`] wait: past them the oldest are dropped, as the pacer drops what
-    /// it has no room for. An address not asked again expires on time.
+    /// At most [`WAITING`] wait: past that, the oldest are dropped, as the pacer drops what it has
+    /// no room for. An address not asked again expires on time.
     pub(super) fn ask(questions: &mut VecDeque<Question>, links: &[Link], request: Request) {
         let (target, to, on) = match request {
             Request::Probe {
@@ -405,8 +406,8 @@ mod worker {
     }
 }
 
-/// IPv4 on a system without packet sockets: the kernel is made to ask for each address, by a
-/// datagram sent to it, and its own table is read for the answers.
+/// IPv4 on a system without packet sockets: the kernel is made to resolve each address by sending
+/// it a datagram, and its own table is read for the answers.
 #[cfg(target_vendor = "apple")]
 pub(crate) mod by_kernel {
     use std::collections::{HashSet, VecDeque};
@@ -428,16 +429,16 @@ pub(crate) mod by_kernel {
     use crate::traffic::Traffic;
 
     const PACE: Duration = crate::arp::PACE;
-    /// The port of the service that discards what it gets: nothing listens there, and the
-    /// datagram is only sent so that the kernel looks for its host.
+    /// The discard service's port: nothing listens there, and the datagram is only sent so the
+    /// kernel looks up its host.
     const DISCARD: u16 = 9;
-    /// How long the kernel is given to get its answers before its table is read.
+    /// How long the kernel gets to collect its answers before its table is read.
     const SETTLE: Duration = Duration::from_secs(3);
 
-    /// Finds the IPv4 hosts of the interfaces `links` has, until `stop`.
+    /// Finds the IPv4 hosts of the interfaces in `links`, until `stop`.
     ///
-    /// The system's table doesn't tell when an entry was last confirmed, and keeps one for
-    /// some twenty minutes: a host that left is seen for that long after.
+    /// The system's table doesn't say when an entry was last confirmed, and keeps one for about
+    /// twenty minutes: a host that left is still seen for that long.
     pub(crate) async fn run(
         mut links: watch::Receiver<Arc<Vec<Link>>>,
         reports: Reports,
@@ -454,11 +455,11 @@ pub(crate) mod by_kernel {
             }
         };
         let mut swept: Swept<(u32, Ipv4Addr, u8)> = Swept::default();
-        // What the table asks, at the fastest pace, and the sweep, spread wider.
+        // The table's questions, at the fastest pace, and the sweep, spread wider.
         let mut targets: VecDeque<Ipv4Addr> = VecDeque::new();
         let mut sweeping: Sweeping<Ipv4Addr> = Sweeping::new(rediscover);
         let mut read_at: Option<Instant> = None;
-        // Whether the log already said that the system tells no MAC.
+        // Whether the log already said that the system gives no MACs.
         let mut told = false;
         let mut again = interval(rediscover);
         again.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -503,7 +504,7 @@ pub(crate) mod by_kernel {
                         targets.push_front(target);
                         continue;
                     }
-                    // A long sweep is read as it goes, and not only at its end.
+                    // A long sweep's results are read as it goes, not only at its end.
                     if targets.is_empty() || read_at.is_none() {
                         read_at = Some(Instant::now() + SETTLE);
                     }
@@ -535,8 +536,8 @@ pub(crate) mod by_kernel {
         }
     }
 
-    /// Makes the kernel ask over ARP for `target`, on the link of the target, and returns
-    /// whether it was sent: not when the interface had its share.
+    /// Makes the kernel resolve `target` over ARP on the target's link, and returns whether the
+    /// question was sent: not when the interface has had its share.
     async fn poke(
         socket: &UdpSocket,
         traffic: &Traffic,
@@ -553,7 +554,7 @@ pub(crate) mod by_kernel {
             return false;
         }
         traffic.sent(on.map(|link| &link.interface), Protocol::Arp);
-        // What fails is a host the kernel has no way to: nothing to find.
+        // A failure means the kernel has no route to the host: nothing to find.
         let _ = socket
             .send_to(&[0], SocketAddr::new(IpAddr::V4(target), DISCARD))
             .await;
@@ -568,7 +569,7 @@ pub(crate) mod by_kernel {
         })
     }
 
-    /// The hosts of the system's table that are of a network of a link.
+    /// The hosts in the system's table that are in one of a link's networks.
     async fn table(links: &[Link]) -> Vec<Event> {
         let Ok(table) = crate::sys::neighbors(false).await else {
             return Vec::new();
@@ -743,7 +744,7 @@ mod tests {
             "a host's address, in a /8"
         );
         assert_eq!(all.last(), Some(&v4("10.1.2.255")));
-        // At the start of the network, its own address is no host's.
+        // At the start of the network: its own address is no host's.
         assert_eq!(sweep(v4("10.0.0.3"), 8).next(), Some(v4("10.0.0.1")));
     }
 
@@ -764,7 +765,7 @@ mod tests {
             sweep_gap(twenty_minutes, 253),
             Duration::from_secs(120) / 253
         );
-        // A small network is asked no slower than a question a second.
+        // A small network is asked no slower than one question a second.
         assert_eq!(sweep_gap(twenty_minutes, 2), Duration::from_secs(1));
         // Many large networks no faster than a hundred a second.
         assert_eq!(sweep_gap(twenty_minutes, 100_000), PACE);
@@ -794,14 +795,14 @@ mod tests {
             last >= Duration::from_secs(119) && last <= Duration::from_secs(120),
             "{last:?}"
         );
-        // Each a gap after the last.
+        // Each one gap after the previous.
         let gaps = sent.windows(2).map(|w| w[1].0 - w[0].0);
         assert!(
             gaps.into_iter()
                 .all(|gap| gap >= Duration::from_millis(470))
         );
 
-        // One that could not go is tried again after the fastest pace.
+        // One that couldn't go is retried after the fastest pace.
         sweeping.extend([v4("192.168.1.9"), v4("192.168.1.10")]);
         let first = sweeping.pop().unwrap();
         sweeping.put_back(first);

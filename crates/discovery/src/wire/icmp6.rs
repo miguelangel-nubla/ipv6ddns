@@ -1,6 +1,6 @@
-//! ICMPv6: echo, and the neighbor discovery of RFC 4861. The messages as a raw ICMPv6 socket
-//! gives and takes them: from the type on, with the checksum left to the kernel. They are
-//! read and written by etherparse: what is here says which of them the discovery takes.
+//! ICMPv6: echo, and RFC 4861 neighbor discovery. Messages as a raw ICMPv6 socket sends and
+//! receives them: from the type field on, with the checksum left to the kernel. etherparse reads
+//! and writes them; this module picks which ones the discovery uses.
 
 use std::net::Ipv6Addr;
 use std::time::Duration;
@@ -13,56 +13,56 @@ use crate::model::{Advertised, Network};
 
 const OPTION_SOURCE_LINK_LAYER: u8 = 1;
 
-/// The hop limit of every neighbor discovery message: one that passed a router has less, and
-/// is no neighbor's.
+/// The hop limit of every neighbor discovery message: one that passed a router has less, and isn't
+/// a neighbor's.
 pub const NEIGHBOR_HOP_LIMIT: u8 = 255;
 
-/// What the discovery reads of ICMPv6.
+/// The ICMPv6 messages the discovery reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
     EchoReply {
         id: u16,
         sequence: u16,
     },
-    /// A host asks who has `target`. `source_mac` is its own MAC, when it tells.
+    /// A host asks who has `target`. `source_mac` is its own MAC, if included.
     Solicitation {
         target: Ipv6Addr,
         source_mac: Option<Mac>,
     },
-    /// A host says it has `target`. `target_mac` is its MAC, when it tells: an answer to a
-    /// question sent to it alone may leave it out.
+    /// A host says it has `target`. `target_mac` is its MAC, if included: a unicast answer may omit
+    /// it.
     Advertisement {
         target: Ipv6Addr,
         target_mac: Option<Mac>,
-        /// It answers a solicitation: not said unasked.
+        /// It answers a solicitation, rather than being unsolicited.
         solicited: bool,
     },
-    /// A router says which networks its link has. `source_mac` is its own MAC, when it tells.
+    /// A router announces its link's prefixes. `source_mac` is its own MAC, if included.
     RouterAdvertisement {
         source_mac: Option<Mac>,
-        /// How long it routes to anywhere, for the hosts of the link: zero, of one that
-        /// routes to its own networks alone.
+        /// How long it is a default router for the link's hosts: zero for one that only routes to
+        /// its own networks.
         router: Duration,
-        /// The hosts get their addresses over DHCPv6.
+        /// Hosts get their addresses over DHCPv6.
         managed: bool,
-        /// The hosts get the rest of their configuration, as their DNS, over DHCPv6.
+        /// Hosts get the rest of their configuration, such as DNS, over DHCPv6.
         other: bool,
-        /// The networks, each once, as it said them last: no more than [`PREFIXES_EACH`].
+        /// The prefixes, each once, as last given: at most [`PREFIXES_EACH`].
         prefixes: Vec<Advertised>,
     },
 }
 
-/// How many networks of one advertisement are read: one made up with more fills no more.
+/// How many prefixes of one advertisement are read: a made-up one with more fills no more.
 pub const PREFIXES_EACH: usize = 16;
 
-/// A lifetime as an advertisement says it, in seconds: none, of one that never ends.
+/// A lifetime as an advertisement gives it, in seconds: none if infinite.
 fn lifetime(seconds: u32) -> Option<Duration> {
     (seconds != u32::MAX).then(|| Duration::from_secs(u64::from(seconds)))
 }
 
 impl Message {
-    /// Reads a message, if it is one of those and well formed. Anything else is none: other
-    /// types, a message cut short, an option of length zero, a code that isn't zero.
+    /// Parses a message, if it is one of these and well formed. Anything else gives none: other
+    /// types, a truncated message, an option of length zero, a nonzero code.
     pub fn parse(packet: &[u8]) -> Option<Self> {
         let message = Icmpv6Slice::from_slice(packet).ok()?;
         if message.code_u8() != 0 {
@@ -106,8 +106,8 @@ impl Message {
                         continue;
                     };
                     let address = Ipv6Addr::from(prefix.prefix());
-                    // A link's own network and a group are no network of it to tell
-                    // (RFC 4861, 6.3.4), and one of no bits is every address.
+                    // Link-local and multicast prefixes aren't the link's to announce (RFC 4861,
+                    // 6.3.4), and a zero-length prefix is every address.
                     let Some(network) = Network::new(address, prefix.prefix_length())
                         .filter(|network| network.length() > 0)
                         .filter(|_| !address.is_unicast_link_local() && !address.is_multicast())
@@ -140,10 +140,9 @@ impl Message {
     }
 }
 
-/// The MAC of the source's link-layer option among the options, or of the target's:
-/// `Some(None)` without it, and `None` when the options are not well formed, which makes the
-/// whole message none (RFC 4861, 6.1). An option that is no Ethernet address, or a group's,
-/// is as none.
+/// The MAC in the source (or target) link-layer address option: `Some(None)` without one, and
+/// `None` when the options are malformed, which invalidates the whole message (RFC 4861, 6.1). An
+/// option that isn't an Ethernet address, or is a multicast one, counts as absent.
 fn link_layer_option(options: &[u8], of_the_source: bool) -> Option<Option<Mac>> {
     let mut found = None;
     for option in NdpOptionsIterator::from_slice(options) {
@@ -164,7 +163,7 @@ fn link_layer_option(options: &[u8], of_the_source: bool) -> Option<Option<Mac>>
     Some(found)
 }
 
-/// An echo request, which every host answers: sent to all of a link at once, it finds them.
+/// An echo request, which every host answers: sent to the whole link at once, it finds them all.
 pub fn echo_request(id: u16, sequence: u16) -> Vec<u8> {
     let echo = IcmpEchoHeader { id, seq: sequence };
     Icmpv6Header::new(Icmpv6Type::EchoRequest(echo))
@@ -172,7 +171,8 @@ pub fn echo_request(id: u16, sequence: u16) -> Vec<u8> {
         .to_vec()
 }
 
-/// A solicitation for `target`, from the host of `source_mac`: the answer tells the target's MAC.
+/// A neighbor solicitation for `target`, from the host with `source_mac`: the answer gives the
+/// target's MAC.
 pub fn solicitation(target: Ipv6Addr, source_mac: Mac) -> Vec<u8> {
     let mut packet = Icmpv6Header::new(Icmpv6Type::NeighborSolicitation)
         .to_bytes()
@@ -183,8 +183,8 @@ pub fn solicitation(target: Ipv6Addr, source_mac: Mac) -> Vec<u8> {
     packet
 }
 
-/// A router solicitation, from the host of `source_mac`: every router of the link answers it
-/// with its advertisement, which it otherwise sends every few minutes.
+/// A router solicitation, from the host with `source_mac`: every router on the link answers with
+/// its advertisement, which it otherwise sends every few minutes.
 pub fn router_solicitation(source_mac: Mac) -> Vec<u8> {
     let mut packet = Icmpv6Header::new(Icmpv6Type::RouterSolicitation)
         .to_bytes()
@@ -194,7 +194,7 @@ pub fn router_solicitation(source_mac: Mac) -> Vec<u8> {
     packet
 }
 
-/// The group that the host of an address listens to for the solicitations of that address:
+/// The solicited-node group an address's host listens on for solicitations of that address:
 /// `ff02::1:ffXX:XXXX`, with the address's last three bytes.
 pub fn solicited_node(target: Ipv6Addr) -> Ipv6Addr {
     let o = target.octets();
@@ -203,22 +203,22 @@ pub fn solicited_node(target: Ipv6Addr) -> Ipv6Addr {
     ])
 }
 
-/// Whether the message is a router solicitation: a host that comes to the link asks its
-/// routers for their advertisements at once.
+/// Whether the message is a router solicitation: a host joining the link solicits its routers'
+/// advertisements at once.
 pub fn is_router_solicitation(data: &[u8]) -> bool {
     data.len() >= 8 && data[0] == ROUTER_SOLICITATION && data[1] == 0
 }
 
 const ROUTER_SOLICITATION: u8 = 133;
 const ROUTER_ADVERTISEMENT: u8 = 134;
-/// The option of the encrypted DNS resolvers of the network (DNR, RFC 9463, section 6).
+/// The option for the network's encrypted DNS resolvers (DNR, RFC 9463, section 6).
 const OPTION_DNR: u8 = 144;
-/// The keys of a service's parameters (RFC 9460, section 14.3.2), in the order they go.
+/// Service parameter keys (RFC 9460, section 14.3.2), in wire order.
 const SVC_ALPN: u16 = 1;
 const SVC_PORT: u16 = 3;
 const SVC_DOHPATH: u16 = 7;
 
-/// An encrypted DNS resolver, as a router advertisement tells it (RFC 9463, section 6.1).
+/// An encrypted DNS resolver, as a router advertisement describes it (RFC 9463, section 6.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Dnr {
     /// Lower first: a client that can't use one tries the next.
@@ -226,15 +226,15 @@ pub struct Dnr {
     /// The name its certificate is for, which the client checks.
     pub name: String,
     pub addresses: Vec<Ipv6Addr>,
-    /// Its protocols, as `dot`, `h2` and `doq`.
+    /// Its protocols, such as `dot`, `h2` and `doq`.
     pub alpn: Vec<String>,
-    /// Its port, where it is not its protocols' own.
+    /// Its port, if not its protocols' default.
     pub port: Option<u16>,
-    /// The URI template of DNS over HTTPS, with `h2`.
+    /// The DNS over HTTPS URI template, with `h2`.
     pub dohpath: Option<String>,
 }
 
-/// A name as a DNS message has it: each label after its length, and the root's empty one.
+/// A name in DNS wire format: each label prefixed by its length, then the empty root label.
 fn wire_name(name: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(name.len() + 2);
     for label in name
@@ -255,8 +255,8 @@ fn length_and(bytes: &mut Vec<u8>, value: &[u8]) {
     bytes.extend_from_slice(value);
 }
 
-/// The option that tells one resolver, for `lifetime`: none, of one too long for an option,
-/// which can't be longer than 255 times 8 bytes.
+/// The option announcing one resolver for `lifetime`: none if too long for an option, which can't
+/// exceed 255 times 8 bytes.
 pub fn dnr_option(dnr: &Dnr, lifetime: Duration) -> Option<Vec<u8>> {
     let mut params = Vec::new();
     let mut alpn = Vec::new();
@@ -282,29 +282,28 @@ pub fn dnr_option(dnr: &Dnr, lifetime: Duration) -> Option<Vec<u8>> {
     length_and(&mut option, &wire_name(&dnr.name));
     length_and(&mut option, &addresses);
     length_and(&mut option, &params);
-    // Padded with zeros to a whole number of 8 bytes, which its length counts.
+    // Zero-padded to a multiple of 8 bytes, which its length counts.
     option.resize(option.len().div_ceil(8) * 8, 0);
     option[1] = u8::try_from(option.len() / 8).ok()?;
     Some(option)
 }
 
-/// The flags of DHCPv6 of a link's routers, as their advertisements say them.
+/// A link's routers' DHCPv6 flags, as their advertisements give them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Flags {
-    /// M: the hosts get their addresses over DHCPv6.
+    /// M: hosts get their addresses over DHCPv6.
     pub managed: bool,
-    /// O: the hosts get the rest of their configuration over DHCPv6.
+    /// O: hosts get the rest of their configuration over DHCPv6.
     pub other: bool,
 }
 
-/// A router advertisement of `options` alone, from the host of `source_mac`: of a router that
-/// is no default router, with a lifetime of zero, and that says nothing else of the link, no
-/// network, no hop limit. Its flags of DHCPv6 are the link's routers' own: a host takes them of
-/// the last advertisement it heard, as Linux and NetworkManager do, and one with none on a link
-/// of DHCPv6 would stop its client.
+/// A router advertisement with only `options`, from the host with `source_mac`: not a default
+/// router (lifetime zero), and saying nothing else about the link: no prefix, no hop limit. Its
+/// DHCPv6 flags copy the link's routers': a host takes them from the last advertisement it heard,
+/// as Linux and NetworkManager do, and one without them on a DHCPv6 link would stop its client.
 pub fn router_advertisement(options: &[Vec<u8>], source_mac: Mac, flags: Flags) -> Vec<u8> {
-    // Its type, its code, the checksum, the hop limit, the flags, the router's lifetime, and
-    // the two times: all zero but the type and the flags.
+    // Type, code, checksum, hop limit, flags, router lifetime, and the two timers: all zero except
+    // the type and the flags.
     let mut packet = vec![0u8; 16];
     packet[0] = ROUTER_ADVERTISEMENT;
     packet[5] = (u8::from(flags.managed) << 7) | (u8::from(flags.other) << 6);
@@ -316,10 +315,10 @@ pub fn router_advertisement(options: &[Vec<u8>], source_mac: Mac, flags: Flags) 
     packet
 }
 
-/// Every host of a link.
+/// All hosts on a link.
 pub const ALL_NODES: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
 
-/// Every router of a link.
+/// All routers on a link.
 pub const ALL_ROUTERS: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 2);
 
 #[cfg(test)]
@@ -328,8 +327,8 @@ pub(crate) mod tests {
 
     #[test]
     fn the_dnr_option_is_radvds_own_byte_for_byte() {
-        // What radvd 2.21 of radvd-project's main branch (2834c10) sent, caught on a LAN
-        // (2026-12-14): of `DNR dns.local.my.test { AdvDNRPriority 1; AdvDNRAddr
+        // What radvd 2.21 from radvd-project's main branch (2834c10) sent, captured on a LAN
+        // (2026-12-14), for `DNR dns.local.my.test { AdvDNRPriority 1; AdvDNRAddr
         // fd00:1234:5678::75; AdvDNRSvcAlpn "h2,dot,doq"; AdvDNRSvcDohpath "/dns-query{?dns}";
         // AdvDNRLifetime 300; }`.
         let radvd = "900b0001 0000012c 00130364 6e73056c 6f63616c 026d7904 74657374 000010fd \
@@ -368,7 +367,7 @@ pub(crate) mod tests {
         assert_eq!(option.len() % 8, 0);
         assert_eq!(usize::from(option[1]) * 8, option.len());
         assert_eq!(&option[2..8], &[0, 2, 0, 0, 0, 0]);
-        // The name, of the root's label once though written with its dot.
+        // The name, with the root label only once even though written with its dot.
         assert_eq!(&option[8..10], &[0, 17]);
         assert_eq!(&option[10..27], b"\x03dns\x07example\x03com\x00");
         assert_eq!(&option[27..29], &[0, 32]);
@@ -388,7 +387,7 @@ pub(crate) mod tests {
         let packet =
             super::router_advertisement(std::slice::from_ref(&option), mac(), Flags::default());
         assert_eq!(packet[0], 134);
-        // No hop limit, no flag, no router's lifetime, no time.
+        // No hop limit, no flags, no router lifetime, no timers.
         assert!(packet[1..16].iter().all(|byte| *byte == 0));
         assert_eq!(&packet[16..24], &option[..]);
         assert_eq!(&packet[24..], &[1, 1, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
@@ -456,7 +455,7 @@ pub(crate) mod tests {
                 solicited: false
             })
         );
-        // The option of the other type is not its MAC, and an option unknown is passed over.
+        // The option of the other type isn't its MAC, and an unknown option is skipped.
         let other = [
             OPTION_SOURCE_LINK_LAYER,
             1,
@@ -545,7 +544,7 @@ pub(crate) mod tests {
         );
         for length in 0..good.len() {
             if length == 24 {
-                // Whole, without its option.
+                // Complete, without its option.
                 continue;
             }
             assert_eq!(Message::parse(&good[..length]), None, "cut at {length}");
@@ -579,7 +578,7 @@ pub(crate) mod tests {
         );
     }
 
-    /// A router advertisement: its flags and its lifetime as a router, then its options.
+    /// A router advertisement: its flags and router lifetime, then its options.
     pub(crate) fn router_advertisement(flags: u8, router: u16, options: &[u8]) -> Vec<u8> {
         let mut packet = vec![134, 0, 0, 0, 64, flags];
         packet.extend_from_slice(&router.to_be_bytes());
@@ -588,7 +587,7 @@ pub(crate) mod tests {
         packet
     }
 
-    /// The option of a network: its length, its flags and its two lifetimes.
+    /// A prefix option: its length, flags and two lifetimes.
     pub(crate) fn prefix_option(
         network: &str,
         length: u8,
@@ -608,13 +607,13 @@ pub(crate) mod tests {
     fn a_router_advertisement_tells_its_mac_and_the_networks_of_its_link() {
         let mut options = vec![OPTION_SOURCE_LINK_LAYER, 1, 2, 0, 0, 0, 0, 9];
         options.extend(prefix_option("2001:db8:1::", 64, 0xc0, 86400, 14400));
-        // Its bits past the length are not of the network.
+        // Its bits past the length aren't part of the prefix.
         options.extend(prefix_option("fd00:1::ffff", 64, 0x80, u32::MAX, 0));
-        // Not networks of the link to tell: its own, a group, and every address.
+        // Not the link's to announce: link-local, multicast, and every address.
         options.extend(prefix_option("fe80::", 64, 0xc0, 600, 600));
         options.extend(prefix_option("ff02::", 16, 0xc0, 600, 600));
         options.extend(prefix_option("::", 0, 0xc0, 600, 600));
-        // Said again: the last holds.
+        // Repeated: the last one wins.
         options.extend(prefix_option("2001:db8:1::", 64, 0xc0, 7200, 0));
         let network = |text: &str| Network::new(text.parse().unwrap(), 64).unwrap();
         assert_eq!(

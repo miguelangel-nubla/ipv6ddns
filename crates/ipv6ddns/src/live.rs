@@ -1,5 +1,5 @@
-//! The report in the terminal, with `--live`: the same tree as the page and the text, drawn
-//! again as the state changes, in place of the log.
+//! The report in the terminal, with `--live`: the same tree as the page and the text, redrawn as
+//! the state changes, in place of the log.
 
 use std::io::Write as _;
 use std::time::Duration;
@@ -12,13 +12,13 @@ use tokio_util::sync::CancellationToken;
 use crate::app::State;
 use crate::report::{Line, Mood, Paint, Role};
 
-/// How often the report is drawn again.
+/// How often the report is redrawn.
 const AGAIN: Duration = Duration::from_secs(1);
 
-/// A line of the screen: its parts, each with how it is drawn.
+/// A screen line: its parts, each with its style.
 pub type Shown = Vec<(Paint, String)>;
 
-/// A text in lines of `room` characters at the most, broken between words where it can be.
+/// Wraps a text into lines of at most `room` characters, breaking between words where possible.
 fn wrapped(text: &str, room: usize) -> Vec<String> {
     let room = room.max(10);
     let mut out: Vec<String> = Vec::new();
@@ -45,8 +45,8 @@ fn wrapped(text: &str, room: usize) -> Vec<String> {
     out
 }
 
-/// The lines of the report, each with how far in it is, in parts. A line that wraps is shown
-/// on as many lines as the screen's `width` needs, all in the paint of its first part.
+/// The report's lines, each with its indent, in parts. A line that wraps takes as many screen lines
+/// as `width` requires, all in the style of its first part.
 fn lines(sections: &[Line], width: usize) -> Vec<(usize, Shown)> {
     fn walk(line: &Line, depth: usize, width: usize, out: &mut Vec<(usize, Shown)>) {
         let pieces: Shown = line
@@ -96,9 +96,9 @@ fn cut(depth: usize, pieces: &[(Paint, String)], width: usize) -> Shown {
     out
 }
 
-/// What the screen shows of the report: the lines from `from` on that fit its height, each
-/// cut at its width, with a last line that tells where one is and how to leave. It returns
-/// the lines, and where the view really starts: never past the end.
+/// What the screen shows of the report: the lines from `from` on that fit its height, each cut at
+/// its width, plus a last line that says where you are and how to quit. Returns the lines and where
+/// the view actually starts, which is never past the end.
 pub fn frame(sections: &[Line], width: usize, height: usize, from: usize) -> (Vec<Shown>, usize) {
     let all = lines(sections, width);
     let room = height.saturating_sub(1).max(1);
@@ -122,7 +122,7 @@ pub fn frame(sections: &[Line], width: usize, height: usize, from: usize) -> (Ve
     (shown, from)
 }
 
-/// A part in the terminal's own colors, which its theme sets.
+/// A part in the terminal's own colors, set by its theme.
 fn styled(paint: Paint, text: &str) -> String {
     let text = text.to_string();
     match paint {
@@ -138,14 +138,14 @@ fn styled(paint: Paint, text: &str) -> String {
         Paint::Role(Role::Interface) => text.with(Color::Blue).to_string(),
         Paint::Role(Role::Object) => text.with(Color::DarkBlue).to_string(),
         Paint::Role(Role::Address) => text.with(Color::Cyan).to_string(),
-        // Drawn in its line's mood: pieces never gives it as a role.
+        // Drawn in its line's mood: `pieces` never uses it as a role.
         Paint::Role(Role::Status) => text,
         Paint::Role(Role::Quiet) => text.with(Color::DarkGrey).to_string(),
     }
 }
 
-/// The terminal as the view needs it, given back as it was when this is dropped: also when
-/// the program ends by an error.
+/// Sets the terminal up for the view, and restores it when dropped, including when the program
+/// exits with an error.
 struct Screen;
 
 impl Screen {
@@ -190,7 +190,7 @@ fn draw(state: &State, from: usize, color: bool) -> std::io::Result<usize> {
             out,
             cursor::MoveTo(0, u16::try_from(row).unwrap_or(u16::MAX))
         )?;
-        // The terminal's own colors, and none where the environment asks for none.
+        // The terminal's own colors, or none where the environment asks for none.
         for (paint, text) in pieces {
             if color {
                 write!(out, "{}", styled(*paint, text))?;
@@ -203,18 +203,18 @@ fn draw(state: &State, from: usize, color: bool) -> std::io::Result<usize> {
     Ok(from)
 }
 
-/// Shows the report until a key ends it, or `stop`: then it asks the program to stop.
+/// Shows the report until a key or `stop` ends it, then asks the program to stop.
 pub async fn show(state: State, stop: CancellationToken) -> Result<(), String> {
     let screen = Screen::enter().map_err(|error| format!("--live needs a terminal: {error}"))?;
     let color = std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-    // The keys are read on a thread of their own: reading them waits.
+    // Keys are read on their own thread, since reading blocks.
     let (keys_tx, mut keys) = tokio::sync::mpsc::channel::<KeyEvent>(16);
     let reading = stop.clone();
     std::thread::spawn(move || {
         while !reading.is_cancelled() {
             if crossterm::event::poll(Duration::from_millis(200)).unwrap_or(false)
                 && let Ok(Event::Key(key)) = crossterm::event::read()
-                // Windows tells a key's release too: a key is taken once, when pressed.
+                // Windows also reports key releases: a key counts once, when pressed.
                 && key.kind != crossterm::event::KeyEventKind::Release
                 && keys_tx.blocking_send(key).is_err()
             {
@@ -291,7 +291,7 @@ mod tests {
         );
         assert_eq!(
             (from, paint(&shown[2]), paint(&shown[3])),
-            // A line that works is plain past its name, one that waits says so.
+            // A line that works is plain after its name; one that waits says so.
             (0, Paint::Mood(Mood::Plain), Paint::Mood(Mood::Waits))
         );
 

@@ -1,5 +1,5 @@
-//! Prints how many neighbors the system's table has of each family, and on which interfaces:
-//! a check by hand of what the discovery reads of it, on the systems where it does.
+//! Prints how many neighbors the system's table has for each family, and on which interfaces: a
+//! manual check of what the discovery reads from it, on the systems where it does.
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {

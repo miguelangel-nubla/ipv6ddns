@@ -1,11 +1,11 @@
-//! What `cargo xtask` runs: the files made of the code.
+//! `cargo xtask`: regenerates the files generated from the code.
 //!
-//!   cargo xtask man      writes packaging/ipv6ddns.1, of the flags and of crates/xtask/man
-//!   cargo xtask schema   writes docs/reference/config.schema.json, of the configuration's types
-//!   cargo xtask reference  writes docs/reference/configuration.md and providers.md, of the same
-//!   cargo xtask pictures   draws docs/images/<name>-light.svg and -dark.svg, of <name>.report,
-//!                          and architecture-dark.svg, of architecture-light.svg
-//!   cargo xtask oui <csv>...  writes crates/discovery/data/oui.bin, of the IEEE's lists of MAC
+//!   cargo xtask man      writes packaging/ipv6ddns.1, from the flags and crates/xtask/man
+//!   cargo xtask schema   writes docs/reference/config.schema.json, from the configuration types
+//!   cargo xtask reference  writes docs/reference/configuration.md and providers.md, from the same
+//!   cargo xtask pictures   draws docs/images/<name>-light.svg and -dark.svg from <name>.report,
+//!                          and architecture-dark.svg from architecture-light.svg
+//!   cargo xtask oui <csv>...  writes crates/discovery/data/oui.bin from the IEEE's lists of MAC
 //!                          blocks: see crates/xtask/src/oui.rs
 
 use std::path::{Path, PathBuf};
@@ -19,13 +19,13 @@ mod oui;
 mod pictures;
 mod reference;
 
-/// The repository's folder.
+/// The repository's root folder.
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// The manual page: its name, its synopsis and its options are the flags', and the rest is
-/// written in crates/xtask/man.
+/// The manual page: its name, synopsis and options come from the flags, and the rest from
+/// crates/xtask/man.
 pub fn man() -> Result<String, String> {
     let command = ipv6ddns::flags::Flags::command().name("ipv6ddns");
     let page = clap_mangen::Man::new(command.clone())
@@ -50,7 +50,7 @@ pub fn man() -> Result<String, String> {
     String::from_utf8(out).map_err(|error| error.to_string())
 }
 
-/// The JSON schema of the configuration, as it is written: indented by two spaces.
+/// The configuration's JSON schema, as written to disk: indented by two spaces.
 pub fn schema() -> String {
     let mut text = serde_json::to_string_pretty(&config::schema::schema()).unwrap_or_default();
     text.push('\n');
@@ -148,15 +148,15 @@ mod tests {
         }
     }
 
-    /// Every key says what it is: a key without a doc comment is a row of the reference with
-    /// nothing in it.
+    /// Every key has a description: a key without a doc comment would be an empty row in the
+    /// reference.
     #[test]
     fn every_key_has_a_description() {
         fn walk(value: &serde_json::Value, path: &str, missing: &mut Vec<String>) {
             match value {
                 serde_json::Value::Object(map) => {
                     if let Some(serde_json::Value::Object(properties)) = map.get("properties") {
-                        // A kind of one key, as a permission, is described as a whole.
+                        // A variant chosen by one key, such as a permission, is described whole.
                         let kind = properties.len() == 1 && map.contains_key("description");
                         for (key, schema) in properties {
                             let described = schema.get("description").is_some()
@@ -187,8 +187,8 @@ mod tests {
         );
     }
 
-    /// The configurations that ship are what the schema takes: an editor that checks a file
-    /// against it doesn't mark one that is right.
+    /// The shipped configurations pass the schema, so an editor checking against it doesn't flag a
+    /// valid file.
     #[test]
     fn the_shipped_configurations_are_what_the_schema_takes() {
         let validator = jsonschema::validator_for(&config::schema::schema()).unwrap();
@@ -208,8 +208,8 @@ mod tests {
                 "{file} is not what the schema takes: {wrong:#?}"
             );
         }
-        // What the loader takes, it takes too: one value in place of a list, a time as a
-        // number of seconds, and a number in place of a list of them.
+        // It accepts what the loader accepts: one value instead of a list, a duration as a
+        // number of seconds, and a number instead of a list of them.
         for right in [
             "listeners:\n  lan:\n    listen: dns://192.168.1.2\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: dns.example.net\n    bootstrap: 9.9.9.9\n",
             "zones:\n  home:\n    provider: cloudflare\n    token: x\n    zone: example.com\n    debounce: 10\n    retry: 60\ntasks:\n  nas:\n    hosts:\n      - mac: 00:11:22:33:44:55\n    names:\n      home:\n        - nas\n",
@@ -224,8 +224,8 @@ mod tests {
                 .collect();
             assert!(wrong.is_empty(), "the schema refuses {right:?}: {wrong:#?}");
         }
-        // And it refuses what the loader refuses: a key of no section, a key of another
-        // provider, a zone without its provider.
+        // And it refuses what the loader refuses: an unknown key, another provider's key, a
+        // zone without a provider.
         for wrong in [
             "nope: 1",
             "zones:\n  home:\n    provider: cloudflare\n    token: x\n    zone: example.com\n    url: http://x",
@@ -238,8 +238,8 @@ mod tests {
         }
     }
 
-    /// The pictures of the report are what their reports draw, the pages show them, and their
-    /// colors are those of the report's own page.
+    /// The report pictures match what their reports draw, the pages show them, and their colors
+    /// match the report page's.
     #[test]
     fn the_pictures_are_as_their_reports_draw_them() {
         for (name, shown_on, folder) in pictures::PICTURES {
@@ -263,9 +263,8 @@ mod tests {
         }
     }
 
-    /// The dark drawing of how ipv6ddns works is the light one in its dark colors, and the
-    /// pages show both: the app's docs of its address, as Home Assistant shows them away from
-    /// the repository.
+    /// The dark architecture drawing is the light one in dark colors, and the pages show both:
+    /// the app's docs by full URL, since Home Assistant shows them outside the repository.
     #[test]
     fn the_dark_drawing_is_the_light_one_in_its_dark_colors() {
         let folder = root().join("docs/images");
@@ -303,8 +302,8 @@ mod tests {
         );
     }
 
-    /// The add-on's starter configuration loads as it is, and the add-on around it agrees
-    /// with it: the port of its page, how it starts, what its docs show.
+    /// The add-on's starting configuration loads as is, and the rest of the add-on agrees with it:
+    /// its page's port, how it starts, and what its docs show.
     #[test]
     fn the_addons_starter_configuration_is_the_one_the_addon_serves() {
         let text =
@@ -330,8 +329,8 @@ mod tests {
             assert!(!lines.iter().any(|line| line.starts_with(key)), "{key}");
         }
         assert!(!root().join("homeassistant/addon/translations").exists());
-        // The app passes the program no flag but where its configuration is, and the starting
-        // one for its first start.
+        // The app passes no flags except the configuration's path, and the starting configuration
+        // for the first start.
         let image = std::fs::read_to_string(root().join("packaging/Dockerfile")).unwrap();
         let entry = image
             .split("AS addon")

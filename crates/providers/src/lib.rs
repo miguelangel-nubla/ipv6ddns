@@ -1,10 +1,10 @@
-//! The DNS providers ipv6ddns writes records at.
+//! The DNS providers that ipv6ddns writes records to.
 //!
-//! A [`Provider`] is one zone at one provider, with the access to it. It makes a name's records
-//! exactly the set it is given, from what the server has now, and returns once the server
-//! answers with them, and reads them back: so an update that failed halfway is finished by the
-//! next, a server that took a change and didn't make it is an error, and the caller needs to
-//! remember nothing of what the server has.
+//! A [`Provider`] is one zone at one provider, with the credentials to reach it. It sets a name's
+//! records to exactly the given set, starting from what the server has now, and reads them back
+//! once the server has them. So an update that failed halfway is finished by the next one, a server
+//! that accepted a change without applying it is an error, and the caller doesn't need to track
+//! what the server has.
 
 pub mod adguardhome;
 pub mod cloudflare;
@@ -43,20 +43,20 @@ use values::Fqdn;
 
 pub use http::Http;
 
-/// The records a name is to have, of one kind.
+/// The records a name should have, of one kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Values {
-    /// Its addresses: its A and its AAAA records are exactly these. None removes them all.
+    /// Its addresses: its A and AAAA records become exactly these. An empty set removes them all.
     Addresses(BTreeSet<IpAddr>),
-    /// Its TXT records, as the challenge of a certificate is.
+    /// Its TXT records, such as a certificate challenge.
     Text(BTreeSet<String>),
 }
 
-/// Why a provider did not do what it was asked.
+/// Why a provider didn't do what it was asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     message: String,
-    /// How long the provider asked to be left alone, when it did.
+    /// How long the provider asked to be left alone, if it did.
     pub retry_after: Option<Duration>,
 }
 
@@ -68,7 +68,7 @@ impl Error {
         }
     }
 
-    /// The error with what was being done before it: `reading the records of nas.lan: ...`.
+    /// The error, prefixed with what was being done: `reading the records of nas.lan: ...`.
     #[must_use]
     pub fn while_doing(self, what: impl fmt::Display) -> Self {
         Self {
@@ -89,32 +89,31 @@ impl std::error::Error for Error {}
 /// One zone at one provider.
 #[async_trait]
 pub trait Provider: Send + Sync {
-    /// The zone's name. Most know it from their settings; one that must ask its server for it
-    /// asks here, and the caller waits and asks again when that fails.
+    /// The zone's name. Most providers know it from their settings. One that must ask its server
+    /// for it does so here, and the caller waits and asks again if that fails.
     async fn zone(&self) -> Result<Fqdn, Error>;
 
-    /// Makes the records of `name`, of the kind of `values`, exactly `values`: it adds the
-    /// missing ones and removes the others. It returns once the change is applied, also when
-    /// the update before it failed halfway. What it changed is read back: records other than
-    /// `values` after it are an error, as of a write that failed, which says what the provider
-    /// has.
+    /// Sets the records of `name`, of the kind of `values`, to exactly `values`: adds the missing
+    /// ones and removes the others. Returns once the change is applied, even when the previous
+    /// update failed halfway. The result is read back: any records other than `values` afterwards
+    /// are an error, as for a failed write, saying what the provider has.
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error>;
 
-    /// Whether [`Provider::set`] takes [`Values::Text`]: only where the provider's API has TXT
+    /// Whether [`Provider::set`] accepts [`Values::Text`]: only where the provider's API has TXT
     /// records.
     fn writes_text(&self) -> bool {
         false
     }
 
-    /// The values of the TXT records `name` has now, as [`Values::Text`] has them: so that a
-    /// caller that adds or removes one value keeps the others. None, of a provider whose API
-    /// can't read them.
+    /// The values of the TXT records `name` has now, in the form [`Values::Text`] uses, so a caller
+    /// that adds or removes one value keeps the others. `None` for a provider whose API can't read
+    /// them.
     async fn texts(&self, _name: &Fqdn) -> Result<Option<BTreeSet<String>>, Error> {
         Ok(None)
     }
 }
 
-/// The settings of a zone, by its provider.
+/// A zone's settings, by provider.
 #[derive(Clone, Debug)]
 pub enum Settings {
     AdGuardHome(adguardhome::Settings),
@@ -139,7 +138,7 @@ pub enum Settings {
     Technitium(technitium::Settings),
 }
 
-/// The names of the providers, as `provider:` takes them.
+/// The provider names, as `provider:` accepts them.
 pub const PROVIDERS: &[&str] = &[
     "adguardhome",
     "cloudflare",
@@ -164,7 +163,7 @@ pub const PROVIDERS: &[&str] = &[
 ];
 
 impl Settings {
-    /// The file of the private key its SSH login has, read once at the start.
+    /// The private key file for its SSH login, read once at start.
     pub fn identity_file_mut(&mut self) -> Option<&mut values::KeyFile> {
         match self {
             Self::OpenWrt(openwrt) => openwrt.identity_file.as_mut(),
@@ -173,8 +172,8 @@ impl Settings {
         }
     }
 
-    /// Reads the settings of the provider of that name: none, of a name that is no provider's.
-    /// The provider's own type reads them, so what is wrong is said at its key.
+    /// Reads the settings of the named provider, or `None` if no provider has that name. The
+    /// provider's own type parses them, so errors are reported at the offending key.
     pub fn read<'de, D: serde::Deserializer<'de>>(
         provider: &str,
         settings: D,
@@ -204,8 +203,8 @@ impl Settings {
         })
     }
 
-    /// The JSON schema of the settings of the provider of that name, as [`Settings::read`]
-    /// reads them: none, of a name that is no provider's.
+    /// The JSON schema of the named provider's settings, as [`Settings::read`] parses them, or
+    /// `None` if no provider has that name.
     pub fn schema(
         provider: &str,
         generator: &mut schemars::SchemaGenerator,
@@ -235,8 +234,8 @@ impl Settings {
         })
     }
 
-    /// The provider of these settings. It fails on what the settings' types can't say, as two
-    /// settings that don't go together.
+    /// Builds the provider for these settings. Fails on rules the settings' types can't express,
+    /// such as two settings that don't go together.
     pub fn build(&self, http: &Http) -> Result<Arc<dyn Provider>, String> {
         Ok(match self {
             Self::Cloudflare(settings) => {
@@ -288,7 +287,7 @@ impl Settings {
         })
     }
 
-    /// The zone's name, of a provider whose settings say it: one that asks its server has none
+    /// The zone's name, for a provider whose settings give it. One that asks its server has none
     /// until then.
     pub fn zone(&self) -> Option<&Fqdn> {
         match self {
@@ -310,14 +309,14 @@ impl Settings {
             Self::Hetzner(settings) => Some(&settings.zone),
             Self::Ovh(settings) => Some(&settings.zone),
             Self::Porkbun(settings) => Some(&settings.zone),
-            // Its names are all of Duck DNS's own zone, which the provider tells.
+            // All its names are in Duck DNS's own zone, which the provider supplies.
             Self::DuckDns(_) => None,
-            // Its zone is told by an identifier, and its name asked of Route 53.
+            // Its zone is given by an ID, and its name is fetched from Route 53.
             Self::Route53(_) => None,
         }
     }
 
-    /// The provider's name, as `provider:` says it.
+    /// The provider's name, as written in `provider:`.
     pub fn provider(&self) -> &'static str {
         match self {
             Self::Cloudflare(_) => "cloudflare",
@@ -344,7 +343,7 @@ impl Settings {
     }
 }
 
-/// The address records of a kind, as providers name them: `A` or `AAAA`.
+/// The address record type, as providers name it: `A` or `AAAA`.
 pub(crate) fn record_type(address: IpAddr) -> &'static str {
     match address {
         IpAddr::V4(_) => "A",
@@ -352,8 +351,8 @@ pub(crate) fn record_type(address: IpAddr) -> &'static str {
     }
 }
 
-/// The address a provider wrote, in one form: an IPv4 one written as IPv6 is the IPv4 one, and
-/// an IPv6 one is told from another however its zeros are written.
+/// An address a provider wrote, in a canonical form: an IPv4-mapped IPv6 address is the IPv4
+/// address, and IPv6 addresses compare equal however their zeros are written.
 pub(crate) fn parse_address(text: &str) -> Option<IpAddr> {
     text.trim()
         .parse::<IpAddr>()

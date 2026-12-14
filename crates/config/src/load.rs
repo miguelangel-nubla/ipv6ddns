@@ -1,4 +1,4 @@
-//! Reading a configuration's text into its types, with every problem said where it is.
+//! Loads a configuration's text into its types, reporting each problem where it is.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -16,12 +16,12 @@ use crate::names::{NameSpec, in_zone};
 use crate::secrets::{Sources, expand};
 use crate::{Config, Log, LogFormat, LogLevel, Plugin, Source, Task, Web, Zone};
 
-/// Something wrong in a configuration: where, and what, with what to write instead.
+/// A problem in a configuration: where it is, what is wrong, and what to write instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    /// The key it is at, as `tasks.nas.names.lan[0]`: empty, of the file as a whole.
+    /// The key it is at, such as `tasks.nas.names.lan[0]`; empty for the file as a whole.
     pub path: String,
-    /// The line of the file, when the reader tells it.
+    /// The file's line, when the parser reports it.
     pub line: Option<u64>,
     pub message: String,
 }
@@ -37,8 +37,7 @@ impl Problem {
 }
 
 impl Problem {
-    /// The problem a part says at a key of its own, as `key: what is wrong`: at that key
-    /// under this one.
+    /// Moves a problem reported as `key: what is wrong` to that key, under this one.
     fn with_inner(mut self, said: &str) -> Self {
         match said.split_once(": ") {
             Some((key, message)) if !key.contains(' ') => {
@@ -51,7 +50,7 @@ impl Problem {
     }
 }
 
-/// Where the problem is first, then what is wrong.
+/// Where the problem is, then what is wrong.
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (self.path.is_empty(), self.line) {
@@ -62,7 +61,7 @@ impl fmt::Display for Problem {
     }
 }
 
-/// The keys of a configuration, each with what it is: the reference's words for it.
+/// The top-level keys, each with its description for the reference.
 pub(crate) const TOP: &[(&str, &str)] = &[
     ("log", "What the log says, and how it is written."),
     (
@@ -119,14 +118,14 @@ pub(crate) const TOP: &[(&str, &str)] = &[
     ),
 ];
 
-/// How often a plugin reads its router, when it doesn't say.
+/// How often a plugin reads its router, by default.
 const EVERY: Duration = Duration::from_secs(60);
 
 const DEBOUNCE: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(60);
 
-/// Reads a configuration. It returns every problem it finds, not the first alone, but for
-/// what can't be told past a first one: the YAML itself.
+/// Loads a configuration, returning every problem found rather than just the first, except
+/// for invalid YAML, past which nothing else can be checked.
 pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let mut tree = crate::yaml::tree(text).map_err(|error| {
         vec![Problem {
@@ -141,7 +140,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
 
     let mut top = match tree {
         Value::Object(map) => map,
-        // An empty file is a configuration with nothing in it: the discovery alone.
+        // An empty file is an empty configuration: discovery alone.
         Value::Null => Map::new(),
         _ => {
             return Err(vec![Problem::at(
@@ -169,8 +168,8 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let log: LogSection = section(&mut top, "log", &mut problems).unwrap_or_default();
     let discovery: DiscoverySection =
         section(&mut top, "discovery", &mut problems).unwrap_or_default();
-    // A section whose settings are wrong still uses the listeners and the lists it names: they
-    // have no second problem for it.
+    // A section with invalid settings still counts as using the listeners and lists it names,
+    // so they don't get a second problem for it.
     let web_listeners = written_names(top.get("web"), "listeners");
     let device_listeners = written_names(top.get("homeassistant"), "listeners");
     let device_written = !matches!(top.get("homeassistant"), None | Some(Value::Null));
@@ -186,15 +185,15 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         _ => (Vec::new(), Vec::new()),
     };
     let web: Option<WebSection> = section(&mut top, "web", &mut problems);
-    // A filter that names a plugin whose settings are wrong has no second problem for it.
+    // A filter naming a plugin with invalid settings doesn't get a second problem for it.
     let written_plugins: Vec<String> = match top.get("plugins") {
         Some(Value::Object(map)) => map.keys().cloned().collect(),
         _ => Vec::new(),
     };
     let plugins = plugins(top.remove("plugins"), &mut problems);
-    // From the configuration's folder, when it doesn't start at the root: its folder state,
-    // without it, apart from the configuration, which the user ipv6ddns runs as must not
-    // be able to replace.
+    // Relative to the configuration's folder, or `state` there by default: a folder of its own,
+    // apart from the configuration, which the user ipv6ddns runs as must not be able to
+    // replace.
     let state_dir_written = top.contains_key("state_dir");
     let state_dir = match top.remove("state_dir") {
         None => sources.folder.join("state"),
@@ -204,13 +203,13 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
             sources.folder.clone()
         }
     };
-    // A task that names a source whose settings are wrong has no second problem for it.
+    // A task naming a source with invalid settings doesn't get a second problem for it.
     let written: Vec<String> = match top.get("sources") {
         Some(Value::Object(map)) => map.keys().cloned().collect(),
         _ => Vec::new(),
     };
     let given = given(top.remove("sources"), &mut problems);
-    // An allow that names a task whose settings are wrong has no second problem for it.
+    // An allow naming a task with invalid settings doesn't get a second problem for it.
     let written_tasks: Vec<String> = match top.get("tasks") {
         Some(Value::Object(map)) => map.keys().cloned().collect(),
         _ => Vec::new(),
@@ -224,11 +223,11 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         &written_tasks,
         &mut problems,
     );
-    // The tasks an allow names, which need no names of their own.
+    // The tasks named in an allow, which need no names of their own.
     let admitted: Vec<String> = crate::dns::admitted_tasks(listeners.values(), resolvers.values())
         .into_iter()
         .collect();
-    // A task an allow names wrong may be any of them: none has a second problem for it.
+    // If an allow names an unknown task, it may be any of them: none gets a second problem.
     let admitted = if admitted.iter().any(|task| !written_tasks.contains(task)) {
         written_tasks.clone()
     } else {
@@ -257,8 +256,8 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     );
     crate::dns::loops(&resolvers, &local_zones, &mut problems);
     {
-        // Each zone of a provider, with whether it writes TXT records; and each push source,
-        // with whether it has a password.
+        // Each provider zone, with whether it writes TXT records; and each push source, with
+        // whether it has a password.
         let http = providers::Http::new().ok();
         let of_providers: IndexMap<String, (Option<values::Fqdn>, bool)> = zones
             .iter()
@@ -285,7 +284,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
             &mut problems,
         );
     }
-    // Each zone a task may name, with the name of the zone where it is known already.
+    // Each zone a task may name, with the zone's domain where it is already known.
     let mut origins: IndexMap<String, Option<values::Fqdn>> = zones
         .iter()
         .map(|(name, zone)| (name.clone(), zone.settings.zone().cloned()))
@@ -316,7 +315,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let web = web.and_then(|web| listen(web, &listeners, &mut problems));
     let device: Option<HomeAssistantSection> = section(&mut top, "homeassistant", &mut problems);
     let device = device.and_then(|device| homeassistant(device, &listeners, &mut problems));
-    // A source that reads an entity of Home Assistant's needs the device that asks for it.
+    // A source that reads a Home Assistant entity needs the device, which requests it.
     if !device_written {
         for (name, source) in &given {
             if matches!(source.settings, sources::Settings::HomeAssistant(_)) {
@@ -346,7 +345,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         &own_allow,
         &mut problems,
     );
-    // A zone's records are of the names no task publishes.
+    // A zone's records must be for names no task publishes.
     for (name, zone) in &local_zones {
         for (task_name, task) in &tasks {
             for spec in task
@@ -730,8 +729,8 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
                 continue;
             }
         };
-        // `reported.by` takes a plugin's name, a type of plugin and kernel alike: a name that is
-        // one of the others would match more than the plugin it names.
+        // `reported.by` takes a plugin name, a plugin type or `kernel`: a plugin named like one of
+        // the others would match more than itself.
         if name == "kernel" || (plugins::TYPES.contains(&name.as_str()) && name != kind) {
             problems.push(Problem::at(&path, format!("{name} is the name, in reported.by, of {}: name the plugin otherwise, as router", if name == "kernel" { "this machine's own neighbors".to_string() } else { format!("every plugin of type {name}") })));
             continue;
@@ -808,7 +807,7 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
     plugins
 }
 
-/// The sources of addresses, of `sources:`.
+/// The sources of addresses, under `sources:`.
 fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, Source> {
     let mut sources = IndexMap::new();
     let Some(map) = named(value, "sources", "a source", problems) else {
@@ -816,7 +815,7 @@ fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
     };
     for (name, value) in map {
         let path = format!("sources.{name}");
-        // Its name is in the name of its file in the state folder: push-<name>.json, or
+        // Its name is part of its file name in the state folder: push-<name>.json, or
         // source-<name>.json with remember.
         if name.contains(['/', '\\', '\0']) {
             problems.push(Problem::at(&path, "a source's name has no / or \\: it names its file in the state folder. Name it as wan or office_ipv6"));
@@ -852,8 +851,8 @@ fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
                 ));
                 continue;
             }
-            // A program of the configuration's ran with the program's rights and secrets: what
-            // it found is put at /push/<source> now, by what runs it.
+            // A command from the configuration ran with the program's rights and secrets.
+            // Instead, whatever runs it now sends its result to /push/<source>.
             None if kind == "command" => {
                 problems.push(Problem::at(
                     &format!("{path}.type"),
@@ -876,8 +875,8 @@ fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
             problems.push(Problem::at(&path, "").with_inner(&error));
             continue;
         }
-        // The router sends the name as its hostname, where a comma is between several. The name
-        // is also in its file's, push-<name>.json: no folder of its own, and one file for each.
+        // The router sends the name as its hostname, where a comma separates several. The name
+        // is also in its file name, push-<name>.json: no folders, and one file per source.
         if read.kind() == "push" {
             if name.contains([',', '/', '\\'])
                 || name.trim() != name
@@ -915,18 +914,18 @@ fn zones(
             problems.push(Problem::at(&path, "not the settings of a zone: write its provider and what the provider needs, as provider: cloudflare"));
             continue;
         };
-        // A zone the resolvers answer is read with them.
+        // A zone the resolvers answer is loaded with the resolvers.
         if settings.get("provider").and_then(Value::as_str) == Some("resolver") {
             settings.remove("provider");
             local.push((name, settings));
             continue;
         }
-        // Records of its own are a resolver zone's: one at a provider gets a name of fixed
-        // addresses from a static source, which is said here, where it is looked for.
+        // Only resolver zones have records. A provider zone gets a name with fixed addresses
+        // from a static source, which the error says here, where it would be looked for.
         if settings.remove("records").is_some() {
             problems.push(Problem::at(&format!("{path}.records"), "a zone at a provider has no records of its own, as a zone of the resolver has: a name with fixed addresses there is a task's, whose source is of type static, with the addresses"));
         }
-        // What every zone has, taken out of what its provider reads.
+        // The keys every zone has, taken out before the provider reads its own.
         let common = Value::Object(
             settings
                 .iter()
@@ -990,7 +989,7 @@ fn zones(
             },
         );
     }
-    // What the settings' types can't say, as a TTL the provider refuses: said by making it.
+    // What the types can't check, such as a TTL the provider refuses, shows when it is built.
     if let Ok(http) = providers::Http::new() {
         for (name, zone) in &zones {
             if let Err(message) = zone.settings.build(&http) {
@@ -1020,11 +1019,11 @@ fn tasks(
     value: Option<Value>,
     zones: &IndexMap<String, Option<values::Fqdn>>,
     sources: &[String],
-    // Each source written, with its type where its settings are right.
+    // Each source written, with its type where its settings are valid.
     kinds: &[(String, Option<&'static str>)],
     // Each plugin written.
     plugins: &[String],
-    // The tasks an allow names.
+    // The tasks named in an allow.
     admitted: &[String],
     problems: &mut Vec<Problem>,
 ) -> IndexMap<String, Task> {
@@ -1105,7 +1104,7 @@ fn tasks(
                 }
             }
         }
-        // A source has no host, which a template takes its name of.
+        // A source has no host for a template to take its name from.
         if !task.sources.is_empty()
             && !task.names.is_empty()
             && task.names.values().flatten().all(NameSpec::is_template)
@@ -1134,7 +1133,7 @@ fn tasks(
                 problems.push(Problem::at(&path, "it is empty: write the names the task has in this zone, as - nas, or - \"@\" for the zone itself"));
             }
             for (i, spec) in names.iter().enumerate() {
-                // A name written as it is is tried in its zone now, where the zone is known.
+                // A literal name is checked in its zone now, if the zone's domain is known.
                 if let (false, Some(origin)) = (spec.is_template(), known.as_ref())
                     && let Err(message) = in_zone(spec.as_str(), origin)
                 {
@@ -1154,9 +1153,8 @@ fn tasks(
     tasks
 }
 
-/// What is wrong with a reporter that a filter's `reported.by` names: none, of a plugin by the
-/// name `plugins:` gives it, of a type of plugin, for every plugin of it, or of `kernel`, this
-/// machine's own.
+/// What is wrong with a reporter named in a filter's `reported.by`. `None` for a plugin's name
+/// under `plugins:`, a plugin type (every plugin of it), or `kernel`, this machine's own table.
 fn reporter(by: &str, plugins: &[String]) -> Option<String> {
     if by == "kernel" || plugins.iter().any(|name| name == by) || plugins::TYPES.contains(&by) {
         return None;
@@ -1174,7 +1172,7 @@ fn reporter(by: &str, plugins: &[String]) -> Option<String> {
     })
 }
 
-/// The value of a key that is a map of names, as `zones:` is.
+/// The value of a key that maps names to settings, such as `zones:`.
 pub(crate) fn named(
     value: Option<Value>,
     key: &str,
@@ -1194,8 +1192,8 @@ pub(crate) fn named(
     }
 }
 
-/// The names a section's key gives, one or a list, as written, whether or not the rest of the
-/// section is right.
+/// The names under a section's key, one or a list, as written, whether or not the rest of the
+/// section is valid.
 fn written_names(section: Option<&Value>, key: &str) -> Vec<String> {
     match section.and_then(|section| section.get(key)) {
         Some(Value::String(name)) => vec![name.clone()],
@@ -1207,7 +1205,7 @@ fn written_names(section: Option<&Value>, key: &str) -> Vec<String> {
     }
 }
 
-/// Takes a key out of the top of the file and reads it as its type.
+/// Removes a top-level key and reads it as its type.
 fn section<T: DeserializeOwned>(
     top: &mut Map<String, Value>,
     key: &str,
@@ -1219,7 +1217,7 @@ fn section<T: DeserializeOwned>(
     }
 }
 
-/// Reads a value as a type: what is wrong is a problem at its key, under `path`.
+/// Reads a value as a type, reporting errors at their key under `path`.
 pub(crate) fn typed<T: DeserializeOwned>(
     value: Value,
     path: &str,
@@ -1238,7 +1236,7 @@ pub(crate) fn typed<T: DeserializeOwned>(
     }
 }
 
-/// The problem that serde says in `message`, at the key `inner` under `path`.
+/// The problem serde reports in `message`, at the key `inner` under `path`.
 fn problem_at(path: &str, inner: &str, message: &str) -> Problem {
     let mut at = match inner {
         "." | "" => path.to_string(),
@@ -1249,8 +1247,8 @@ fn problem_at(path: &str, inner: &str, message: &str) -> Problem {
     Problem::at(&at, message)
 }
 
-/// serde's words for what is wrong, in this program's: with the key of what is unknown or
-/// missing added to where the problem is.
+/// Rewords serde's error in this program's terms, adding the unknown or missing key to the
+/// problem's path.
 fn reword(message: &str, path: &mut String) -> String {
     let quoted = |text: &str| text.split('`').nth(1).map(str::to_string);
     let listed = |text: &str| {
@@ -1271,7 +1269,7 @@ fn reword(message: &str, path: &mut String) -> String {
     if message.starts_with("unknown field")
         && let Some(key) = quoted(message)
     {
-        // Where the reader followed the key itself, the path has it already.
+        // If the parser already followed the key, the path has it.
         if !path.ends_with(&format!(".{key}")) {
             path.push_str(&format!(".{key}"));
         }
@@ -1294,15 +1292,15 @@ fn reword(message: &str, path: &mut String) -> String {
     if let Some(rest) = message.strip_prefix("invalid type: ")
         && let Some((found, expected)) = rest.split_once(", expected ")
     {
-        // A section's own reader expects its Rust type, which says nothing to who wrote it.
+        // A section's reader expects its Rust type, which means nothing to the user.
         if expected.starts_with("struct ") {
             return format!(
                 "{found} is written where its keys are expected, each on a line of its own under it"
             );
         }
-        // `found` may be a password written as a number, as "integer `1234`". It is the file's
-        // own text, said to its owner at the start alone; a secret from `${...}` is text always,
-        // so it never comes here.
+        // `found` may be a password written as a number, such as "integer `1234`". It is the
+        // file's own text, shown only to its owner at start; a secret from `${...}` is always
+        // text, so it never ends up here.
         return format!("{found} is written where {expected} is expected");
     }
     message.to_string()

@@ -1,5 +1,5 @@
-//! Reverse names: the name of an address, under `in-addr.arpa` and `ip6.arpa`, and the
-//! networks that belong to no one on the Internet, whose reverse names are answered here.
+//! Reverse names: the name of an address, under `in-addr.arpa` and `ip6.arpa`, and the networks
+//! nobody owns on the internet, whose reverse names are answered here.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -26,7 +26,7 @@ pub fn name_of(ip: IpAddr) -> Name {
     Name::from_ascii(text).unwrap_or_else(|_| Name::root())
 }
 
-/// The address a reverse name is of: none, of a name that is not the whole of one.
+/// The address a reverse name stands for: `None` for a name that isn't a whole address.
 pub fn address_of(name: &Name) -> Option<IpAddr> {
     let text = name.to_ascii().to_ascii_lowercase();
     if let Some(rest) = text.strip_suffix(".in-addr.arpa.") {
@@ -36,7 +36,7 @@ pub fn address_of(name: &Name) -> Option<IpAddr> {
         }
         let mut octets = [0u8; 4];
         for (i, part) in parts.iter().rev().enumerate() {
-            // As a number is written, and no other way: 01 is no octet.
+            // Only in canonical form: 01 is not an octet.
             octets[i] = part.parse().ok().filter(|n: &u8| n.to_string() == *part)?;
         }
         return Some(IpAddr::V4(Ipv4Addr::from(octets)));
@@ -56,8 +56,8 @@ pub fn address_of(name: &Name) -> Option<IpAddr> {
     Some(IpAddr::V6(Ipv6Addr::from(bits)))
 }
 
-/// The reverse zones of the networks that are no one's on the Internet, of RFC 6303, with
-/// the carriers' shared one of RFC 7793.
+/// The reverse zones of the networks nobody owns on the internet (RFC 6303), plus the carriers'
+/// shared one (RFC 7793).
 fn private_zones() -> Vec<String> {
     let mut zones: Vec<String> = [
         "10",
@@ -80,15 +80,15 @@ fn private_zones() -> Vec<String> {
             .iter()
             .map(|zone| format!("{zone}.ip6.arpa.")),
     );
-    // The address of no one, and of this host.
+    // The unspecified address and the loopback.
     zones.push(name_of(IpAddr::V6(Ipv6Addr::UNSPECIFIED)).to_ascii());
     zones.push(name_of(IpAddr::V6(Ipv6Addr::LOCALHOST)).to_ascii());
     zones
 }
 
-/// The private network's reverse zone that a name is of: none, of any other name. The text is
-/// compared, so a label with an escaped dot before a zone is taken as of it, and answered
-/// NXDOMAIN, as upstream would.
+/// The private network's reverse zone a name belongs to: `None` for any other name. The text is
+/// compared, so a label with an escaped dot before a zone counts as inside it, and gets NXDOMAIN,
+/// as it would upstream.
 pub fn private_zone_of(name: &Name) -> Option<Name> {
     let text = name.to_ascii().to_ascii_lowercase();
     private_zones()

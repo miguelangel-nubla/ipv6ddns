@@ -1,4 +1,4 @@
-//! `alerts`: what the guard of the discovery allows, and where its alarms are sent.
+//! `alerts`: what the network guard allows, and where its alarms are sent.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -10,9 +10,9 @@ use values::{Secret, Span};
 
 use crate::load::Problem;
 
-/// The shortest an alarm may last without another of it: an address that goes back and forth
-/// is said once in 10 minutes, and a router advertises every 10 minutes at the most by default,
-/// so a shorter one would end and begin again while it goes on.
+/// The shortest `quiet` allowed. An address that flaps is reported once per 10 minutes, and a
+/// router advertises at most every 10 minutes by default, so anything shorter would end and
+/// restart an alarm while the problem continues.
 const QUIET_LEAST: Duration = Duration::from_secs(10 * 60);
 
 /// The guard's settings, as they are written.
@@ -51,12 +51,12 @@ pub(crate) struct AlertsSection {
 /// Where an alarm is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notify {
-    /// The URL it is posted to, which may hold a key.
+    /// The URL it is posted to, which may contain a key.
     pub url: Secret,
-    /// A login, from the URL's own.
+    /// The username and password from the URL.
     pub login: Option<(Secret, Secret)>,
     pub kind: NotifyKind,
-    /// As the report shows it, without what is secret: `apprises://apprise.example.com`.
+    /// As the report shows it, without secrets: `apprises://apprise.example.com`.
     pub told: String,
 }
 
@@ -68,7 +68,7 @@ pub enum NotifyKind {
     Webhook,
 }
 
-/// The alerts, read.
+/// The parsed alerts settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Alerts {
     pub notify: Vec<Notify>,
@@ -82,8 +82,7 @@ fn allowed(text: &str) -> Option<Allowed> {
     text.parse::<IpAddr>().ok().map(Allowed::Address)
 }
 
-/// A part of a URL's login as written: its `%XX` decoded, and nothing else, as `+` and `&` are
-/// themselves there.
+/// Decodes part of a URL's login: only `%XX` escapes, since `+` and `&` mean themselves there.
 fn decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

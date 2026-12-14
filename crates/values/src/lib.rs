@@ -1,5 +1,5 @@
-//! The values every part of ipv6ddns reads and writes: a name in full, a duration, a network,
-//! a secret. Each is a type that only a valid text makes, so what has one needs no check.
+//! The values every part of ipv6ddns shares: a full DNS name, a duration, a network, a secret.
+//! Each type can only be built from valid text, so code that holds one needs no further check.
 
 mod duration;
 mod fqdn;

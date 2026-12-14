@@ -1,4 +1,4 @@
-//! A server on this machine that a test makes answer as a provider's API does.
+//! A local server that a test sets up to answer like a provider's API.
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -12,7 +12,7 @@ use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-/// What a provider asked of the server.
+/// A request a provider sent to the server.
 pub struct Request {
     pub method: String,
     pub path: String,
@@ -60,7 +60,7 @@ impl Reply {
     }
 }
 
-/// The server, until it is dropped.
+/// The server, running until it is dropped.
 pub struct Fake {
     address: SocketAddr,
     task: JoinHandle<()>,
@@ -143,7 +143,7 @@ impl Drop for Fake {
     }
 }
 
-/// A part of a query as it was before it was written into a URL.
+/// A query parameter as it was before being encoded into a URL.
 fn decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

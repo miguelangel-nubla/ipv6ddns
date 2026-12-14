@@ -1,7 +1,7 @@
-//! The addresses a source last told, kept in a file with `remember`, so that a start has them
-//! at once: an `http` or `dns` source whose service is down at the start, or a source of Home
-//! Assistant's before Home Assistant connects, keeps what it had, as it does while ipv6ddns
-//! runs. The file is written when the addresses change, and at no other time.
+//! A source's last addresses, kept in a file with `remember` so a start has them at once: an `http`
+//! or `dns` source whose service is down at the start, or a Home Assistant source before Home
+//! Assistant connects, keeps what it had, as it does while ipv6ddns runs. The file is written only
+//! when the addresses change.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
-/// What the file has.
+/// What the file holds.
 #[derive(Default, Serialize, Deserialize)]
 struct Told {
     #[serde(default)]
@@ -23,12 +23,12 @@ struct Told {
 pub struct Remembered {
     name: String,
     file: PathBuf,
-    /// Whether the last write failed: the log says it once, and again when one works.
+    /// Whether the last write failed: the log reports it once, and again when one succeeds.
     failing: AtomicBool,
 }
 
 impl Remembered {
-    /// The file of the source of that name in the state folder: `source-<name>.json`.
+    /// The file for the source of that name in the state folder: `source-<name>.json`.
     pub fn new(name: &str, folder: &Path) -> Self {
         Self {
             name: name.to_string(),
@@ -37,8 +37,8 @@ impl Remembered {
         }
     }
 
-    /// What the file has: none, of a file there is none of, or that can't be read, which the
-    /// log says. A start goes on either way: the source tells its addresses again.
+    /// What the file holds: `None` if there is no file, or it can't be read, which the log reports.
+    /// A start goes on either way: the source gives its addresses again.
     pub fn read(&self) -> BTreeSet<IpAddr> {
         let name = &self.name;
         let text = match std::fs::read_to_string(&self.file) {
@@ -68,8 +68,8 @@ impl Remembered {
         }
     }
 
-    /// Writes the addresses to the file. One that can't be written loses nothing now: only at
-    /// the next restart, and the log says so.
+    /// Writes the addresses to the file. A failed write loses nothing now, only at the next
+    /// restart, and the log says so.
     pub fn write(&self, addresses: &BTreeSet<IpAddr>) {
         let name = &self.name;
         let text = serde_json::to_string(&Told {

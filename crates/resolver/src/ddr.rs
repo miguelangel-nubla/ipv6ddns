@@ -1,6 +1,6 @@
-//! Discovery of Designated Resolvers, of RFC 9462: a client that uses the resolver's plain
-//! address asks `_dns.resolver.arpa` for its encrypted transports, and the resolver answers
-//! that itself, with authority, and never asks upstream.
+//! Discovery of Designated Resolvers (RFC 9462): a client using the resolver's plain address asks
+//! `_dns.resolver.arpa` for its encrypted transports, and the resolver answers that itself, with
+//! authority, without asking upstream.
 
 use std::net::IpAddr;
 
@@ -11,10 +11,10 @@ use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 
 use crate::answer::{Kind, Reply, base, soa};
 
-/// How long a client keeps what it was told.
+/// How long a client caches the answer.
 const TTL: u32 = 60;
 
-/// How an encrypted entry is spoken to.
+/// The protocol of an encrypted entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Protocol {
     /// DNS over TLS.
@@ -25,10 +25,10 @@ pub enum Protocol {
     Quic,
 }
 
-/// An encrypted entry a client may use in place of the plain one.
+/// An encrypted entry a client may use instead of the plain one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Designated {
-    /// The name its certificate is for, which the client checks.
+    /// The name on its certificate, which the client checks.
     pub name: String,
     pub protocol: Protocol,
     pub port: u16,
@@ -40,13 +40,13 @@ fn arpa() -> Name {
     Name::from_ascii("resolver.arpa.").unwrap_or_else(|_| Name::root())
 }
 
-/// The reply to a question about a name under `resolver.arpa`: none, of any other name.
+/// The reply to a question about a name under `resolver.arpa`: `None` for any other name.
 ///
-/// - `_dns.resolver.arpa` has an SVCB record of each entry, and no data of another type.
+/// - `_dns.resolver.arpa` has an SVCB record for each entry, and no data of other types.
 /// - No other name there exists.
 ///
-/// A query of more than one question, of a class other than IN or of an EDNS version other
-/// than 0 is left to `View::answer`, which tells what is wrong with it as of any name.
+/// A query with more than one question, a class other than IN, or an EDNS version other than 0 is
+/// left to `View::answer`, which reports what is wrong with it as for any name.
 pub fn answer(query: &Message, entries: &[Designated]) -> Option<Reply> {
     let [question] = query.queries.as_slice() else {
         return None;
@@ -92,7 +92,7 @@ pub fn answer(query: &Message, entries: &[Designated]) -> Option<Reply> {
             Protocol::Https => ("h2", 443),
             Protocol::Quic => ("doq", 853),
         };
-        // The parameters in the order of their keys, as a record has them.
+        // The parameters in key order, as a record has them.
         let mut params = vec![(
             SvcParamKey::Alpn,
             SvcParamValue::Alpn(Alpn(vec![alpn.to_string()])),
@@ -129,7 +129,7 @@ pub fn answer(query: &Message, entries: &[Designated]) -> Option<Reply> {
             params.push((SvcParamKey::Ipv6Hint, SvcParamValue::Ipv6Hint(IpHint(v6))));
         }
         if entry.protocol == Protocol::Https {
-            // The path of DNS over HTTPS, as a template: the key 7, of RFC 9461.
+            // The DNS over HTTPS path, as a template: key 7, from RFC 9461.
             params.push((
                 SvcParamKey::from(7),
                 SvcParamValue::Unknown(Unknown(b"/dns-query{?dns}".to_vec())),
@@ -194,7 +194,7 @@ mod tests {
     fn each_encrypted_entry_is_told_with_its_protocol_its_port_and_its_addresses() {
         let reply = answer(&query("_DNS.resolver.arpa.", RecordType::SVCB), &entries()).unwrap();
         assert!(reply.message.metadata.authoritative);
-        // As a client reads it, off the wire.
+        // Read as a client reads it, off the wire.
         let back = Message::from_vec(&crate::wire(&reply.message, None)).unwrap();
         let told: Vec<String> = back
             .answers

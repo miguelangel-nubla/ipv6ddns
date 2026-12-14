@@ -1,5 +1,5 @@
-//! What a filter takes, of hosts as the discovery shows them.
-// Helpers of tests, outside a test function, where clippy.toml already allows it.
+//! What a filter takes from hosts as discovery reports them.
+// Test helpers may unwrap too: clippy.toml allows it only inside test functions.
 #![allow(clippy::unwrap_used)]
 
 use std::net::IpAddr;
@@ -30,7 +30,7 @@ fn ndp(on: &str) -> Origin {
 
 /// A network with a NAS, a phone with a random MAC, and the machine itself.
 ///
-/// The phone has an IPv4 link-local address too, which no filter takes unless it asks for one.
+/// The phone also has an IPv4 link-local address, which no filter takes unless it asks.
 fn hosts() -> Snapshot {
     let hour = std::time::Duration::from_secs(3600);
     let mut table = Table::new(Config {
@@ -53,7 +53,7 @@ fn hosts() -> Snapshot {
         on: None,
     };
     for event in [
-        // Made from its MAC, and another that isn't.
+        // One made from its MAC, and one that isn't.
         seen(NAS, "2001:db8:1:0:211:22ff:fe33:4455", ndp("eth0")),
         seen(NAS, "2001:db8:1::5", ndp("eth0")),
         seen(NAS, "fd00::5", ndp("eth1")),
@@ -78,7 +78,8 @@ fn hosts() -> Snapshot {
             temporary: true,
             prefix_len: 64,
         },
-        // A router says 2001:db8:9::/64 is no longer preferred: the NAS has an address in it still.
+        // A router marks 2001:db8:9::/64 as no longer preferred; the NAS still has an
+        // address there.
         seen(NAS, "2001:db8:9::5", ndp("eth0")),
         Event::Advertised(discovery::Advertisement {
             on: Interface::new("eth0"),
@@ -97,7 +98,7 @@ fn hosts() -> Snapshot {
     ] {
         table.apply(event, now);
     }
-    // The services each says over mDNS: the NAS an ESPHome node's, and the phone AirPlay's.
+    // The services each announces over mDNS: the NAS an ESPHome node, the phone AirPlay.
     let offer = |from: &str, kind: &str, instance: &str| {
         Event::Service(Offer {
             on: Interface::new("eth0"),
@@ -122,7 +123,7 @@ fn hosts() -> Snapshot {
     table.snapshot()
 }
 
-/// The addresses the filter written in `yaml` takes.
+/// The addresses taken by the filter written in `yaml`.
 fn taken(yaml: &str) -> Vec<String> {
     let filter: Filter = serde_json::from_value(config::yaml::tree(yaml).unwrap())
         .unwrap_or_else(|error| panic!("{yaml}: {error}"));
@@ -171,7 +172,7 @@ fn a_host_is_told_by_its_mac() {
         ]
     );
     assert_eq!(taken(&format!("mac: [{PHONE}, {SELF}]")).len(), 5);
-    // Every MAC of a maker, by its first three bytes: the NAS and the machine itself.
+    // Every MAC of one maker, by its first three bytes: the NAS and the machine itself.
     assert_eq!(taken("mac: 00:11:22:00:00:00/ff:ff:ff:00:00:00").len(), 6);
     assert_eq!(
         taken("mac_type: [local]"),
@@ -181,7 +182,7 @@ fn a_host_is_told_by_its_mac() {
     assert_eq!(taken("mac_type: [\"!global\"]").len(), 3);
     assert_eq!(taken("mac_type: [unicast, \"!local\"]").len(), 6);
     assert!(taken("mac_type: [multicast]").is_empty());
-    // In capitals or with hyphens, a MAC and its mask are the same.
+    // A MAC and mask in capitals or with hyphens are the same.
     assert_eq!(taken("mac: 00:11:22:33:44:55").len(), 4);
     assert_eq!(
         taken("mac: 02:AA:BB:CC:DD:EE"),
@@ -195,7 +196,7 @@ fn a_host_is_told_by_its_mac() {
         taken("mac: 00-11-22-00-00-00/ff-ff-ff-00-00-00"),
         taken("mac: 00:11:22:00:00:00/ff:ff:ff:00:00:00")
     );
-    // A MAC of a group is multicast, and no unicast one.
+    // A group MAC is multicast, not unicast.
     let group = mac("01:00:5e:00:00:01");
     assert!(MacType::Multicast.of(group));
     assert!(!MacType::Unicast.of(group));
@@ -241,7 +242,7 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
         taken("address:\n  family: [4]\n  type: [private]"),
         ["192.168.1.5"]
     );
-    // IPv4's alone: IPv6's unique local ones are ula.
+    // IPv4 only: IPv6 unique local addresses are `ula`.
     assert_eq!(
         taken("address:\n  family: [4, 6]\n  type: [private]"),
         ["192.168.1.5"]
@@ -259,7 +260,7 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
         ["93.184.216.9"]
     );
     assert_eq!(taken("address:\n  type: [ula]"), ["fd00::5"]);
-    // Every range of RFC 1918, not 192.168/16 alone.
+    // Every RFC 1918 range, not just 192.168/16.
     let private = |ip: &str| {
         let address = discovery::Address {
             ip: ip.parse().unwrap(),
@@ -276,11 +277,11 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
     assert!(private("172.16.0.1"));
     assert!(private("172.31.255.1"));
     assert!(!private("172.32.0.1"));
-    // The kinds of an interface ID are IPv6's: no IPv4 address is random nor of its MAC.
+    // Interface ID kinds are IPv6 only: no IPv4 address is random or made from its MAC.
     assert!(taken("address:\n  family: [4]\n  type: [random]").is_empty());
     assert!(taken("address:\n  family: [4]\n  type: [eui64]").is_empty());
-    // For a public zone: of both families, what the internet reaches alone, and no private
-    // IPv4, shared one, ULA or link-local one.
+    // For a public zone: both families, only what the internet reaches, so no private IPv4,
+    // CGNAT, ULA or link-local address.
     assert_eq!(
         taken("address:\n  type: [global]"),
         [
@@ -313,8 +314,8 @@ fn an_address_is_told_by_its_family_and_its_kinds() {
         ["2001:db8:1::5"]
     );
     assert_eq!(taken("address:\n  type: [temporary]"), ["2001:db8:1::7e57"]);
-    // One of a network its router advertises as no longer preferred.
-    // It is left out unless asked for, as a link-local one is: nothing reaches it from outside.
+    // An address in a network its router advertises as no longer preferred. Like a link-local
+    // one, it is left out unless asked for: nothing reaches it from outside.
     assert_eq!(taken("address:\n  type: [deprecated]"), ["2001:db8:9::5"]);
     assert_eq!(
         taken("address:\n  type: [global, deprecated]"),
@@ -342,12 +343,12 @@ fn an_address_is_told_by_its_network_and_its_bits() {
         taken("address:\n  family: [4]\n  prefix: 192.168.0.0/16"),
         ["192.168.1.5"]
     );
-    // Whatever the network, the addresses that end in 5.
+    // Addresses ending in 5, in any network.
     assert_eq!(
         taken("address:\n  mask: ['::5/::ffff:ffff:ffff:ffff']"),
         ["2001:db8:1::5", "fd00::5"]
     );
-    // Every mask: of these two, an address that ends in 5, in 192/8.
+    // Every mask must match: of these two, an address ending in 5, in 192/8.
     assert_eq!(
         taken("address:\n  family: [4]\n  mask: ['0.0.0.5/0.0.0.255', '192.0.0.0/255.0.0.0']"),
         ["192.168.1.5"]
@@ -365,7 +366,7 @@ fn an_address_is_told_by_its_network_and_its_bits() {
     assert!(masked("::5/::ffff:ffff").matches(host));
     assert!(!masked("::5/::ffff").matches(ip("::15")));
     assert!(masked("::5/::ffff").matches(ip("::5")));
-    // Written in IPv6, with an IPv4 tail or not, a pair is IPv6's.
+    // Written in IPv6 form, with or without an IPv4 tail, a pair is IPv6.
     for pair in [
         "::ffff:192.168.1.5/::ffff:ffff:ffff",
         "::ffff:c0a8:105/::ffff:ffff:ffff",
@@ -400,7 +401,7 @@ fn an_address_is_told_by_how_it_was_seen() {
         taken("address:\n  seen:\n    - way: heard"),
         Vec::<String>::new()
     );
-    // Each rule, by a record of its own: the lease and the router's table both told of it.
+    // Each rule matches by its own record: both the lease and the router's table reported it.
     assert_eq!(
         taken(
             "address:\n  family: [4]\n  seen:\n    - reported:\n        from: leases\n    - reported:\n        by: router"
@@ -414,12 +415,12 @@ fn an_address_is_told_by_how_it_was_seen() {
         Vec::<String>::new(),
         "no address of a lease was seen by NDP too"
     );
-    // A protocol and a report are two ways: one entry of both matches neither.
+    // A protocol and a report are different ways: one entry with both matches neither.
     assert_eq!(
         taken("address:\n  seen:\n    - protocol: ndp\n      reported: {}"),
         Vec::<String>::new()
     );
-    // This machine's own addresses were not seen: they are told by self.
+    // This machine's own addresses aren't seen: `self` covers them.
     assert!(
         !taken("address:\n  seen:\n    - protocol: ndp").contains(&"2001:db8:1::1".to_string())
     );
@@ -467,7 +468,7 @@ fn a_report_is_taken_by_its_plugin_s_name_or_by_its_type() {
         taken.sort();
         taken
     };
-    // A name is that plugin alone; a type, every plugin of it.
+    // A name means that plugin only; a type, every plugin of that type.
     assert_eq!(taken("router"), ["2001:db8:1::a"]);
     assert_eq!(taken("mikrotik"), ["2001:db8:1::a", "2001:db8:1::b"]);
     assert_eq!(taken("freebsd"), ["2001:db8:1::c"]);
@@ -510,7 +511,7 @@ fn a_host_is_told_by_the_services_it_offers() {
         "the instance is of a service of the type"
     );
     assert!(taken("service:\n  type: _esphomelib._tcp\n  instance: Living*").is_empty());
-    // With the other keys, every one holds.
+    // Combined with the other keys, every one must hold.
     assert_eq!(
         taken("service: _airplay._tcp\naddress:\n  family:\n    - 6"),
         ["2001:db8:1::abcd"]
@@ -625,9 +626,9 @@ fn the_kinds_an_address_is_shown_of_are_those_a_filter_takes_it_by() {
         .map(|(ip, kinds)| (ip.to_string(), kinds.to_string()))
         .collect();
     assert_eq!(shown, expected);
-    // A filter of each kind takes the addresses shown of it, and no other: with link_local
-    // asked for too, which lets a link-local address be taken at all, and deprecated, which
-    // lets one of a network on its way out.
+    // A filter for each kind takes exactly the addresses shown with it. It also asks for
+    // link_local, without which no link-local address is taken, and deprecated, without which
+    // no address in a deprecated network is.
     for kind in [
         "global",
         "private",
@@ -654,7 +655,7 @@ fn the_kinds_an_address_is_shown_of_are_those_a_filter_takes_it_by() {
     }
 }
 
-/// What the filter written in `yaml` says of each address: `taken`, or why it leaves it.
+/// For each address, what the filter written in `yaml` does: `taken`, or why it leaves it.
 fn reasons(yaml: &str) -> Vec<(String, String)> {
     let filter: Filter = serde_json::from_value(config::yaml::tree(yaml).unwrap())
         .unwrap_or_else(|error| panic!("{yaml}: {error}"));
@@ -663,8 +664,8 @@ fn reasons(yaml: &str) -> Vec<(String, String)> {
     for host in snapshot.hosts.values() {
         for a in host.addresses.values() {
             let refusal = filter.refusal(host, a);
-            // The reason and the match are one test: a reason is given of each address the
-            // filter leaves, and of none it takes.
+            // The reason and the match come from one test: every address the filter leaves has a
+            // reason, and no address it takes has one.
             assert_eq!(
                 refusal.is_none(),
                 filter.matches(host, a),
@@ -682,7 +683,7 @@ fn reasons(yaml: &str) -> Vec<(String, String)> {
 
 #[test]
 fn a_filter_says_why_it_leaves_each_address_it_leaves_and_of_none_it_takes() {
-    // Of filters of every rule: the reason agrees with the match.
+    // For filters using every rule, the reason agrees with the match.
     for yaml in [
         "{}",
         "mac: 00:11:22:33:44:55",

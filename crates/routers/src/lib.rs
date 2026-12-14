@@ -1,4 +1,4 @@
-//! The clients of the routers that a plugin and a provider both speak with.
+//! Router clients shared by the plugins and the providers.
 
 pub mod routeros;
 pub mod ssh;
@@ -7,8 +7,8 @@ pub mod ssh_server;
 pub mod tls;
 pub mod unifi;
 
-/// The host of an address, and the address with a port: `port`, when it says none. An IPv6
-/// address alone has colons and no port, and is written in brackets with one.
+/// Splits an address into its host and its host with a port, using `port` when it has none. A bare
+/// IPv6 address has colons and no port, and gets brackets when a port is added.
 pub fn host_and_port(address: &str, port: u16) -> (String, String) {
     let address = address.trim();
     let split = match address.rsplit_once(':') {

@@ -1,4 +1,4 @@
-//! The task that owns the table of hosts.
+//! The task that owns the host table.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,20 +15,19 @@ use crate::model::{Config, Effects, Event, Holder, Notice, Request, Snapshot};
 use crate::remember::{self, Memory, Restore};
 use crate::table::Table;
 
-/// How many events wait for the table at most: a protocol that tells more waits for it.
+/// The most events waiting for the table: a protocol that reports more waits.
 const EVENTS: usize = 1024;
-/// How many requests of the table wait for the discovery at most: past that the table waits.
-/// What takes them keeps its own queue, of thousands, and drops what is past it,
-/// so the table never waits long.
+/// The most table requests waiting for the discovery: past that, the table waits. The consumer
+/// keeps its own queue, of thousands, and drops what overflows, so the table never waits long.
 const REQUESTS: usize = 256;
 
-/// Where the protocols and the plugins tell what they see.
+/// Where the protocols and plugins report what they see.
 #[derive(Clone)]
 pub struct Reports(mpsc::Sender<Event>);
 
 impl Reports {
-    /// Tells the table. It waits while the table has too much to take in, and tells nothing
-    /// once the table stopped.
+    /// Reports to the table. Waits while the table is backed up, and reports nothing once it has
+    /// stopped.
     pub async fn tell(&self, event: Event) {
         let _ = self.0.send(event).await;
     }
@@ -41,12 +40,12 @@ impl Reports {
     }
 }
 
-/// The hosts, for whoever reads them.
+/// The hosts, for any reader.
 #[derive(Clone)]
 pub struct Hosts(watch::Receiver<Arc<Snapshot>>);
 
 impl Hosts {
-    /// No hosts, and never any: for what needs the hosts where there is no discovery.
+    /// No hosts, ever: for code that needs hosts where there is no discovery.
     pub fn none() -> Self {
         Self(watch::channel(Arc::new(Snapshot::default())).1)
     }
@@ -56,15 +55,15 @@ impl Hosts {
         Arc::clone(&self.0.borrow())
     }
 
-    /// Waits for the next snapshot, and returns it: none once the table stopped. Snapshots
-    /// that came faster than they are read are read as one, the last.
+    /// Waits for the next snapshot and returns it: none once the table has stopped. Snapshots that
+    /// arrive faster than they are read are read as one, the latest.
     pub async fn next(&mut self) -> Option<Arc<Snapshot>> {
         self.0.changed().await.ok()?;
         Some(Arc::clone(&self.0.borrow_and_update()))
     }
 
-    /// Waits for a snapshot in which a host, an address, a record or a name came or went since
-    /// the one of `generation`, and returns it: none once the table stopped.
+    /// Waits for a snapshot in which a host, address, record or name came or went since the one of
+    /// `generation`, and returns it: none once the table has stopped.
     pub async fn changed_since(&mut self, generation: u64) -> Option<Arc<Snapshot>> {
         self.0
             .wait_for(|s| s.generation != generation)
@@ -74,8 +73,8 @@ impl Hosts {
     }
 }
 
-/// What the table's task gives: where to tell it events, where to read the hosts, what it asks
-/// of the discovery, what its guard has, and the task.
+/// What the table's task returns: where to send it events, where to read the hosts, what it asks of
+/// the discovery, the guard's state, and the task.
 pub(crate) type Started = (
     Reports,
     Hosts,
@@ -84,12 +83,12 @@ pub(crate) type Started = (
     JoinHandle<()>,
 );
 
-/// How often the table is written to its file, when it is kept: what was seen since is lost by
-/// a stop that can't write it, as a crash's.
+/// How often the table is saved to its file, when enabled: what was seen since is lost if the stop
+/// can't write it, as in a crash.
 const SAVE_EVERY: Duration = Duration::from_secs(300);
 
-/// Starts the task that owns the table, until `stop` is cancelled. It returns where to tell it
-/// events, where to read the hosts, what it asks of the discovery, and the task.
+/// Starts the task that owns the table, until `stop` is cancelled. Returns where to send it events,
+/// where to read the hosts, what it asks of the discovery, and the task.
 pub fn start(
     config: Config,
     stop: CancellationToken,
@@ -99,9 +98,8 @@ pub fn start(
     (reports, hosts, requests, task)
 }
 
-/// Starts the task that owns the table, and its guard, until `stop` is cancelled. With `file`,
-/// the table is kept there: what it has is taken again at the start, and it is written every
-/// [`SAVE_EVERY`] and at the stop.
+/// Starts the task that owns the table, and its guard, until `stop` is cancelled. With `file`, the
+/// table is saved there: restored at start, and written every [`SAVE_EVERY`] and at stop.
 pub(crate) fn start_guarded(
     config: Config,
     guarding: Guarding,
@@ -132,19 +130,19 @@ pub(crate) fn start_guarded(
     )
 }
 
-/// Where the table is kept, and what of the file waits to be taken again.
+/// Where the table is saved, and what from the file is waiting to be restored.
 struct Keeping {
     file: PathBuf,
     restore: Restore,
     /// When it is next written.
     next: Instant,
-    /// Whether the last write failed: the log says it once, and again when one works.
+    /// Whether the last write failed: the log says so once, and again when one succeeds.
     failing: bool,
 }
 
 impl Keeping {
-    /// Reads the file into the table: a file that can't be read is passed over, as it keeps
-    /// nothing that the discovery doesn't find again.
+    /// Reads the file into the table: an unreadable file is ignored, since it holds nothing the
+    /// discovery won't find again.
     async fn start(file: PathBuf, table: &mut Table) -> (Self, Effects) {
         let read = {
             let file = file.clone();
@@ -233,7 +231,7 @@ async fn own(
         keeping = Some(kept);
         effects = restored;
     }
-    // Nothing to show before the first change, but what the file gave.
+    // Nothing to show before the first change, except what the file gave.
     let mut publish = keeping.is_some();
     let mut batch = Vec::with_capacity(EVENTS);
     loop {
@@ -246,13 +244,13 @@ async fn own(
             guarded.send_replace(Arc::new(guard.guarded(now.into_std())));
         }
         for request in effects.requests.drain(..) {
-            // Nothing takes them any more once the discovery stopped.
+            // Nothing takes them once the discovery has stopped.
             if requests.send(request).await.is_err() {
                 break;
             }
         }
-        // Every time: a snapshot whose number is the last one's has newer times, which those
-        // who read the times want.
+        // Every time: a snapshot with the previous one's number has newer times, which readers of
+        // the times want.
         if publish {
             snapshots.send_replace(Arc::new(table.snapshot()));
         }
@@ -266,19 +264,19 @@ async fn own(
         .flatten()
         .min();
         let save = keeping.as_ref().map(|keeping| keeping.next);
-        // Not biased: a deadline that is due is taken at random against a batch of events, so a
-        // flood of them can't keep the expiry from running.
+        // Not biased: a due deadline competes at random with a batch of events, so a flood of
+        // events can't keep expiry from running.
         effects = tokio::select! {
             () = stop.cancelled() => break,
             received = events.recv_many(&mut batch, EVENTS) => {
                 if received == 0 {
-                    // Nothing tells it any more.
+                    // Nothing reports to it any more.
                     break;
                 }
                 let now = Instant::now();
                 let mut effects = crate::Effects::default();
                 for event in batch.drain(..) {
-                    // The guard sees each as it came, before the table makes anything of it.
+                    // The guard sees each event as it arrived, before the table applies it.
                     match &event {
                         Event::DhcpServer(heard) => guard.server(heard, now.into_std()),
                         event => guard.event(event, now.into_std()),
@@ -300,7 +298,7 @@ async fn own(
                 Effects::default()
             }
         };
-        // A network that came lets the addresses of it that wait be taken again.
+        // A network that appeared lets its waiting addresses be restored.
         if let Some(keeping) = &mut keeping
             && !keeping.restore.is_empty()
             && effects.changed
@@ -313,7 +311,7 @@ async fn own(
     }
 }
 
-/// Waits until the deadline, or for ever without one.
+/// Waits until the deadline, or forever without one.
 async fn wait(deadline: Option<Instant>) {
     match deadline {
         Some(at) => sleep_until(at).await,

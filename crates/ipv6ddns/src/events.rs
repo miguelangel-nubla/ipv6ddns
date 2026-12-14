@@ -1,5 +1,5 @@
-//! What happened lately, and the warnings: what the report shows of the past, which `--live`
-//! shows in place of the log.
+//! Recent events and warnings: the report's view of the past, which `--live` shows instead of the
+//! log.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,15 +13,15 @@ use crate::report::{Line, Mood, Role};
 /// How many of the last events are kept.
 pub const KEPT: usize = 30;
 
-/// How long an error is in an event at the most: the report has it whole.
+/// The longest an error may be in an event; the report has it in full.
 const SHORT: usize = 120;
 
-/// Something that happened, at a second of the clock of the wall.
+/// Something that happened, at a wall-clock second.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Event {
     pub at: i64,
     pub mood: Mood,
-    /// What happened, in its parts: each thing in its color.
+    /// What happened, in parts: each thing in its color.
     pub said: Line,
 }
 
@@ -31,12 +31,12 @@ impl Event {
     }
 }
 
-/// Something of the configuration that runs, and does nothing: said once, from when it first
-/// was.
+/// Part of the configuration that runs but does nothing: reported once, with when it was first
+/// seen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Warning {
     pub at: i64,
-    /// What it says, in its parts: each thing in its color.
+    /// What it says, in parts: each thing in its color.
     pub said: Line,
 }
 
@@ -52,7 +52,7 @@ struct Kept {
     warnings: Vec<Warning>,
 }
 
-/// The last events and the warnings, shared by whoever tells them and the report.
+/// The recent events and the warnings, shared by whoever reports them and the report.
 #[derive(Clone, Default)]
 pub struct Events(Arc<Mutex<Kept>>);
 
@@ -61,7 +61,7 @@ impl Events {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keeps an event: the oldest goes past [`KEPT`].
+    /// Keeps an event; past [`KEPT`], the oldest goes.
     pub fn push(&self, mood: Mood, said: impl Into<Line>) {
         let mut kept = self.kept();
         if kept.recent.len() == KEPT {
@@ -74,7 +74,7 @@ impl Events {
         });
     }
 
-    /// Keeps a warning, once: it is an event too. The caller logs it.
+    /// Keeps a warning, once; it is also an event. The caller logs it.
     pub fn warn(&self, said: impl Into<Line>) {
         let said: Line = said.into();
         {
@@ -86,7 +86,7 @@ impl Events {
             {
                 return;
             }
-            // Some warnings carry a host's name, which the network makes up at will: past
+            // Some warnings carry a host's name, which anyone on the network can make up: past
             // WARNINGS_MOST, the oldest goes.
             if kept.warnings.len() >= WARNINGS_MOST {
                 kept.warnings.remove(0);
@@ -99,12 +99,12 @@ impl Events {
         self.push(Mood::Waits, Line::new("warning: ").then(said));
     }
 
-    /// The last events, the newest first.
+    /// The recent events, newest first.
     pub fn recent(&self) -> Vec<Event> {
         self.kept().recent.iter().cloned().collect()
     }
 
-    /// The warnings, in the order they were first said.
+    /// The warnings, in the order they were first reported.
     pub fn warnings(&self) -> Vec<Warning> {
         self.kept().warnings.clone()
     }
@@ -118,7 +118,7 @@ fn seconds_now() -> i64 {
         })
 }
 
-/// An error in one line, cut where it is long.
+/// An error on one line, cut when it is long.
 pub fn short(error: &str) -> String {
     let line = one_line(error);
     match line.char_indices().nth(SHORT) {
@@ -127,8 +127,7 @@ pub fn short(error: &str) -> String {
     }
 }
 
-/// The names of the hosts, each by its MAC, with what said it: to tell those given and those
-/// withdrawn.
+/// The hosts' names, by MAC, with what reported each: to tell names given from names withdrawn.
 pub fn host_names(
     snapshot: &discovery::Snapshot,
 ) -> BTreeMap<(String, String), Vec<discovery::NameOrigin>> {
@@ -144,16 +143,16 @@ pub fn host_names(
         .collect()
 }
 
-/// Tells the names a host was given, and those it lost, from one snapshot to the next.
+/// Reports the names a host gained and lost between two snapshots.
 pub fn names_changed(
     events: &Events,
     before: &BTreeMap<(String, String), Vec<discovery::NameOrigin>>,
     now: &BTreeMap<(String, String), Vec<discovery::NameOrigin>>,
 ) {
-    // A name has no control character: the discovery made each one a '?' where it read it.
+    // A name has no control characters: discovery replaced each with '?' when it read it.
     for ((mac, name), by) in now {
         if !before.contains_key(&(mac.clone(), name.clone())) {
-            // What said it, as the report says it: `mdns on eth0`, `reported by router`.
+            // What reported it, as the report shows it: `mdns on eth0`, `reported by router`.
             let mut said = Line::new("host ")
                 .part(Role::Mac, mac)
                 .text(" named ")
@@ -181,7 +180,7 @@ pub fn names_changed(
     }
 }
 
-/// What the report shows of a part, which an event is told of when it changes.
+/// What the report shows of a part; an event is reported when it changes.
 #[derive(Clone, Default, PartialEq, Eq)]
 struct Seen {
     sources: BTreeMap<String, (Vec<String>, Option<String>)>,
@@ -257,7 +256,7 @@ fn seen(state: &State) -> Seen {
     }
 }
 
-/// Of an error before and now: what to tell, when it started or ended.
+/// From an error before and now: what to report, when it started or ended.
 fn turned(before: Option<&String>, now: Option<&String>) -> Option<Option<String>> {
     match (before, now) {
         (None, Some(error)) => Some(Some(short(error))),
@@ -266,7 +265,7 @@ fn turned(before: Option<&String>, now: Option<&String>) -> Option<Option<String
     }
 }
 
-/// The events of what changed from `before` to `now`.
+/// The events for what changed from `before` to `now`.
 fn compare(events: &Events, before: &Seen, now: &Seen) {
     for (name, (addresses, error)) in &now.sources {
         let (had, failed) = before
@@ -358,14 +357,14 @@ fn compare(events: &Events, before: &Seen, now: &Seen) {
     }
 }
 
-/// How often the parts are looked at for what changed.
+/// How often the parts are checked for changes.
 const LOOK: Duration = Duration::from_secs(1);
 
-/// Tells an event when a source, a plugin, a blocklist, a certificate or Home Assistant
-/// changes, until `stop`: each is looked at every second, as the report would.
+/// Reports an event when a source, a plugin, a blocklist, a certificate or Home Assistant changes,
+/// until `stop`. Each is checked every second, as the report would see it.
 pub async fn follow(state: State, stop: CancellationToken) {
-    // What is there at the start, as a certificate read from its file, is no event: only what
-    // changes after.
+    // What is already there at start, such as a certificate read from its file, is not an event:
+    // only later changes are.
     let mut before = seen(&state);
     loop {
         let now = seen(&state);
@@ -383,8 +382,8 @@ pub async fn follow(state: State, stop: CancellationToken) {
 /// The most warnings kept.
 const WARNINGS_MOST: usize = 256;
 
-/// A text of a server or a program in one line, with a control that is not a space shown as
-/// `?`: an escape of a terminal must not reach `--live` or `/status.txt`.
+/// A server's or program's text on one line, with each control character other than a space shown
+/// as `?`: a terminal escape must not reach `--live` or `/status.txt`.
 pub fn one_line(text: &str) -> String {
     let clean: String = text
         .chars()

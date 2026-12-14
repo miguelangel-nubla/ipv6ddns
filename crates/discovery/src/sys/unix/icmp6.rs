@@ -1,5 +1,5 @@
-//! A raw ICMPv6 socket, for every interface at once: each packet tells the interface it came
-//! by and its hop limit, and each one sent says the interface and the address it leaves from.
+//! A raw ICMPv6 socket for all interfaces at once: each packet received carries its interface and
+//! hop limit, and each one sent names its interface and source address.
 
 use std::io::{self, IoSlice, IoSliceMut};
 use std::net::{Ipv6Addr, SocketAddrV6};
@@ -13,35 +13,35 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::io::Interest;
 use tokio::net::UdpSocket;
 
-/// The longest packet read: an Ethernet frame's, which every message the discovery reads fits.
+/// The longest packet read: an Ethernet frame's, which fits every message the discovery reads.
 const LONGEST: usize = 1500;
 
 /// An ICMPv6 message received.
 #[derive(Debug)]
 pub struct Packet {
-    /// From its type on.
+    /// From its type field on.
     pub data: Vec<u8>,
     pub from: Ipv6Addr,
-    /// The index of the interface it came by.
+    /// The index of the interface it arrived on.
     pub index: u32,
     pub hop_limit: u8,
 }
 
-/// Held as tokio's UDP socket, which is how tokio watches a socket of datagrams of any kind: it
-/// is read and written here with the system's calls, never with UDP's.
+/// Held as a tokio UDP socket, which is how tokio watches any datagram socket: it is read and
+/// written here with the system's calls, never with UDP's.
 pub struct Icmp6Socket {
     socket: UdpSocket,
-    /// Whether it sends any message: one opened without the right to a raw socket sends
-    /// pings alone, and still hears everything.
+    /// Whether it can send any message: one opened without raw socket permission sends only pings,
+    /// and still hears everything.
     raw: bool,
 }
 
 impl Icmp6Socket {
-    /// Opens the socket: it needs the capability CAP_NET_RAW, or root.
+    /// Opens the socket: it needs CAP_NET_RAW, or root.
     pub fn open() -> io::Result<Self> {
         let (socket, raw) = match Socket::new(Domain::IPV6, Type::RAW, Some(Protocol::ICMPV6)) {
             Ok(socket) => (socket, true),
-            // macOS gives anyone a socket for pings, which hears every ICMPv6 message.
+            // macOS gives anyone a ping socket, which hears every ICMPv6 message.
             #[cfg(target_vendor = "apple")]
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => (
                 Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::ICMPV6))?,
@@ -50,7 +50,7 @@ impl Icmp6Socket {
             Err(error) => return Err(error),
         };
         socket.set_nonblocking(true)?;
-        // A neighbor discovery message is only taken with a hop limit of 255.
+        // Neighbor discovery messages are only accepted with a hop limit of 255.
         socket.set_unicast_hops_v6(255)?;
         socket.set_multicast_hops_v6(255)?;
         // Not what this machine sends to a group it is in.
@@ -63,24 +63,24 @@ impl Icmp6Socket {
         })
     }
 
-    /// Hears the messages to `group` on the interface of that index, as the routers' group,
-    /// where the hosts ask for the routers' advertisements.
+    /// Joins `group` on the interface with that index, such as the all-routers group, where hosts
+    /// solicit router advertisements.
     pub fn join(&self, group: Ipv6Addr, index: u32) -> io::Result<()> {
         self.socket.join_multicast_v6(&group, index)
     }
 
-    /// No longer hears them.
+    /// Leaves it.
     pub fn leave(&self, group: Ipv6Addr, index: u32) -> io::Result<()> {
         self.socket.leave_multicast_v6(&group, index)
     }
 
-    /// Whether a neighbor solicitation can be sent: with a raw socket alone.
+    /// Whether a neighbor solicitation can be sent: only with a raw socket.
     pub fn can_solicit(&self) -> bool {
         self.raw
     }
 
-    /// Waits for the next message. One the system gave without telling its interface or its
-    /// hop limit is passed over.
+    /// Waits for the next message. One the system delivered without its interface or hop limit is
+    /// skipped.
     pub async fn receive(&self) -> io::Result<Packet> {
         loop {
             let packet = self
@@ -93,7 +93,7 @@ impl Icmp6Socket {
         }
     }
 
-    /// Sends a message to `to`, by the interface of that index, from the address `from` of it.
+    /// Sends a message to `to`, through the interface with that index, from its address `from`.
     pub async fn send(
         &self,
         data: &[u8],
@@ -123,9 +123,9 @@ impl Icmp6Socket {
     }
 }
 
-/// The address a message leaves from, as the system takes it. macOS finds a link-local
-/// address of its own only with the interface's index written inside it, in the two bytes
-/// that are zero on the wire: without it a raw socket is told there is no route.
+/// The source address of a message, in the system's format. macOS only recognizes one of its own
+/// link-local addresses with the interface index embedded in it, in the two bytes that are zero on
+/// the wire: without it, a raw socket gets "no route".
 fn source(from: Ipv6Addr, index: u32) -> [u8; 16] {
     let mut bytes = from.octets();
     if cfg!(target_vendor = "apple") && from.is_unicast_link_local() {

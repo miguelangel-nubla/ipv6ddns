@@ -1,8 +1,8 @@
-//! The encrypted entries for the clients: DNS over TLS, and HTTPS, with DNS over HTTPS at
-//! `/dns-query` and the web server at every other path.
+//! The encrypted entries for clients: DNS over TLS, and HTTPS, with DNS over HTTPS at `/dns-query`
+//! and the web server at every other path.
 //!
-//! The entries of several listeners can share one address and port: a client is given the
-//! listener of the name it asks in its TLS handshake.
+//! Entries of several listeners can share one address and port: a client gets the listener for the
+//! name it asks for in its TLS handshake.
 
 use std::convert::Infallible;
 use std::net::IpAddr;
@@ -31,39 +31,39 @@ use crate::dns::{Allow, Runtime, allows};
 
 /// The path of DNS over HTTPS.
 pub const PATH: &str = "/dns-query";
-/// How long a handshake may take, and how many connections are open at once.
+/// How long a handshake may take, and how many connections may be open at once.
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const CONNECTIONS: usize = 512;
-/// How long a stream of DNS over QUIC has to bring its query: a connection kept alive by its
-/// pings holds no stream for ever.
+/// How long a DNS over QUIC stream has to deliver its query: a connection kept alive by pings never
+/// holds a stream forever.
 const QUERY_WAIT: Duration = Duration::from_secs(10);
-/// How long a client of HTTPS has to send the headers of a request, and the body of a POST,
-/// and how often one of HTTP/2 is pinged: a client stalled or gone holds no place for ever.
+/// How long an HTTPS client has to send a request's headers, and a POST's body, and how often an
+/// HTTP/2 client is pinged: a stalled or vanished client never holds a slot forever.
 const READ_WAIT: Duration = Duration::from_secs(30);
 
-/// A listener at a shared address and port: its certificate, and its servers.
+/// A listener on a shared address and port: its certificate and its servers.
 #[derive(Clone)]
 pub struct Member {
     pub listener: String,
-    /// The name its clients ask, which tells it from the others there.
+    /// The name its clients ask for, which distinguishes it from the others there.
     pub server_name: Option<String>,
     pub certificate: Arc<Cert>,
     pub resolver: Option<Arc<Runtime>>,
     /// The clients its resolver answers there.
     pub dns_allow: Allow,
-    /// Whether the web server answers there, and its clients: everyone, of none written.
+    /// Whether the web server answers there, and its clients: everyone, when none are written.
     pub web: bool,
     pub web_allow: Option<Allow>,
 }
 
-/// The listener of the name a client asks, among those of one address and port:
+/// The listener for the name a client asks for, among those on one address and port:
 ///
 /// 1. the one whose `server_name` is that name;
-/// 2. else the first whose certificate is for that name;
-/// 3. else, of a client that asks no name, or a name of none, the first.
+/// 2. else the first whose certificate covers that name;
+/// 3. else, for a client that asks for no name or an unknown one, the first.
 ///
-/// It is always an index of `members`: a socket's members are never none, as its first
-/// listener has a certificate or the start is refused.
+/// It is always an index into `members`: a socket always has members, since its first listener has
+/// a certificate or the start is refused.
 pub fn choose(members: &[Member], asked: Option<&str>) -> usize {
     let listeners: Vec<Named> = members
         .iter()
@@ -75,15 +75,15 @@ pub fn choose(members: &[Member], asked: Option<&str>) -> usize {
     pick(&listeners, asked)
 }
 
-/// Of a listener at a shared address and port, what tells it from the others there.
+/// For a listener on a shared address and port, what distinguishes it from the others there.
 #[derive(Clone, Debug, Default)]
 pub struct Named {
     pub server_name: Option<String>,
-    /// The names of its certificate, as it is for them.
+    /// The names its certificate covers.
     pub certificate: Vec<String>,
 }
 
-/// [`choose`], of the names alone.
+/// [`choose`], using only the names.
 pub fn pick(listeners: &[Named], asked: Option<&str>) -> usize {
     let Some(asked) = asked.map(|name| name.trim_end_matches('.').to_ascii_lowercase()) else {
         return 0;
@@ -103,9 +103,9 @@ pub fn pick(listeners: &[Named], asked: Option<&str>) -> usize {
         .unwrap_or(0)
 }
 
-/// The names a client asks to reach the listener `at` among those of one address and port,
-/// as [`pick`] chooses: its `server_name`, or else those of its certificate that no other
-/// takes first; each with whether its certificate is for it. A wildcard stands for the names
+/// The names a client asks for to reach the listener `at` among those on one address and port, as
+/// [`pick`] chooses: its `server_name`, or else the names on its certificate that no earlier
+/// listener takes; each with whether its certificate covers it. A wildcard stands for the names
 /// under it.
 pub fn reaching(listeners: &[Named], at: usize) -> Vec<(String, bool)> {
     let Some(listener) = listeners.get(at) else {
@@ -132,7 +132,7 @@ pub fn reaching(listeners: &[Named], at: usize) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// Shows one certificate, whatever is asked: the listener was chosen already.
+/// Shows one certificate, whatever is asked for: the listener was already chosen.
 #[derive(Debug)]
 struct One(Arc<CertifiedKey>);
 
@@ -142,8 +142,8 @@ impl ResolvesServerCert for One {
     }
 }
 
-/// The certificate of the listener of the name asked, for a transport that has no moment to
-/// choose in before its handshake: QUIC.
+/// The certificate of the listener for the requested name, for a transport with no moment to choose
+/// before its handshake: QUIC.
 struct ByName(Arc<Vec<Member>>);
 
 impl std::fmt::Debug for ByName {
@@ -165,7 +165,7 @@ impl std::fmt::Debug for Cert {
     }
 }
 
-/// How TLS is spoken to the clients of an entry, with the certificate as it is now.
+/// The TLS setup for an entry's clients, with the current certificate.
 pub fn tls_config(
     key: Arc<CertifiedKey>,
     scheme: Scheme,
@@ -193,7 +193,7 @@ fn plain(status: StatusCode, text: &str) -> Response<Full<Bytes>> {
     response
 }
 
-/// A query over HTTPS, of RFC 8484: by GET, in `dns` of the URL, or by POST, as the body.
+/// A query over HTTPS, per RFC 8484: by GET, in the URL's `dns` parameter, or by POST, as the body.
 async fn over_https(
     request: Request<Incoming>,
     runtime: &Runtime,
@@ -228,7 +228,7 @@ async fn over_https(
                 "a query by POST is of the type application/dns-message",
             );
         }
-        // A body is a message at the most, and one longer is answered 413.
+        // A body is at most one message; a longer one is answered 413.
         match timeout(
             READ_WAIT,
             Limited::new(request.into_body(), 65535).collect(),
@@ -268,7 +268,7 @@ async fn over_https(
     }
 }
 
-/// Serves the encrypted connections of a socket, of DNS over TLS or of HTTPS, until `stop`.
+/// Serves a socket's encrypted connections, DNS over TLS or HTTPS, until `stop`.
 pub async fn serve(
     listener: TcpListener,
     scheme: Scheme,
@@ -295,14 +295,14 @@ pub async fn serve(
         let Ok(permit) = Arc::clone(&open).try_acquire_owned() else {
             continue;
         };
-        // The token is the socket's: when its address goes, its connections end with it.
+        // The socket's token: when its address goes, its connections end with it.
         let (members, state, stop) = (Arc::clone(&members), state.clone(), stop.clone());
         let at = stream.local_addr().ok().map(|at| at.ip());
         tokio::spawn(async move {
             let _permit = permit;
             let served = async {
-                // The name the client asks is read before a certificate is shown: it tells
-                // whose.
+                // The name the client asks for is read before a certificate is shown: it decides
+                // which one.
                 let hello = timeout(
                     HANDSHAKE,
                     LazyConfigAcceptor::new(rustls::server::Acceptor::default(), stream),
@@ -312,7 +312,7 @@ pub async fn serve(
                 .ok()?;
                 let member = members[choose(&members, hello.client_hello().server_name())].clone();
                 let config =
-                    // A certificate that is not got yet is shown to no one: the connection ends.
+                    // A certificate not obtained yet is shown to no one: the connection ends.
                     tls_config(Arc::clone(&member.certificate.shown()?.key), scheme).ok()?;
                 let stream = timeout(HANDSHAKE, hello.into_stream(config))
                     .await
@@ -321,8 +321,8 @@ pub async fn serve(
                 let ip: IpAddr = from.ip();
                 if scheme == Scheme::Tls {
                     let runtime = member.resolver.clone()?;
-                    // An update, or a signed query, is taken over TLS as over plain DNS. A
-                    // client silent after its handshake is let go by `connection`'s IDLE.
+                    // An update, or a signed query, is accepted over TLS as over plain DNS. A
+                    // client silent after its handshake is dropped by `connection`'s IDLE.
                     let who = at.map(|at| crate::dns::Asked {
                         client: ip,
                         at,
@@ -335,13 +335,13 @@ pub async fn serve(
                 let service = service_fn(move |request: Request<Incoming>| {
                     let (member, state) = (member.clone(), state.clone());
                     async move {
-                        // A request is the listener's of the name of the handshake, whatever
-                        // its Host says: the certificate the client checked was that one's.
+                        // A request belongs to the listener named in the handshake, whatever its
+                        // Host header says: the client checked that listener's certificate.
                         let response = match (&member.resolver, request.uri().path() == PATH) {
                             (Some(runtime), true) => {
-                                // Who asks, and where: one that asks for the designated
-                                // resolvers is told them, and not what upstream has. A
-                                // signature is checked over plain DNS and TLS alone.
+                                // Who asks, and where: a client asking for the designated resolvers
+                                // gets them, not what upstream has. Signatures are checked only
+                                // over plain DNS and TLS.
                                 let who = at.map(|at| crate::dns::Asked {
                                     client: ip,
                                     at,
@@ -386,8 +386,8 @@ pub async fn serve(
     }
 }
 
-/// Answers the queries of a connection of DNS over QUIC, of RFC 9250: each on a stream of its
-/// own, with its length before it.
+/// Answers the queries of a DNS over QUIC connection, per RFC 9250: each on its own stream,
+/// prefixed with its length.
 async fn over_quic(
     connection: quinn::Connection,
     runtime: Arc<Runtime>,
@@ -398,8 +398,8 @@ async fn over_quic(
         let runtime = Arc::clone(&runtime);
         let connection = connection.clone();
         tokio::spawn(async move {
-            // A stream holds a message and its length at the most. quinn's defaults bound the
-            // streams of a connection at 100 at once, and end one quiet for 30 seconds.
+            // A stream holds at most one message and its length. quinn's defaults limit a
+            // connection to 100 concurrent streams, and close one idle for 30 seconds.
             let Ok(Ok(framed)) = timeout(QUERY_WAIT, receive.read_to_end(65537)).await else {
                 return;
             };
@@ -409,7 +409,7 @@ async fn over_quic(
             if usize::from(u16::from_be_bytes(*length)) != query.len() {
                 return;
             }
-            // RFC 9250 4.2.1: a query's id is 0, and one that is not ends its connection with
+            // RFC 9250 4.2.1: a query's id is 0, and one that isn't ends its connection with
             // DOQ_PROTOCOL_ERROR.
             if query.get(..2).is_some_and(|id| id != [0, 0]) {
                 connection.close(quinn::VarInt::from_u32(2), b"");
@@ -430,8 +430,8 @@ async fn over_quic(
     }
 }
 
-/// Serves DNS over QUIC on a UDP socket, until `stop`. The certificate a client is shown, and
-/// the resolver it is given, are those of the listener of the name it asks.
+/// Serves DNS over QUIC on a UDP socket until `stop`. The certificate a client is shown, and the
+/// resolver it gets, are those of the listener for the name it asks for.
 pub async fn serve_quic(
     socket: std::net::UdpSocket,
     members: Vec<Member>,
@@ -439,7 +439,7 @@ pub async fn serve_quic(
 ) -> Result<(), String> {
     let members = Arc::new(members);
     let open = Arc::new(Semaphore::new(CONNECTIONS));
-    // The socket is of one address of the machine: the one its clients ask at.
+    // The socket is bound to one of the machine's addresses: the one its clients connect to.
     let at = socket.local_addr().ok().map(|at| at.ip());
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
@@ -466,7 +466,7 @@ pub async fn serve_quic(
                 None => break,
             },
         };
-        // As over TCP: past so many connections at once, one more is refused.
+        // As over TCP: past the connection limit, a new one is refused.
         let Ok(permit) = Arc::clone(&open).try_acquire_owned() else {
             incoming.refuse();
             continue;
@@ -477,7 +477,7 @@ pub async fn serve_quic(
             let Ok(Ok(connection)) = timeout(HANDSHAKE, incoming).await else {
                 return;
             };
-            // The name of the handshake tells the listener, as it told the certificate.
+            // The handshake's name selects the listener, as it selected the certificate.
             let asked = connection
                 .handshake_data()
                 .and_then(|data| data.downcast::<quinn::crypto::rustls::HandshakeData>().ok())
@@ -539,7 +539,7 @@ mod tests {
         }
     }
 
-    /// A client that believes the certificates of those members.
+    /// A client that trusts those members' certificates.
     fn client(members: &[Member], alpn: &[&[u8]]) -> Arc<rustls::ClientConfig> {
         let mut roots = rustls::RootCertStore::empty();
         for member in members {
@@ -557,7 +557,7 @@ mod tests {
         Arc::new(config)
     }
 
-    /// Asks `who.test` over TLS, as the client of that name: who answered.
+    /// Queries `who.test` over TLS, as a client asking for that name: returns who answered.
     async fn who(
         at: std::net::SocketAddr,
         config: &Arc<rustls::ClientConfig>,
@@ -647,7 +647,7 @@ mod tests {
                 .unwrap(),
             "guests"
         );
-        // A name of no listener is shown the first's certificate, which is not for it.
+        // A name no listener has gets the first listener's certificate, which doesn't cover it.
         assert!(who(at, &config, "nothing.example.org").await.is_err());
         stop.cancel();
         let _ = std::fs::remove_dir_all(&folder);
@@ -729,7 +729,7 @@ mod tests {
             "what is no message"
         );
         assert_eq!(http.put(&url).send().await.unwrap().status().as_u16(), 405);
-        // Another path is the web server's, which this listener has none of.
+        // Any other path belongs to the web server, which this listener lacks.
         assert_eq!(
             http.get(url.replace(PATH, "/status.json"))
                 .send()
@@ -770,7 +770,7 @@ mod tests {
             ("kids.dns.local.example.com", "kids"),
         ] {
             let connection = endpoint.connect(at, name).unwrap().await.unwrap();
-            // Two queries, each on its stream.
+            // Two queries, each on its own stream.
             for _ in 0..2 {
                 let (mut send, mut receive) = connection.open_bi().await.unwrap();
                 let mut query = question("who.test.", RecordType::TXT);
@@ -790,7 +790,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// A resolver of those records, which asks that upstream server.
+    /// A resolver with those records, which asks that upstream server.
     fn resolver_of(name: &str, records: &[String], upstream: &str) -> Arc<Runtime> {
         let mut text = format!(
             "listeners:\n  l:\n    listen: dns://127.0.0.1\nresolvers:\n  {name}:\n    listeners: [l]\n    upstream: {upstream}\n    records:\n      - who.test. TXT {name}\n"
@@ -802,7 +802,7 @@ mod tests {
         Runtime::new(name, &config.resolvers[name])
     }
 
-    /// Serves those members on a socket of each scheme: TLS, HTTPS and QUIC, in that order.
+    /// Serves those members on a socket per scheme: TLS, HTTPS and QUIC, in that order.
     async fn serve_all(members: &[Member], stop: &CancellationToken) -> [std::net::SocketAddr; 3] {
         let mut at = Vec::new();
         for scheme in [Scheme::Tls, Scheme::Https] {
@@ -823,7 +823,7 @@ mod tests {
         [at[0], at[1], at[2]]
     }
 
-    /// One message over TLS, as the client of that name: the reply, or why there is none.
+    /// One message over TLS, as a client asking for that name: the reply, or why there is none.
     async fn over_tls(
         at: std::net::SocketAddr,
         config: &Arc<rustls::ClientConfig>,
@@ -857,7 +857,7 @@ mod tests {
         Ok(reply)
     }
 
-    /// A client of QUIC that believes those certificates.
+    /// A QUIC client that trusts those certificates.
     fn quic_client(tls: &Arc<rustls::ClientConfig>) -> quinn::Endpoint {
         let mut tls = (**tls).clone();
         tls.alpn_protocols = vec![b"doq".to_vec()];
@@ -867,8 +867,7 @@ mod tests {
         endpoint
     }
 
-    /// One message on a stream of its own, with an identifier of zero: the reply, without its
-    /// length.
+    /// One message on its own stream, with id zero: the reply, without its length.
     async fn over_quic_stream(connection: &quinn::Connection, query: &Message) -> Vec<u8> {
         let mut query = query.clone();
         query.metadata.id = 0;
@@ -886,7 +885,7 @@ mod tests {
         reply[2..].to_vec()
     }
 
-    /// A client of HTTPS that believes the certificate of that listener, at that name.
+    /// An HTTPS client that trusts that listener's certificate, at that name.
     fn https_client(
         folder: &std::path::Path,
         listener: &str,
@@ -915,7 +914,7 @@ mod tests {
         )
     }
 
-    /// A query over HTTPS by POST: its body.
+    /// A POST query over HTTPS: its body.
     async fn posted(http: &reqwest::Client, url: &str, bytes: Vec<u8>) -> Bytes {
         let response = http
             .post(url)
@@ -928,8 +927,8 @@ mod tests {
         response.bytes().await.unwrap()
     }
 
-    /// Sends that over HTTPS, of HTTP/1.1, and stops: what the server answers before it lets
-    /// the connection go, which it must do by itself.
+    /// Sends that over HTTPS with HTTP/1.1, then stops sending: returns what the server answers
+    /// before it closes the connection, which it must do on its own.
     async fn stalled_over_https(sent: &[u8]) -> String {
         let folder = folder(&format!("stalled-{}", sent.len()));
         let name = "dns.lan.example.com";
@@ -945,7 +944,7 @@ mod tests {
             .await
             .unwrap();
         stream.write_all(sent).await.unwrap();
-        // The handshake was made on the real clock; what follows is the server's time alone.
+        // The handshake ran on the real clock; what follows runs on the server's time only.
         tokio::time::pause();
         let answer = crate::web::read_on_a_paused_clock(&mut stream, Duration::from_secs(300))
             .await
@@ -958,7 +957,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_client_of_https_that_stalls_is_let_go() {
-        // Its headers never end, and a POST's body never ends.
+        // Headers that never end, and a POST body that never ends.
         stalled_over_https(b"GET /dns-query HTTP/1.1\r\nHost: x\r\n").await;
         let answer = stalled_over_https(
             b"POST /dns-query HTTP/1.1\r\nHost: x\r\nContent-Type: application/dns-message\r\nContent-Length: 100\r\n\r\nab",
@@ -985,7 +984,7 @@ mod tests {
         )
         .await;
         assert!(matches!(past, Ok(Err(_))), "one past them is refused");
-        // One that ends frees its place.
+        // One that ends frees its slot.
         open.pop().unwrap().close(0u32.into(), b"");
         let mut again = None;
         for _ in 0..50 {
@@ -1003,7 +1002,7 @@ mod tests {
     #[tokio::test]
     async fn designated_resolvers_are_told_over_https_and_quic_and_not_asked_upstream() {
         let folder = folder("ddr");
-        // An upstream server that tells whether it was asked.
+        // An upstream server that reports whether it was queried.
         let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let name = "dns.lan.example.com";
         let mut lan = member(&folder, "lan", &[name], None);
@@ -1051,7 +1050,7 @@ mod tests {
     async fn a_client_outside_the_allow_is_refused_over_tls_https_and_quic_and_nothing_goes_upstream()
      {
         let folder = folder("refused");
-        // An upstream server that tells whether it was asked.
+        // An upstream server that reports whether it was queried.
         let upstream = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let name = "dns.lan.example.com";
         let mut lan = member(&folder, "lan", &[name], None);
@@ -1237,7 +1236,7 @@ mod tests {
         let records: Vec<String> = (0..40)
             .map(|i| format!("big.example.com. TXT \"{i:03} {}\"", "x".repeat(200)))
             .collect();
-        // And one forwarded, which the upstream cuts over UDP and gives whole over TCP.
+        // And a forwarded one, which the upstream truncates over UDP and sends whole over TCP.
         let upstream = crate::forward::testing::serve(
             "203.0.113.9",
             60,
@@ -1318,7 +1317,7 @@ mod tests {
             .unwrap();
         let bytes = question("who.test.", RecordType::TXT).to_vec().unwrap();
         let (mut send, mut receive) = connection.open_bi().await.unwrap();
-        // A length of more than is sent.
+        // A length larger than what is sent.
         let mut framed = ((bytes.len() + 10) as u16).to_be_bytes().to_vec();
         framed.extend_from_slice(&bytes);
         send.write_all(&framed).await.unwrap();
@@ -1412,7 +1411,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// A client of TLS that believes the certificates of those files.
+    /// A TLS client that trusts the certificates in those files.
     fn believing(files: &[&config::Certificate]) -> Arc<rustls::ClientConfig> {
         use rustls::pki_types::pem::PemObject;
         let mut roots = rustls::RootCertStore::empty();
@@ -1438,7 +1437,7 @@ mod tests {
         let mut lan = member(&folder, "lan", &["old.example.com"], None);
         let files = write(&folder, "lan", &["old.example.com"]);
         lan.certificate = Cert::new("lan", &files).unwrap();
-        // One that something else writes, as ACME, not there yet.
+        // One written by something else, such as ACME, not there yet.
         let pending = config::Certificate {
             certificate: folder.join("pending.pem"),
             key: folder.join("pending.key"),
@@ -1471,7 +1470,8 @@ mod tests {
                 .await
                 .is_err()
         );
-        // The renewal writes its files: the next client is shown the new one, with no restart.
+        // The renewal writes its files: the next client gets the new certificate, without a
+        // restart.
         let config = believing(&[&new]);
         std::fs::copy(&new.key, &files.key).unwrap();
         std::fs::copy(&new.certificate, &files.certificate).unwrap();
@@ -1503,7 +1503,7 @@ mod tests {
             "lan"
         );
 
-        // One not got yet ends its connections, then serves once its files are written.
+        // One not obtained yet ends its connections, then serves once its files are written.
         let got = write(&folder.join("got"), "pending", &["pending.example.com"]);
         let config = believing(&[&got]);
         assert!(
@@ -1555,7 +1555,7 @@ mod tests {
             said(&over_quic_stream(&connection, &question("who.test.", RecordType::TXT)).await),
             "lan"
         );
-        // A connection of TLS open at the stop.
+        // A TLS connection open at the stop.
         let mut open = tokio::net::TcpStream::connect(tls).await.unwrap();
 
         stop.cancel();
@@ -1604,7 +1604,7 @@ mod reaching_tests {
     #[test]
     fn the_names_that_reach_a_listener_are_those_the_choice_gives_it() {
         let wildcard = ["dns.local.example", "*.dns.local.example"];
-        // Two listeners of one certificate, told apart by their server_name.
+        // Two listeners with one certificate, distinguished by their server_name.
         let shared = [
             named(Some("dns.local.example"), &wildcard),
             named(Some("kids.dns.local.example"), &wildcard),
@@ -1617,7 +1617,7 @@ mod reaching_tests {
             reaching(&shared, 1),
             [("kids.dns.local.example".to_string(), true)]
         );
-        // Without server_name, the names of each one's certificate that no one before takes.
+        // Without server_name: the names on each one's certificate that no earlier listener takes.
         let own = [
             named(None, &["a.example", "both.example"]),
             named(None, &["b.example", "both.example", "*.b.example"]),
@@ -1636,10 +1636,10 @@ mod reaching_tests {
                 ("*.b.example".to_string(), true)
             ]
         );
-        // A server_name its certificate is not for.
+        // A server_name its certificate doesn't cover.
         let wrong = [named(Some("other.example"), &["a.example"])];
         assert_eq!(reaching(&wrong, 0), [("other.example".to_string(), false)]);
-        // Each name shown is chosen for its listener, by the choice the server makes.
+        // Each name shown selects its listener, through the server's own choice.
         for listeners in [&shared[..], &own[..], &wrong[..]] {
             for at in 0..listeners.len() {
                 for (name, _) in reaching(listeners, at) {

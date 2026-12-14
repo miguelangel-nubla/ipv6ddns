@@ -1,7 +1,7 @@
-//! Runs the discovery for a few seconds, without IPv4 and then with it, and prints how many
-//! addresses it found each time and how: a check by hand on a system the live tests don't run
-//! on. On macOS it first tries each step of ARP through the packet filter, and counts what
-//! comes back. It prints no address and no name.
+//! Runs the discovery for a few seconds, first without IPv4 and then with it, and prints how many
+//! addresses it found each time and how: a manual check on a system the live tests don't cover. On
+//! macOS it first tries each step of ARP through the packet filter, and counts what comes back. It
+//! prints no addresses or names.
 //!
 //!   cargo run -p discovery --example discover -- en0 [seconds]
 
@@ -90,8 +90,8 @@ async fn discover(interface: &str, seconds: u64, ipv4: bool) {
     discovery.stopped().await;
 }
 
-/// Tries each step of ARP through the packet filter, and says how each went, and what the
-/// frames that came back were.
+/// Tries each step of ARP through the packet filter, and reports how each went, and which frames
+/// came back.
 #[cfg(target_vendor = "apple")]
 async fn packet_filter(interface: &str) {
     use std::collections::HashMap;
@@ -105,7 +105,7 @@ async fn packet_filter(interface: &str) {
         Err(error) => return println!("packet filter: it can't be opened: {error}"),
     };
     println!("packet filter: opened");
-    // The interface, as the system tells it within a second.
+    // The interface, as the system reports it within a second.
     let mut links = Links::new(Selection {
         only: vec![interface.to_string()],
         except: Vec::new(),
@@ -130,7 +130,7 @@ async fn packet_filter(interface: &str) {
         println!("packet filter: it can't be attached to {on}: {error}");
     }
 
-    // What the link says by itself, before anything is asked.
+    // What the link sends on its own, before anything is asked.
     let mut quiet = 0;
     let until = tokio::time::Instant::now() + Duration::from_secs(3);
     while let Ok(Ok(_)) = tokio::time::timeout_at(until, socket.receive()).await {
@@ -151,7 +151,7 @@ async fn packet_filter(interface: &str) {
         .into_iter();
     let mut pace = tokio::time::interval(Duration::from_millis(2));
     let mut end = None;
-    // Each frame, by who sent it and what it is, with how many times it came.
+    // Each frame, by sender and kind, with how many times it arrived.
     let mut frames: HashMap<(discovery::Mac, Vec<u8>), usize> = HashMap::new();
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     let mut total = 0;

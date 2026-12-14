@@ -1,6 +1,6 @@
-//! What the tasks take, for the report, `--live` and `/status.json`: of each address, the names
-//! it went to, and of each task, the hosts each filter took and why it left the others. Of the
-//! same code that makes the records, [`crate::desired`], so the two can't differ.
+//! What the tasks take, for the report, `--live` and `/status.json`: for each address, the names it
+//! went to, and for each task, the hosts each filter took and why it left the others. It uses the
+//! same code that makes the records, [`crate::desired`], so the two can't disagree.
 
 use discovery::{Host, Mac, Snapshot};
 use serde_json::{Value, json};
@@ -9,20 +9,20 @@ use crate::app::State;
 use crate::desired::{self, Taken, Trace};
 use crate::report::{Line, Role};
 
-/// How many hosts a list has before it says how many more.
+/// How many hosts a list shows before it says how many more there are.
 const LISTED: usize = 6;
 
-/// Which names each address went to now: none, of a state with no configuration.
+/// Which names each address goes to now; none when the state has no configuration.
 pub fn trace(state: &State, snapshot: &Snapshot) -> Option<Trace> {
     let config = state.config.as_ref()?;
     let given = desired::given_of(&state.sources);
     Some(desired::traced(config, snapshot, &given).1)
 }
 
-/// What an address went to: `task nas:`, with each name on a line of its own under it, each task
-/// and name in its color. A name two zones have is said once.
+/// What an address went to: `task nas:`, with each name on its own line under it, each task and
+/// name in its color. A name in two zones is shown once.
 fn taken_lines(taken: &[&Taken]) -> Vec<Line> {
-    // In the trace's order, by task first: each task once.
+    // In the trace's order, grouped by task: each task once.
     let mut by_task: Vec<(&str, Vec<&str>)> = Vec::new();
     for one in taken {
         match by_task.last_mut() {
@@ -45,7 +45,7 @@ fn taken_lines(taken: &[&Taken]) -> Vec<Line> {
         .collect()
 }
 
-/// An address's line with what it went to, or that no task took it, first under it.
+/// An address's line, followed by what it went to, or that no task took it.
 pub fn with_taken(mut line: Line, taken: &[&Taken]) -> Line {
     let mut said = taken_lines(taken);
     if said.is_empty() {
@@ -55,7 +55,7 @@ pub fn with_taken(mut line: Line, taken: &[&Taken]) -> Line {
     line
 }
 
-/// How a host is called in a list: by its first name, or else by its MAC, each as what it is.
+/// How a host is shown in a list: by its first name, or else by its MAC, each styled as what it is.
 pub(crate) fn label(snapshot: &Snapshot, mac: Mac) -> (Role, String) {
     snapshot
         .hosts
@@ -67,8 +67,8 @@ pub(crate) fn label(snapshot: &Snapshot, mac: Mac) -> (Role, String) {
         )
 }
 
-/// Those hosts as a list calls them, in the order of the discovery's section, so that a host has
-/// the same place in both: those with a name first, by it, then the others, by their address.
+/// Those hosts as a list shows them, in the order of the discovery section, so a host has the same
+/// place in both: named hosts first, by name, then the others, by address.
 fn labels(snapshot: &Snapshot, macs: impl IntoIterator<Item = Mac>) -> Vec<(Role, String)> {
     use std::cmp::Ordering::{Greater, Less};
     let mut macs: Vec<Mac> = macs.into_iter().collect();
@@ -83,7 +83,7 @@ fn labels(snapshot: &Snapshot, macs: impl IntoIterator<Item = Mac>) -> Vec<(Role
     macs.into_iter().map(|mac| label(snapshot, mac)).collect()
 }
 
-/// Some of the hosts, by name, and how many more, each on a line of its own.
+/// Some of the hosts, by name, each on its own line, and how many more there are.
 fn listed(line: Line, labels: &[(Role, String)]) -> Line {
     let mut items: Vec<Line> = labels
         .iter()
@@ -104,8 +104,8 @@ fn hosts(n: usize) -> String {
     }
 }
 
-/// The report's section of the tasks: of each, how many hosts each filter took, and the hosts
-/// it took nothing of, by the reason of the filter that came nearest.
+/// The report's tasks section: for each task, how many hosts each filter took, and the hosts it
+/// took nothing from, grouped by the reason of the filter that came closest.
 pub fn tasks(state: &State, snapshot: &Snapshot) -> Option<Line> {
     let config = state.config.as_ref()?;
     if config.tasks.is_empty() {
@@ -137,7 +137,7 @@ pub fn tasks(state: &State, snapshot: &Snapshot) -> Option<Line> {
                     }
                 })
                 .collect();
-            // The hosts left, by the filter and the reason that came nearest, the most first.
+            // The hosts left, by the closest filter and its reason, largest group first.
             let mut reasons: Vec<(String, Vec<Mac>)> = Vec::new();
             for (mac, near) in &sorted.left {
                 let why = near.as_ref().map_or_else(
@@ -154,7 +154,7 @@ pub fn tasks(state: &State, snapshot: &Snapshot) -> Option<Line> {
                 let left = reasons
                     .into_iter()
                     .map(|(why, of)| {
-                        // The hosts in their colors, among the detail.
+                        // The hosts in their colors, within the detail.
                         let head = Line::quiet(format!("{why} ({}):", hosts(of.len())));
                         listed(head, &labels(snapshot, of))
                     })
@@ -175,8 +175,8 @@ pub fn taken_json(trace: Option<&Trace>, mac: Mac, ip: std::net::IpAddr) -> Valu
     json!(trace.map(|trace| trace.of(mac, ip)).unwrap_or_default())
 }
 
-/// The tasks, for `/status.json`: of each, the hosts each filter took, by MAC, and those it
-/// took nothing of, each with the filter that came nearest, from 1, and its reason.
+/// The tasks, for `/status.json`: for each, the hosts each filter took, by MAC, and those it took
+/// nothing from, each with the closest filter (counted from 1) and its reason.
 pub fn tasks_json(state: &State, snapshot: &Snapshot) -> Value {
     let Some(config) = state.config.as_ref() else {
         return json!({});
@@ -235,7 +235,7 @@ tasks:
         - nas
 "#;
 
-    /// A state of that configuration, with a NAS of two addresses and another host.
+    /// A state for that configuration, with a NAS that has two addresses, and another host.
     async fn state(stop: &tokio_util::sync::CancellationToken) -> State {
         let (reports, mut hosts, _requests, _task) =
             discovery::start(discovery::Config::default(), stop.clone());
@@ -282,7 +282,7 @@ tasks:
         let stop = tokio_util::sync::CancellationToken::new();
         let state = state(&stop).await;
         let drawn = text(&report(&state));
-        // An address's line, and the one under it.
+        // An address's line, and the line under it.
         let line = |starting: &str| {
             let lines: Vec<&str> = drawn.lines().collect();
             let at = lines

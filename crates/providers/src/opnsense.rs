@@ -1,5 +1,5 @@
-//! OPNsense, by the API of its Unbound: the names are host overrides, and Unbound is told to
-//! take them in after each change.
+//! OPNsense, through its Unbound API. The names are host overrides, and Unbound reloads them after
+//! each change.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -43,8 +43,8 @@ pub struct Opnsense {
     url: String,
     ttl: u64,
     http: Http,
-    /// Whether an override changed and Unbound was not told yet. It stays so past an update
-    /// that fails, so that the next one tells it: OPNsense doesn't say what it has not taken in.
+    /// Whether an override changed and Unbound hasn't reloaded yet. It survives a failed update so
+    /// the next one reloads: OPNsense doesn't report what it hasn't applied.
     unapplied: AtomicBool,
 }
 
@@ -62,12 +62,12 @@ struct Row {
     rr: String,
     #[serde(default)]
     server: String,
-    /// Empty, of a version that doesn't tell it.
+    /// Empty, for a version that doesn't report it.
     #[serde(default)]
     ttl: String,
 }
 
-/// The name as an override has it: its first part, and the rest.
+/// The name as an override stores it: its first label, and the rest.
 fn split(name: &Fqdn) -> Result<(&str, &str), Error> {
     name.as_str().split_once('.').ok_or_else(|| {
         Error::new(format!("{name} has one part alone, and an override of OPNsense is a host and a domain: write a name with both, as nas.lan"))
@@ -109,7 +109,7 @@ impl Opnsense {
         Err(answer.refused(&said))
     }
 
-    /// Tells Unbound to take in the overrides as they are.
+    /// Tells Unbound to reload the overrides as they are.
     async fn apply(&self) -> Result<(), Error> {
         self.call("service/reconfigure", Some(json!({})))
             .await
@@ -118,9 +118,9 @@ impl Opnsense {
         Ok(())
     }
 
-    /// The address overrides of the name, each with its address. They are asked without
-    /// `rowCount`, as the whole list: that OPNsense then gives every one, and no page of
-    /// them, is not seen of a real one with very many.
+    /// The name's address overrides, each with its address. They are requested without `rowCount`,
+    /// as the whole list; that OPNsense then returns all of them rather than a page hasn't been
+    /// tested on a real one with very many.
     async fn overrides(&self, host: &str, domain: &str) -> Result<Vec<(IpAddr, Row)>, Error> {
         let listed: Value = self
             .call("settings/searchHostOverride", None)
@@ -131,7 +131,7 @@ impl Opnsense {
         Ok(rows
             .into_iter()
             .filter(|row| {
-                // The type is `AAAA`, or `AAAA (IPv6 address)` of an older version.
+                // The type is `AAAA`, or `AAAA (IPv6 address)` in older versions.
                 let kind = row
                     .rr
                     .split_whitespace()
@@ -156,7 +156,7 @@ impl Opnsense {
             .overrides(host, domain)
             .await
             .map_err(|e| e.while_doing(format_args!("reading the overrides of {name}")))?;
-        // The address overrides of the name, by the address.
+        // The name's address overrides, by address.
         let mut has: BTreeMap<IpAddr, Vec<&Row>> = BTreeMap::new();
         for (ip, row) in &rows {
             has.entry(*ip).or_default().push(row);
@@ -179,7 +179,7 @@ impl Opnsense {
             change("settings/addHostOverride".into(), body(ip), "making", *ip).await?;
         }
         for (ip, rows) in &has {
-            // One that is turned off is left as it is, and its address is not written again.
+            // A disabled one is left alone, and its address isn't written again.
             if rows.iter().any(|row| row.enabled == "0") {
                 continue;
             }
@@ -198,8 +198,8 @@ impl Opnsense {
                 && !kept.ttl.is_empty()
                 && kept.ttl != self.ttl.to_string()
             {
-                // Not a change to read back, as the addresses stay; `change` still marks it
-                // unapplied, so that Unbound is told.
+                // Not a change to read back, since the addresses stay the same. `change` still
+                // marks it unapplied, so that Unbound reloads.
                 change(
                     format!("settings/setHostOverride/{}", kept.uuid),
                     body(ip),
@@ -212,7 +212,7 @@ impl Opnsense {
         if !changed {
             return Ok(());
         }
-        // Read back: the API lists what it saved at once, before Unbound takes it in.
+        // Read back: the API lists what it saved right away, before Unbound reloads.
         let after = self.overrides(host, domain).await.map_err(|e| {
             e.while_doing(format_args!(
                 "reading the overrides of {name} after the update"
@@ -237,7 +237,7 @@ impl Provider for Opnsense {
             return Err(Error::new("the overrides of OPNsense have no TXT records"));
         };
         let changed = self.reconcile(name, wanted).await;
-        // What changed is taken in also when the update failed after it.
+        // Changes are applied even when the update failed after making them.
         if self.unapplied.load(Ordering::Relaxed) {
             let applied = self.apply().await;
             changed?;
@@ -256,7 +256,7 @@ mod tests {
 
     #[derive(Default)]
     struct Server {
-        /// The identifier, whether it is on, the host, the domain, the type, the address, the TTL.
+        /// The ID, whether it's enabled, host, domain, type, address and TTL.
         rows: Vec<(String, String, String, String, String, String, String)>,
         calls: Vec<String>,
         refuse_reconfigure: bool,
@@ -265,7 +265,7 @@ mod tests {
     fn serve(server: &Arc<Mutex<Server>>) -> Fake {
         let server = Arc::clone(server);
         Fake::start(move |request: Request| {
-            // "key:secret", as HTTP's basic authentication writes it.
+            // "key:secret", as HTTP basic authentication encodes it.
             if request.headers.get("authorization").map(String::as_str)
                 != Some("Basic a2V5OnNlY3JldA==")
             {
@@ -403,7 +403,7 @@ mod tests {
             ["add 192.168.1.9", "del e", "set d", "del f", "reconfigure"]
         );
 
-        // Nothing to do tells Unbound nothing.
+        // Nothing to do means no reload.
         server.lock().unwrap().calls.clear();
         opnsense
             .set(

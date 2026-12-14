@@ -1,5 +1,5 @@
-//! This machine's neighbor table, as its own `arp` and `ndp` print it. The kernel gives the
-//! table to those two, and no longer to any program that asks it.
+//! This machine's neighbor table, as its own `arp` and `ndp` print it. The kernel only gives the
+//! table to those two, no longer to any program that asks.
 
 use std::io;
 use std::process::{Command, Stdio};
@@ -9,12 +9,12 @@ use tokio::time::timeout;
 
 use crate::tables::{self, Entry};
 
-/// How long a command may take: it looks nothing up, and ends at once.
+/// How long a command may take: it resolves nothing, and returns at once.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The neighbors of one family that the system has now.
+/// The system's current neighbors of one family.
 pub async fn neighbors(v6: bool) -> io::Result<Vec<Entry>> {
-    // By its whole path: not whatever the search path has under that name.
+    // By full path, not whatever the search path finds under that name.
     let program = if v6 { "/usr/sbin/ndp" } else { "/usr/sbin/arp" };
     let run = tokio::task::spawn_blocking(move || {
         Command::new(program)
@@ -41,7 +41,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_system_answers() {
-        // Whatever it has: the commands run, and what they print reads.
+        // Whatever it has: the commands run, and their output is parsed.
         for v6 in [true, false] {
             let table = neighbors(v6).await.unwrap();
             assert!(

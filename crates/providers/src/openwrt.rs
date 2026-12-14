@@ -1,6 +1,5 @@
-//! OpenWrt, over SSH: the names are the `domain` sections of dnsmasq's configuration, which
-//! have no zone and no TTL. A static lease of the same name is a `host` section, and is
-//! never touched.
+//! OpenWrt, over SSH. The names are `domain` sections of dnsmasq's configuration, which have no
+//! zone and no TTL. A static lease with the same name is a `host` section, and is never touched.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -20,16 +19,16 @@ use values::{Fqdn, KeyFile, Secret};
 use crate::records::verify;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
-/// One update at a time, at any OpenWrt: a commit takes in every change that waits, also
-/// the half of another update's.
+/// One update at a time, across all OpenWrt routers: a commit applies every pending change,
+/// including half of another update's.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 
-/// What a command prints last when every part of it worked.
+/// The last line a command prints when every part of it succeeded.
 const DONE: &str = "ipv6ddns-done";
-/// How long dnsmasq is given to serve what it was told.
+/// How long dnsmasq has to start serving what it was given.
 const SERVED: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
-/// How long it is asked without any server answering before the reload is taken as done:
-/// it restarts, or is not where it is asked.
+/// How long to keep querying with no server answering before the reload counts as done: dnsmasq is
+/// restarting, or isn't where it's queried.
 const NOBODY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
 
 /// OpenWrt, over SSH. The names are `domain` sections of dnsmasq's configuration, which have no
@@ -61,12 +60,12 @@ pub struct Settings {
 pub struct OpenWrt {
     ssh: Ssh,
     zone: Fqdn,
-    /// Whether a change was written and not seen served yet: it stays so past an update that
-    /// fails, so that the next one commits and reloads whatever it finds.
+    /// Whether a change was written but not yet seen served. It survives a failed update, so the
+    /// next one commits and reloads whatever it finds.
     unapplied: AtomicBool,
-    /// Whether the log already told the fingerprint of a host that is not pinned.
+    /// Whether the log has already printed the fingerprint of an unpinned host.
     told: AtomicBool,
-    /// What a test's router prints for a command, in place of SSH.
+    /// What a test's router prints for a command, replacing SSH.
     #[cfg(test)]
     fake: Option<FakeRun>,
 }
@@ -83,7 +82,7 @@ struct Section {
     ip: Option<IpAddr>,
 }
 
-/// The `domain` sections of what `uci -X show dhcp` prints: `dhcp.cfg01=domain`, and then
+/// The `domain` sections in the output of `uci -X show dhcp`: `dhcp.cfg01=domain`, then
 /// `dhcp.cfg01.name='nas.lan'` and `dhcp.cfg01.ip='2001:db8::1'`.
 fn sections(shown: &str) -> Vec<Section> {
     let mut found: Vec<Section> = Vec::new();
@@ -103,7 +102,7 @@ fn sections(shown: &str) -> Vec<Section> {
             }),
             None => {}
             Some((id, option)) => {
-                // A value in its quotes, with none inside it: another is not read.
+                // A value in quotes, with no quotes inside; anything else isn't parsed.
                 let Some(value) = value
                     .strip_prefix('\'')
                     .and_then(|v| v.strip_suffix('\''))
@@ -124,13 +123,12 @@ fn sections(shown: &str) -> Vec<Section> {
     found
 }
 
-/// A text as a shell takes it for one word, whatever is in it.
+/// Text quoted as one shell word, whatever it contains.
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-/// The name of the section of a name and an address: the same each time, so that one written
-/// twice is one section.
+/// The section name for a name and address: always the same, so writing it twice makes one section.
 fn section_id(name: &Fqdn, ip: IpAddr) -> String {
     let digest = Sha1::digest(format!("{name} {ip}").as_bytes());
     let hex: String = digest
@@ -141,8 +139,8 @@ fn section_id(name: &Fqdn, ip: IpAddr) -> String {
     format!("ipv6ddns_{hex}")
 }
 
-/// What to delete and what to add so that the sections of the name are exactly the wanted
-/// addresses: the sections to delete, and the addresses to add.
+/// What to delete and add so the name's sections are exactly the wanted addresses: the sections to
+/// delete, and the addresses to add.
 fn changes(
     sections: &[Section],
     name: &Fqdn,
@@ -150,7 +148,7 @@ fn changes(
 ) -> (Vec<String>, Vec<IpAddr>) {
     let mut kept = BTreeSet::new();
     let mut delete = Vec::new();
-    // dnsmasq answers for a name in any letters.
+    // dnsmasq answers for a name in any case.
     for section in sections.iter().filter(|s| {
         s.name
             .trim_end_matches('.')
@@ -164,9 +162,9 @@ fn changes(
     (delete, wanted.difference(&kept).copied().collect())
 }
 
-/// The command that makes the changes, commits them and has dnsmasq read them: all of it or
-/// none, so that a connection that drops leaves no half. What it committed is shown after
-/// the line that says it is done.
+/// The command that makes the changes, commits them and has dnsmasq reload them, all or nothing, so
+/// a dropped connection leaves nothing half done. What it committed is printed after the line that
+/// says it's done.
 fn command(name: &Fqdn, delete: &[String], add: &[IpAddr]) -> String {
     let mut parts: Vec<String> = delete
         .iter()
@@ -185,7 +183,7 @@ fn command(name: &Fqdn, delete: &[String], add: &[IpAddr]) -> String {
     parts.join(" && ")
 }
 
-/// What BusyBox's nslookup printed: whether a server answered, and the addresses of the name.
+/// What BusyBox's nslookup printed: whether a server answered, and the name's addresses.
 fn looked_up(output: &str) -> (bool, BTreeSet<IpAddr>) {
     let answered = output
         .lines()
@@ -197,7 +195,7 @@ fn looked_up(output: &str) -> (bool, BTreeSet<IpAddr>) {
         if line.starts_with("Name:") {
             of_the_name = true;
         } else if of_the_name && let Some(rest) = line.strip_prefix("Address") {
-            // `Address: 2001:db8::1`, or `Address 1: 2001:db8::1 nas.lan` of an older one.
+            // `Address: 2001:db8::1`, or `Address 1: 2001:db8::1 nas.lan` in older versions.
             let value = rest.split_once(':').map_or("", |(_, value)| value);
             addresses.extend(value.split_whitespace().next().and_then(parse_address));
         }
@@ -205,8 +203,7 @@ fn looked_up(output: &str) -> (bool, BTreeSet<IpAddr>) {
     (answered, addresses)
 }
 
-/// Whether the sections of the name that uci shows after a commit are exactly the wanted
-/// addresses.
+/// Whether the name's sections that uci shows after a commit are exactly the wanted addresses.
 fn committed_is(name: &Fqdn, wanted: &BTreeSet<IpAddr>, shown: &str) -> Result<(), Error> {
     let found: Vec<(&str, String)> = sections(shown)
         .iter()
@@ -276,15 +273,16 @@ impl OpenWrt {
     }
 
     async fn reconcile(&self, name: &Fqdn, wanted: &BTreeSet<IpAddr>) -> Result<(), Error> {
-        // With the names uci gives each section for good: its numbers move when one goes.
+        // Using the permanent names uci gives each section: their numbers shift when one is
+        // removed.
         let shown = self
             .run("uci -X show dhcp")
             .await
             .map_err(|e| e.while_doing(format_args!("reading the sections of {name}")))?;
         let (delete, add) = changes(&sections(&shown), name, wanted);
         if delete.is_empty() && add.is_empty() && !self.unapplied.load(Ordering::Relaxed) {
-            // What waits, written and not committed, is shown as if it were: an update that
-            // was cut short left it so.
+            // Pending changes, written but not committed, are shown as if committed: an interrupted
+            // update leaves them that way.
             let waiting = self.run("uci changes dhcp").await?;
             if waiting.trim().is_empty() {
                 return Ok(());
@@ -301,7 +299,7 @@ impl OpenWrt {
             )));
         };
         committed_is(name, wanted, committed)?;
-        // The reload only signals dnsmasq: it is asked until it serves what it was told.
+        // The reload only signals dnsmasq, so it's queried until it serves what it was given.
         let gone: BTreeSet<IpAddr> = sections(&shown)
             .iter()
             .filter(|s| delete.contains(&s.id))
@@ -319,9 +317,9 @@ impl OpenWrt {
                 break;
             }
             if start.elapsed() >= SERVED {
-                // An address no longer written may still be served of another source, as a
-                // lease of the same name, which is never touched: what was committed was read
-                // back, so that alone is no failure.
+                // An address no longer written may still be served from another source, such as a
+                // lease with the same name, which is never touched. What was committed was read
+                // back, so this alone isn't a failure.
                 if answered && wanted.is_subset(&addresses) {
                     let still: Vec<String> = gone
                         .intersection(&addresses)
@@ -488,38 +486,38 @@ dhcp.cfg0df37d.ip='it's broken'
         assert_eq!(looked_up(capitals), (true, set(&["2001:db8::1"])));
     }
 
-    /// How the fake router's dnsmasq serves what it was told.
+    /// How the fake router's dnsmasq serves what it was given.
     #[derive(Clone, Copy, Default, PartialEq)]
     enum Dnsmasq {
-        /// At once after the reload.
+        /// Right after the reload.
         #[default]
         AtOnce,
-        /// After it is asked this many times since the reload.
+        /// After this many queries since the reload.
         After(u32),
-        /// Never: it serves what it had.
+        /// Never: it keeps serving what it had.
         Never,
-        /// Nobody answers at 127.0.0.1.
+        /// Nothing answers at 127.0.0.1.
         Nobody,
     }
 
-    /// One `domain` section: its id, name and address.
+    /// One `domain` section: its ID, name and address.
     type Domain = (String, String, String);
 
-    /// A router with uci and dnsmasq, as the commands of the provider see them.
+    /// A router with uci and dnsmasq, as the provider's commands see them.
     #[derive(Default)]
     struct Router {
-        /// The sections as uci shows them, changes that wait included.
+        /// The sections as uci shows them, pending changes included.
         shown: Vec<Domain>,
         /// The sections as committed.
         committed: Vec<Domain>,
-        /// What dnsmasq serves of nas.lan.
+        /// What dnsmasq serves for nas.lan.
         served: Vec<String>,
-        /// The addresses of nas.lan's leases, which dnsmasq serves too.
+        /// The addresses of nas.lan's leases, which dnsmasq also serves.
         leased: Vec<String>,
         dnsmasq: Dnsmasq,
         /// Lookups since the last reload.
         asked: u32,
-        /// How many commits to fail yet.
+        /// How many more commits should fail.
         fail_commit: u32,
         /// The commits and reloads that ran.
         ran: Vec<String>,
@@ -535,7 +533,7 @@ dhcp.cfg0df37d.ip='it's broken'
                 .collect()
         }
 
-        /// What the router prints for a command, whose parts run while each works.
+        /// What the router prints for a command, whose parts run while each succeeds.
         fn run(&mut self, command: &str) -> String {
             let mut output = String::new();
             for part in command.split(" && ") {
@@ -619,7 +617,7 @@ dhcp.cfg0df37d.ip='it's broken'
         Values::Addresses(set(list))
     }
 
-    /// The commits and reloads that ran since it was last asked.
+    /// The commits and reloads that ran since the last call.
     fn ran(router: &Arc<StdMutex<Router>>) -> Vec<String> {
         std::mem::take(&mut router.lock().unwrap().ran)
     }
@@ -667,13 +665,13 @@ dhcp.cfg0df37d.ip='it's broken'
         let wanted = addresses(&["2001:db8::1"]);
         let error = openwrt.set(&name, &wanted).await.unwrap_err().to_string();
         assert!(error.contains("a command of uci failed"), "{error}");
-        // uci shows what waits as if it were committed: nothing to change, and it commits.
+        // uci shows pending changes as committed: nothing to change, and it commits.
         ran(&router);
         openwrt.set(&name, &wanted).await.unwrap();
         assert_eq!(ran(&router), ["commit", "reload"]);
         assert_eq!(router.lock().unwrap().committed.len(), 1);
 
-        // Another process, which knows nothing of it, finds what waits all the same.
+        // Another process, unaware of them, still finds the pending changes.
         router.lock().unwrap().fail_commit = 1;
         let other = addresses(&["2001:db8::2"]);
         let error = openwrt.set(&name, &other).await.unwrap_err().to_string();
@@ -697,7 +695,7 @@ dhcp.cfg0df37d.ip='it's broken'
             .await
             .unwrap();
         assert_eq!(router.lock().unwrap().asked, 4);
-        // An address removed is waited for to go.
+        // A removed address is waited on until it's gone.
         openwrt
             .set(&name, &addresses(&["2001:db8::2"]))
             .await
@@ -717,7 +715,7 @@ dhcp.cfg0df37d.ip='it's broken'
         openwrt.set(&name, &wanted).await.unwrap();
         assert_eq!(ran(&router), ["commit", "reload"]);
 
-        // Nobody answers at 127.0.0.1: the reload is taken as done.
+        // Nothing answers at 127.0.0.1: the reload counts as done.
         router.lock().unwrap().dnsmasq = Dnsmasq::Nobody;
         openwrt
             .set(&name, &addresses(&["2001:db8::4"]))
@@ -818,7 +816,7 @@ dhcp.cfg0df37d.ip='it's broken'
             "{log}"
         );
 
-        // Pinned to the key of another host: no command reaches it.
+        // Pinned to another host's key: no command reaches it.
         let commands = server.seen.lock().unwrap().commands.len();
         let logins = server.seen.lock().unwrap().logins;
         let pinned = over_ssh(
@@ -837,7 +835,7 @@ dhcp.cfg0df37d.ip='it's broken'
             "a password sent"
         );
 
-        // Pinned to its own key, as the warning said.
+        // Pinned to its own key, as the warning suggested.
         let pinned = over_ssh(&server.address, Some(fingerprint));
         let (result, log) = logged(pinned.set(&name, &addresses(&["2001:db8::2"]))).await;
         result.unwrap();

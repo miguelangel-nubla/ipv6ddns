@@ -1,4 +1,4 @@
-//! AdGuard Home, by the API of its web interface: the names are DNS rewrites, which have no
+//! AdGuard Home, through the API of its web interface. The names are DNS rewrites, which have no
 //! zone and no TTL.
 
 use std::collections::BTreeMap;
@@ -48,7 +48,7 @@ struct Rewrite {
     domain: String,
     #[serde(default)]
     answer: String,
-    /// Absent before the version that has it, where every rewrite is on.
+    /// Absent before the version that added it, where every rewrite is enabled.
     #[serde(default)]
     enabled: Option<bool>,
 }
@@ -88,8 +88,8 @@ impl AdGuardHome {
         Err(answer.refused(&said))
     }
 
-    /// The rewrites of the name to an address, with the address. One to another name, or to
-    /// nothing, is whoever made it's.
+    /// The name's rewrites to an address, with the address. A rewrite to another name, or to
+    /// nothing, belongs to whoever made it.
     async fn rewrites(&self, name: &Fqdn) -> Result<Vec<(Rewrite, IpAddr)>, Error> {
         let all: Vec<Rewrite> = self.call("list", None).await?.json("AdGuard Home's API")?;
         Ok(all
@@ -123,7 +123,7 @@ impl Provider for AdGuardHome {
             .rewrites(name)
             .await
             .map_err(|e| e.while_doing(format_args!("reading the rewrites of {name}")))?;
-        // The rewrites of the name, by the address, each as it is written.
+        // The name's rewrites by address, each as written.
         let mut has: BTreeMap<IpAddr, Vec<&Rewrite>> = BTreeMap::new();
         for (rewrite, ip) in &all {
             has.entry(*ip).or_default().push(rewrite);
@@ -137,8 +137,8 @@ impl Provider for AdGuardHome {
                 })
             }
         };
-        // The missing are made first, and the others deleted after, so that the name is at
-        // no moment without an address, and an update that fails halfway leaves the old ones.
+        // Missing ones are created first and the others deleted after, so the name is never without
+        // an address, and an update that fails halfway leaves the old ones.
         let missing: Vec<IpAddr> = wanted
             .iter()
             .filter(|ip| !has.contains_key(ip))
@@ -150,7 +150,7 @@ impl Provider for AdGuardHome {
         }
         let mut again = Vec::new();
         for (ip, rewrites) in &has {
-            // One that is turned off is left as it is, and its address is not written again.
+            // A disabled one is left alone, and its address isn't written again.
             if rewrites
                 .iter()
                 .any(|rewrite| rewrite.enabled == Some(false))
@@ -160,8 +160,8 @@ impl Provider for AdGuardHome {
             if wanted.contains(ip) && rewrites.len() == 1 {
                 continue;
             }
-            // A delete takes every rewrite of a name and an answer as written: each way the
-            // address is written goes, and it is written again once when it is wanted.
+            // A delete removes every rewrite with that name and answer as written: every spelling
+            // of the address is removed, and it's written once more if wanted.
             let mut written: Vec<(&str, &str)> = rewrites
                 .iter()
                 .map(|r| (r.domain.as_str(), r.answer.as_str()))
@@ -182,7 +182,7 @@ impl Provider for AdGuardHome {
         if !changed {
             return Ok(());
         }
-        // Read back: the rewrites are listed as they are at once.
+        // Read back: the rewrites are listed as they are right away.
         let after = self.rewrites(name).await.map_err(|e| {
             e.while_doing(format_args!(
                 "reading the rewrites of {name} after the update"
@@ -209,12 +209,12 @@ mod tests {
         serve_counting(rewrites, &Arc::default())
     }
 
-    /// The server, counting in `writes` each rewrite it adds or deletes.
+    /// The server, counting each rewrite it adds or deletes in `writes`.
     fn serve_counting(rewrites: &Rewrites, writes: &Arc<Mutex<usize>>) -> Fake {
         let rewrites = Arc::clone(rewrites);
         let writes = Arc::clone(writes);
         Fake::start(move |request: Request| {
-            // "admin:secret", as HTTP's basic authentication writes it.
+            // "admin:secret", as HTTP basic authentication encodes it.
             if request.headers.get("authorization").map(String::as_str)
                 != Some("Basic YWRtaW46c2VjcmV0")
             {
@@ -244,7 +244,7 @@ mod tests {
                 "/control/rewrite/add" => {
                     *writes.lock().unwrap() += 1;
                     let (domain, answer) = pair();
-                    // An address it fails to take, as a server that is busy.
+                    // An address it fails to accept, like a busy server.
                     if answer == "2001:db8::bad" {
                         return Reply::text(500, "busy");
                     }
@@ -306,8 +306,8 @@ mod tests {
         let rewrites: Rewrites = Arc::default();
         {
             let mut has = rewrites.lock().unwrap();
-            // Another name, a wildcard over the name, the name to another name, one turned
-            // off, one address twice in two ways, and one that is not wanted.
+            // Another name, a wildcard over the name, the name pointing to another name, a disabled
+            // one, one address twice in two spellings, and one that isn't wanted.
             has.push(("other.lan".into(), "2001:db8::f".into(), None));
             has.push(("*.lan".into(), "2001:db8::9".into(), None));
             has.push(("nas.lan".into(), "elsewhere.lan".into(), None));
@@ -344,7 +344,7 @@ mod tests {
             "the one turned off is as it was"
         );
 
-        // Once right, the same addresses are no write.
+        // Once correct, the same addresses cause no write.
         *writes.lock().unwrap() = 0;
         adguard.set(&name, &wanted).await.unwrap();
         assert_eq!(*writes.lock().unwrap(), 0);
@@ -394,8 +394,7 @@ mod tests {
             error.contains("not an answer of AdGuard Home's API"),
             "{error}"
         );
-        // After several refusals it takes nothing from this address for a while, and says so
-        // in text.
+        // After several refused logins it blocks this address for a while, and says so in text.
         let blocked = Fake::start(|_| Reply::text(429, "auth: blocked for 14m55s"));
         let error = provider(&blocked.url(), Some("secret"))
             .set(&name, &addresses(&[]))

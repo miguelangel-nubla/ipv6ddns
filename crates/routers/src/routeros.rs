@@ -1,8 +1,8 @@
-//! MikroTik's RouterOS API: sentences of words over TCP, with TLS or without.
+//! MikroTik's RouterOS API: sentences of words over TCP, with or without TLS.
 //!
-//! A sentence is its words, each after its length, and an empty word at its end. A command is
-//! a sentence, as `/ip/arp/print`; its answer is a sentence for each row, `!re` with a word
-//! `=key=value` for each field, and `!done` at the end, or `!trap` with why it failed.
+//! A sentence is a list of words, each preceded by its length, ending with an empty word. A command
+//! is one sentence, such as `/ip/arp/print`. The answer is one `!re` sentence per row, with a word
+//! `=key=value` per field, then `!done`, or `!trap` with the reason it failed.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -16,42 +16,42 @@ use values::Secret;
 
 use crate::tls::{self, Fingerprint};
 
-/// How long the connection, with its TLS, may take.
+/// How long connecting, TLS included, may take.
 const CONNECT: Duration = Duration::from_secs(10);
-/// The longest word read: a field of a row is far less.
+/// The longest word read; a row's field is far shorter.
 const LONGEST_WORD: usize = 1 << 16;
-/// The most rows read of one command.
+/// The most rows read for one command.
 const MOST_ROWS: usize = 100_000;
-/// The most bytes read of one answer, its sentences and their words together: a router's
-/// table is far less, and a peer that sends without end is stopped long before memory is.
+/// The most bytes read for one answer, all its sentences and words together. A router's table is
+/// far smaller, and a peer that sends forever is stopped long before memory runs out.
 const LONGEST_ANSWER: usize = 16 << 20;
 
 /// A row of an answer: its fields.
 pub type Row = BTreeMap<String, String>;
 
-/// Where a router's API is, and as whom it is spoken with.
+/// Where a router's API is, and the user to log in as.
 #[derive(Debug)]
 pub struct RouterOs {
-    /// The host and its port, as `192.168.88.1:8728`.
+    /// The host and port, such as `192.168.88.1:8728`.
     pub address: String,
-    /// The host alone, which a certificate the system trusts must name.
+    /// The host alone, which must be named in a certificate the system trusts.
     pub host: String,
     pub username: String,
     pub password: Secret,
-    /// With TLS, and how the router's certificate is checked: none is without TLS.
+    /// Whether to use TLS, and how to check the router's certificate. `None` means no TLS.
     pub tls: Option<Option<Fingerprint>>,
 }
 
 trait Stream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
-/// A connection, logged in.
+/// A logged-in connection.
 pub struct Connection {
     stream: Box<dyn Stream>,
     address: String,
 }
 
-/// The length of a word, as it is written before it.
+/// Encodes the length of a word, as it is written before the word.
 fn length(length: usize) -> Vec<u8> {
     let n = length as u32;
     match n {
@@ -67,7 +67,7 @@ fn length(length: usize) -> Vec<u8> {
     }
 }
 
-/// A sentence, as it is sent.
+/// Encodes a sentence for sending.
 pub fn sentence(words: &[&str]) -> Vec<u8> {
     let mut bytes = Vec::new();
     for word in words {
@@ -95,12 +95,12 @@ async fn read_length<S: AsyncRead + Unpin + ?Sized>(stream: &mut S) -> std::io::
     for _ in 0..more {
         value = value << 8 | u32::from(stream.read_u8().await?);
     }
-    // Four bytes at the most fill the u32 and can't overflow it; what is read of that length
-    // is bounded by the answer's own limit, LONGEST_ANSWER, before it is kept.
+    // At most four bytes fill the u32, so it can't overflow. The length read is bounded by the
+    // answer's own limit, `LONGEST_ANSWER`, before anything is kept.
     Ok(value as usize)
 }
 
-/// Reads a sentence: its words.
+/// Reads a sentence's words.
 pub async fn read_sentence<S: AsyncRead + Unpin + ?Sized>(
     stream: &mut S,
 ) -> std::io::Result<Vec<String>> {
@@ -108,8 +108,8 @@ pub async fn read_sentence<S: AsyncRead + Unpin + ?Sized>(
     read_words(stream, &mut left).await
 }
 
-/// Reads a sentence, of no more than `left` bytes, and takes what it read from `left`. Each
-/// length counts as a byte, so that an answer of empty sentences ends too.
+/// Reads a sentence of at most `left` bytes, and subtracts what it read from `left`. Each length
+/// counts as a byte, so an answer of empty sentences still ends.
 async fn read_words<S: AsyncRead + Unpin + ?Sized>(
     stream: &mut S,
     left: &mut usize,
@@ -132,7 +132,7 @@ async fn read_words<S: AsyncRead + Unpin + ?Sized>(
     }
 }
 
-/// The fields of a row, of its words `=key=value`.
+/// The fields of a row, from its `=key=value` words.
 fn fields(words: &[String]) -> Row {
     words
         .iter()
@@ -184,7 +184,7 @@ impl RouterOs {
                     None => error,
                 },
             )?;
-        // A RouterOS older than 6.43 answers with a challenge in place of logging in.
+        // RouterOS older than 6.43 answers with a challenge instead of logging in.
         if answer.iter().any(|row| row.contains_key("ret")) {
             return Err(format!(
                 "{address} runs a RouterOS older than 6.43, whose login is not spoken: update the router"
@@ -195,7 +195,7 @@ impl RouterOs {
 }
 
 impl Connection {
-    /// Runs a command, and returns the rows of its answer.
+    /// Runs a command and returns the rows of its answer.
     pub async fn ask(&mut self, words: &[&str]) -> Result<Vec<Row>, String> {
         let command = words.first().copied().unwrap_or_default().to_string();
         let failed = |what: String| format!("{}: {command}: {what}", self.address);
@@ -224,7 +224,8 @@ impl Connection {
                     return match trap {
                         Some(why) => Err(failed(why)),
                         None => {
-                            // What a command returns with its end, as a login's challenge.
+                            // What a command returns along with its end, such as a login's
+                            // challenge.
                             let last = fields(rest);
                             if !last.is_empty() {
                                 rows.push(last);
@@ -233,7 +234,7 @@ impl Connection {
                         }
                     };
                 }
-                // The command failed: its end still comes.
+                // The command failed, but its end still comes.
                 "!trap" => {
                     let why = fields(rest).remove("message");
                     trap = Some(why.unwrap_or_else(|| "the router refused it".to_string()));
@@ -279,12 +280,12 @@ mod tests {
         );
     }
 
-    /// A router that takes one login, and answers each command with what `answers` says.
+    /// A router that accepts one login and answers each command as `answers` says.
     async fn router(password: &'static str) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap().to_string();
-        // Left to itself: the fake router lasts as long as the test's runtime. No code of the
-        // product spawns a task of its own.
+        // Not awaited: the fake router lives as long as the test's runtime. No product code spawns
+        // a task of its own.
         tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
             loop {
@@ -346,12 +347,12 @@ mod tests {
         assert_eq!(rows[1].get("mac-address"), None);
         let error = connection.ask(&["/ip/nothing"]).await.unwrap_err();
         assert_eq!(error, format!("{address}: /ip/nothing: no such command"));
-        // The connection still serves after a command that failed.
+        // The connection still works after a command that failed.
         assert_eq!(connection.ask(&["/ip/arp/print"]).await.unwrap().len(), 2);
     }
 
-    /// A router that speaks TLS with a certificate nobody signed, and takes any login. It
-    /// returns its address and its certificate.
+    /// A router that speaks TLS with a self-signed certificate and accepts any login. Returns its
+    /// address and its certificate.
     async fn tls_router() -> (String, Vec<u8>) {
         use rustls::pki_types::{CertificateDer, PrivateKeyDer};
         let made = rcgen::generate_simple_self_signed(vec!["router".to_string()]).unwrap();
@@ -404,7 +405,7 @@ mod tests {
             "{error}"
         );
 
-        // Without a fingerprint, a certificate nobody signed is not trusted.
+        // Without a fingerprint, a self-signed certificate is not trusted.
         let unpinned = RouterOs {
             tls: Some(None),
             ..client(&address, "secret")
@@ -422,7 +423,7 @@ mod tests {
         };
         tokio::spawn(async move {
             let _ = read_sentence(&mut far).await;
-            // One row of words of 64 KiB each, 20 MiB of them, and then its end.
+            // One row of 64 KiB words, 20 MiB in all, and then its end.
             let word = format!("={}={}", "k", "v".repeat(LONGEST_WORD - 3));
             let _ = far.write_all(&length(3)).await;
             let _ = far.write_all(b"!re").await;
@@ -448,7 +449,8 @@ mod tests {
             error,
             format!("{address} refused the login of admin: invalid user name or password (6)")
         );
-        // Port 1 is closed on any machine that runs the tests, so the refusal comes at once.
+        // Port 1 is closed on any machine that runs the tests, so the connection is refused at
+        // once.
         let nobody = client("127.0.0.1:1", "x").connect().await.err().unwrap();
         assert!(
             nobody.starts_with("127.0.0.1:1 can't be reached: "),

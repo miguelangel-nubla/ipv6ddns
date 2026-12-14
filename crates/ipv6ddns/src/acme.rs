@@ -1,9 +1,9 @@
-//! A certificate got from an authority that speaks ACME, as Let's Encrypt, by the DNS
-//! challenge: asked for when there is none, or the one there is not for every name of
-//! `acme.names`, and again once two thirds of its life have passed.
+//! A certificate from an ACME authority such as Let's Encrypt, over the DNS challenge. It is
+//! ordered when there is none, or when the existing one doesn't cover every name in `acme.names`,
+//! and again once two thirds of its lifetime have passed.
 //!
-//! What is got is written to the certificate's files, and read from them as any certificate
-//! is: there is one way a certificate comes to be shown.
+//! The result is written to the certificate's files and read back from them like any certificate,
+//! so there is only one way a certificate gets shown.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
@@ -26,16 +26,15 @@ use values::Fqdn;
 
 use crate::certs::Cert;
 
-/// How long after an attempt that failed the next is made.
+/// How long after a failed attempt the next one is made.
 const AGAIN: Duration = Duration::from_secs(3600);
-/// How long the zone's own servers are asked for the challenge's record before the authority
-/// is told to look anyway, and how long is waited where they can't be found.
+/// How long the zone's own servers are polled for the challenge record before the authority is told
+/// to check anyway, and how long to wait when they can't be found.
 const SETTLE: Duration = Duration::from_secs(120);
 const UNSEEN: Duration = Duration::from_secs(5);
-/// How long after the zone could not tell its name the names of a certificate there are
-/// compared again.
+/// How long after the zone failed to report its name the certificate's names are compared again.
 const AGAIN_NAMES: Duration = Duration::from_secs(60);
-/// The file of the account's key, beside the certificate.
+/// The account key's file, beside the certificate.
 const ACCOUNT: &str = config::ACME_ACCOUNT_KEY;
 
 fn seconds_now() -> u64 {
@@ -44,8 +43,8 @@ fn seconds_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// Writes a file whole, or not at all, for its owner alone: beside it first, and then in its
-/// place.
+/// Writes a file completely or not at all, readable by its owner only: first beside it, then moved
+/// into place.
 pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut beside = file.as_os_str().to_owned();
@@ -59,14 +58,14 @@ pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
         written.sync_all()
     });
     let result = written.and_then(|()| std::fs::rename(&beside, file));
-    // What failed leaves nothing beside.
+    // A failure leaves nothing behind.
     if result.is_err() {
         let _ = std::fs::remove_file(&beside);
     }
     result
 }
 
-/// A private key in PEM, as `openssl` writes one.
+/// A private key in PEM, as `openssl` writes it.
 fn pem(der: &[u8]) -> String {
     use base64::Engine;
     let text = base64::engine::general_purpose::STANDARD.encode(der);
@@ -79,8 +78,9 @@ fn pem(der: &[u8]) -> String {
     pem
 }
 
-/// The account's key, of its file: a key in PEM, or the account as ipv6ddns wrote it before,
-/// with its directory, whose key alone is taken. Whether it was of that older form is told too.
+/// The account key from its file: a PEM key, or the account as older versions of ipv6ddns wrote it,
+/// with its directory, of which only the key is used. Also returns whether it was in that older
+/// form.
 fn read_key(text: &str) -> Result<(PrivatePkcs8KeyDer<'static>, bool), String> {
     if text.trim_start().starts_with('{') {
         let credentials: AccountCredentials =
@@ -92,8 +92,8 @@ fn read_key(text: &str) -> Result<(PrivatePkcs8KeyDer<'static>, bool), String> {
         .map_err(|error| format!("no private key in PEM: {error}"))
 }
 
-/// The account's key, of the file beside the certificate: made the first time. The key alone
-/// is kept: the account is that of the key at the directory configured, whichever it is.
+/// The account key, from the file beside the certificate, created the first time. Only the key is
+/// kept: the account is whichever one that key has at the configured directory.
 fn account_key(folder: &Path) -> Result<PrivatePkcs8KeyDer<'static>, String> {
     let file = folder.join(ACCOUNT);
     let keep = |key: &PrivatePkcs8KeyDer<'_>| {
@@ -117,8 +117,8 @@ fn account_key(folder: &Path) -> Result<PrivatePkcs8KeyDer<'static>, String> {
     }
 }
 
-/// The account of the key at `acme.directory`: found, or made there, and given the address of
-/// `acme.email`, or none.
+/// The key's account at `acme.directory`: found or created there, with the `acme.email` address, or
+/// none.
 async fn account(settings: &config::Acme, folder: &Path) -> Result<Account, String> {
     let builder = match &settings.root {
         Some(root) => Account::builder_with_root(root).map_err(|error| {
@@ -162,20 +162,20 @@ async fn account(settings: &config::Acme, folder: &Path) -> Result<Account, Stri
     Ok(account)
 }
 
-/// The file beside the certificate that says the directory it was got from.
+/// The file beside the certificate that records which directory it came from.
 fn directory_file(files: &config::Certificate) -> PathBuf {
     let mut file = files.certificate.as_os_str().to_owned();
     file.push(".directory");
     PathBuf::from(file)
 }
 
-/// Whether the certificate there was got from that directory, as the file written beside it
-/// says. One without that file was got before it was written, from a directory not known.
+/// Whether the certificate there came from that directory, as the file beside it says. One without
+/// that file predates it, from an unknown directory.
 fn got_from(files: &config::Certificate, directory: &str) -> bool {
     std::fs::read_to_string(directory_file(files)).is_ok_and(|text| text.trim() == directory)
 }
 
-/// The servers the system asks, of its own configuration.
+/// The servers the system queries, from its own configuration.
 fn system_resolvers() -> Vec<SocketAddr> {
     let Ok(text) = std::fs::read_to_string("/etc/resolv.conf") else {
         return Vec::new();
@@ -201,7 +201,7 @@ fn question(name: &Name, kind: RecordType, recursion: bool) -> Message {
     message
 }
 
-/// Asks the first of those servers that answers.
+/// Queries the first of those servers that answers.
 async fn ask_any(servers: &[SocketAddr], message: &Message) -> Option<Message> {
     for server in servers {
         if let Ok(answer) = crate::forward::ask(*server, message).await {
@@ -211,7 +211,7 @@ async fn ask_any(servers: &[SocketAddr], message: &Message) -> Option<Message> {
     None
 }
 
-/// The zone's own name servers, found by the system's resolver.
+/// The zone's own name servers, found through the system resolver.
 async fn servers_of(zone: &Fqdn) -> Vec<SocketAddr> {
     let system = system_resolvers();
     let Ok(origin) = Name::from_ascii(zone.with_dot()) else {
@@ -241,9 +241,9 @@ async fn servers_of(zone: &Fqdn) -> Vec<SocketAddr> {
     found
 }
 
-/// Waits until the zone's own servers answer the challenges' records: the authority asks
-/// them, and one asked too early fails the order. Servers that don't answer are not waited
-/// for, and after two minutes the authority is told anyway.
+/// Waits until the zone's own servers answer the challenge records: the authority queries them, and
+/// checking too early fails the order. Servers that don't answer aren't waited for, and after two
+/// minutes the authority is told to check anyway.
 async fn settled(zone: &Fqdn, records: &BTreeMap<Fqdn, BTreeSet<String>>) {
     let servers = servers_of(zone).await;
     if servers.is_empty() {
@@ -288,7 +288,7 @@ async fn settled(zone: &Fqdn, records: &BTreeMap<Fqdn, BTreeSet<String>>) {
     }
 }
 
-/// The zone, and the names of `acme.names` in full.
+/// The zone, and the full names from `acme.names`.
 async fn names_of(
     settings: &config::Acme,
     provider: &Arc<dyn Provider>,
@@ -307,8 +307,8 @@ async fn names_of(
     Ok((zone, names))
 }
 
-/// The first of the names that a certificate is not for, of the names it has: a wildcard of
-/// the names is the certificate's own wildcard, and not the name above it.
+/// The first of the names a certificate doesn't cover. A wildcard among the names must be the
+/// certificate's own wildcard, not the name above it.
 fn not_for<'a>(has: &[String], names: &'a [Fqdn]) -> Option<&'a Fqdn> {
     names.iter().find(|name| {
         let name = name.to_string();
@@ -317,16 +317,16 @@ fn not_for<'a>(has: &[String], names: &'a [Fqdn]) -> Option<&'a Fqdn> {
     })
 }
 
-/// The file of the challenges an attempt wrote, beside the certificate: there while they may
-/// be at the zone, so that a run stopped before it removed them removes them at its next.
+/// The file of the challenges an attempt wrote, beside the certificate. It exists while they may
+/// still be in the zone, so a run stopped before removing them removes them next time.
 fn challenges_file(files: &config::Certificate) -> PathBuf {
     let mut file = files.certificate.as_os_str().to_owned();
     file.push(".challenges");
     PathBuf::from(file)
 }
 
-/// Removes the challenges' values from their names, and their file once all are: others'
-/// values stay. One that can't be removed is said, and stays in the file for the next attempt.
+/// Removes the challenge values from their names, and their file once all are gone; other writers'
+/// values stay. One that can't be removed is logged, and stays in the file for the next attempt.
 async fn remove(
     name: &str,
     file: &Path,
@@ -352,8 +352,8 @@ async fn remove(
     removed
 }
 
-/// Removes the challenges an attempt before left at the zone, as one that was stopped, or
-/// could not remove them, does: none, without their file.
+/// Removes challenges a previous attempt left in the zone, because it was stopped or couldn't
+/// remove them. Nothing without their file.
 async fn remove_left(
     name: &str,
     files: &config::Certificate,
@@ -389,8 +389,8 @@ async fn remove_left(
     Ok(())
 }
 
-/// Gets a certificate, and writes it to its files. When `stop` comes first, the challenges
-/// written are removed before it returns.
+/// Obtains a certificate and writes it to its files. If `stop` comes first, the challenges written
+/// are removed before returning.
 async fn get(
     name: &str,
     settings: &config::Acme,
@@ -416,8 +416,8 @@ async fn get(
         order = account.new_order(&new_order) => order.map_err(|error| format!("the authority did not take the order: {error}"))?,
     };
 
-    // What each challenge's name must have: a name and its wildcard have one name, and two
-    // values.
+    // What each challenge name must hold: a name and its wildcard share one challenge name, with
+    // two values.
     let mut records: BTreeMap<Fqdn, BTreeSet<String>> = BTreeMap::new();
     let asked = async {
         let mut authorizations = order.authorizations();
@@ -445,8 +445,8 @@ async fn get(
         () = stop.cancelled() => return Err(stopped()),
         asked = asked => asked?,
     }
-    // They are kept before any is written, so that every end removes them: an error after
-    // some are written, a stop, or the end of the process, at its next start.
+    // Saved before any is written, so every ending removes them: an error after some were written,
+    // a stop, or the process ending (at its next start).
     let file = challenges_file(files);
     if !records.is_empty() {
         let kept: BTreeMap<String, &BTreeSet<String>> = records
@@ -511,14 +511,14 @@ async fn get(
         () = stop.cancelled() => Err(stopped()),
         written = written => written,
     };
-    // The challenges are removed, whether or not they were found, or all written.
+    // The challenges are removed whether or not they were found, or all written.
     if !records.is_empty() {
         remove(name, &file, &records, provider).await;
     }
     let (key, chain) = written?;
-    // The key first: a certificate without its key is shown to no one. The directory after
-    // it: a certificate without it is asked for again at the next start. The directory can
-    // fail alone only where its name is something else than a file, in a folder just written.
+    // The key first: a certificate without its key is shown to no one. Then the directory file: a
+    // certificate without it is ordered again at the next start. The directory file can fail on its
+    // own only if something other than a file has its name, in a folder just written.
     std::fs::create_dir_all(folder)
         .and_then(|()| write_whole(&files.key, &key))
         .and_then(|()| write_whole(&files.certificate, &chain))
@@ -526,21 +526,21 @@ async fn get(
         .map_err(|error| format!("the certificate can't be written to {}: {error}. Is state_dir a folder ipv6ddns can write?", files.certificate.display()))
 }
 
-/// When a certificate is asked for again: once two thirds of its life have passed.
+/// When a certificate is renewed: once two thirds of its lifetime have passed.
 fn due(not_before: i64, not_after: i64) -> u64 {
     let life = (not_after - not_before).max(0);
     u64::try_from(not_before + life * 2 / 3).unwrap_or(0)
 }
 
-/// When a certificate is asked for, `at`, once the last attempt got one at `got_at`: not
-/// before an hour after. A certificate just got is due at once only when the clock is ahead of
-/// the authority's by more than two thirds of its life, and asking again then would get
-/// another as soon as it is got, until the authority's limits refuse.
+/// When a certificate is due, given `at`, once the last attempt obtained one at `got_at`: no sooner
+/// than an hour later. A fresh certificate is due at once only when the clock is ahead of the
+/// authority's by more than two thirds of its lifetime, and renewing then would get another as soon
+/// as one arrives, until the authority's rate limits refuse.
 fn not_again_before(at: u64, got_at: Option<u64>) -> u64 {
     got_at.map_or(at, |got| at.max(got + AGAIN.as_secs()))
 }
 
-/// Keeps a certificate: gets it when there is none, and again when it is due, until `stop`.
+/// Keeps a certificate: obtains it when there is none, and again when due, until `stop`.
 pub async fn run(
     certificate: Arc<Cert>,
     files: config::Certificate,
@@ -551,14 +551,14 @@ pub async fn run(
         return;
     };
     let name = certificate.name.clone();
-    // What a run before left at the zone, whether or not one is due.
+    // Whatever a previous run left in the zone, whether or not a renewal is due.
     if let Err(error) = remove_left(&name, &files, &provider).await {
         warn!(certificate = %name, "certificate {name}: {error}. It is tried again at the next attempt");
     }
-    // Whether the one there was compared with acme.names and acme.directory: once, as they
-    // change only with the configuration, which a restart reads.
+    // Whether the existing one was compared with acme.names and acme.directory. Done once, since
+    // they change only with the configuration, which a restart reads.
     let mut compared = false;
-    // When the last attempt got one: see `not_again_before`.
+    // When the last attempt obtained one: see `not_again_before`.
     let mut got_at: Option<u64> = None;
     loop {
         let now = seconds_now();
@@ -568,9 +568,9 @@ pub async fn run(
             .unwrap_or_else(PoisonError::into_inner)
             .next_attempt;
         let at = match (certificate.shown(), next_attempt) {
-            // An attempt that failed is made again when it said, whatever the certificate.
+            // A failed attempt is retried when scheduled, whatever the certificate.
             (_, Some(next)) => next,
-            // One of another authority, as its staging directory, is not the one asked for.
+            // One from another directory, such as staging, is not the one configured.
             (Some(_), None) if !compared && !got_from(&files, &settings.directory) => {
                 compared = true;
                 info!(certificate = %name, "certificate {name}: the one there was not got from {}, as acme.directory says, or from a directory not known: it is asked for again now", settings.directory);
@@ -620,14 +620,15 @@ pub async fn run(
                 getting.next_attempt = None;
                 got_at = Some(seconds_now());
                 drop(getting);
-                // Read now, and not at the next look at its files.
+                // Read now, not at the next check of its files.
                 certificate.renew();
                 match certificate.shown() {
                     Some(shown) => {
                         info!(certificate = %name, "certificate {name}: it is got, for {}, until {}", shown.names.join(", "), crate::report::date(shown.not_after))
                     }
-                    // Not in practice: the authority's chain and rcgen's key read back. The one
-                    // shown before is due when it was, and an hour after this at the soonest.
+                    // Doesn't happen in practice: the authority's chain and rcgen's key read back.
+                    // The previous certificate is due when it was, and no sooner than an hour from
+                    // now.
                     None => {
                         warn!(certificate = %name, "certificate {name}: it was got, and its files don't read")
                     }
@@ -695,8 +696,8 @@ mod tests {
         );
     }
 
-    /// A certificate of those names, got by acme of others, from an authority that is not
-    /// there: an attempt fails at once. It was got from that directory, as written beside it.
+    /// A certificate for those names, obtained by another ACME client from an authority that isn't
+    /// there, so an attempt fails at once. The file beside it says it came from that directory.
     fn of_acme(of: &str, has: &[&str], names: &[&str]) -> (Arc<Cert>, config::Certificate) {
         let mut files = write(&folder(of), "fullchain", has);
         let directory = "http://127.0.0.1:1/directory";
@@ -746,7 +747,7 @@ mod tests {
         let folder = folder("acme-account");
         let file = folder.join(ACCOUNT);
         let _ = std::fs::remove_file(&file);
-        // Made the first time, in PEM, as Go's ipv6ddns wrote it, in a folder made for it.
+        // Created the first time, in PEM, as the Go version of ipv6ddns wrote it, in a new folder.
         let made = account_key(&folder.join("not-yet")).unwrap();
         #[cfg(unix)]
         {
@@ -762,8 +763,8 @@ mod tests {
         assert!(text.starts_with("-----BEGIN PRIVATE KEY-----\n"), "{text}");
         assert_eq!(account_key(&folder).unwrap(), made, "and read again");
 
-        // The account as an older version kept it, with its directory: its key is taken, and
-        // kept alone.
+        // The account as an older version kept it, with its directory: its key is used, and kept on
+        // its own.
         use base64::Engine;
         let der = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(made.secret_pkcs8_der());
         let older = serde_json::json!({
@@ -839,7 +840,7 @@ mod tests {
             );
         };
 
-        // A provider that fails keeps the file, for the next attempt.
+        // A failing provider keeps the file for the next attempt.
         write_left();
         *kept.fails.lock().unwrap() = true;
         assert!(
@@ -881,7 +882,7 @@ mod tests {
             .unwrap();
     }
 
-    /// A provider that can't tell its zone's name, counting each time it is asked.
+    /// A provider that can't report its zone's name, counting each request.
     #[derive(Default)]
     struct Nameless(std::sync::atomic::AtomicUsize);
 
@@ -926,7 +927,7 @@ mod tests {
     #[test]
     fn a_certificate_just_got_is_not_asked_for_again_within_the_hour_whatever_the_clock() {
         let now: u64 = 10_000_000;
-        // Got at now, of ninety days, by a clock seventy days ahead: due fifty days ago.
+        // Obtained now, valid ninety days, with a clock seventy days ahead: due fifty days ago.
         let day: u64 = 86400;
         let at = due((now - 70 * day) as i64, (now + 20 * day) as i64);
         assert!(at < now);
@@ -945,7 +946,7 @@ mod tests {
 
     #[test]
     fn a_certificate_is_asked_for_again_once_two_thirds_of_its_life_have_passed() {
-        // One of ninety days, thirty days before its end.
+        // A ninety-day certificate, thirty days before it expires.
         let day = 86400;
         assert_eq!(due(1_000_000, 1_000_000 + 90 * day), 1_000_000 + 60 * 86400);
         assert_eq!(
@@ -991,7 +992,7 @@ mod tests {
         write_whole(&file, "two").unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
 
-        // Over a folder: it fails, and the folder stays with what it has.
+        // Over a folder: it fails, and the folder keeps its contents.
         let over = folder.join("over");
         std::fs::create_dir_all(&over).unwrap();
         std::fs::write(over.join("inside"), "kept").unwrap();

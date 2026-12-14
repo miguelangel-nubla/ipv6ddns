@@ -1,30 +1,31 @@
-//! A YAML file, read into a tree of values: the first step of reading a configuration.
+//! Parses YAML into a tree of values: the first step of loading a configuration.
 //!
-//! The tree is what the secrets are expanded in, and what the types are then read from, so a
-//! secret's text is never read as YAML.
+//! Secrets are expanded in the tree, and the types are then read from it, so a secret's text is
+//! never parsed as YAML.
 
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use serde_saphyr::{DuplicateKeyPolicy, Options};
 
-/// Why a text is not the YAML of a configuration.
+/// Why a text is not valid configuration YAML.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct YamlError {
-    /// The line the problem is at, from 1, when the reader tells.
+    /// The problem's line, from 1, when the parser reports it.
     pub line: Option<u64>,
     pub message: String,
 }
 
 /// Reads YAML into a tree.
 ///
-/// - A key written twice in a map is an error: one of the two would be lost without a word. So
-///   is a key written once as a number and once in quotes, as `8` and `"8"`, which the tree
-///   would hold as one.
-/// - It is YAML 1.2: `yes`, `no`, `on` and `off` are words, not true and false.
-/// - The keys of a map stay in the order they are written in.
+/// - A key written twice in a map is an error, since one would be silently lost. So is a key
+///   written once as a number and once quoted, such as `8` and `"8"`, which the tree would
+///   merge into one.
+/// - It is YAML 1.2: `yes`, `no`, `on` and `off` are strings, not booleans.
+/// - A map's keys keep their written order.
 ///
-/// Aliases are expanded as the reader's defaults allow. The file is written by the owner of the
-/// machine, who could as well write it long, so it is not where a stranger fills the memory.
+/// Aliases are expanded within the parser's default limits. The file is written by the
+/// machine's owner, who could just as well write it out in full, so it is no memory-exhaustion
+/// risk.
 pub fn tree(text: &str) -> Result<Value, YamlError> {
     let mut options = Options::default();
     options.duplicate_keys = DuplicateKeyPolicy::Error;
@@ -40,8 +41,8 @@ pub fn tree(text: &str) -> Result<Value, YamlError> {
         })
 }
 
-/// A tree read as `Value` is, but a map's keys compared as the text they become: the reader
-/// tells `8` from `"8"`, where the tree has the one key "8" and would keep the later alone.
+/// A tree like `Value`, but with map keys compared as the text they become: the parser tells
+/// `8` from `"8"`, while the tree has one key "8" and would keep only the later value.
 struct Tree(Value);
 
 impl<'de> Deserialize<'de> for Tree {
@@ -125,7 +126,7 @@ mod tests {
     fn a_key_written_twice_under_a_merge_is_an_error_too() {
         let text = "base: &base\n  ttl: 60\nzone:\n  <<: *base\n  name: a\n  name: b\n";
         assert!(tree(text).is_err());
-        // What a merge brings, and the map then says itself, is no key twice: the map's wins.
+        // A key from a merge that the map also sets itself isn't a duplicate: the map's wins.
         let merged =
             tree("base: &base\n  ttl: 60\n  name: a\nzone:\n  <<: *base\n  name: b\n").unwrap();
         assert_eq!(merged["zone"], json!({"ttl": 60, "name": "b"}));
@@ -145,7 +146,7 @@ mod tests {
                 "{error:?}"
             );
         }
-        // Inside a list, each map is its own.
+        // Inside a list, each map is checked on its own.
         let value = tree("a:\n  - 8: 1\n  - \"8\": 2\n").unwrap();
         assert_eq!(value, json!({"a": [{"8": 1}, {"8": 2}]}));
     }
@@ -194,7 +195,7 @@ mod tests {
             json!("00:11:22:33:44:55"),
             "a MAC address is a word"
         );
-        // Said here so that a change of the reader's is seen: what each of these is read as.
+        // Pinned here so a change in the parser shows: what each of these is read as.
         assert!(
             value["a"].is_number(),
             "a number, whatever its zero: quote it to write a word"

@@ -7,17 +7,17 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A DNS name in full, as `nas.example.com`: in lower case, as DNS tells no case apart, and
-/// without the dot at its end. Its first label can be `*`, of a wildcard. Names are in the order
-/// of [`order`]: a name before the names under it.
+/// A fully qualified DNS name, such as `nas.example.com`: lower case, since DNS ignores case,
+/// and without the trailing dot. Its first label can be `*`, for a wildcard. Names sort by
+/// [`order`]: a name before the names under it.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Fqdn(Arc<str>);
 
-/// Two DNS names in the order of their tree: label by label from the last, as DNSSEC's
-/// canonical order (RFC 4034, 6.1), so that a name comes before the names under it, and the
-/// names under one come together. Each label is in [`natural`](crate::natural) order, a
-/// number by its value: `example.com`, `2.a.example.com`, `10.a.example.com`, `b.example.com`.
-/// A wildcard, `*`, comes before the other names at its level. Only the same text is equal.
+/// Compares two DNS names in tree order: label by label from the last, like DNSSEC's canonical
+/// order (RFC 4034, 6.1), so a name comes before the names under it and those stay together.
+/// Labels compare in [`natural`](crate::natural) order, numbers by value: `example.com`,
+/// `2.a.example.com`, `10.a.example.com`, `b.example.com`. A wildcard, `*`, comes first at its
+/// level. Only identical text is equal.
 pub fn order(a: &str, b: &str) -> Ordering {
     let (mut x, mut y) = (a.rsplit('.'), b.rsplit('.'));
     loop {
@@ -93,7 +93,7 @@ impl Fqdn {
         &self.0
     }
 
-    /// The name with the dot at its end, as a DNS message or a provider's API may want it.
+    /// The name with a trailing dot, as a DNS message or a provider's API may want it.
     pub fn with_dot(&self) -> String {
         format!("{}.", self.0)
     }
@@ -107,8 +107,7 @@ impl Fqdn {
         self.relative_to(zone).is_some()
     }
 
-    /// The name without the zone at its end: empty, of the zone itself. None, of a name that
-    /// is not of the zone.
+    /// The name relative to `zone`: empty for the zone itself, `None` for a name outside it.
     pub fn relative_to(&self, zone: &Fqdn) -> Option<&str> {
         if self == zone {
             return Some("");
@@ -116,8 +115,8 @@ impl Fqdn {
         self.0.strip_suffix(&*zone.0)?.strip_suffix('.')
     }
 
-    /// The name `relative` of this zone: `nas` of `example.com` is `nas.example.com`, and the
-    /// empty one is the zone itself.
+    /// The full name of `relative` in this zone: `nas` in `example.com` is `nas.example.com`,
+    /// and an empty name is the zone itself.
     pub fn child(&self, relative: &str) -> Result<Fqdn, ParseFqdnError> {
         let relative = relative.trim_end_matches('.');
         if relative.is_empty() {
@@ -134,7 +133,7 @@ impl Fqdn {
 impl FromStr for Fqdn {
     type Err = ParseFqdnError;
 
-    /// With or without the dot at its end, in either case.
+    /// With or without the trailing dot, in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let text = text.strip_suffix('.').unwrap_or(text);
         if text.is_empty() {

@@ -1,7 +1,7 @@
-//! Which addresses of which hosts a task takes.
+//! Which hosts' addresses a task takes.
 //!
 //! A task has a list of filters, and takes an address that any of them matches. A filter
-//! matches an address when everything it says holds.
+//! matches an address when all of its rules hold.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -180,9 +180,9 @@ pub struct InstancePattern(Vec<char>);
 impl InstancePattern {
     pub fn matches(&self, name: &str) -> bool {
         let name: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
-        // Glob matching with the last star to go back to. Each step moves on in the name or
-        // moves that star's start on, so it is at most the name's length times the pattern's,
-        // of 63 letters at the most, however many stars there are.
+        // Glob matching that backtracks to the last star only. Each step advances in the name or
+        // moves that star's start forward, so the cost is at most the name's length times the
+        // pattern's (63 characters at most), however many stars there are.
         let pattern = &self.0;
         let (mut p, mut n) = (0, 0);
         let mut star: Option<(usize, usize)> = None;
@@ -434,7 +434,7 @@ impl MacPattern {
             .all(|((byte, value), mask)| byte & mask == value & mask)
     }
 
-    /// The one MAC it is, of a pattern without a mask.
+    /// The single MAC of a pattern without a mask.
     pub fn exact(&self) -> Option<Mac> {
         (self.mask == [0xff; 6]).then(|| Mac::new(self.value))
     }
@@ -472,8 +472,8 @@ pub struct MaskedAddress {
 }
 
 impl MaskedAddress {
-    // An address of IPv4 mapped in IPv6 is never seen here as IPv6: whatever tells of a host
-    // makes it IPv4 first (`to_canonical`), so it is compared with a mask of IPv4.
+    // An IPv4-mapped IPv6 address never arrives here as IPv6: every reporter converts it to IPv4
+    // first (`to_canonical`), so it is compared with an IPv4 mask.
     pub fn matches(&self, address: IpAddr) -> bool {
         match (address, self.value, self.mask) {
             (IpAddr::V6(a), IpAddr::V6(value), IpAddr::V6(mask)) => {
@@ -642,21 +642,21 @@ impl SeenBy {
                         }))
                     && on(interface.as_ref())
             }
-            // That an address is this machine's own is `self`, not a way it was seen.
+            // Being this machine's own address is `self`, not a way of being seen.
             Origin::Own { .. } => false,
         }
     }
 }
 
 impl Filter {
-    /// Whether the filter takes this address of this host: when it has no reason to leave it.
+    /// Whether the filter takes this host's address: when it has no reason to leave it.
     pub fn matches(&self, host: &Host, address: &Address) -> bool {
         self.refusal(host, address).is_none()
     }
 
-    /// Why the filter leaves this address of this host: the first of its rules that doesn't
-    /// hold, in the order it tests them. None, when it takes the address. [`Filter::matches`]
-    /// is this, so the reason given is always the filter's own.
+    /// Why the filter leaves this host's address: the first rule that fails, in test order.
+    /// `None` when it takes the address. [`Filter::matches`] uses this, so the reason given is
+    /// always the one the filter acted on.
     pub fn refusal(&self, host: &Host, address: &Address) -> Option<Refusal> {
         let mac = host.mac;
         if !(self.mac.is_empty() || self.mac.iter().any(|pattern| pattern.matches(mac))) {
@@ -682,8 +682,8 @@ impl Filter {
         self.address.refusal(mac, address)
     }
 
-    /// The MACs whose stable IPv6 address, the one made of the MAC, the filter asks for: those
-    /// it names one by one, when it asks for the kind `eui64`. Solicitation asks for them.
+    /// The MACs whose stable, MAC-derived IPv6 address the filter wants: those it names
+    /// individually, when it asks for the kind `eui64`. Solicitation probes for them.
     pub fn solicited(&self) -> impl Iterator<Item = Mac> {
         let eui64 = self
             .address
@@ -709,8 +709,8 @@ impl AddressFilter {
         if !families.contains(&family) {
             return Some(Refusal::Family(family));
         }
-        // An address that works on its own link alone is in no record unless the filter asks for
-        // it by its kind: a name with it would be of no use to anyone on another link.
+        // A link-local address goes in no record unless the filter asks for that kind: a name with
+        // it would be useless to anyone on another link.
         let asks_link_local = self
             .kinds
             .iter()
@@ -725,9 +725,9 @@ impl AddressFilter {
         {
             return Some(Refusal::Kind(*rule));
         }
-        // An address of a network on its way out is in no record unless the filter asks for it
-        // by its kind: after the provider gives another prefix nothing reaches it from outside,
-        // and the hosts no longer use it for what they start.
+        // An address in a deprecated network goes in no record unless the filter asks for that
+        // kind: once the provider hands out a new prefix, nothing outside reaches it, and hosts no
+        // longer use it for new connections.
         let asks_deprecated = self
             .kinds
             .iter()
@@ -743,7 +743,7 @@ impl AddressFilter {
         {
             return Some(Refusal::Prefix(prefix));
         }
-        // Every rule of a filter must hold: one or another is a filter for each.
+        // Every rule of a filter must hold; for "either", write a filter for each.
         if let Some(masked) = self.mask.iter().find(|masked| !masked.matches(ip)) {
             return Some(Refusal::Mask(*masked));
         }
@@ -763,38 +763,38 @@ impl AddressFilter {
     }
 }
 
-/// Why a filter leaves an address: the rule of it that doesn't hold.
+/// Why a filter leaves an address: the rule that fails.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refusal {
-    /// The host's MAC is none of `mac`.
+    /// The host's MAC isn't in `mac`.
     Mac,
-    /// The host's MAC is not of the kind the rule asks, or is of the kind it refuses.
+    /// The host's MAC isn't of the required kind, or is of an excluded kind.
     MacType(MacTypeRule),
-    /// `self` asks for this machine's own addresses (true), or for all but those (false).
+    /// `self` asks for only this machine's addresses (true), or all others (false).
     Own(bool),
-    /// The host offers no service of `service`.
+    /// The host offers none of the `service` services.
     Service,
-    /// The address is of this family, which `family` leaves.
+    /// The address is of this family, which `family` excludes.
     Family(Family),
-    /// The address is of its link alone, and `type` doesn't ask for `link_local`.
+    /// The address is link-local, and `type` doesn't ask for `link_local`.
     LinkLocal,
-    /// The address is not of the kind the rule asks, or is of the kind it refuses.
+    /// The address isn't of the required kind, or is of an excluded kind.
     Kind(KindRule),
-    /// The address's network is on its way out, and `type` doesn't ask for `deprecated`.
+    /// The address's network is deprecated, and `type` doesn't ask for `deprecated`.
     Deprecated,
     /// The address is outside `prefix`.
     Prefix(Prefix),
-    /// The address's bits are not those of this `mask`.
+    /// The address doesn't match this `mask`.
     Mask(MaskedAddress),
-    /// The address was never seen in this way of `seen`.
+    /// The address was never seen this way, required by `seen`.
     NotSeen(SeenBy),
-    /// The address was seen in this way of `not_seen`.
+    /// The address was seen this way, excluded by `not_seen`.
     Seen(SeenBy),
 }
 
 impl Refusal {
-    /// How far the filter got before it left the address: the later its rule, the nearer it
-    /// came to taking it.
+    /// How far the filter got before leaving the address: the later the rule, the closer it came
+    /// to taking it.
     pub fn stage(&self) -> u8 {
         match self {
             Self::Mac => 0,
@@ -828,7 +828,7 @@ fn kind_name(kind: Kind) -> &'static str {
 }
 
 impl fmt::Display for Refusal {
-    /// In a few words, with the rule of the filter that leaves the address.
+    /// A short description naming the rule that left the address.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Mac => f.write_str("its MAC is none of mac"),
@@ -868,7 +868,7 @@ impl fmt::Display for MaskedAddress {
 }
 
 impl fmt::Display for SeenBy {
-    /// As `by ndp, answered, on eth0`, or `reported by mikrotik from leases`.
+    /// Such as `by ndp, answered, on eth0`, or `reported by mikrotik from leases`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut parts: Vec<String> = Vec::new();
         if let Some(reported) = &self.reported {
@@ -906,9 +906,9 @@ impl fmt::Display for SeenBy {
     }
 }
 
-/// The names of the kinds the address of the host of that MAC is of, as a filter's `type`
-/// writes them, in the order of the list of kinds: `global`, `private`, `ula`, `cgnat`,
-/// `link_local`, `eui64`, `random`, `temporary`, `deprecated`. The same test as a filter's.
+/// The kinds of this address of the host with that MAC, named as in a filter's `type`, in
+/// this order: `global`, `private`, `ula`, `cgnat`, `link_local`, `eui64`, `random`,
+/// `temporary`, `deprecated`. It uses the same test as a filter.
 pub fn kinds_of(mac: Mac, address: &Address) -> Vec<&'static str> {
     KINDS
         .iter()
@@ -917,7 +917,7 @@ pub fn kinds_of(mac: Mac, address: &Address) -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether the address of the host of that MAC is of the kind.
+/// Whether this address of the host with that MAC is of the kind.
 pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
     match (kind, address.ip) {
         (Kind::LinkLocal, IpAddr::V6(v6)) => v6.is_unicast_link_local(),
@@ -925,9 +925,9 @@ pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
         (Kind::Ula, IpAddr::V6(v6)) => v6.is_unique_local(),
         (Kind::Private, IpAddr::V4(v4)) => v4.is_private(),
         (Kind::Cgnat, IpAddr::V4(v4)) => v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64,
-        // What every network routes: 2000::/3 of IPv6, and of IPv4 what is of no network set apart.
-        // The ranges of benchmarks (198.18.0.0/15), 192.0.0.0/24 and IPv6's 2001:db8::/32 count
-        // as global: no host of a network has them, and `global` is said of addresses seen there.
+        // Globally routed: 2000::/3 for IPv6, and for IPv4 anything outside the reserved ranges.
+        // The benchmarking range (198.18.0.0/15), 192.0.0.0/24 and IPv6's 2001:db8::/32 count as
+        // global: no real host has them, and addresses seen in them are called `global`.
         (Kind::Global, IpAddr::V6(v6)) => v6.octets()[0] & 0xe0 == 0x20,
         (Kind::Global, IpAddr::V4(v4)) => {
             let o = v4.octets();
@@ -949,11 +949,11 @@ pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
     }
 }
 
-/// A list, or one value alone, which is the list of it.
+/// A list, or a single value as a one-item list.
 fn one_or_many<'de, D: Deserializer<'de>, T: de::DeserializeOwned>(
     deserializer: D,
 ) -> Result<Vec<T>, D::Error> {
-    // By the value's shape, so that what is wrong with an item is said in the item's own words.
+    // Dispatch on the value's shape, so an item's error is reported in the item's own terms.
     match serde_json::Value::deserialize(deserializer)? {
         serde_json::Value::Array(items) => items
             .into_iter()

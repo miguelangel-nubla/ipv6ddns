@@ -1,27 +1,28 @@
-//! Dynamic updates at work: each key's permissions, and where what it changes goes.
+//! Dynamic updates in action: each key's permissions, and where its changes go.
 //!
-//! - A challenge goes to the provider of its zone, as TXT records: each value added to, or
-//!   removed from, what the name has there, so that another writer's values stay.
-//! - The addresses of a name go to a push source: an update changes what the source has,
-//!   whoever sent it, and what the update doesn't name stays.
-//! - The names of the hosts of a zone go to the discovery, each to the host of its address.
-//!   A name lasts a lease after its DHCP server last sent it, unless the server deletes it
-//!   first: three times its TTL, as Kea's TTL is a third of the lease. It is kept in a file for
-//!   a restart, and told the discovery once with what is left of it, which keeps it by its
-//!   address for a host found later too.
+//! - A challenge goes to its zone's provider, as TXT records: each value is added to, or
+//!   removed from, what the name has there, so other writers' values stay.
+//! - A name's addresses go to a push source: an update changes what the source has, whoever
+//!   sent it, and what the update doesn't mention stays.
+//! - Host names in a zone go to discovery, each to the host at its address. A name lasts one
+//!   lease after its DHCP server last sent it, unless the server deletes it first: three times
+//!   its TTL, since Kea's TTL is a third of the lease. It is kept in a file across restarts, and
+//!   given to discovery once with its remaining time, which keeps it by address for a host
+//!   found later too.
 //!
-//! An update is of one permission, whole: the first of its key that holds all of it. What it
-//! changes is written before it is answered, and one that can't be written changes nothing.
+//! An update falls under one permission as a whole: the first of its key's permissions that covers
+//! all of it. Its changes are written before it is answered, and one that can't be written changes
+//! nothing.
 //!
-//! Each value a key's challenges added is kept in a file, with when, and removed an hour
-//! after, when its client did not: a restart between, or not.
+//! Each value a key's challenges added is kept in a file with when it was added, and removed an
+//! hour later if its client didn't remove it, whether or not there was a restart in between.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
-// A count of 64 bits where the processor has none, as ARMv5.
+// A 64-bit counter where the processor has no 64-bit atomics, such as ARMv5.
 use portable_atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -42,28 +43,28 @@ use values::Fqdn;
 
 use crate::dns::{Allow, allows};
 
-/// The record a DHCP server writes beside a client's name, to tell whose the name is: it has
-/// no name of its own in the library.
+/// The record a DHCP server writes beside a client's name to say whose name it is: the library has
+/// no name for it.
 const DHCID: RecordType = RecordType::Unknown(49);
-/// How many updates of challenges a key may send in a minute.
+/// How many challenge updates a key may send per minute.
 const A_MINUTE: usize = 60;
-/// How long a challenge stays after its client last sent it, when its client doesn't remove
-/// it: an authority checks it within minutes.
+/// How long a challenge stays after its client last sent it, if the client doesn't remove it: an
+/// authority checks within minutes.
 pub const EXPIRY: Duration = Duration::from_secs(3600);
-/// How long until a removal of one that failed is tried again.
+/// How long until a failed removal is retried.
 const RETRY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
-/// How many times its TTL a DHCP server's name lasts after the server last sent it: a lease,
-/// as Kea's TTL is a third of it, as RFC 4702 suggests.
+/// How many times its TTL a DHCP server's name lasts after the server last sent it: one lease,
+/// since Kea's TTL is a third of it, as RFC 4702 suggests.
 const TTLS_A_LEASE: u32 = 3;
-/// The least a DHCP server's name lasts: a TTL of zero says the answer is not to be cached,
-/// not that the lease is over. A minute, as the discovery keeps a name at the least.
+/// The shortest a DHCP server's name lasts: a TTL of zero means the answer must not be cached, not
+/// that the lease is over. A minute, since discovery keeps a name at least that long.
 const SHORTEST_LEASE: Duration = Duration::from_secs(60);
 
-/// What a key may change, and where it goes.
+/// What a key may change, and where the change goes.
 pub enum Grant {
     Challenges {
-        /// The zone, as the configuration calls it, and the names as it spells them: the
-        /// zone's own name is asked of its provider once.
+        /// The zone's configuration name, and the names as spelled there: the zone's own full name
+        /// is fetched from its provider once.
         zone: String,
         spelled: Vec<String>,
         provider: Arc<dyn Provider>,
@@ -80,14 +81,14 @@ pub enum Grant {
         origin: Name,
         reports: discovery::Reports,
         reporter: discovery::Reporter,
-        /// Where its records are kept: none, of a test.
+        /// Where its records are kept; none in a test.
         file: Option<PathBuf>,
     },
 }
 
 impl Grant {
-    /// The zone a client updates for it, and the names it holds: none of names, which holds
-    /// every name of its zone.
+    /// The zone a client updates through it, and the names it covers; no names means every name in
+    /// the zone.
     async fn scope(&self) -> Result<(Name, Option<Vec<Name>>), String> {
         match self {
             Self::Addresses { origin, name, .. } => Ok((origin.clone(), Some(vec![name.clone()]))),
@@ -148,22 +149,22 @@ impl Grant {
     }
 }
 
-/// What a permission of challenges added at its zone: each value, with when, kept in its file,
-/// so that a restart still removes, at its time, what a client left. What the name has besides
-/// is not the permission's, and only the provider knows it.
+/// What a challenge permission added in its zone: each value, with when, kept in its file so a
+/// restart still removes what a client left behind, on time. Anything else the name has isn't the
+/// permission's, and only the provider knows it.
 pub struct Written {
     file: PathBuf,
-    /// The zone, as the configuration calls it: kept in the file too, so that one no
-    /// permission uses any more has its values removed there.
+    /// The zone's configuration name, kept in the file too, so that the values of a file no
+    /// permission uses any more are removed there.
     zone: String,
     expiry: Duration,
-    /// Each name's values, each with the second, of the clock of the wall, it was added.
+    /// Each name's values, each with the wall-clock second it was added.
     added: std::sync::Mutex<BTreeMap<Name, BTreeMap<String, u64>>>,
-    /// Told at each change, for the next removal to be counted again.
+    /// Notified at each change, so the next removal is rescheduled.
     wake: Notify,
 }
 
-/// The file of a permission of challenges.
+/// The file of a challenge permission.
 #[derive(Default, Serialize, Deserialize)]
 struct WrittenFile {
     zone: String,
@@ -171,7 +172,7 @@ struct WrittenFile {
     names: BTreeMap<String, BTreeMap<String, u64>>,
 }
 
-/// The value of a TXT record: its strings are one text.
+/// A TXT record's value: its strings joined into one text.
 fn text_of(text: &TXT) -> String {
     text.txt_data
         .iter()
@@ -179,7 +180,7 @@ fn text_of(text: &TXT) -> String {
         .collect()
 }
 
-/// The TXT records of those values, as a store has them.
+/// The TXT records for those values, as a store holds them.
 fn records_of(owner: &Name, values: &BTreeSet<String>) -> Vec<Record> {
     values
         .iter()
@@ -188,13 +189,13 @@ fn records_of(owner: &Name, values: &BTreeSet<String>) -> Vec<Record> {
         .collect()
 }
 
-/// One change of TXT records at a time, in the whole process: a key's challenges and
-/// ipv6ddns's own certificates may write one name, and each reads what it has before it writes.
+/// One TXT change at a time across the process: a key's challenges and ipv6ddns's own certificates
+/// may write the same name, and each reads what it has before writing.
 static TEXTS: Mutex<()> = Mutex::const_new(());
 
-/// The clients told of a refusal that needs no key, each kind once: anyone who reaches the
-/// resolver can send one, from a forged address too. Past TOLD_MOST they are forgotten, and
-/// a client still sending is told again.
+/// The clients told about a refusal that needs no key, once per kind: anyone who reaches the
+/// resolver can trigger one, from a forged address too. Past TOLD_MOST they are forgotten, and a
+/// client still sending is told again.
 static TOLD: std::sync::Mutex<BTreeSet<(IpAddr, Refusal)>> = std::sync::Mutex::new(BTreeSet::new());
 const TOLD_MOST: usize = 4096;
 
@@ -206,7 +207,7 @@ enum Refusal {
     BadSignature,
 }
 
-/// Whether a client is to be told of that refusal: the first time.
+/// Whether a client should be told about that refusal: only the first time.
 fn first_told(client: IpAddr, refusal: Refusal) -> bool {
     let mut told = TOLD.lock().unwrap_or_else(PoisonError::into_inner);
     if told.len() >= TOLD_MOST && !told.contains(&(client, refusal)) {
@@ -215,8 +216,8 @@ fn first_told(client: IpAddr, refusal: Refusal) -> bool {
     told.insert((client, refusal))
 }
 
-/// The TXT values a name has at the provider, and whether they were read there: of one that
-/// can't read them, as Duck DNS, they are `known`, what the caller wrote.
+/// A name's TXT values at the provider, and whether they were read there. For a provider that can't
+/// read them, such as Duck DNS, they are `known`, what the caller wrote.
 async fn texts_at(
     provider: &dyn Provider,
     name: &Fqdn,
@@ -229,9 +230,9 @@ async fn texts_at(
     }
 }
 
-/// Adds `add` to the TXT values of a name, and takes `remove` out, keeping the others the
-/// provider has: two writers of one name keep each other's values. Of a provider that can't
-/// read them, `known` is taken as what the name has.
+/// Adds `add` to a name's TXT values and removes `remove`, keeping the others the provider has, so
+/// two writers of one name keep each other's values. For a provider that can't read them, `known`
+/// is taken as what the name has.
 pub(crate) async fn change_texts(
     provider: &dyn Provider,
     name: &Fqdn,
@@ -243,7 +244,7 @@ pub(crate) async fn change_texts(
     change_texts_held(provider, name, known, add, remove).await
 }
 
-/// `change_texts`, of a caller that holds `TEXTS`.
+/// `change_texts`, for a caller already holding `TEXTS`.
 async fn change_texts_held(
     provider: &dyn Provider,
     name: &Fqdn,
@@ -273,7 +274,7 @@ enum Failed {
 }
 
 impl Written {
-    /// Of that file, of the zone of that name, whose values are removed `expiry` after they
+    /// From that file, for the zone with that name, whose values are removed `expiry` after they
     /// were added.
     pub fn new(file: PathBuf, zone: &str, expiry: Duration) -> Arc<Self> {
         Arc::new(Self {
@@ -289,7 +290,7 @@ impl Written {
         self.added.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The values of a name that it added.
+    /// The values it added to a name.
     fn values(&self, name: &Name) -> BTreeSet<String> {
         self.added()
             .get(name)
@@ -297,7 +298,7 @@ impl Written {
             .unwrap_or_default()
     }
 
-    /// Reads its file: none is nothing added.
+    /// Reads its file; no file means nothing added.
     fn load(&self) -> Result<(), String> {
         let read = read_written(&self.file)?;
         let mut added = self.added();
@@ -316,8 +317,8 @@ impl Written {
         Ok(())
     }
 
-    /// Writes its file, and tells of an error: what the zone has is the update's, whatever the
-    /// file.
+    /// Writes its file, and reports an error: what the zone has follows the update, whatever
+    /// happens to the file.
     fn save(&self) {
         let names: BTreeMap<String, BTreeMap<String, u64>> = self
             .added()
@@ -347,10 +348,10 @@ impl Written {
         }
     }
 
-    /// Notes what an update made of a name, from `had` to `has`: the values added, at `now`,
-    /// and those removed out. A value the provider was `read` not to have any more is out too.
-    /// A value of its own `sent` again starts its time again, as a client that retries an
-    /// authorization sends the same value: another writer's stays the other's.
+    /// Records what an update did to a name, from `had` to `has`: values added, at `now`, and
+    /// values removed. A value the provider was `read` not to have any more is removed too. Its own
+    /// value `sent` again restarts its timer, as a client retrying an authorization sends the same
+    /// value; another writer's value stays theirs.
     fn note(
         &self,
         name: &Name,
@@ -381,7 +382,7 @@ impl Written {
         }
     }
 
-    /// When the first of its values is to be removed.
+    /// When the first of its values is due for removal.
     fn next(&self) -> Option<u64> {
         let expiry = self.expiry.as_secs();
         self.added()
@@ -391,9 +392,9 @@ impl Written {
             .min()
     }
 
-    /// Removes what clients left, `expiry` after it was added, until `stop`: those values
-    /// alone, from what the name has. A removal that fails is tried again a minute later:
-    /// nothing else would remove it.
+    /// Removes what clients left, `expiry` after it was added, until `stop`: only those values,
+    /// from what the name has. A failed removal is retried a minute later, since nothing else would
+    /// remove it.
     async fn expire(
         self: Arc<Self>,
         key: String,
@@ -404,7 +405,7 @@ impl Written {
             let wait = self
                 .next()
                 .map(|at| Duration::from_secs(at.saturating_sub(seconds_now())));
-            // A wake between `next` and here is kept: every waker calls notify_one, whose
+            // A wake-up between `next` and here isn't lost: every waker calls notify_one, whose
             // permit stays until this waits.
             tokio::select! {
                 () = stop.cancelled() => return,
@@ -435,8 +436,8 @@ impl Written {
                 if due_of(&name).is_empty() {
                     continue;
                 }
-                // What is due is read again once no update can come between: one that took a
-                // value out and wrote it again while this waited gave it a new time.
+                // What is due is reread once no update can come in between: one that removed a
+                // value and wrote it again while this waited gave it a new time.
                 let _one = TEXTS.lock().await;
                 let due = due_of(&name);
                 if due.is_empty() {
@@ -484,7 +485,7 @@ impl Written {
     }
 }
 
-/// A challenge's name of a file, in lower case: none, of another name.
+/// A challenge name from a file, in lower case; none for any other name.
 fn challenge_name(name: &str) -> Option<Name> {
     Name::from_ascii(name)
         .ok()
@@ -492,7 +493,7 @@ fn challenge_name(name: &str) -> Option<Name> {
         .filter(|owner| owner.to_ascii().starts_with("_acme-challenge."))
 }
 
-/// A file of challenges: none is one with nothing added.
+/// A challenge file; no file means nothing added.
 fn read_written(file: &Path) -> Result<WrittenFile, String> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
@@ -509,7 +510,7 @@ fn read_written(file: &Path) -> Result<WrittenFile, String> {
     })
 }
 
-/// A name as a file's name has it: what a file can't have is `_`.
+/// A name as used in a file name: characters a file name can't have become `_`.
 pub(crate) fn plain(text: &str) -> String {
     text.trim_end_matches('.')
         .chars()
@@ -523,9 +524,9 @@ pub(crate) fn plain(text: &str) -> String {
         .collect()
 }
 
-/// The file of a permission of challenges: of its resolver, its key, its zone and its names,
-/// which a short hash stands for. Another order of the permissions is the same file, and
-/// other names another.
+/// The file of a challenge permission: named after its resolver, its key, its zone and its names,
+/// which a short hash stands for. A different order of the permission's names gives the same file,
+/// and different names a different one.
 pub fn challenges_file(
     state_dir: &Path,
     resolver: &str,
@@ -551,10 +552,10 @@ pub fn challenges_file(
     ))
 }
 
-/// Removes the files of challenges in `state_dir` that no permission uses: of a key or a
-/// permission removed, or whose names changed. The values one lists are removed from its
-/// zone first, when that is still one of `zones`; one that can't be is said, and its file kept
-/// for the next start.
+/// Removes the challenge files in `state_dir` that no permission uses, from a key or permission
+/// that was removed, or whose names changed. The values a file lists are removed from its zone
+/// first, if that is still one of `zones`; if that fails, it is reported and the file is kept for
+/// the next start.
 pub async fn remove_unused(
     state_dir: PathBuf,
     used: BTreeSet<PathBuf>,
@@ -599,7 +600,7 @@ pub async fn remove_unused(
                     }
                 }
             }
-            // One of another shape, as an older version wrote: what it lists is not known.
+            // A file in another format, as an older version wrote it: what it lists is unknown.
             Err(_) => info!(
                 "{}: no permission uses it, and it is removed",
                 file.display()
@@ -617,21 +618,21 @@ pub async fn remove_unused(
 pub struct KeyAtWork {
     pub name: String,
     key: Key,
-    /// Where it may be used from: none, of one that is used from where the resolver answers.
+    /// Where it may be used from; none means wherever the resolver answers.
     allow: Option<Allow>,
-    /// Each permission, with the names it keeps: none but of names, as a challenge's records
-    /// are the provider's and the addresses the push source's.
+    /// Each permission, with the names it keeps; only name permissions keep any, since challenge
+    /// records belong to the provider and addresses to the push source.
     grants: Vec<(Grant, Arc<Held>)>,
     applied: AtomicU64,
     refused: AtomicU64,
     last: AtomicU64,
-    /// When it last made the provider of a challenge write or read, within the minute.
+    /// When, within the last minute, it last made a challenge provider write or read.
     recent: std::sync::Mutex<VecDeque<Instant>>,
 }
 
 impl KeyAtWork {
-    /// Whether it may make the provider of a challenge work once more this minute: an update
-    /// and a read of the provider count alike.
+    /// Whether it may make a challenge provider work once more this minute: an update and a
+    /// provider read count the same.
     fn once_more(&self) -> bool {
         let mut recent = self
             .recent
@@ -651,7 +652,7 @@ impl KeyAtWork {
         true
     }
 
-    /// A key, with the challenges and the names its permissions kept before a restart.
+    /// A key, with the challenges and names its permissions kept from before a restart.
     pub fn new(
         name: &str,
         secret: Vec<u8>,
@@ -690,8 +691,8 @@ impl KeyAtWork {
         })
     }
 
-    /// The tasks that remove the challenges its clients left, and the names whose lease is
-    /// over, until `stop`: one of each permission of challenges or of names.
+    /// The tasks that remove the challenges its clients left and the names whose lease ended, until
+    /// `stop`: one per challenge or name permission.
     pub fn expiries(
         &self,
         stop: &CancellationToken,
@@ -728,18 +729,18 @@ impl KeyAtWork {
 /// The keys of a resolver.
 pub struct Updates {
     pub keys: Vec<KeyAtWork>,
-    /// Where the keys without their own may be used from.
+    /// Where keys without their own `allow` may be used from.
     pub allow: Option<Allow>,
 }
 
-/// What a message signed, or an update, came to.
+/// What a signed message, or an update, resulted in.
 pub enum Handled {
-    /// It is answered: nothing more is done.
+    /// It is answered; nothing more is done.
     Reply(Vec<u8>),
-    /// A query of a key that is believed, about a name that is not the key's: it is answered
-    /// as any other, and the answer signed with the key at that place.
+    /// A query signed with a trusted key, about a name that isn't the key's: answered like any
+    /// other, with the answer signed with the key at that point.
     Sign(usize, Vec<u8>),
-    /// It is no one's: answered as any other.
+    /// It belongs to no key: answered like any other.
     No,
 }
 
@@ -753,8 +754,8 @@ fn fqdn(name: &Name) -> Option<Fqdn> {
     name.to_ascii().trim_end_matches('.').parse().ok()
 }
 
-/// Whether a name is one a host can have: one label below the zone, and no wildcard. A DHCP
-/// server sends no other, and any other is refused.
+/// Whether a name can be a host's: one label below the zone, and no wildcard. A DHCP server sends
+/// nothing else, and anything else is refused.
 fn of_a_host(name: &Name, origin: &Name) -> bool {
     origin.zone_of(name)
         && name.iter().count() == origin.iter().count() + 1
@@ -772,7 +773,7 @@ fn host_of(name: &Name) -> String {
         .unwrap_or_default()
 }
 
-/// The file of a permission of names: of its key and its zone.
+/// The file of a name permission: named after its key and its zone.
 pub fn names_file(state_dir: &Path, key: &str, zone: &Name) -> PathBuf {
     state_dir.join(format!(
         "names-{},{}.json",
@@ -781,17 +782,17 @@ pub fn names_file(state_dir: &Path, key: &str, zone: &Name) -> PathBuf {
     ))
 }
 
-/// The names a permission of names keeps: each name's records, and its lease.
+/// The names a name permission keeps: each name's records, and its lease.
 #[derive(Default)]
 struct Names {
     records: Store,
     leases: BTreeMap<Name, Lease>,
 }
 
-/// How long a name lasts: a lease after its server last sent it.
+/// How long a name lasts: one lease after its server last sent it.
 #[derive(Clone, Copy)]
 struct Lease {
-    /// The second, of the clock of the wall, the server last sent the name: what the file has.
+    /// The wall-clock second the server last sent the name, as stored in the file.
     sent: u64,
     /// The TTL it was sent with.
     ttl: u32,
@@ -808,16 +809,16 @@ impl Lease {
         }
     }
 
-    /// What is left of it.
+    /// What remains of it.
     fn left(&self) -> Duration {
         self.until
             .saturating_duration_since(tokio::time::Instant::now())
     }
 }
 
-/// How long a name sent with that TTL lasts: three times it, a minute at the least. A TTL with
-/// its highest bit set is zero, as RFC 2181 has it. At most three times 2^31 seconds, which
-/// an Instant holds whole.
+/// How long a name sent with that TTL lasts: three times the TTL, at least a minute. A TTL with its
+/// highest bit set counts as zero, per RFC 2181. At most three times 2^31 seconds, which an Instant
+/// can hold.
 fn lease_of(ttl: u32) -> Duration {
     let ttl = if ttl > i32::MAX.unsigned_abs() {
         0
@@ -827,15 +828,15 @@ fn lease_of(ttl: u32) -> Duration {
     (Duration::from_secs(u64::from(ttl)) * TTLS_A_LEASE).max(SHORTEST_LEASE)
 }
 
-/// What a permission holds: the names of a permission of names, and nothing of the others.
+/// What a permission holds: names for a name permission, nothing for the others.
 struct Held {
     names: Mutex<Names>,
-    /// Told at each change, for the next expiry to be counted again.
+    /// Notified at each change, so the next expiry is rescheduled.
     wake: Notify,
 }
 
-/// The names an update sends, each with its TTL: those it adds a record to. The TTL is that of
-/// the addresses it adds, else of what it adds.
+/// The names an update sends, each with its TTL: those it adds a record to. The TTL is that of the
+/// addresses it adds, or else of whatever it adds.
 fn sent(read: &Update<'_>) -> BTreeMap<Name, u32> {
     let mut ttls: BTreeMap<Name, (Option<u32>, u32)> = BTreeMap::new();
     for record in read.changes {
@@ -853,8 +854,8 @@ fn sent(read: &Update<'_>) -> BTreeMap<Name, u32> {
         .collect()
 }
 
-/// A file of names: each name's records, as they go on the wire, in base64, and when its
-/// server last sent it, with what TTL.
+/// A names file: each name's records, in wire format and base64, and when its server last sent it,
+/// with what TTL.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct NamesFile {
     names: BTreeMap<String, NameKept>,
@@ -868,8 +869,8 @@ struct NameKept {
     ttl: u32,
 }
 
-/// The names a file kept, with what is left of their lease: none, without one. A name whose
-/// lease ended before is left out.
+/// The names a file kept, with what remains of their lease; none without a file. A name whose lease
+/// has already ended is left out.
 fn load_names(file: &Path, origin: &Name) -> Result<Names, String> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
@@ -904,8 +905,8 @@ fn load_names(file: &Path, origin: &Name) -> Result<Names, String> {
                 .ok_or_else(|| wrong(&record))?;
             records.push(read);
         }
-        // A `sent` ahead of the clock (one set back since) counts as now: the name gets its
-        // whole lease again, and never more.
+        // A `sent` time in the future (after the clock was set back) counts as now: the name gets
+        // its full lease again, and never more.
         let left = lease_of(kept.ttl)
             .checked_sub(Duration::from_secs(wall.saturating_sub(kept.sent)))
             .filter(|left| !left.is_zero());
@@ -940,7 +941,7 @@ fn save_names(file: &Path, names: &Names) -> Result<(), String> {
         kept.names.insert(name.to_string(), name_kept);
     }
     let text = serde_json::to_string(&kept).map_err(|error| error.to_string())?;
-    // Synced before it is renamed: a power cut can't leave it empty, which would stop the start.
+    // Synced before renaming: a power cut can't leave it empty, which would stop the start.
     crate::acme::write_whole(file, &text).map_err(|error| {
         format!(
             "the names can't be kept in {}: {error}. Is state_dir a folder ipv6ddns can write?",
@@ -949,7 +950,7 @@ fn save_names(file: &Path, names: &Names) -> Result<(), String> {
     })
 }
 
-/// The addresses of records.
+/// The addresses in records.
 fn addresses(records: &[Record]) -> Vec<IpAddr> {
     records
         .iter()
@@ -961,7 +962,7 @@ fn addresses(records: &[Record]) -> Vec<IpAddr> {
         .collect()
 }
 
-/// The records of a name at those addresses, as a store has them.
+/// A name's records for those addresses, as a store holds them.
 fn records_at(name: &Name, addresses: &BTreeSet<IpAddr>) -> Store {
     let records: Vec<Record> = addresses
         .iter()
@@ -980,8 +981,8 @@ fn records_at(name: &Name, addresses: &BTreeSet<IpAddr>) -> Store {
     }
 }
 
-/// Tells the discovery a name, at each of its addresses, for what is left of its lease: the
-/// host of each has it, now or when it is found.
+/// Gives discovery a name at each of its addresses, for the rest of its lease: the host at each
+/// address gets it, now or when it is found.
 async fn tell_name(
     reports: &discovery::Reports,
     reporter: &discovery::Reporter,
@@ -989,7 +990,7 @@ async fn tell_name(
     records: &[Record],
     left: Duration,
 ) {
-    // Zero would say goodbye: a lease just over goes by its expiry.
+    // Zero would mean goodbye: a lease that just ended goes through its expiry instead.
     if left.is_zero() {
         return;
     }
@@ -1007,7 +1008,7 @@ async fn tell_name(
     }
 }
 
-/// Tells the discovery that a DHCP server no longer gives a name: it goes at once.
+/// Tells discovery that a DHCP server no longer gives a name: it goes at once.
 async fn untell_name(reports: &discovery::Reports, reporter: &discovery::Reporter, name: &Name) {
     let origin = discovery::NameOrigin::Reported {
         by: reporter.clone(),
@@ -1022,9 +1023,8 @@ async fn untell_name(reports: &discovery::Reports, reporter: &discovery::Reporte
 }
 
 impl Held {
-    /// Tells the discovery each name kept, for what is left of its lease, and takes each away
-    /// when its lease is over, until `stop`: its server didn't send it again in time, nor
-    /// delete it.
+    /// Gives discovery each kept name for the rest of its lease, and withdraws each when its lease
+    /// ends, until `stop`: its server neither sent it again in time nor deleted it.
     async fn expire(
         self: Arc<Self>,
         key: String,
@@ -1050,7 +1050,7 @@ impl Held {
                 .values()
                 .map(|lease| lease.until)
                 .min();
-            // A wake between `next` and here is kept: every waker calls notify_one, whose
+            // A wake-up between `next` and here isn't lost: every waker calls notify_one, whose
             // permit stays until this waits.
             tokio::select! {
                 () = stop.cancelled() => return,
@@ -1096,9 +1096,9 @@ impl Updates {
         self.keys.iter().map(|key| key.key.clone()).collect()
     }
 
-    /// Takes a message of a client. `signable` is whether it came by a transport whose
-    /// signatures are checked, `of_resolver` whether the client is one the resolver answers,
-    /// and `limit` the most an answer over UDP has.
+    /// Takes a client's message. `signable` says whether it came over a transport whose signatures
+    /// are checked, `of_resolver` whether the resolver answers this client, and `limit` is the
+    /// largest UDP answer.
     pub async fn handle(
         &self,
         bytes: &[u8],
@@ -1115,7 +1115,7 @@ impl Updates {
                 limit,
             ))
         };
-        // Before any key is looked at: a signature over HTTPS or QUIC is never believed.
+        // Before any key is looked up: a signature over HTTPS or QUIC is never trusted.
         if message.signature.is_some() && !signable {
             if first_told(client, Refusal::NotSignable) {
                 warn!(%client, "an update, or a signed query, came over HTTPS or QUIC, where signatures are not checked: it is refused, and others of this client are refused without a word. Send it over plain DNS, or DNS over TLS");
@@ -1175,7 +1175,7 @@ impl Updates {
                 return signed(&resolver::update::replied(message, code));
             }
         };
-        // The first permission that holds all of it: one message can't change records of two.
+        // The first permission that covers all of it: one message can't change records under two.
         let touched = read.touched();
         let mut granted = None;
         for (grant, held) in &key.grants {
@@ -1240,8 +1240,8 @@ impl Updates {
         signed(&resolver::update::replied(message, ResponseCode::NoError))
     }
 
-    /// The answer, with authority, to a signed query about a name of the key's: how its
-    /// client finds the zone to update. None, of any other name.
+    /// The authoritative answer to a signed query about one of the key's names: how its client
+    /// finds the zone to update. None for any other name.
     async fn about(&self, key: &KeyAtWork, message: &Message) -> Option<Message> {
         let question = message.queries.first()?;
         let asked = question.name().to_lowercase();
@@ -1252,7 +1252,7 @@ impl Updates {
             if !origin.zone_of(&asked) {
                 continue;
             }
-            // A name of the key's, or one between it and the zone.
+            // One of the key's names, or a name between it and the zone.
             let own = names.as_ref().is_none_or(|names| names.contains(&asked));
             let between = names
                 .as_ref()
@@ -1266,7 +1266,7 @@ impl Updates {
             let soa = resolver::soa_of(&origin);
             let kind = question.query_type();
             if kind == RecordType::SOA {
-                // The zone's SOA at the zone, and no data, with the SOA, below it.
+                // The zone's SOA at the apex, and no data, with the SOA, below it.
                 if asked == origin {
                     reply.answers.push(soa)
                 } else {
@@ -1274,8 +1274,8 @@ impl Updates {
                 }
                 return Some(reply);
             }
-            // Of another type, only a name the key may change is the key's: the names between
-            // are the world's.
+            // For other types, only a name the key may change is the key's: the names in between
+            // belong to everyone.
             if !own || asked == origin {
                 continue;
             }
@@ -1329,7 +1329,7 @@ impl Updates {
         None
     }
 
-    /// A reply to a signed query that was answered as any other, signed with its key.
+    /// A reply to a signed query that was answered like any other, signed with its key.
     pub fn sign(&self, at: usize, reply: &Message, mac: Vec<u8>, limit: Option<usize>) -> Vec<u8> {
         match self.keys.get(at) {
             Some(key) => resolver::update::sign(reply, &key.key, mac, seconds_now(), limit),
@@ -1358,12 +1358,12 @@ impl Updates {
     }
 }
 
-/// An update of challenges, made of what the provider has of each name it touches: its
-/// prerequisites are checked against that, and each value it adds or deletes is added to it or
-/// taken out of it, so that the values of another writer of the name stay. A deletion of all
-/// of a name's TXT records, or of all its records, takes out the values this permission added:
-/// the others are not the key's. Several names, of which one fails, put back those written
-/// before it, so that nothing is changed, as far as the provider lets.
+/// A challenge update, applied to what the provider has for each name it touches: its prerequisites
+/// are checked against that, and each value it adds or deletes is added to or removed from it, so
+/// another writer's values for the name stay. Deleting all of a name's TXT records, or all its
+/// records, removes only the values this permission added: the others aren't the key's. With
+/// several names, if one fails, those written before it are restored, so nothing changes, as far as
+/// the provider allows.
 async fn change_challenges(
     provider: &dyn Provider,
     written: &Written,
@@ -1450,9 +1450,9 @@ async fn change_challenges(
     Ok(changed)
 }
 
-/// An update of addresses, made of what the push source has, whoever sent it: a router's
-/// `/nic/update` or a run before a restart. Its prerequisites are checked against that, and
-/// what it adds or deletes changes it: what it doesn't name stays as it is.
+/// An address update, applied to what the push source has, whoever sent it: a router's
+/// `/nic/update`, or a run before a restart. Its prerequisites are checked against that, and what
+/// it adds or deletes changes it; what it doesn't mention stays.
 fn change_addresses(
     name: &Name,
     push: &sources::Push,
@@ -1467,7 +1467,7 @@ fn change_addresses(
             .get(name)
             .map(|records| addresses(records).into_iter().collect())
             .unwrap_or_default();
-        // The addresses it sends again start their lifetime again.
+        // Addresses sent again restart their lifetime.
         let renewed: Vec<Record> = read
             .changes
             .iter()
@@ -1479,9 +1479,9 @@ fn change_addresses(
     Ok(changed)
 }
 
-/// An update of a DHCP server's names. What it changes is written to the file first, and one
-/// that can't be written changes nothing. Each name it sends starts its lease again, of the TTL
-/// it sends: its addresses are told the discovery for that long.
+/// An update of a DHCP server's names. Its changes are written to the file first, and one that
+/// can't be written changes nothing. Each name it sends restarts its lease, from the TTL sent: its
+/// addresses are given to discovery for that long.
 async fn change_names(
     held: &Held,
     reports: &discovery::Reports,
@@ -1489,7 +1489,7 @@ async fn change_names(
     file: Option<&Path>,
     read: &Update<'_>,
 ) -> Result<BTreeSet<Name>, Failed> {
-    // One update of a permission at a time: what it changes is written before the next.
+    // One update per permission at a time: its changes are written before the next.
     let mut names = held.names.lock().await;
     read.holds(&names.records).map_err(Failed::Prerequisite)?;
     let mut records = names.records.clone();
@@ -1499,8 +1499,8 @@ async fn change_names(
     for (name, ttl) in &sent {
         leases.insert(name.clone(), Lease::now(*ttl));
     }
-    // Every name added has a lease, as each IN record is in `sent`, and none outlives its
-    // records: the expiry of a lease takes both away.
+    // Every name added has a lease, since each IN record is in `sent`, and none outlives its
+    // records: a lease's expiry removes both.
     leases.retain(|name, _| records.contains_key(name));
     let after = Names { records, leases };
     if let Some(file) = file {
@@ -1512,7 +1512,7 @@ async fn change_names(
     for name in told {
         let now = of(&names.records, name);
         let addresses_now = addresses(&now);
-        // A name deleted, or that lost an address, goes at once: and comes again at the
+        // A name deleted, or one that lost an address, goes at once, and comes back at the
         // addresses it still has.
         if addresses(&of(&before.records, name))
             .iter()
@@ -1537,8 +1537,8 @@ pub(crate) mod testing {
     use providers::{Error, Provider, Values};
     use values::Fqdn;
 
-    /// A provider of the zone example.com that keeps the TXT records it is told, and fails
-    /// when told to: at every name, or at one. A `blind` one can't read them, as Duck DNS.
+    /// A provider for the zone example.com that keeps the TXT records it is given, and fails on
+    /// request: at every name, or at one. A `blind` one can't read them, like Duck DNS.
     #[derive(Default)]
     pub struct Kept {
         pub texts: Mutex<BTreeMap<String, BTreeSet<String>>>,
@@ -1614,7 +1614,7 @@ mod tests {
         Name::from_ascii(text).unwrap()
     }
 
-    /// A message of that operation about a zone or a name, signed as a client signs.
+    /// A message with that operation about a zone or name, signed as a client signs it.
     fn signed(
         operation: OpCode,
         about: &str,
@@ -1648,7 +1648,7 @@ mod tests {
         RData::TXT(TXT::try_new([value.as_bytes().to_vec()].into_iter()).unwrap())
     }
 
-    /// What a message came to: the code of its reply, its records, and whether it is signed.
+    /// What a message resulted in: its reply's code, its records, and whether it is signed.
     async fn send(updates: &Updates, bytes: &[u8], client: &str, signable: bool) -> String {
         let message = Message::from_vec(bytes).unwrap();
         match updates
@@ -1686,7 +1686,7 @@ mod tests {
         }
     }
 
-    /// The file of a test's challenges, in a folder of its own.
+    /// The test's challenge file, in a folder of its own.
     fn kept_in(of: &str) -> PathBuf {
         let folder =
             std::env::temp_dir().join(format!("ipv6ddns-challenges-{of}-{}", std::process::id()));
@@ -1747,7 +1747,7 @@ mod tests {
         // The key's own: wider than the resolver's, and narrower.
         assert!(used(&updates, "192.168.1.9", false).await);
         assert!(!used(&updates, "10.0.0.9", true).await);
-        // Without it, that of updates.
+        // Without it, the one from updates.
         updates.keys[0].allow = None;
         updates.allow = Some(Arc::new(vec!["10.0.0.0/8".parse().unwrap()].into()));
         assert!(used(&updates, "10.0.0.9", false).await);
@@ -1776,7 +1776,7 @@ mod tests {
             )
         };
 
-        // The client finds the zone first, with signed questions.
+        // The client finds the zone first, with signed queries.
         let soa = |about: &str| {
             signed(
                 OpCode::Query,
@@ -1859,7 +1859,7 @@ mod tests {
             format!("NoError signed [TXT {challenge}, TXT {challenge}]")
         );
 
-        // The provider fails: nothing changed, here or there.
+        // The provider fails: nothing changed, on either side.
         *provider.fails.lock().unwrap() = true;
         assert_eq!(
             send(
@@ -1919,7 +1919,7 @@ mod tests {
             "NoError signed []"
         );
 
-        // The first is written, the second fails: the first is as it was.
+        // The first is written and the second fails: the first is restored.
         *provider.fails_at.lock().unwrap() = Some(nas.to_string());
         assert_eq!(
             send(&updates, &both("new"), "192.168.1.9", true).await,
@@ -1930,7 +1930,7 @@ mod tests {
         let kept = std::fs::read_to_string(&file).unwrap();
         assert!(!kept.contains("new"), "{kept}");
 
-        // Of names that had none, it is none again.
+        // Names that had nothing have nothing again.
         *provider.fails_at.lock().unwrap() = None;
         let removed = update_of(vec![
             delete(&lan_dot, RecordType::TXT),
@@ -1976,7 +1976,7 @@ mod tests {
             }
         };
 
-        // Within the run: an update the client never takes back.
+        // Within the run: an update the client never undoes.
         let updates = start(Duration::from_secs(1));
         let left = update_of(vec![add(&format!("{nas}."), text("token"))]);
         assert_eq!(
@@ -2002,7 +2002,7 @@ mod tests {
             "nor is it answered"
         );
 
-        // Across a restart: what was written an hour ago and more, by a run before.
+        // Across a restart: what a previous run wrote an hour or more ago.
         assert_eq!(
             send(&updates, &left, "192.168.1.9", true).await,
             "NoError signed []"
@@ -2128,7 +2128,7 @@ mod tests {
         let written = Written::new(file.clone(), "public", Duration::from_secs(10));
         let none = BTreeSet::new();
         written.note(&owner, &none, &token, &none, false, seconds_now() - 10);
-        // An update holds the lock: the removal, due, waits for it.
+        // An update holds the lock: the due removal waits for it.
         let held = TEXTS.lock().await;
         let stop = CancellationToken::new();
         let task = tokio::spawn(Arc::clone(&written).expire(
@@ -2137,7 +2137,7 @@ mod tests {
             stop.clone(),
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
-        // Its client takes the value out and writes it again, now.
+        // Its client removes the value and writes it again, now.
         written.note(&owner, &token, &none, &none, false, seconds_now());
         written.note(&owner, &none, &token, &token, false, seconds_now());
         drop(held);
@@ -2177,7 +2177,7 @@ mod tests {
             Arc::clone(&provider) as Arc<dyn Provider>,
             stop.clone(),
         ));
-        // Failing past a retry or two: still the key's, to be removed.
+        // Still failing after a retry or two: still the key's, still to be removed.
         tokio::time::sleep(Duration::from_millis(2500)).await;
         assert_eq!(provider.of(at), ["token"]);
         assert_eq!(written.values(&owner), token);
@@ -2291,8 +2291,8 @@ mod tests {
         let nas = "_acme-challenge.nas.lan.example.com";
         let nas_dot = format!("{nas}.");
         let lan = "192.168.1.9";
-        // Another writer's value, as ipv6ddns's own certificate's, and one a run before wrote
-        // whose file is lost.
+        // Another writer's value, such as ipv6ddns's own certificate's, and one a previous run
+        // wrote whose file is lost.
         provider.texts.lock().unwrap().insert(
             nas.to_string(),
             ["other".to_string(), "lost".to_string()].into(),
@@ -2322,7 +2322,7 @@ mod tests {
             .await
             .unwrap();
 
-        // A client's deletion of one value takes that one out.
+        // A client deleting one value removes just that one.
         assert_eq!(
             send(
                 &updates,
@@ -2334,7 +2334,7 @@ mod tests {
             "NoError signed []"
         );
         assert_eq!(provider.of(nas), ["other", "token"]);
-        // A deletion of all of the name's TXT records takes out those the key added alone.
+        // Deleting all of the name's TXT records removes only those the key added.
         assert_eq!(
             send(
                 &updates,
@@ -2351,7 +2351,7 @@ mod tests {
             "nothing the key added is left"
         );
 
-        // A prerequisite is of what the provider has: the other's value is there.
+        // A prerequisite is checked against what the provider has: the other's value is there.
         let mut prerequisite = Record::from_rdata(name(&nas_dot), 0, text("other"));
         prerequisite.dns_class = DNSClass::IN;
         let mut message = Message::from_vec(&update_of(vec![add(&nas_dot, text("t2"))])).unwrap();
@@ -2575,7 +2575,7 @@ mod tests {
         );
         assert!(provider.texts.lock().unwrap().is_empty());
 
-        // Past sixty updates of challenges in a minute, a key is refused.
+        // Past sixty challenge updates in a minute, a key is refused.
         for _ in 0..A_MINUTE {
             assert_eq!(send(&updates, &good, lan, true).await, "NoError signed []");
         }
@@ -2608,7 +2608,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_keys_addresses_are_a_push_sources_and_a_dhcp_servers_names_the_hosts() {
-        // The addresses of one name, to a push source.
+        // A name's addresses, to a push source.
         let folder = std::env::temp_dir().join(format!("ipv6ddns-updates-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
@@ -2621,7 +2621,7 @@ mod tests {
             Arc::new(Notify::new()),
         )
         .unwrap();
-        // The names of a zone, to the hosts the discovery found.
+        // A zone's names, to the hosts discovery found.
         let stop = tokio_util::sync::CancellationToken::new();
         let (reports, mut hosts, _requests, _task) =
             discovery::start(discovery::Config::default(), stop.clone());
@@ -2693,7 +2693,7 @@ mod tests {
             "NoError signed []"
         );
         assert_eq!(told(&status), ["198.51.100.42", "2001:db8:2::42"]);
-        // Another IPv4 address: the IPv6 one stays, as the update says nothing of it.
+        // Another IPv4 address: the IPv6 one stays, since the update doesn't mention it.
         let second = update(
             "example.com.",
             vec![
@@ -2769,8 +2769,8 @@ mod tests {
         assert_eq!(named.len(), 1);
         assert!(named[0].starts_with("laptop by "), "{named:?}");
 
-        // The names are kept for a restart, with their DHCID, which the server's next update
-        // asks for.
+        // The names are kept across a restart, with their DHCID, which the server's next update
+        // checks for.
         let kept = load_names(&folder.join("names.json"), &name("lan.example.com.")).unwrap();
         let kept: Vec<(String, RecordType)> = kept
             .records
@@ -2786,7 +2786,7 @@ mod tests {
             ]
         );
 
-        // A name of more than one label, or a wildcard, is no host's.
+        // A name with more than one label, or a wildcard, can't be a host's.
         for refused in [
             "laptop.office.lan.example.com.",
             "*.lan.example.com.",
@@ -2803,7 +2803,7 @@ mod tests {
             );
         }
 
-        // The lease released: the name goes at once, not when the discovery's lifetime ends.
+        // The lease is released: the name goes at once, not when the discovery lifetime ends.
         let released = update(
             "lan.example.com.",
             vec![delete("laptop.lan.example.com.", RecordType::ANY)],
@@ -2823,7 +2823,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// An update of a zone, with those prerequisites, signed with a key as a client signs.
+    /// A zone update with those prerequisites, signed with a key as a client signs it.
     fn update_with(
         zone: &str,
         prerequisites: Vec<Record>,
@@ -2842,7 +2842,7 @@ mod tests {
         message.to_vec().unwrap()
     }
 
-    /// A folder of the test's own, empty.
+    /// An empty folder for the test.
     fn folder_of(of: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("ipv6ddns-{of}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
@@ -2895,10 +2895,10 @@ mod tests {
             |prerequisites, changes| update_with("example.com.", prerequisites, changes, "vps.");
         let client = "192.168.1.1";
 
-        // The router's IPv4 address, as /nic/update takes it.
+        // The router's IPv4 address, as /nic/update receives it.
         push.update(&["198.51.100.42".parse().unwrap()], None);
         let updates = addresses_of(&push);
-        // A signed question has it, and a prerequisite sees it.
+        // A signed query sees it, and so does a prerequisite.
         let a = signed(OpCode::Query, vps, RecordType::A, vec![], "vps.", SECRET);
         assert_eq!(
             send(&updates, &a, client, true).await,
@@ -2918,7 +2918,7 @@ mod tests {
         );
         assert_eq!(told(&status), ["198.51.100.42"], "nothing changed");
 
-        // An update of the IPv6 address alone leaves the IPv4 one.
+        // Updating only the IPv6 address leaves the IPv4 one.
         let aaaa = |ip: &str| {
             update(
                 vec![],
@@ -2941,8 +2941,8 @@ mod tests {
         );
         assert_eq!(told(&status), ["198.51.100.42", "2001:db8:2::43"]);
 
-        // A deletion of the A records, whose prerequisite is the IPv4 address there, takes
-        // that one alone.
+        // Deleting the A records, with the IPv4 address there as a prerequisite, removes only that
+        // one.
         let there = Record::from_rdata(name(vps), 0, v4("198.51.100.42"));
         assert_eq!(
             send(
@@ -2972,7 +2972,7 @@ mod tests {
         )
     }
 
-    /// A key at work, with its expiries until `stop`.
+    /// A running key, with its expiry tasks until `stop`.
     fn at_work(key: KeyAtWork, stop: &CancellationToken) -> Updates {
         for task in key.expiries(stop) {
             tokio::spawn(task);
@@ -2983,8 +2983,7 @@ mod tests {
         }
     }
 
-    /// A lease of a host's name, sent with that TTL, as Kea sends it at the lease and at each
-    /// renewal.
+    /// A host name lease sent with that TTL, as Kea sends it at the lease and at each renewal.
     fn lease(host: &str, ip: &str, ttl: u32) -> Vec<u8> {
         let owner = format!("{host}.lan.example.com.");
         let mut record = add(&owner, RData::AAAA(AAAA(ip.parse().unwrap())));
@@ -2997,7 +2996,7 @@ mod tests {
         )
     }
 
-    /// Whether the key has the name, as its server asks it.
+    /// Whether the key has the name, as its server would query it.
     async fn has(updates: &Updates, host: &str) -> bool {
         let query = signed(
             OpCode::Query,
@@ -3012,7 +3011,7 @@ mod tests {
             .contains("AAAA")
     }
 
-    /// A host the discovery found at that address.
+    /// A host discovery found at that address.
     async fn found(reports: &discovery::Reports, last: u8, ip: &str) -> discovery::Mac {
         let mac = discovery::Mac::new([0, 0x11, 0x22, 0x33, 0x44, last]);
         reports
@@ -3059,7 +3058,7 @@ mod tests {
         let mac = found(&reports, 0x55, "fd00::55").await;
         let client = "192.168.1.1";
 
-        // A TTL of five minutes: a lease of fifteen, as Kea's TTL is a third of it.
+        // A five-minute TTL: a fifteen-minute lease, since Kea's TTL is a third of it.
         let start = tokio::time::Instant::now();
         assert_eq!(
             send(&updates, &lease("laptop", "fd00::55", 300), client, true).await,
@@ -3068,7 +3067,7 @@ mod tests {
         named(&mut hosts, mac, true).await;
         tokio::time::sleep_until(start + Duration::from_secs(600)).await;
         assert!(has(&updates, "laptop").await);
-        // Sent again, as Kea does at a renewal with ddns-update-on-renew: fifteen minutes more.
+        // Sent again, as Kea does at a renewal with ddns-update-on-renew: fifteen more minutes.
         assert_eq!(
             send(&updates, &lease("laptop", "fd00::55", 300), client, true).await,
             "NoError signed []"
@@ -3096,7 +3095,7 @@ mod tests {
         tokio::time::sleep_until(start + Duration::from_secs(61)).await;
         assert!(!has(&updates, "tv").await);
 
-        // A deletion takes it at once.
+        // A deletion removes it at once.
         assert_eq!(
             send(&updates, &lease("printer", "fd00::77", 300), client, true).await,
             "NoError signed []"
@@ -3137,7 +3136,7 @@ mod tests {
         }
         drop(updates);
         before.cancel();
-        // Sent ten minutes before the restart, and the other twenty, past its lease.
+        // One sent ten minutes before the restart, and the other twenty, past its lease.
         let mut kept: Value =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         kept["names"]["laptop.lan.example.com."]["sent"] = json!(seconds_now() - 600);
@@ -3154,7 +3153,7 @@ mod tests {
             "its lease ended before the start"
         );
         assert!(has(&updates, "laptop").await);
-        // Told the discovery at the start: a host found after gets it.
+        // Given to discovery at start: a host found later gets it.
         let mac = found(&reports, 0x55, "fd00::55").await;
         named(&mut hosts, mac, true).await;
         tokio::time::sleep_until(start + Duration::from_secs(290)).await;
@@ -3163,7 +3162,7 @@ mod tests {
         assert!(!has(&updates, "laptop").await, "five minutes were left");
         named(&mut hosts, mac, false).await;
 
-        // A file that is not what ipv6ddns writes stops the start, and says which.
+        // A file ipv6ddns didn't write stops the start, and the error names it.
         std::fs::write(
             &file,
             r#"{"names":{"a.b.lan.example.com.":{"records":[],"sent":0,"ttl":0}}}"#,
@@ -3215,7 +3214,7 @@ mod tests {
         );
     }
 
-    /// A key of challenges and of addresses, and another key of addresses alone.
+    /// A key for challenges and addresses, and another key for addresses only.
     fn of_two_permissions(provider: &Arc<Kept>, of: &str) -> (Updates, PathBuf) {
         let folder = folder_of(of);
         let (push, _) = push_in(&folder);
@@ -3303,7 +3302,7 @@ mod tests {
         );
         assert_eq!(provider.of("_acme-challenge.nas.lan.example.com"), ["t"]);
 
-        // The status counts both, of the key that sent them.
+        // The status counts both, under the key that sent them.
         let status = updates.status();
         assert_eq!(status["nas"]["applied"], 2);
         assert_eq!(status["nas"]["refused"], 2);
@@ -3311,7 +3310,7 @@ mod tests {
         assert_eq!(status["other"]["applied"], 0);
         assert!(status["other"]["last_update_seconds_ago"].is_null());
 
-        // Past the limit of challenges in a minute, those are refused and addresses not.
+        // Past the per-minute challenge limit, challenges are refused but addresses aren't.
         for _ in 1..A_MINUTE {
             assert_eq!(
                 send(
@@ -3340,7 +3339,7 @@ mod tests {
             "NoError signed []",
             "the permission of addresses has no limit"
         );
-        // As the minute moves, it is allowed again.
+        // As the minute passes, it is allowed again.
         if let Some(earlier) = Instant::now().checked_sub(Duration::from_secs(61)) {
             for at in updates.keys[0].recent.lock().unwrap().iter_mut() {
                 *at = earlier;
@@ -3380,7 +3379,7 @@ mod tests {
         let query = |about: &str, kind: RecordType, key: &str| {
             signed(OpCode::Query, about, kind, vec![], key, SECRET)
         };
-        // The zone's SOA at its apex is an answer, with authority.
+        // The zone's SOA at its apex is an authoritative answer.
         let bytes = query("example.com.", RecordType::SOA, "nas.");
         let message = Message::from_vec(&bytes).unwrap();
         let Handled::Reply(reply) = updates
@@ -3394,7 +3393,7 @@ mod tests {
         assert_eq!(reply.answers.len(), 1);
         assert_eq!(reply.answers[0].record_type(), RecordType::SOA);
         assert!(reply.authorities.is_empty());
-        // The TXT its permission holds, to its key alone.
+        // The TXT its permission covers, to its key only.
         assert_eq!(
             send(
                 &updates,
@@ -3451,7 +3450,7 @@ mod tests {
     async fn any_update_applied_stays_within_its_permissions_names_and_types() {
         let provider = Arc::new(Kept::default());
         let updates = challenges(&provider, "fuzzed");
-        // Updates as a fuzzer makes them, the same at each run: a xorshift of a fixed seed.
+        // Updates as a fuzzer makes them, the same every run: a xorshift with a fixed seed.
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut below = |bound: usize| {
             state ^= state << 13;

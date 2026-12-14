@@ -1,16 +1,15 @@
-//! What a router sends to `/nic/update`, as to a DynDNS service of the dyndns2 protocol, and
-//! what a script puts at `/push/<source>`: the addresses of a push source.
+//! A push source's addresses: what a router sends to `/nic/update`, as to a dyndns2 DynDNS service,
+//! and what a script puts at `/push/<source>`.
 //!
-//! - `hostname` names the source, or several, with commas between.
-//! - `myip` has the addresses, with commas between, and `myipv6` IPv6 ones, as some routers
-//!   send them apart. Without either, the address the request came from, when it is public.
-//! - `ip6lanprefix` is the IPv6 prefix of the router's LAN, as a Fritz!Box sends it.
-//! - The password is the HTTP basic one, or `password` in the URL, for the routers that
-//!   write it there. The username is not checked.
+//! - `hostname` names the source, or several, separated by commas.
+//! - `myip` holds the addresses, separated by commas, and `myipv6` the IPv6 ones, for routers
+//!   that send them separately. Without either, the request's source address, if it is public.
+//! - `ip6lanprefix` is the router's LAN IPv6 prefix, as a Fritz!Box sends it.
+//! - The password comes from HTTP basic authentication, or from `password` in the URL, for
+//!   routers that put it there. The username is not checked.
 //!
-//! Each source answers with a line, `good` or `nochg` and its addresses. A failure answers
-//! with dyndns2's word and an HTTP status that is not 200, for the routers that read the
-//! status alone.
+//! Each source answers with a line: `good` or `nochg`, and its addresses. A failure answers with
+//! the dyndns2 keyword and a non-200 HTTP status, for routers that read only the status.
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -22,19 +21,18 @@ use tracing::{info, warn};
 use values::Prefix;
 
 pub const PATH: &str = "/nic/update";
-/// The most the body of an update has: it is a line, of a few names and addresses.
+/// The longest an update's body may be: it is one line, with a few names and addresses.
 pub const LONGEST: usize = 64 << 10;
 
-/// What an update is answered.
+/// The answer to an update.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Reply {
     pub status: u16,
     pub body: String,
 }
 
-/// The ranges no one reaches from the Internet, beside those told below: the carrier's NAT,
-/// which a tunnel's addresses are of too, the protocols' own, the benchmarks', those of the
-/// documentation and the reserved ones.
+/// Ranges unreachable from the Internet, besides those below: carrier-grade NAT (which tunnel
+/// addresses also use), protocol assignments, benchmarking, documentation and reserved ranges.
 const NOT_PUBLIC_V4: &[(Ipv4Addr, u8)] = &[
     (Ipv4Addr::new(0, 0, 0, 0), 8),
     (Ipv4Addr::new(100, 64, 0, 0), 10),
@@ -50,8 +48,8 @@ const NOT_PUBLIC_V6: &[(Ipv6Addr, u8)] = &[
     (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20),
 ];
 
-/// Whether the Internet reaches the address: what a request without `myip` comes from is taken
-/// only then.
+/// Whether the Internet can reach the address: only then is the source address of a request without
+/// `myip` used.
 pub fn is_public(ip: IpAddr) -> bool {
     let within = |list: &[(IpAddr, u8)]| {
         list.iter().any(|(net, length)| {
@@ -77,14 +75,14 @@ pub fn is_public(ip: IpAddr) -> bool {
                 .iter()
                 .map(|(net, length)| (IpAddr::V6(*net), *length))
                 .collect();
-            // The addresses of the Internet are of 2000::/3.
+            // Internet addresses are in 2000::/3.
             v6.segments()[0] & 0xe000 == 0x2000 && !within(&listed)
         }
     }
 }
 
-/// Takes an update. `params` are those of the URL and then those of the body, `basic` the
-/// password of HTTP's basic authentication, and `from` where the request came from.
+/// Takes an update. `params` are the URL's, then the body's; `basic` is the password from HTTP
+/// basic authentication; `from` is where the request came from.
 pub fn update(
     pushes: &IndexMap<String, Arc<Push>>,
     params: &[(String, String)],
@@ -115,13 +113,14 @@ pub fn update(
     }
     let mut addresses: Vec<IpAddr> = Vec::new();
     for key in ["myip", "myipv6"] {
-        // An empty value is no address: as a router sends without IPv6.
+        // An empty value is no address, as a router without IPv6 sends.
         for value in param(key)
             .split(',')
             .map(str::trim)
             .filter(|value| !value.is_empty())
         {
-            // An address of a zone, as fe80::1%eth0, is the address: the zone is the router's.
+            // An address with a zone, such as fe80::1%eth0, counts as the address: the zone is the
+            // router's.
             let address = value.split_once('%').map_or(value, |(address, _)| address);
             match address.parse::<IpAddr>() {
                 Ok(ip) => addresses.push(ip.to_canonical()),
@@ -135,7 +134,7 @@ pub fn update(
             }
         }
     }
-    // With its length, or a /64 without one.
+    // With its length, or /64 when there is none.
     let mut prefix = None;
     let sent = param("ip6lanprefix").trim();
     if !sent.is_empty() {
@@ -168,11 +167,11 @@ pub fn update(
         }
         addresses.push(from);
     }
-    // Every source, and its password, before any takes the addresses: an update refused
+    // Every source and its password are checked before any takes the addresses: a refused update
     // changes nothing.
     let mut taking = Vec::new();
     for host in &hosts {
-        // Said before the password is checked: the sources' names are on the report anyway.
+        // Reported before the password is checked: the source names are in the report anyway.
         let Some(push) = pushes.get(*host) else {
             return fail(
                 404,
@@ -213,10 +212,10 @@ pub fn update(
     }
 }
 
-/// Where a script or a program puts the whole of a push source's addresses: `/push/<source>`.
+/// Where a script or program puts a push source's full set of addresses: `/push/<source>`.
 pub const PUT_PREFIX: &str = "/push/";
 
-/// Which addresses an update of [`put`] replaces.
+/// Which addresses a [`put`] update replaces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
     /// Both: the addresses sent are all the source has.
@@ -226,7 +225,7 @@ pub enum Family {
 }
 
 impl Family {
-    /// Of `?family=`: none is both.
+    /// From `?family=`; none means both.
     pub fn of_query(query: Option<&str>) -> Result<Self, String> {
         let mut family = Self::Both;
         for (key, value) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
@@ -255,11 +254,11 @@ impl Family {
     }
 }
 
-/// Puts a push source's addresses, as a script sends them with `curl -X PUT`: `body` has them
-/// one per line, and replaces all those of `family` the source has; an empty one, or a DELETE,
-/// takes them away. `token` is the password, of a Bearer or a Basic authorization: never of the
-/// URL, which logs keep. The answer is JSON. A body with a line that is no address changes
-/// nothing: a script that fails halfway takes away nothing it didn't mean to.
+/// Puts a push source's addresses, as a script sends them with `curl -X PUT`. `body` has them one
+/// per line, and replaces all of the source's addresses of `family`; an empty body, or a DELETE,
+/// removes them. `token` is the password, from a Bearer or Basic authorization, never from the URL,
+/// which logs keep. The answer is JSON. A body with a line that isn't an address changes nothing,
+/// so a script that fails halfway removes nothing by accident.
 pub fn put(
     pushes: &IndexMap<String, Arc<Push>>,
     name: &str,
@@ -276,7 +275,7 @@ pub fn put(
         warn!(%from, "{PUT_PREFIX}{name}: {why}");
         json(status, serde_json::json!({ "error": why }))
     };
-    // Said before the password is checked: the sources' names are on the report anyway.
+    // Reported before the password is checked: the source names are in the report anyway.
     let Some(push) = pushes.get(name) else {
         return fail(
             404,
@@ -404,7 +403,7 @@ mod tests {
             ),
             (200, "nochg 198.51.100.5\n".into())
         );
-        // Each family apart, and the two in one, as ddclient sends; an empty one is none.
+        // Each family separately, and both in one, as ddclient sends them; an empty value is none.
         assert_eq!(
             send(
                 &pushes,
@@ -423,7 +422,7 @@ mod tests {
             ),
             (200, "good 198.51.100.6,2001:db8::2\n".into())
         );
-        // Two sources of one password, and a prefix without its length.
+        // Two sources with one password, and a prefix without its length.
         assert_eq!(
             send(
                 &pushes,
@@ -491,7 +490,7 @@ mod tests {
             send(&pushes, "hostname=wan&myip=198.51.100.5", None, lan),
             (401, "badauth\n".into())
         );
-        // The basic one is the password, where both are sent.
+        // Where both are sent, the basic one is the password.
         assert_eq!(
             send(
                 &pushes,
@@ -502,7 +501,7 @@ mod tests {
             .0,
             401
         );
-        // The second source refuses: the first took nothing.
+        // The second source refuses, so the first took nothing.
         assert_eq!(
             send(
                 &pushes,
@@ -514,7 +513,7 @@ mod tests {
         );
         assert!(pushes["wan"].addresses().is_empty());
 
-        // Without myip: where it came from, when the Internet reaches that.
+        // Without myip: the source address, when the Internet can reach it.
         assert_eq!(
             send(&pushes, "hostname=wan", Some("s3cret"), lan),
             (400, "911\n".into())
@@ -571,7 +570,7 @@ mod tests {
         }
     }
 
-    /// A push source of its own folder, and how it is doing.
+    /// A push source with its own folder, and its status.
     fn alone(
         of: &str,
     ) -> (
@@ -712,7 +711,7 @@ mod tests {
     #[test]
     fn an_update_that_cant_be_kept_is_taken_and_logged() {
         let (pushes, _status) = alone("unkept");
-        // The folder is a file now: nothing can be written in it.
+        // The folder is now a file: nothing can be written in it.
         let folder =
             std::env::temp_dir().join(format!("ipv6ddns-dyndns2-unkept-{}", std::process::id()));
         std::fs::remove_dir_all(&folder).unwrap();
@@ -768,7 +767,7 @@ mod tests {
             said["addresses"],
             serde_json::json!(["198.51.100.5", "2001:db8::5"])
         );
-        // The same again changes nothing; blank lines and spaces around are nothing.
+        // The same again changes nothing; blank lines and surrounding spaces are ignored.
         let (_, said) = put_of(
             &pushes,
             "wan",
@@ -777,7 +776,7 @@ mod tests {
             Family::Both,
         );
         assert_eq!(said["changed"], false);
-        // One family: the other stays.
+        // One family: the other one stays.
         let (_, said) = put_of(
             &pushes,
             "wan",
@@ -789,10 +788,11 @@ mod tests {
             said["addresses"],
             serde_json::json!(["198.51.100.5", "2001:db8::6", "2001:db8::7"])
         );
-        // Both, of fewer: those not sent go, which /nic/update never does of its family.
+        // Both, with fewer: those not sent are removed, which /nic/update never does within its
+        // family.
         let (_, said) = put_of(&pushes, "wan", "2001:db8::6", Some("s3cret"), Family::Both);
         assert_eq!(said["addresses"], serde_json::json!(["2001:db8::6"]));
-        // Empty: none, of the family.
+        // Empty: none of that family.
         let (_, said) = put_of(&pushes, "wan", "", Some("s3cret"), Family::V4);
         assert_eq!(said["addresses"], serde_json::json!(["2001:db8::6"]));
         let (_, said) = put_of(&pushes, "wan", "", Some("s3cret"), Family::Both);
@@ -808,8 +808,8 @@ mod tests {
             ("wan", "198.51.100.6", Some("guess"), Family::Both, 401),
             ("wan", "198.51.100.6", None, Family::Both, 401),
             ("nas", "198.51.100.6", Some("s3cret"), Family::Both, 404),
-            // A line that is no address refuses the whole: a script's error message, printed
-            // where its address would be, takes away nothing.
+            // A line that isn't an address refuses the whole body: a script's error message,
+            // printed where its address would be, removes nothing.
             (
                 "wan",
                 "198.51.100.6\ncurl: (6) Could not resolve host",
@@ -837,7 +837,7 @@ mod tests {
         assert_eq!(Family::of_query(Some("family=4")), Ok(Family::V4));
         assert_eq!(Family::of_query(Some("family=6")), Ok(Family::V6));
         assert!(Family::of_query(Some("family=both")).is_err());
-        // The password is never of the URL.
+        // The password never comes from the URL.
         assert!(Family::of_query(Some("password=s3cret")).is_err());
     }
 }

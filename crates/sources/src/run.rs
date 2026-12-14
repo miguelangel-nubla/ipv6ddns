@@ -1,4 +1,4 @@
-//! The task of a source: it asks at once, and then every so often.
+//! A source's task: it asks at once, then periodically.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -15,28 +15,28 @@ use crate::{Kept, Remembered, Source};
 /// How a source is doing, and what it gives now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
-    /// The addresses it gives now: what it last told, of each family, kept while it fails.
+    /// The addresses it gives now: the last it gave for each family, kept while it fails.
     pub addresses: BTreeSet<IpAddr>,
-    /// The IPv6 prefix of its router's LAN, of a push source whose router sends it.
+    /// The IPv6 prefix of its router's LAN, for a push source whose router sends it.
     pub prefix: Option<values::Prefix>,
-    /// How many times it was asked, and how many of them something went wrong.
+    /// How many times it was asked, and how many of those went wrong.
     pub asked: u64,
     pub failed: u64,
-    /// The second, of the clock of the wall, it last answered without an error.
+    /// The wall-clock second it last answered without an error.
     pub last_success: Option<u64>,
-    /// What went wrong the last time: none when nothing did.
+    /// What went wrong last time: `None` when nothing did.
     pub error: Option<String>,
-    /// What it waits for, of a source of Home Assistant's while Home Assistant is not
-    /// connected: what it gives meanwhile is what it last had.
+    /// What it is waiting for, for a Home Assistant source while Home Assistant is disconnected:
+    /// meanwhile it gives what it last had.
     pub waiting: Option<Waiting>,
 }
 
 /// What a source waits for, and since when.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waiting {
-    /// What it waits for, as the report says it after "waiting for".
+    /// What it waits for, as the report shows it after "waiting for".
     pub what: String,
-    /// The second, of the clock of the wall, it started to.
+    /// The wall-clock second it started waiting.
     pub since: u64,
 }
 
@@ -52,8 +52,8 @@ impl Waiting {
     }
 }
 
-/// How long one asking may take: most of the time until the next, so that two never overlap,
-/// and a minute at the most.
+/// How long one ask may take: most of the time until the next, so two never overlap, and a minute
+/// at most.
 fn within(every: Duration) -> Duration {
     every
         .saturating_sub(Duration::from_secs(1))
@@ -61,14 +61,13 @@ fn within(every: Duration) -> Duration {
         .min(Duration::from_secs(60))
 }
 
-/// Asks the source every `every`, and publishes what it gives, until `stop`. `changed` is
-/// told each time its addresses do. What it told stays while it fails, however long: see
-/// [`Kept`].
+/// Asks the source every `every` and publishes what it gives, until `stop`. `changed` is notified
+/// each time its addresses change. Its addresses stay while it fails, however long: see [`Kept`].
 ///
-/// An error is logged when it starts, and when it is over: not each time while it lasts.
+/// An error is logged when it starts and when it ends, not on every failure in between.
 ///
-/// With `remembered`, it starts with what it told before the start, which a run that fails
-/// keeps too, and it writes what it tells each time that changes.
+/// With `remembered`, it starts with the addresses it had before the start, which a failing run
+/// keeps too, and it writes them each time they change.
 pub async fn run(
     name: String,
     mut source: Box<dyn Source>,
@@ -196,7 +195,7 @@ mod tests {
             "five minutes later, another"
         );
 
-        // It fails from now on, for days: the address stays, and the error is said.
+        // It fails from now on, for days: the address stays, and the error is reported.
         let start = tokio::time::Instant::now();
         status
             .wait_for(|status| status.failed >= 3 * 24 * 12)
@@ -296,7 +295,7 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
-    /// A source that hangs at its second asking, until it is stopped.
+    /// A source that hangs on its second ask, until it is stopped.
     struct Hangs(bool);
 
     #[async_trait::async_trait]
@@ -323,7 +322,7 @@ mod tests {
             stop.clone(),
         ));
         status.changed().await.unwrap();
-        // In the second asking.
+        // During the second ask.
         tokio::time::sleep(Duration::from_secs(90)).await;
         stop.cancel();
         task.await.unwrap();
