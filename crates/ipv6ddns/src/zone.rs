@@ -62,6 +62,26 @@ pub struct Orphans {
     /// How long after the start a name in it that nothing has is removed: the discovery's
     /// lifetime, by which a host that is there has been found again.
     pub after: Duration,
+    /// The other zones, by the name the configuration calls each, with their state: a name
+    /// another of them has now is not removed, as it may be at the same provider.
+    pub others: Vec<(String, watch::Receiver<Arc<ZoneStatus>>)>,
+}
+
+/// The other zone that has the name now, if one does: its tasks give the name, and it knows its
+/// own zone's name, so that what they spell is the name in full.
+fn had_elsewhere(
+    name: &Fqdn,
+    others: &[(String, watch::Receiver<Arc<ZoneStatus>>)],
+    desired: &Desired,
+) -> Option<String> {
+    others.iter().find_map(|(other, status)| {
+        let origin = status.borrow().zone.clone()?;
+        let wanted = desired.zones.get(other)?;
+        wanted
+            .keys()
+            .any(|text| config::names::in_zone(text, &origin).is_ok_and(|full| full == *name))
+            .then(|| other.clone())
+    })
 }
 
 /// The file of the names a zone wrote, in the state folder.
@@ -255,6 +275,20 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
             },
             () = until(next) => {
                 let Some((name, addresses)) = reconciler.take(Instant::now()) else { continue };
+                // A name moved to another zone of this ipv6ddns: that zone writes it, maybe at
+                // the same provider, and a removal here would take its records away.
+                if reconciler.is_orphan(&name) {
+                    let elsewhere = zone.orphans.as_ref().and_then(|orphans| had_elsewhere(&name, &orphans.others, &zone.desired.borrow()));
+                    if let Some(other) = elsewhere {
+                        info!(zone = %key, %name, other = %other, "written before the start, and another zone has it now: its records are left as they are");
+                        reconciler.let_go(&name);
+                        if let Some(kept) = &mut kept {
+                            kept.written(&key, &name, false).await;
+                        }
+                        publish(&reconciler);
+                        continue;
+                    }
+                }
                 // The report shows it being written.
                 publish(&reconciler);
                 debug!(zone = %key, %name, "making its records as they should be");
@@ -460,6 +494,7 @@ mod tests {
             orphans: Some(Orphans {
                 file: file.clone(),
                 after: Duration::from_secs(600),
+                others: Vec::new(),
             }),
         };
         let task = tokio::spawn(run(zone, stop.clone()));
@@ -488,6 +523,68 @@ mod tests {
         let kept: Published =
             serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
         assert!(kept.names.is_empty());
+
+        stop.cancel();
+        task.await.unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_name_written_before_the_start_that_another_zone_has_now_is_left_as_it_is() {
+        let folder = std::env::temp_dir().join(format!("ipv6ddns-moved-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = published_file(&folder, "public");
+        std::fs::write(
+            &file,
+            r#"{"names":["moved.example.com","old.example.com"]}"#,
+        )
+        .unwrap();
+
+        let fake = Arc::new(Fake::default());
+        *fake.zone_known.lock().unwrap() = true;
+        // The task moved the name to the zone office, of the same domain: it writes it there.
+        let mut desired = (*want(&[])).clone();
+        let moved = Wanted {
+            addresses: ["2001:db8::7".parse().unwrap()].into(),
+            ..Wanted::default()
+        };
+        desired
+            .zones
+            .insert("office".into(), [("moved".to_string(), moved)].into());
+        let (_desired, desired_rx) = watch::channel(Arc::new(desired));
+        let (_office, office) = watch::channel(Arc::new(ZoneStatus {
+            zone: Some("example.com".parse().unwrap()),
+            error: None,
+            names: Vec::new(),
+        }));
+        let (status_tx, _status) = watch::channel(Arc::new(ZoneStatus::default()));
+        let stop = CancellationToken::new();
+        let zone = Zone {
+            key: "public".into(),
+            provider: Arc::clone(&fake) as Arc<dyn Provider>,
+            debounce: Duration::from_secs(10),
+            retry: Duration::from_secs(60),
+            desired: desired_rx,
+            status: status_tx,
+            update_now: watch::channel(0).1,
+            events: crate::events::Events::default(),
+            orphans: Some(Orphans {
+                file: file.clone(),
+                after: Duration::from_secs(600),
+                others: vec![("office".into(), office)],
+            }),
+        };
+        let task = tokio::spawn(run(zone, stop.clone()));
+
+        sleep(Duration::from_secs(615)).await;
+        assert_eq!(
+            std::mem::take(&mut *fake.calls.lock().unwrap()),
+            ["old.example.com = "],
+            "the name the zone office writes now keeps its records"
+        );
+        let kept: Published =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert!(kept.names.is_empty(), "and this zone's file forgets it");
 
         stop.cancel();
         task.await.unwrap();

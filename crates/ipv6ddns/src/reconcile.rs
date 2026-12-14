@@ -280,6 +280,18 @@ impl Reconciler {
         taken
     }
 
+    /// Whether the name is one written before the start that nothing has had since.
+    pub fn is_orphan(&self, name: &Fqdn) -> bool {
+        self.names.get(name).is_some_and(|state| state.orphan)
+    }
+
+    /// Forgets an orphan, with no pass of it: its records are left as they are.
+    pub fn let_go(&mut self, name: &Fqdn) {
+        if self.names.get(name).is_some_and(|state| state.orphan) {
+            self.names.remove(name);
+        }
+    }
+
     /// Asks for a pass of every name now, past any retry. A name that never had an address is
     /// left alone: a pass would remove its records. So is one written before the start that
     /// nothing has had since, until its time: the hosts may not all be found again yet.
