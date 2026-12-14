@@ -21,6 +21,8 @@ jobs=$(gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" \
 verdicts=$(printf '%s\n' "$jobs" |
 	while read -r id name; do
 		[ -n "$id" ] || continue
+		# ci-ok fails with any job that did not pass, and is run again with them.
+		case $name in (ci-ok | *" ci-ok") continue ;; esac
 		if gh api "repos/$repo/check-runs/$id/annotations" --jq '.[].message' | grep -q "was not acquired by Runner"; then
 			echo "no-runner $name"
 		else
