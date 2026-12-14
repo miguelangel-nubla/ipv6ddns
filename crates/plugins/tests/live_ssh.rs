@@ -193,5 +193,5 @@ async fn it_logs_in_with_a_key_or_a_password_and_says_which_was_refused() {
         ..settings(&server)
     };
     let error = read(&nobody).await.unwrap_err();
-    assert!(error.starts_with("127.0.0.1:1 "), "{error}");
+    assert!(error.starts_with("127.0.0.1:1: "), "{error}");
 }
