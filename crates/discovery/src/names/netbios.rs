@@ -1,19 +1,19 @@
-//! NetBIOS's node status, of RFC 1002: a host is asked for the names it has, over IPv4, as
-//! `nmblookup -A` does. Its messages have the header of DNS and are not DNS: a library of
-//! DNS reads the record of a node status as another, so they are read here.
+//! NetBIOS node status (RFC 1002): a host is asked over IPv4 for its names, as `nmblookup -A` does.
+//! The messages use DNS's header but aren't DNS: a DNS library misreads the node status record as
+//! another type, so they are parsed here.
 
 pub const PORT: u16 = 137;
 
-/// The type of a node status, and the class of the Internet.
+/// The node status type, and the Internet class.
 const NBSTAT: u16 = 33;
 const CLASS_IN: u16 = 1;
 
-/// The name `*`, which stands for whatever names the host has, as NetBIOS writes a name: each
-/// half of each of its 16 bytes as a letter.
+/// The name `*`, which stands for whatever names the host has, encoded as NetBIOS does: each half
+/// of each of its 16 bytes as a letter.
 const ANY: &[u8; 32] = b"CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
-/// The data of the record of a node status: after its name, which is written whole or as a
-/// pointer to it, its type, its class, a lifetime, and the length of the data.
+/// The data of a node status record: after its name, written in full or as a pointer, its type,
+/// class, TTL, and data length.
 fn status(record: &[u8]) -> Option<&[u8]> {
     let mut rest = record;
     loop {
@@ -23,7 +23,7 @@ fn status(record: &[u8]) -> Option<&[u8]> {
                 rest = after;
                 break;
             }
-            // A pointer ends the name: where it points is not read.
+            // A pointer ends the name: its target isn't read.
             192..=255 => {
                 rest = after.get(1..)?;
                 break;
@@ -39,15 +39,15 @@ fn status(record: &[u8]) -> Option<&[u8]> {
     data.get(..usize::from(u16::from_be_bytes([head[8], head[9]])))
 }
 
-/// A name of the host's own: not one of a group.
+/// A unique name of the host's own, not a group name.
 const GROUP: u16 = 0x8000;
 const RELEASED: u16 = 0x1000;
 const IN_CONFLICT: u16 = 0x0800;
 const ACTIVE: u16 = 0x0400;
-/// The kind of a name that is the machine's: the others are of its services.
+/// The name suffix of the machine itself: the others belong to its services.
 const WORKSTATION: u8 = 0x00;
 
-/// The question for the status of a host: a header as DNS has it, with one question.
+/// The node status query for a host: a DNS-style header with one question.
 pub fn question(id: u16) -> Option<Vec<u8>> {
     let mut packet = Vec::with_capacity(50);
     packet.extend_from_slice(&id.to_be_bytes());
@@ -60,12 +60,12 @@ pub fn question(id: u16) -> Option<Vec<u8>> {
     Some(packet)
 }
 
-/// What a message answers to the question of that identifier.
+/// What a message means for the question with that identifier.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// It is not an answer to that question: the question waits on.
+    /// It isn't an answer to that question, which keeps waiting.
     Other,
-    /// It answers, with no name of the machine's.
+    /// It answers, with no machine name.
     Nothing,
     Name(String),
 }
@@ -79,7 +79,7 @@ pub fn read(packet: &[u8], id: u16) -> Answer {
     if flags & 0x8000 == 0 || word(0) != id {
         return Answer::Other;
     }
-    // An answer without an error, to no other operation, with its one record.
+    // A response without an error, for no other opcode, with its one record.
     if flags & 0x780f != 0 || word(4) != 0 || word(6) != 1 {
         return Answer::Nothing;
     }
@@ -90,8 +90,8 @@ pub fn read(packet: &[u8], id: u16) -> Answer {
         return Answer::Nothing;
     };
     names
-        // Whole entries only, and no more than there are whatever the count says: each is
-        // 18 bytes, so indexing within one is in bounds.
+        // Only whole entries, and no more than are present whatever the count says: each is 18
+        // bytes, so indexing within one is in bounds.
         .chunks_exact(18)
         .take(usize::from(count))
         .find_map(|entry| {
@@ -113,7 +113,7 @@ pub fn read(packet: &[u8], id: u16) -> Answer {
 pub(crate) mod testing {
     use super::*;
 
-    /// The answer of a host with that data in its record of a node status.
+    /// A host's answer with that data in its node status record.
     pub fn status(id: u16, data: &[u8]) -> Vec<u8> {
         let mut packet = id.to_be_bytes().to_vec();
         packet.extend_from_slice(&[0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0]);

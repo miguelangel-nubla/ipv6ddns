@@ -1,7 +1,7 @@
-# After an upgrade, on Arch: the service is restarted, when it runs. Without systemd, as in a
-# container, there is no service to tell.
-# The user it runs as, by the package's sysusers.d file: pacman's hook makes it too, but after
-# this, and the service would start without it.
+# After an upgrade, on Arch: restarts the service if it is running. Without systemd, as in a
+# container, there is no service to restart.
+# Creates the user it runs as, from the sysusers.d file of the package: the pacman hook does
+# too, but after this, and the service would start without it.
 systemd-sysusers /usr/lib/sysusers.d/ipv6ddns.conf
 if [ -d /run/systemd/system ]; then
 	systemctl daemon-reload

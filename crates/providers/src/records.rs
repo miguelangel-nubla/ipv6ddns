@@ -1,5 +1,5 @@
-//! What the providers that keep one record for each value share: which records a set of
-//! values is, and what to do to the records a server has so that they are exactly those.
+//! Shared code for providers that keep one record per value: which records a set of values maps to,
+//! and what to change on a server so its records match exactly.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -9,8 +9,9 @@ use values::Fqdn;
 
 use crate::{Error, Values, parse_address};
 
-/// The types of record a set of values is of, each with its values as a server writes them:
-/// both types of address, also when there is none of one, so that what is there of it goes.
+/// The record types for a set of values, each with its values as a server writes them. Both address
+/// types are always included, even with no address of one, so that its existing records are
+/// removed.
 pub(crate) fn kinds(values: &Values) -> Vec<(&'static str, BTreeSet<String>)> {
     match values {
         Values::Addresses(addresses) => {
@@ -27,9 +28,9 @@ pub(crate) fn kinds(values: &Values) -> Vec<(&'static str, BTreeSet<String>)> {
     }
 }
 
-/// A value a server has, in the one form it is compared in: an address however its zeros
-/// are written, and a text without the quotes a server may show it in. None, of an address
-/// record that has no address.
+/// A value from a server, in the form used for comparison: an address however its zeros are
+/// written, and text without any quotes the server shows. `None` for an address record without an
+/// address.
 pub(crate) fn canonical(kind: &str, value: &str) -> Option<String> {
     match kind {
         "A" | "AAAA" => parse_address(value).map(|ip| ip.to_string()),
@@ -37,10 +38,38 @@ pub(crate) fn canonical(kind: &str, value: &str) -> Option<String> {
     }
 }
 
-/// Whether the values a server has of a name after an update, of the record type `kind`, as
-/// it tells them, are exactly `wanted`, as [`kinds`] gives them: an error that says what it
-/// has otherwise, as of an update that failed, so that a server that took a change and didn't
-/// make it, or a mistake of ours, is tried again.
+/// The values of a name's records of type `kind` that a server has, each as [`canonical`] gives it.
+/// A value that isn't valid for its type is an error.
+pub(crate) fn canonical_set<'a>(
+    name: &Fqdn,
+    kind: &str,
+    has: impl IntoIterator<Item = &'a String>,
+) -> Result<BTreeSet<String>, Error> {
+    has.into_iter()
+        .map(|value| {
+            canonical(kind, value).ok_or_else(|| {
+                Error::new(format!(
+                    "{name} has a {kind} record whose value, {value:?}, isn't valid for its type"
+                ))
+            })
+        })
+        .collect()
+}
+
+/// A value as a server that takes a zone file's text is sent it: a text in quotes, and an address
+/// as it is.
+pub(crate) fn written(kind: &str, value: &str) -> String {
+    if kind == "TXT" {
+        quoted(value)
+    } else {
+        value.to_string()
+    }
+}
+
+/// Checks that the values a server reports for a name after an update, for record type `kind`, are
+/// exactly `wanted` as [`kinds`] gives them. Otherwise returns an error saying what the server has,
+/// as for a failed update, so that a server that accepted a change without applying it, or a bug of
+/// ours, is retried.
 pub(crate) fn check<'a>(
     name: &Fqdn,
     kind: &str,
@@ -69,8 +98,8 @@ pub(crate) fn check<'a>(
     )))
 }
 
-/// [`check`] of each record type of `values`, of what a server has of the name: each record's
-/// type and value, of whatever types. One of another type is not looked at.
+/// [`check`] for each record type of `values`, against what a server has for the name: each
+/// record's type and value, of any type. Records of other types are ignored.
 pub(crate) fn verify<'a>(
     name: &Fqdn,
     values: &Values,
@@ -87,9 +116,8 @@ pub(crate) fn verify<'a>(
     Ok(())
 }
 
-/// [`verify`] of the addresses of a server whose records can be turned off, each with whether
-/// it is on: an address with a record turned off is left as it is, so it is left out of both
-/// sides.
+/// [`verify`] for the addresses of a server whose records can be disabled, each with whether it is
+/// enabled. An address with a disabled record is left alone, so it is excluded from both sides.
 pub(crate) fn verify_on(
     name: &Fqdn,
     wanted: &BTreeSet<IpAddr>,
@@ -113,13 +141,12 @@ pub(crate) fn verify_on(
     )
 }
 
-/// A text as a zone file writes it: in quotes, with those inside it and the backslashes
-/// escaped.
+/// Text as a zone file writes it: in quotes, with inner quotes and backslashes escaped.
 pub(crate) fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// A text without the quotes around it, if it has them, and what they escaped as it was.
+/// Text without its surrounding quotes, if any, and with escapes undone.
 pub(crate) fn unquoted(text: &str) -> String {
     let text = text.trim();
     match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
@@ -128,16 +155,16 @@ pub(crate) fn unquoted(text: &str) -> String {
     }
 }
 
-/// The name as most providers take it: without its zone, and as `apex` for the zone itself.
+/// The name as most providers take it: without the zone, and `apex` for the zone itself.
 pub(crate) fn relative(name: &Fqdn, zone: &Fqdn, apex: &str) -> Result<String, Error> {
     match name.relative_to(zone) {
         Some("") => Ok(apex.to_string()),
         Some(relative) => Ok(relative.to_string()),
-        None => Err(Error::new(format!("{name} is not of the zone {zone}"))),
+        None => Err(Error::new(format!("{name} is not in the zone {zone}"))),
     }
 }
 
-/// An identifier nobody else has, for a record a provider wants named: as a UUID is written.
+/// A unique identifier, in UUID format, for a provider that wants records named.
 pub(crate) fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let random = || {
@@ -156,23 +183,23 @@ pub(crate) fn new_id() -> String {
     )
 }
 
-/// A record a server has.
+/// A record on a server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Kept<Id> {
     pub id: Id,
     pub value: String,
-    /// None, of a server that tells none.
+    /// `None` for a server that reports none.
     pub ttl: Option<u64>,
 }
 
-/// What to do to the records of one type so that they are exactly the wanted ones.
+/// The changes that make the records of one type exactly the wanted ones.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Changes<Id> {
-    /// The values to make a record of: first, so that the name is never without one.
+    /// Values to create records for. Done first, so the name is never left without one.
     pub create: Vec<String>,
-    /// The records to delete: those of other values, and all but one of those of one value.
+    /// Records to delete: those with other values, and duplicates of one value.
     pub delete: Vec<Id>,
-    /// The records that stay, and have another TTL than the wanted one.
+    /// Records that stay but have a TTL other than the wanted one.
     pub retime: Vec<Kept<Id>>,
 }
 
@@ -182,8 +209,8 @@ impl<Id> Changes<Id> {
     }
 }
 
-/// What to do to `kept`, the records of one type that a server has of a name, so that they
-/// are exactly `wanted`, each with `ttl` when one is wanted.
+/// The changes to `kept`, a server's records of one type for a name, that make them exactly
+/// `wanted`, each with `ttl` if one is wanted.
 pub(crate) fn changes<Id: Clone>(
     kind: &str,
     kept: &[Kept<Id>],
@@ -199,7 +226,7 @@ pub(crate) fn changes<Id: Clone>(
     for record in kept {
         let value = canonical(kind, &record.value).ok_or_else(|| {
             Error::new(format!(
-                "a record of the type {kind} is {:?}, which is not of its type",
+                "a {kind} record's value, {:?}, isn't valid for its type",
                 record.value
             ))
         })?;
@@ -213,16 +240,16 @@ pub(crate) fn changes<Id: Clone>(
     Ok(changes)
 }
 
-/// The API of a provider that keeps one record for each value, each with an identifier.
+/// The API of a provider that keeps one record per value, each with an ID.
 #[async_trait]
 pub(crate) trait PerRecord: Send + Sync {
     type Id: Clone + Send + Sync;
 
-    /// The records of that type that the server has of the name, and of no other name.
+    /// The server's records of that type for the name, and for no other name.
     async fn list(&self, name: &Fqdn, kind: &str) -> Result<Vec<Kept<Self::Id>>, Error>;
     async fn create(&self, name: &Fqdn, kind: &str, value: &str, ttl: u64) -> Result<(), Error>;
-    async fn delete(&self, id: &Self::Id) -> Result<(), Error>;
-    /// Gives a record that stays the TTL.
+    async fn delete(&self, name: &Fqdn, id: &Self::Id) -> Result<(), Error>;
+    /// Sets the TTL of a record that stays.
     async fn retime(
         &self,
         name: &Fqdn,
@@ -232,9 +259,8 @@ pub(crate) trait PerRecord: Send + Sync {
     ) -> Result<(), Error>;
 }
 
-/// Makes the records of the name exactly the values, at such a provider: the missing ones
-/// first, then the others out, then the TTL of those that stay. It returns whether it
-/// changed anything.
+/// Makes the name's records exactly the values at such a provider: missing ones first, then
+/// removals, then the TTL of the remaining ones. Returns whether anything changed.
 pub(crate) async fn apply<P: PerRecord>(
     api: &P,
     name: &Fqdn,
@@ -251,11 +277,11 @@ pub(crate) async fn apply<P: PerRecord>(
         changed |= !changes.is_empty();
         for value in &changes.create {
             api.create(name, kind, value, ttl).await.map_err(|e| {
-                e.while_doing(format_args!("making the {kind} record {value} of {name}"))
+                e.while_doing(format_args!("creating the {kind} record {value} of {name}"))
             })?;
         }
         for id in &changes.delete {
-            api.delete(id)
+            api.delete(name, id)
                 .await
                 .map_err(|e| e.while_doing(format_args!("deleting a {kind} record of {name}")))?;
         }
@@ -267,7 +293,7 @@ pub(crate) async fn apply<P: PerRecord>(
                 ))
             })?;
         }
-        // What was changed is read back: a type nothing was done to is as it was just read.
+        // The changes are read back. A type nothing was done to is still as it was just read.
         if !changes.is_empty() {
             let after = api.list(name, kind).await.map_err(|e| {
                 e.while_doing(format_args!(
@@ -285,8 +311,8 @@ pub(crate) async fn apply<P: PerRecord>(
     Ok(changed)
 }
 
-/// The values of the TXT records of the name, at such a provider, as
-/// [`crate::Provider::texts`] gives them.
+/// The values of the name's TXT records at such a provider, as [`crate::Provider::texts`] returns
+/// them.
 pub(crate) async fn texts<P: PerRecord>(api: &P, name: &Fqdn) -> Result<BTreeSet<String>, Error> {
     let kept = api
         .list(name, "TXT")
@@ -336,8 +362,8 @@ mod tests {
         assert!(super::changes("A", &[kept(1, "router", 300)], &set(&[]), None).is_err());
     }
 
-    /// A server of one record for each value, which takes a new record as made, and makes it
-    /// alone when it doesn't `ignore` it.
+    /// A server with one record per value, which reports a new record as created, and creates it
+    /// only when it doesn't `ignore` it.
     #[derive(Default)]
     struct Server {
         records: std::sync::Mutex<Vec<(String, Kept<u32>)>>,
@@ -363,7 +389,7 @@ mod tests {
             Ok(())
         }
 
-        async fn delete(&self, id: &u32) -> Result<(), Error> {
+        async fn delete(&self, _: &Fqdn, id: &u32) -> Result<(), Error> {
             self.records.lock().unwrap().retain(|(_, r)| r.id != *id);
             Ok(())
         }
@@ -383,7 +409,7 @@ mod tests {
         assert!(apply(&server, &name, &wanted, 300).await.unwrap());
         assert!(!apply(&server, &name, &wanted, 300).await.unwrap());
 
-        // A server that answers a write as done, and does nothing.
+        // A server that reports a write as done, and does nothing.
         let server = Server {
             ignores: true,
             ..Server::default()

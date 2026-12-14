@@ -1,4 +1,4 @@
-//! A document asked of a device over HTTP: small, quick, and of that device alone.
+//! A document fetched from a device over HTTP: small, quick, and from that device only.
 
 use std::net::{Ipv6Addr, SocketAddrV6};
 use std::time::Duration;
@@ -12,18 +12,18 @@ use tokio::time::timeout;
 
 use super::upnp::Fetch;
 
-/// How long a document may take, from the connection to its last byte.
+/// How long a document may take, from connecting to its last byte.
 const TIMEOUT: Duration = Duration::from_secs(3);
-/// The longest document read: a device's description is a few thousand bytes.
+/// The largest document read: a device description is a few thousand bytes.
 const LONGEST: usize = 256 * 1024;
-/// How many documents are asked for at once: one more is not asked at all.
+/// How many documents are fetched at once: one more is not fetched at all.
 pub const AT_ONCE: usize = 4;
 
-/// Asks the device for the document, and returns it: none when it doesn't answer in time,
-/// answers anything but that it has it, or sends more than a description is.
+/// Fetches the document from the device and returns it: none when it doesn't answer in time,
+/// answers with anything other than the document, or sends more than a description can be.
 ///
-/// The connection is to the address the device answered the search from, whatever the URL
-/// said, and no redirection is followed.
+/// The connection goes to the address the device answered the search from, whatever the URL says,
+/// and no redirect is followed.
 pub async fn document(fetch: &Fetch) -> Option<String> {
     timeout(TIMEOUT, ask(fetch)).await.ok().flatten()
 }
@@ -39,7 +39,7 @@ async fn ask(fetch: &Fetch) -> Option<String> {
     let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream))
         .await
         .ok()?;
-    // The connection ends with the answer: what drives it is dropped with this.
+    // The connection ends with the answer: its driver is dropped along with this.
     let driven = tokio::spawn(connection);
     let (method, body, kind) = match &fetch.post {
         Some(message) => (Method::POST, message.clone(), "application/soap+xml"),
@@ -87,8 +87,7 @@ mod tests {
     use crate::model::{Interface, Protocol};
     use crate::names::upnp::Target;
 
-    /// A device that answers each request as `answers` says of its method, its path and
-    /// its body.
+    /// A device that answers each request as `answers` says for its method, path and body.
     async fn device(answers: fn(&str, &str, &str) -> (u16, Vec<u8>)) -> u16 {
         let listener = TcpListener::bind("[::1]:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();

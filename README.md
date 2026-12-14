@@ -5,7 +5,7 @@
 
 **DNS names for every device on your network, on the LAN and on the internet, wherever its addresses move.**
 
-**[ipv6ddns.com](https://ipv6ddns.com)**: the documentation, the guides and every feature.
+**[ipv6ddns.com](https://ipv6ddns.com)** has the documentation, the guides and every feature.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
@@ -14,26 +14,26 @@
 
 ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name pointing at each one. The names can live at your DNS provider, at your router, or in ipv6ddns itself, acting as the LAN's DNS server. You install nothing on the devices and need no static addresses.
 
-- **Dynamic DNS for any device.** A server, a camera or a container is found by its MAC address, and its name is kept up to date at Cloudflare, Route 53, deSEC, Hetzner, Porkbun, DigitalOcean, Gandi, OVH, DuckDNS and others. The name can carry the network's public IPv4 next to the device's IPv6. When your ISP changes the IPv6 prefix, or a laptop picks a new address, `myserver.example.com` keeps working.
+- **Dynamic DNS for any device.** A server, a camera or a container is found by its MAC address, and its name is kept up to date at Cloudflare, Route 53, deSEC, Hetzner, Porkbun, DigitalOcean, Gandi, OVH, DuckDNS and others. The name can carry the network's public IPv4 alongside the device's IPv6. When your ISP changes the IPv6 prefix, or a laptop picks a new address, `myserver.example.com` keeps working.
 - **Every machine by name, with nothing to set per host.** Each host gets the name it calls itself, such as `printer.lan.example.com` or `laptop.lan.example.com`. Names appear and disappear as hosts come and go.
 - **The LAN's DNS server, if you want one.** ipv6ddns can answer those names itself, along with records you write and the reverse names. It forwards every other query, over TLS or HTTPS if you like, and caches the answers.
 
-It runs on one machine on the network. It can also run as a [Home Assistant app](homeassistant/addon/DOCS.md) (formerly called an add-on), which makes it a device in Home Assistant too. It can also warn you of a rogue router or DHCP server, and of ARP and NDP spoofing, from what it already hears.
+It runs on one machine on the network, or as a [Home Assistant app](homeassistant/addon/DOCS.md) (formerly called an add-on), where it also shows up as a device. From the traffic it already hears, it can warn you about a rogue router or DHCP server, and about ARP and NDP spoofing.
 
 ## Documentation
 
-**All of it is at [ipv6ddns.com](https://ipv6ddns.com)**, and in [docs](docs/README.md) here:
+**It's all at [ipv6ddns.com](https://ipv6ddns.com)**, and in [docs](docs/README.md) here:
 
 - [Quick start](docs/quick-start.md): one server's name, at Cloudflare and on the LAN.
 - [Guides](docs/guides/README.md): common setups from start to end, such as [every machine on the network by name](docs/guides/network-wide-names.md) and [a public name for any device, over IPv6](docs/guides/public-ipv6-names.md).
-- [Features](docs/features.md): everything ipv6ddns does, each with a link to where it is told.
+- [Features](docs/features.md): everything ipv6ddns does, each with a link to its documentation.
 - [How it works](docs/how-it-works.md): the problem with dynamic DNS on IPv6, and the design.
-- [Configuration reference](docs/reference/configuration.md): every key, made of the code, and [every provider's settings](docs/reference/providers.md).
+- [Configuration reference](docs/reference/configuration.md): every key, generated from the code, and [every provider's settings](docs/reference/providers.md).
 - [Upgrading](docs/migration.md): what to change when you update.
 
 ## Install
 
-- **Binaries** for Linux and macOS, and for Windows, FreeBSD and NetBSD, where discovery finds no host by itself yet, are on the [releases page](https://github.com/miguelangel-nubla/ipv6ddns/releases). Discovery listens to the network, so it needs [a few privileges](docs/installation.md#what-discovery-needs).
+- **Binaries** for Linux, macOS, Windows, FreeBSD and NetBSD are on the [releases page](https://github.com/miguelangel-nubla/ipv6ddns/releases). On Windows, FreeBSD and NetBSD, discovery can't find hosts by itself yet. Discovery listens to the network, so it needs [a few privileges](docs/installation.md#what-discovery-needs).
 - **Packages** for Debian and Ubuntu (`.deb`), Fedora and RHEL (`.rpm`), Arch (`.pkg.tar.zst`) and Alpine (`.apk`) are on the same page. They install ipv6ddns as a service, with a starting configuration. See [as a service](docs/installation.md#as-a-service).
 - **NixOS**: the repository is a flake, with a module. See [on NixOS](docs/installation.md#on-nixos).
 - **Homebrew**, on macOS: `brew install miguelangel-nubla/tap/ipv6ddns`.

@@ -1,4 +1,4 @@
-//! Cloudflare, by its API: version 4, with an API token.
+//! Cloudflare, through its API (version 4), with an API token.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -10,31 +10,31 @@ use serde_json::{Value, json};
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Http, send};
-use crate::records::{unquoted, verify};
+use crate::records::{quoted, unquoted, verify};
 use crate::{Error, Provider, Values, parse_address, record_type};
 
 const API: &str = "https://api.cloudflare.com/client/v4";
-/// The TTL that Cloudflare takes as its automatic one.
+/// The TTL Cloudflare treats as automatic.
 const AUTOMATIC: u64 = 1;
-/// The TTL of a challenge's TXT records, which are read once and removed: the least it takes.
+/// The TTL of a challenge's TXT records, which are read once and removed: the lowest allowed.
 const TEXT_TTL: u64 = 60;
-/// How many records a page of a list has, the most Cloudflare gives.
+/// Records per page of a list: the most Cloudflare returns.
 const PAGE: u32 = 100;
 
-/// Cloudflare, by its API: version 4, with an API token.
+/// Cloudflare, through its API (version 4), with an API token.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// An API token that can edit the zone's DNS: *My Profile*, *API Tokens*, with the template
-    /// *Edit zone DNS*.
+    /// An API token that can edit the zone's DNS: *My Profile*, *API Tokens*, template *Edit zone
+    /// DNS*.
     pub token: Secret,
-    /// The zone the names are of, as `example.com`.
+    /// The zone the names are in, such as `example.com`.
     pub zone: Fqdn,
-    /// The TTL of the records: a minute at the least. Without it, Cloudflare's automatic one.
+    /// The TTL of the records, at least a minute. Default: Cloudflare's automatic TTL.
     #[serde(default)]
     pub ttl: Option<Span>,
-    /// Whether the records go through Cloudflare's proxy, which hides the addresses and only
-    /// passes HTTP. Off by default.
+    /// Whether the records go through Cloudflare's proxy, which hides the addresses and passes only
+    /// HTTP. Off by default.
     #[serde(default)]
     pub proxied: bool,
     /// Where the API is: another than Cloudflare's only in the tests.
@@ -94,7 +94,7 @@ impl Cloudflare {
             Some(seconds) if seconds >= 60 => seconds,
             Some(seconds) => {
                 return Err(format!(
-                    "ttl: {seconds}s is a TTL Cloudflare refuses: write a minute at the least, as ttl: 5m, or leave it out for Cloudflare's automatic one"
+                    "ttl: {seconds}s is a TTL Cloudflare doesn't accept: write at least a minute, such as ttl: 5m, or leave it out for Cloudflare's automatic TTL"
                 ));
             }
         };
@@ -135,8 +135,8 @@ impl Cloudflare {
             } else {
                 format!("Cloudflare refused it: {}", said.join("; "))
             };
-            // A 429 without Retry-After has no hint: the update is then tried again after the
-            // zone's own wait, not at once.
+            // A 429 without Retry-After gives no hint, so the update is retried after the zone's
+            // own wait, not immediately.
             return Err(Error {
                 retry_after: answer.retry_after,
                 ..Error::new(message)
@@ -145,8 +145,8 @@ impl Cloudflare {
         Ok(envelope)
     }
 
-    /// The zone's identifier: asked at each update, as a zone deleted and made again has
-    /// another.
+    /// The zone's ID, fetched on each update, since a zone that is deleted and recreated gets a new
+    /// one.
     async fn zone_id(&self) -> Result<String, Error> {
         let zone = &self.settings.zone;
         let envelope = self
@@ -162,14 +162,14 @@ impl Cloudflare {
             .collect();
         let [id] = ids.as_slice() else {
             return Err(Error::new(format!(
-                "the token sees {} zones named {zone}, not one: check the zone's name, and that the token is of the account that has it and can read it",
+                "the token sees {} zones named {zone}, not one: check the zone's name, and that the token belongs to the account that has the zone and can read it",
                 ids.len()
             )));
         };
         Ok((*id).to_string())
     }
 
-    /// Every record of the name, of the types asked, through all the pages of the list.
+    /// Every record of the name, of the requested types, across all pages of the list.
     async fn records(
         &self,
         zone_id: &str,
@@ -235,7 +235,7 @@ impl Cloudflare {
             .filter_map(|r| parse_address(&r.content))
             .collect();
 
-        // The missing ones first, so that the name is at no moment without an address.
+        // Missing records first, so the name is never without an address.
         for address in wanted.difference(&has) {
             let body = json!({"type": record_type(*address), "name": name.as_str(), "content": address.to_string(), "ttl": self.record_ttl(), "proxied": self.settings.proxied});
             self.call(
@@ -249,7 +249,7 @@ impl Cloudflare {
         }
         let mut kept = BTreeSet::new();
         for record in &current {
-            // What isn't an address, and a second record of one, go as the ones not wanted.
+            // Non-address records, and duplicates of an address, are removed like unwanted ones.
             let address = parse_address(&record.content);
             if !address.is_some_and(|a| wanted.contains(&a) && kept.insert(a)) {
                 self.delete(zone_id, record).await.map_err(|e| {
@@ -274,7 +274,7 @@ impl Cloudflare {
         Ok(())
     }
 
-    /// The TTL a record has at Cloudflare: its automatic one behind the proxy, whatever is asked.
+    /// The TTL a record gets at Cloudflare: always automatic when proxied, whatever is asked.
     fn record_ttl(&self) -> u64 {
         if self.settings.proxied {
             AUTOMATIC
@@ -295,9 +295,10 @@ impl Cloudflare {
             .map_err(|e| e.while_doing(format_args!("reading the TXT records of {name}")))?;
         let mut has = BTreeSet::new();
         for record in &current {
-            // Cloudflare gives a TXT record's text between quotes, or without.
-            let text = record.content.trim_matches('"');
-            if wanted.contains(text) && has.insert(text.to_string()) {
+            // Cloudflare returns a TXT record's text with or without quotes, and in quotes with
+            // the quotes and backslashes inside escaped.
+            let text = unquoted(&record.content);
+            if wanted.contains(&text) && has.insert(text) {
                 continue;
             }
             self.delete(zone_id, record)
@@ -305,7 +306,7 @@ impl Cloudflare {
                 .map_err(|e| e.while_doing(format_args!("removing a TXT record of {name}")))?;
         }
         for text in wanted.difference(&has) {
-            let body = json!({"type": "TXT", "name": name.as_str(), "content": format!("\"{text}\""), "ttl": TEXT_TTL});
+            let body = json!({"type": "TXT", "name": name.as_str(), "content": quoted(text), "ttl": TEXT_TTL});
             self.call(
                 Method::POST,
                 &format!("/zones/{zone_id}/dns_records"),
@@ -331,8 +332,8 @@ impl Provider for Cloudflare {
             Values::Addresses(wanted) => self.set_addresses(&zone_id, name, wanted).await?,
             Values::Text(wanted) => self.set_text(&zone_id, name, wanted).await?,
         }
-        // Read back, so that a change Cloudflare took and didn't make is an error. Its API
-        // lists what it wrote at once.
+        // Read back, so that a change Cloudflare accepted but didn't apply is an error. Its API
+        // lists what it wrote right away.
         let after = self
             .records(&zone_id, name, &["A", "AAAA", "TXT"])
             .await
@@ -379,14 +380,14 @@ mod tests {
         proxied: bool,
     }
 
-    /// Cloudflare's API with one zone, which gives its lists two records to a page.
+    /// Cloudflare's API with one zone, returning two records per page of a list.
     #[derive(Default)]
     struct Server {
         records: Vec<Stored>,
         next: u32,
         calls: Vec<String>,
         fail: Option<&'static str>,
-        /// Whether it answers a new record as made, and makes none.
+        /// Whether it reports a new record as created without creating it.
         ignores: bool,
         zone_lookups: u32,
     }
@@ -570,7 +571,7 @@ mod tests {
             ]
         );
 
-        // The prefix changed: the new address is there before the old one goes.
+        // The prefix changed: the new address is added before the old one is removed.
         server.lock().unwrap().calls.clear();
         cloudflare
             .set(&name(), &addresses(&["2001:db8:1::1", "203.0.113.5"]))
@@ -611,7 +612,7 @@ mod tests {
                 300,
             );
         }
-        // The same address twice, written another way, a record of another type, and another name.
+        // The same address twice, written differently, a record of another type, and another name.
         put(
             &server,
             "AAAA",
@@ -647,7 +648,7 @@ mod tests {
             .unwrap();
         assert_eq!(stored(&server), ["nas.example.com AAAA 2001:db8::1 300"]);
 
-        // Behind the proxy the TTL is Cloudflare's automatic one, whatever the settings ask.
+        // When proxied, the TTL is Cloudflare's automatic one, whatever the settings ask.
         let mut proxied = settings();
         proxied["proxied"] = json!(true);
         provider(&fake, proxied)
@@ -659,7 +660,7 @@ mod tests {
             ["nas.example.com AAAA 2001:db8::1 1 proxied"]
         );
 
-        // Without a TTL in the settings, the automatic one too.
+        // Without a TTL in the settings, it's the automatic one too.
         provider(&fake, json!({"token": TOKEN, "zone": "example.com"}))
             .set(&name(), &addresses(&["2001:db8::1"]))
             .await
@@ -774,6 +775,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_text_with_quotes_is_written_escaped_and_read_as_the_same() {
+        let server = Arc::new(Mutex::new(Server::default()));
+        let challenge = "_acme-challenge.nas.example.com";
+        put(&server, "TXT", challenge, r#""say \"hi\"""#, 60);
+        let fake = serve(&server);
+        let cloudflare = provider(&fake, settings());
+        let challenge: Fqdn = challenge.parse().unwrap();
+        let wanted = |texts: &[&str]| Values::Text(texts.iter().map(ToString::to_string).collect());
+        cloudflare
+            .set(&challenge, &wanted(&[r#"say "hi""#]))
+            .await
+            .unwrap();
+        assert!(
+            server.lock().unwrap().calls.is_empty(),
+            "the text it has is the one wanted"
+        );
+        cloudflare
+            .set(&challenge, &wanted(&[r#"say "hi""#, r"a \ b"]))
+            .await
+            .unwrap();
+        assert_eq!(server.lock().unwrap().calls, [r#"POST "a \\ b""#]);
+    }
+
+    #[tokio::test]
     async fn a_zone_the_token_does_not_see_is_said_so() {
         let server = Arc::new(Mutex::new(Server::default()));
         let fake = serve(&server);
@@ -819,7 +844,7 @@ mod tests {
         let error = build("30s").unwrap_err();
         assert_eq!(
             error,
-            "ttl: 30s is a TTL Cloudflare refuses: write a minute at the least, as ttl: 5m, or leave it out for Cloudflare's automatic one"
+            "ttl: 30s is a TTL Cloudflare doesn't accept: write at least a minute, such as ttl: 5m, or leave it out for Cloudflare's automatic TTL"
         );
         assert!(build("0").is_err());
     }

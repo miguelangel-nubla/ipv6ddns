@@ -1,7 +1,7 @@
-//! The UniFi provider against a real UniFi Network Application, which
-//! `tools/live-providers.sh` starts in a container with UNIFI=1. It has no gateway, and
-//! so no DNS to ask: its records are read back by its API. Without the settings in the
-//! environment, there is no server, and the test does nothing.
+//! The UniFi provider against a real UniFi Network Application, which `tools/live-providers.sh`
+//! starts in a container with UNIFI=1. It has no gateway, so there is no DNS to query: its records
+//! are read back through its API. Without the settings in the environment, there is no server and
+//! the test does nothing.
 #![allow(clippy::unwrap_used)]
 
 use providers::{Http, Settings, Values};
@@ -12,7 +12,7 @@ use values::{Fqdn, Secret};
 
 const SERVER: &str = "IPV6DDNS_LIVE_UNIFI";
 
-/// The records the controller has, as `name TYPE value ttl`.
+/// The controller's records, as `name TYPE value ttl`.
 async fn records(client: &mut Client) -> Vec<String> {
     let body = client.call(Method::GET, "/static-dns", None).await.unwrap();
     let list: Vec<Value> = serde_json::from_slice(&body).unwrap();
@@ -57,7 +57,7 @@ async fn it_keeps_a_name_at_a_real_controller() {
     })
     .unwrap();
     let zone = field("zone");
-    // What was there before, which is none of an update's: another name, and an alias.
+    // Records that were already there and aren't the update's: another name, and an alias.
     let other = json!({"enabled": true, "key": format!("other.{zone}"), "record_type": "AAAA", "value": "2001:db8::f", "ttl": 300});
     client
         .call(Method::POST, "/static-dns", Some(&other))

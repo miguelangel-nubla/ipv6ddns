@@ -1,4 +1,4 @@
-//! A command run on a router over SSH, at a host whose key can be pinned.
+//! Runs a command on a router over SSH, optionally pinning the host's key.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,30 +9,30 @@ use russh::{ChannelMsg, Disconnect, Preferred};
 use tokio::time::timeout;
 use values::{KeyFile, Secret};
 
-/// How long the connection and the exchange of keys may take.
+/// How long connecting and the key exchange may take.
 const CONNECT: Duration = Duration::from_secs(10);
-/// How long the login and the command may take, once the keys are exchanged.
+/// How long the login and the command may take, after the key exchange.
 const RUN: Duration = Duration::from_secs(120);
-/// The most output read of a command: what a router prints of its hosts is far less.
+/// The most output read from a command; a router's list of hosts is far less.
 const LONGEST: usize = 4 << 20;
 
-/// Where a command is run, and as whom.
+/// Where a command runs, and as which user.
 #[derive(Debug)]
 pub struct Ssh {
-    /// The host and its port, as `192.168.1.1:22`.
+    /// The host and port, such as `192.168.1.1:22`.
     pub address: String,
     pub username: String,
     pub password: Option<Secret>,
     /// A private key, tried before the password.
     pub identity_file: Option<KeyFile>,
-    /// The fingerprint of a key of the host, as `SHA256:...`: a host that shows none with
-    /// it is not spoken with. Without it, any host is.
+    /// The fingerprint of the host's key, such as `SHA256:...`. A host that doesn't show this key
+    /// is refused. Without it, any host is accepted.
     pub host_key: Option<String>,
-    /// How long the connection and the exchange of keys may take.
+    /// How long connecting and the key exchange may take.
     pub connect_timeout: Duration,
-    /// How long the login and the command may take after it.
+    /// How long the login and the command may take after that.
     pub run_timeout: Duration,
-    /// The kinds of key that showed the pinned one, to ask for them first the next time.
+    /// The key types that showed the pinned key, asked for first next time.
     found: Mutex<usize>,
 }
 
@@ -40,13 +40,24 @@ pub struct Ssh {
 #[derive(Debug)]
 pub struct Output {
     pub text: String,
-    /// The fingerprint of the host's key, to pin it.
+    /// The fingerprint of the host's key, for pinning it.
     pub fingerprint: String,
 }
 
-/// The kinds of key a host is asked for, in turn. A host shows one key, of the first kind
-/// asked that it has, and a fingerprint doesn't tell its kind: so each kind is asked alone
-/// when the one a host showed first is not the pinned one.
+/// Checks the setting `host_key`, a key's fingerprint as `ssh-keygen -lf` prints it. The error is
+/// reported at the key.
+pub fn check_host_key(host_key: &str) -> Result<(), String> {
+    if !host_key.starts_with("SHA256:") || host_key.len() < 20 {
+        return Err(format!(
+            "host_key: {host_key:?} is not a key fingerprint: write it as ssh-keygen -lf prints it, such as SHA256:..."
+        ));
+    }
+    Ok(())
+}
+
+/// The key types a host is asked for, in turn. A host shows one key, of the first asked type it
+/// has, and a fingerprint doesn't reveal its type. So when the first key shown is not the pinned
+/// one, each type is asked for on its own.
 fn kinds(at: usize) -> Option<Vec<Algorithm>> {
     let ecdsa = |curve| Algorithm::Ecdsa { curve };
     let rsa = |hash| Algorithm::Rsa { hash: Some(hash) };
@@ -63,7 +74,7 @@ fn kinds(at: usize) -> Option<Vec<Algorithm>> {
 }
 const KINDS: usize = 4;
 
-/// Checks the key a host shows, and keeps its fingerprint.
+/// Checks the key a host shows, and records its fingerprint.
 struct Check {
     pinned: Option<String>,
     shown: Arc<Mutex<Option<String>>>,
@@ -108,15 +119,15 @@ impl Ssh {
         }
     }
 
-    /// Runs a command, and returns what it printed. Nothing but the exchange of keys is sent
-    /// to a host whose key is not the pinned one: no password, and no command.
+    /// Runs a command and returns what it printed. A host whose key is not the pinned one gets
+    /// nothing but the key exchange: no password and no command.
     pub async fn run(&self, command: &str) -> Result<Output, String> {
         let (mut session, fingerprint) = self.connect().await?;
         let result = timeout(self.run_timeout, self.run_on(&mut session, command))
             .await
             .unwrap_or_else(|_| {
                 Err(format!(
-                    "{}: the command did not end within {} seconds",
+                    "{}: the command didn't finish within {} seconds",
                     self.address,
                     self.run_timeout.as_secs()
                 ))
@@ -155,26 +166,33 @@ impl Ssh {
                     }
                     return Ok((session, fingerprint));
                 }
-                // The host showed a key that is not the pinned one: it may have another kind.
-                (_, Some(fingerprint)) if self.host_key.is_some() => {
+                // The host showed a key that isn't the pinned one; it may have another type.
+                // A host that showed the pinned key and then failed goes on to the arms below, so
+                // its error is told and not taken for a wrong key.
+                (_, Some(fingerprint))
+                    if self
+                        .host_key
+                        .as_deref()
+                        .is_some_and(|pinned| pinned != fingerprint) =>
+                {
                     if !seen.contains(&fingerprint) {
                         seen.push(fingerprint);
                     }
                 }
-                // A host without a key of the kinds asked for: the next kind.
+                // The host has no key of the types asked for: try the next type.
                 (Ok(Err(russh::Error::NoCommonAlgo { .. })), _) if at != 0 => {}
                 (Ok(Err(error)), _) => {
                     return Err(format!(
-                        "{} can't be spoken with over SSH: {error}",
+                        "{}: the SSH connection failed: {error}",
                         self.address
                     ));
                 }
                 (Ok(Ok(_)), None) => {
-                    return Err(format!("{} showed no key", self.address));
+                    return Err(format!("{} offered no host key", self.address));
                 }
                 (Err(_), _) => {
                     return Err(format!(
-                        "{} did not answer within {} seconds",
+                        "{} didn't answer within {} seconds",
                         self.address,
                         self.connect_timeout.as_secs()
                     ));
@@ -182,9 +200,9 @@ impl Ssh {
             }
         }
         Err(match seen.as_slice() {
-            [] => format!("{} has no key of a kind that is known", self.address),
+            [] => format!("{} has no host key of a supported type", self.address),
             seen => format!(
-                "{} is not the host of host_key: its keys are {}. Write one of them as host_key if the host is the right one",
+                "{} doesn't have the key of host_key: its keys are {}. If this is the right host, write one of them as host_key",
                 self.address,
                 seen.join(" and ")
             ),
@@ -201,7 +219,7 @@ impl Ssh {
                 .map_err(|error| format!("identity_file: {error}"))?;
             let key = russh::keys::decode_secret_key(text.expose(), None).map_err(|error| {
                 format!(
-                    "the key of identity_file, {}, can't be read: {error}",
+                    "identity_file {} can't be read: {error}",
                     file.path.display()
                 )
             })?;
@@ -238,14 +256,14 @@ impl Ssh {
         let mut channel = session
             .channel_open_session()
             .await
-            .map_err(|error| failed("no command can be run", error))?;
+            .map_err(|error| failed("no command could be run", error))?;
         channel
             .exec(true, command)
             .await
-            .map_err(|error| failed("the command was not run", error))?;
+            .map_err(|error| failed("the command couldn't be run", error))?;
         let mut output = Vec::new();
-        // The channel closes alike when the command ended and when the connection was cut,
-        // as by a router that reboots: only a command that ended says how it ended.
+        // The channel closes the same way when the command ends and when the connection is cut, as
+        // by a rebooting router. Only a command that ended reports how it ended.
         let mut ended = false;
         while let Some(message) = channel.wait().await {
             if matches!(
@@ -257,7 +275,7 @@ impl Ssh {
             if let ChannelMsg::Data { data } = message {
                 if output.len() + data.len() > LONGEST {
                     return Err(format!(
-                        "{} printed more than {} MiB: that is no list of hosts",
+                        "{} printed more than {} MiB, which can't be a list of hosts",
                         self.address,
                         LONGEST >> 20
                     ));
@@ -267,7 +285,7 @@ impl Ssh {
         }
         if !ended {
             return Err(format!(
-                "{}: the connection was cut before the command ended",
+                "{}: the connection closed before the command finished",
                 self.address
             ));
         }
@@ -302,7 +320,7 @@ mod tests {
         let mut connections = Vec::new();
         for host_key in &server.host_keys {
             let ssh = client(&server.address, "secret", Some(host_key));
-            // Twice: the second time the kind that showed it is asked for first.
+            // Twice: the second time, the type that showed the key is asked for first.
             for _ in 0..2 {
                 let before = seen(|s| s.connections);
                 let output = ssh.run("uptime").await.unwrap();
@@ -312,27 +330,30 @@ mod tests {
             }
         }
         assert_eq!(seen(|s| s.logins), 4, "a password for each run, once");
-        // The key shown by default at once; the other after more connections the first
-        // time, and at once when the kind that showed it is remembered.
+        // The default key is found at once. The other takes extra connections the first time, and
+        // is found at once once the type that showed it is remembered.
         assert_eq!(connections[..2], [1, 1], "{connections:?}");
         assert!(connections[2] > 1, "{connections:?}");
         assert_eq!(connections[3], 1, "{connections:?}");
 
-        // The key of another host: the error names the keys shown, and no password is sent.
+        // Another host's key: the error names the keys shown, and no password is sent.
         let other = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         let commands = server.seen.lock().unwrap().commands.len();
         let error = client(&server.address, "secret", Some(other))
             .run("uptime")
             .await
             .unwrap_err();
-        assert!(error.contains("is not the host of host_key"), "{error}");
+        assert!(
+            error.contains("doesn't have the key of host_key"),
+            "{error}"
+        );
         for host_key in &server.host_keys {
             assert!(error.contains(host_key.as_str()), "{error}");
         }
         assert_eq!(seen(|s| s.logins), 4, "a password sent to another host");
         assert_eq!(server.seen.lock().unwrap().commands.len(), commands);
 
-        // A wrong password is given once, not again with each kind of key.
+        // A wrong password is tried once, not again for each key type.
         let error = client(&server.address, "wrong", Some(&server.host_keys[0]))
             .run("uptime")
             .await
@@ -340,7 +361,7 @@ mod tests {
         assert!(error.contains("refused the password of root"), "{error}");
         assert_eq!(seen(|s| s.logins), 5);
 
-        // Unpinned, the key it shows, to pin it with.
+        // Unpinned: the key it shows, for pinning.
         let output = client(&server.address, "secret", None)
             .run("uptime")
             .await
@@ -356,7 +377,7 @@ mod tests {
         assert_eq!(
             ssh.run("uci -X show dhcp").await.unwrap_err(),
             format!(
-                "{}: the connection was cut before the command ended",
+                "{}: the connection closed before the command finished",
                 server.address
             )
         );
@@ -369,7 +390,7 @@ mod tests {
         ssh.connect_timeout = Duration::from_millis(300);
         let started = std::time::Instant::now();
         let error = ssh.run("uptime").await.unwrap_err();
-        assert!(error.contains("did not answer within"), "{error}");
+        assert!(error.contains("didn't answer within"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
 
         let server = ssh_server::start("root", "secret", Arc::new(|_: &str| None)).await;
@@ -377,7 +398,10 @@ mod tests {
         ssh.run_timeout = Duration::from_millis(300);
         let started = std::time::Instant::now();
         let error = ssh.run("sleep forever").await.unwrap_err();
-        assert!(error.contains("the command did not end within"), "{error}");
+        assert!(
+            error.contains("the command didn't finish within"),
+            "{error}"
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(server.seen.lock().unwrap().commands, ["sleep forever"]);
     }

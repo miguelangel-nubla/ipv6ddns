@@ -1,4 +1,4 @@
-//! Technitium DNS Server, by its HTTP API.
+//! Technitium DNS Server, through its HTTP API.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -11,23 +11,23 @@ use crate::http::{Http, send};
 use crate::records::verify;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
-/// Technitium DNS Server, by its HTTP API.
+/// Technitium DNS Server, through its HTTP API.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Where the server's web console is, as `http://192.168.1.2:5380`.
+    /// The URL of the server's web console, such as `http://192.168.1.2:5380`.
     pub url: String,
     /// An API token of the server: *Administration*, *Sessions*, *Create Token*.
     pub token: Secret,
-    /// The zone the names are of, as `lan.example.com`. It is there already: ipv6ddns makes no
-    /// zone.
+    /// The zone the names are in, such as `lan.example.com`. It must exist already: ipv6ddns
+    /// creates no zone.
     pub zone: Fqdn,
-    /// The TTL of the records. Without it a new record has the server's default, and the TTL of
-    /// one that is there is left as it is.
+    /// The TTL of the records. Default: new records get the server's default TTL, and existing
+    /// records keep theirs.
     #[serde(default)]
     pub ttl: Option<Span>,
-    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
-    /// certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of its certificate: only that certificate is accepted. Without it,
+    /// the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }
@@ -93,7 +93,7 @@ impl Technitium {
         })
     }
 
-    /// Calls the API's `action` on the records of `name`, with those parameters besides.
+    /// Calls the API's `action` on the records of `name`, with these extra parameters.
     async fn call(
         &self,
         action: &str,
@@ -132,7 +132,7 @@ impl Technitium {
         Ok(envelope.response)
     }
 
-    /// The address records of the name, each with its address.
+    /// The name's address records, each with its address.
     async fn addresses(&self, name: &Fqdn) -> Result<Vec<(IpAddr, Current)>, Error> {
         let listed = self.call("get", name, &[]).await?;
         Ok(listed
@@ -173,7 +173,7 @@ impl Provider for Technitium {
             .collect();
         let mut changed = false;
 
-        // The missing ones first, so that the name is at no moment without an address.
+        // Missing records first, so the name is never without an address.
         for address in wanted
             .iter()
             .filter(|address| !current.contains_key(address))
@@ -202,7 +202,7 @@ impl Provider for Technitium {
                     .await
                     .map_err(|e| e.while_doing(format_args!("removing {address} from {name}")))?;
             } else if record.disabled || ttl.is_some_and(|ttl| ttl != record.ttl) {
-                // A record someone disabled is not served: it is wanted, so it is enabled.
+                // A disabled record isn't served. It's wanted, so it gets enabled.
                 let parameters = [
                     ("type", record_type(*address).to_string()),
                     ("ipAddress", address.to_string()),
@@ -219,8 +219,8 @@ impl Provider for Technitium {
         if !changed {
             return Ok(());
         }
-        // Read back: the server lists what it wrote at once. A record turned off is not
-        // served, so it is not counted.
+        // Read back: the server lists what it wrote right away. A disabled record isn't served, so
+        // it isn't counted.
         let after = self.addresses(name).await.map_err(|e| {
             e.while_doing(format_args!(
                 "reading the records of {name} after the update"
@@ -255,7 +255,7 @@ mod tests {
         disabled: bool,
     }
 
-    /// A Technitium server with one zone, which fails the calls it is told to.
+    /// A Technitium server with one zone, which fails the calls it is told to fail.
     #[derive(Default)]
     struct Server {
         records: BTreeMap<(String, String), Stored>,
@@ -394,7 +394,7 @@ mod tests {
             ["nas.lan 192.168.1.5 300", "nas.lan 2001:db8::1 300"]
         );
 
-        // The prefix changed: the new address is there before the old one goes.
+        // The prefix changed: the new address is added before the old one is removed.
         server.lock().unwrap().calls.clear();
         technitium
             .set(&name(), &addresses(&["2001:db8:1::1", "192.168.1.5"]))
@@ -415,7 +415,7 @@ mod tests {
             "and what it wrote is read back"
         );
 
-        // The same again changes nothing, and none removes them all.
+        // The same update again changes nothing, and an empty set removes all records.
         server.lock().unwrap().calls.clear();
         technitium
             .set(&name(), &addresses(&["2001:db8:1::1", "192.168.1.5"]))
@@ -443,7 +443,7 @@ mod tests {
                 disabled: true,
             },
         );
-        // A disabled one of an address the name no longer has.
+        // A disabled record for an address the name no longer has.
         server.lock().unwrap().records.insert(
             ("nas.lan".into(), "2001:db8::3".into()),
             Stored {
@@ -451,7 +451,7 @@ mod tests {
                 disabled: true,
             },
         );
-        // Another name's, which is none of this update's.
+        // Another name's record, which this update leaves alone.
         server.lock().unwrap().records.insert(
             ("other.lan".into(), "2001:db8::9".into()),
             Stored {
@@ -473,7 +473,8 @@ mod tests {
             ]
         );
 
-        // Without a TTL in the settings, the one a record has stays, and a disabled one is enabled all the same.
+        // Without a TTL in the settings, a record keeps its TTL, and a disabled one is still
+        // enabled.
         server.lock().unwrap().records.insert(
             ("nas.lan".into(), "2001:db8::1".into()),
             Stored {
@@ -540,8 +541,8 @@ mod tests {
             "reading the records of nas.lan: the server answered \"invalid-token\": Invalid token or session expired."
         );
 
-        // A server that isn't there: the error of the request, whose URL has the token.
-        // A port that was just closed: nothing listens there, and nothing is being closed.
+        // A server that isn't there: the request's error, whose URL contains the token.
+        // A port that was just closed: nothing listens there, and nothing is closing.
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", closed.local_addr().unwrap());
         drop(closed);
@@ -574,8 +575,8 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.starts_with("reading the records of nas.lan: HTTP 502 Bad Gateway: not an answer of Technitium's API"), "{error}");
-        // Refused without a message: what the API answered is said all the same.
+        assert!(error.starts_with("reading the records of nas.lan: HTTP 502 Bad Gateway: not an answer from Technitium's API"), "{error}");
+        // Refused without a message: the API's answer is still reported.
         let refused = Fake::start(|_| Reply::json(200, json!({"status": "error"})));
         let error = provider(&refused, None)
             .set(&name(), &addresses(&[]))
@@ -626,7 +627,7 @@ mod tests {
         let fingerprint = "AB:".repeat(31) + "AB";
         assert!(pinned("https://192.168.1.2:53443", &fingerprint).is_ok());
         let error = pinned("http://192.168.1.2:5380", &fingerprint).unwrap_err();
-        assert!(error.contains("the URL is not https"), "{error}");
+        assert!(error.contains("the URL isn't https"), "{error}");
         let error = pinned("https://192.168.1.2:53443", "xx").unwrap_err();
         assert!(error.starts_with("tls_fingerprint: "), "{error}");
         let unknown = serde_json::from_value::<Settings>(

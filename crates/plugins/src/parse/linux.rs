@@ -1,5 +1,5 @@
-//! A Linux router, as OpenWrt or NixOS: its neighbors by `ip neigh`, the leases of dnsmasq,
-//! odhcpd and Kea, and its own addresses by `ip -o link` and `ip -o addr`.
+//! A Linux router, such as OpenWrt or NixOS: its neighbors from `ip neigh`, the leases of dnsmasq,
+//! odhcpd and Kea, and its own addresses from `ip -o link` and `ip -o addr`.
 
 use std::collections::BTreeMap;
 
@@ -13,17 +13,16 @@ const KEA: &str = "--- ipv6ddns kea ---";
 const LINKS: &str = "--- ipv6ddns links ---";
 const ADDRESSES: &str = "--- ipv6ddns addresses ---";
 
-/// What is run on the router, a line a command: also the forced command of the login that the
-/// NixOS module `nixosModules.router` makes. A file that is not there is no error: the last
-/// command ends well whatever the others did. dnsmasq's leases are where OpenWrt, Debian and
-/// NixOS keep them. Kea's are its memfile, as NixOS names it and as Debian does, read as Kea
-/// itself loads them after its lease file cleanup, the oldest first (see `freebsd`). The parts
-/// stay in this order: a reader of before Kea took the part of Kea's as odhcpd's hosts, where
-/// no line of it is one, and a reader of before the own addresses takes theirs as Kea's leases,
-/// where none is one either.
+/// What is run on the router, one command per line: also the forced command of the login the NixOS
+/// module `nixosModules.router` creates. A missing file is not an error: the last command succeeds
+/// whatever the others did. dnsmasq's leases are where OpenWrt, Debian and NixOS keep them. Kea's
+/// are its memfile, as NixOS and Debian name it, read as Kea itself loads them after its lease file
+/// cleanup, oldest first (see `freebsd`). The parts stay in this order: a reader older than Kea
+/// support took Kea's part as odhcpd's hosts, and none of its lines is one, and a reader older than
+/// own addresses takes theirs as Kea leases, and none is one either.
 pub const COMMAND: &str = include_str!("linux.sh");
 
-/// Reads what [`COMMAND`] printed.
+/// Parses what [`COMMAND`] printed.
 pub fn read(output: &str) -> Report {
     let (neighbors, rest) = output.split_once(LEASES).unwrap_or((output, ""));
     let (dnsmasq, rest) = rest.split_once(HOSTS).unwrap_or((rest, ""));
@@ -39,19 +38,19 @@ pub fn read(output: &str) -> Report {
     }
 }
 
-/// The router's own addresses, of what [`COMMAND`] printed: none of a router whose command is
-/// of before them, as the forced command of an older NixOS module.
+/// The router's own addresses, from what [`COMMAND`] printed: `None` for a router whose command
+/// predates them, such as an older NixOS module's forced command.
 pub fn own(output: &str) -> Option<Vec<Listed>> {
     let (_, rest) = output.split_once(LINKS)?;
     let (links, addresses) = rest.split_once(ADDRESSES)?;
     Some(own_addresses(links, addresses))
 }
 
-/// The addresses of `ip -o addr`, at the MACs of `ip -o link`: `2: lan0    inet6 ADDRESS/64
-/// scope global ...`, and `2: lan0: <...> ...\    link/ether MAC brd ...`. An interface that
-/// is no Ethernet, as WireGuard's `link/none` and PPP's `link/ppp`, has no MAC. Left out: the
-/// loopback's, the link-local ones, which each link has the same of, and those the kernel
-/// doesn't use yet or gave up, `tentative` and `dadfailed`.
+/// The addresses of `ip -o addr`, at the MACs of `ip -o link`: `2: lan0    inet6 ADDRESS/64 scope
+/// global ...`, and `2: lan0: <...> ...\    link/ether MAC brd ...`. A non-Ethernet interface, such
+/// as WireGuard's `link/none` or PPP's `link/ppp`, has no MAC. Left out: the loopback's, link-local
+/// addresses, which every link has alike, and those the kernel isn't using yet or gave up on,
+/// `tentative` and `dadfailed`.
 pub fn own_addresses(links: &str, addresses: &str) -> Vec<Listed> {
     let name = |field: &str| {
         field
@@ -86,7 +85,7 @@ pub fn own_addresses(links: &str, addresses: &str) -> Vec<Listed> {
     }
     let mut found = Vec::new();
     for line in addresses.lines() {
-        // What follows the backslash is the lifetimes, of another line without -o.
+        // After the backslash come the lifetimes, which are another line without -o.
         let line = line.split('\\').next().unwrap_or_default();
         let fields: Vec<&str> = line.split_whitespace().collect();
         let (Some(interface), Some(family), Some(text)) = (
@@ -125,7 +124,7 @@ pub fn own_addresses(links: &str, addresses: &str) -> Vec<Listed> {
     found
 }
 
-/// Whether the address is of its link alone, which every link has its own of.
+/// Whether the address is link-local, which every link has its own of.
 pub fn link_local(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(ip) => ip.is_link_local(),
@@ -133,8 +132,8 @@ pub fn link_local(ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// The neighbors the kernel confirmed lately, of `ip neigh`: `address dev eth0 lladdr MAC
-/// STATE`. A router keeps for long the entry of a host that left, as STALE: told at every
+/// The neighbors the kernel confirmed recently, from `ip neigh`: `address dev eth0 lladdr MAC
+/// STATE`. A router keeps a departed host's entry as STALE for a long time; reported at every
 /// reading, it would never expire here.
 pub fn neighbors(text: &str) -> Vec<Neighbor> {
     let mut found: Vec<Neighbor> = Vec::new();
@@ -149,7 +148,7 @@ pub fn neighbors(text: &str) -> Vec<Neighbor> {
         ) else {
             continue;
         };
-        // The state is not always the last word: `proto` may follow it.
+        // The state isn't always the last word: `proto` may follow it.
         let confirmed = fields[at + 2..]
             .iter()
             .any(|field| ["REACHABLE", "DELAY", "PROBE", "PERMANENT"].contains(field));

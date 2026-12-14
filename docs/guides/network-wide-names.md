@@ -8,7 +8,7 @@ The setup is the same on a homelab server, a Raspberry Pi, or a Home Assistant m
 
 ## What you need
 
-- **A machine on the LAN that is always on**, to run ipv6ddns. [Install it](../installation.md) as a binary, in Docker on the host's network, or as the Home Assistant app. ipv6ddns answers DNS on port 53, so nothing else on that machine may hold port 53 on its LAN address. Pi-hole and AdGuard Home do: with one of them, have ipv6ddns write the names into it instead, as the guides for [AdGuard Home](adguard-home.md) and [Pi-hole](pi-hole.md) show.
+- **A machine on the LAN that is always on**, to run ipv6ddns. [Install it](../installation.md) as a binary, in Docker on the host's network, or as the Home Assistant app. ipv6ddns answers DNS on port 53, so nothing else on that machine may use port 53 on its LAN address. If Pi-hole or AdGuard Home runs there, have ipv6ddns write the names into it instead, as the guides for [AdGuard Home](adguard-home.md) and [Pi-hole](pi-hole.md) show.
 - **Access to your router's DHCP settings**, to give the devices that machine as their DNS server.
 
 The examples use `192.168.1.0/24` for the LAN, `192.168.1.1` for the router, and `192.168.1.2` for the machine that runs ipv6ddns. Use your own.
@@ -58,30 +58,29 @@ web:
 
 What each part does:
 
-- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: true` looks for the IPv4 addresses too, by ARP, so that a name also works for devices and clients without IPv6. A router plugin's IPv4 addresses are kept without it.
-- **`resolvers.lan`** makes ipv6ddns a DNS server, which answers on the machine's LAN address, the `dns://` entry of its [listener](../resolver.md#listeners) `lan`. When it's asked a name it doesn't have itself, such as `github.com`, it asks `upstream`, and keeps the answer in a cache.
-- **`zones.home`** is the zone the resolver answers: `lan.example.com`. Write a subdomain of a domain you own there. No domain of your own? Use `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. See [choosing a domain](../resolver.md#choosing-a-domain).
-- **`tasks.lan`** gives every host a name. Its `hosts` takes every address of every host, of both families. Link-local addresses, which only work on one link, are left out unless a filter asks for them. `{hostname}` is the name the host says it has, and `{n}.{hostname}` gives each host a name of its own, `1.printer`, `2.printer`, in the order of their MACs, from 1: a host alone with its name gets `1.printer` beside `printer`.
-- **`web`** serves the [web report](../installation.md#the-web-report), on the listener `web`: the hosts found, their names, and what the resolver answers. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
+- **`discovery`** finds the hosts. IPv6 is on by default; `ipv4: true` adds IPv4, by ARP, so names also work for devices and clients without IPv6. (IPv4 addresses from a router plugin are kept even without it.)
+- **`resolvers.lan`** makes ipv6ddns a DNS server, on the machine's LAN address (the `dns://` entry of the [listener](../listeners.md) `lan`). Any name it doesn't have, such as `github.com`, it asks `upstream` and caches.
+- **`zones.home`** is the zone it answers: `lan.example.com`. Use a subdomain of a domain you own, or `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. See [choosing a domain](../local-zones.md#choosing-a-domain).
+- **`tasks.lan`** names every host. Its filter takes every address of both families; link-local addresses are left out unless a filter asks for them. `{hostname}` is the name the host announces. `{n}.{hostname}` numbers hosts in MAC order, `1.printer`, `2.printer`, so each has a unique name even when two announce the same one. A host alone with its name gets both `printer` and `1.printer`.
+- **`web`** serves the [web report](../web-report.md): the hosts found, their names, and what the resolver answers. The report has no password: if the machine faces the internet, listen on a LAN address only, such as `http://192.168.1.2:8053`.
 
-A host is named by what it says it is called:
+Where host names come from:
 
-- Most hosts say their name over mDNS, which discovery listens to by default: computers, phones, printers, Home Assistant, and most smart devices.
-- ipv6ddns also hears the names that hosts send in their DHCP requests and LLDP announcements, on Linux, and their NetBIOS, LLMNR, SSDP and WS-Discovery names.
-- Some devices say their name in none of those ways, as some IoT devices do. Name such a device from your router's DHCP leases, with a [plugin](../discovery.md#plugins), or by its MAC, as [below](#a-name-that-matters).
+- Most hosts announce their name over mDNS: computers, phones, printers, Home Assistant and most smart devices.
+- ipv6ddns also hears names in DHCP requests and LLDP (on Linux), and NetBIOS, LLMNR, SSDP and WS-Discovery names.
+- Some devices, often IoT ones, announce no name at all. Name them from your router's DHCP leases with a [plugin](../discovery.md#plugins), or by MAC, as [below](#a-name-that-matters).
 
 ## Point the network at it
 
-Give the devices `192.168.1.2` as their DNS server, in your router's DHCP settings. The setting is the DNS server option, DHCP option 6. Leave the router's own address out of that list: a client that is given both servers uses either, and the router knows none of these names.
+In your router's settings:
 
-To make a bare `nas` work too, and not only `nas.lan.example.com`, set the router's local domain, or DHCP's domain search option, to `lan.example.com`.
+1. **Set the DHCP DNS server** (DHCP option 6) to `192.168.1.2`, and to nothing else. A client given the router as well may ask either one, and the router doesn't know these names.
+2. **Optional: set the local domain**, or DHCP's domain search option, to `lan.example.com`, so that a bare `nas` works too.
+3. **Handle IPv6 DNS.** Devices also get a DNS server from the router's advertisements (RDNSS) or from DHCPv6, and then ask the router, which doesn't know these names. Either:
+   - turn the router's IPv6 DNS advertisement off, so the devices use the IPv4 server above; or
+   - answer over IPv6 too: add the machine's IPv6 network to the listener, as `dns://fd00::/64`, and advertise the machine's address there instead of the router's. Use a stable ULA network such as `fd00::/64`, because a global prefix changes with the ISP.
 
-Devices can also get a DNS server over IPv6, from the router's advertisements (RDNSS) or from DHCPv6. They then ask the router at its IPv6 address, which doesn't know these names. Choose one of these:
-
-- **Turn the router's IPv6 DNS advertisement off.** The resolver above answers on IPv4 only, and the devices then use the IPv4 DNS server.
-- **Answer over IPv6 too.** Add the machine's IPv6 network to the listener's `listen`, as `dns://fd00::/64`, and advertise the machine's address in that network in place of the router's. Use a stable ULA network, such as `fd00::/64`, because a global prefix changes with the ISP.
-
-The devices take the new settings when they renew their lease. To check now, reconnect one.
+Devices pick up the new settings when they renew their lease. To check one now, reconnect it.
 
 ## Check that it works
 
@@ -101,7 +100,7 @@ Before the devices use the new DNS server, ask it directly: `dig @192.168.1.2 pr
 
 ## A name that matters
 
-A host is called whatever it says it is called, and anything on the network can say it is `nas`. When other things depend on a name, write the name in the configuration, with the host's MAC.
+A host is called whatever it says it is called, and any device on the network can claim to be `nas`. When other things depend on a name, write it in the configuration, tied to the host's MAC.
 
 <!-- part -->
 ```yaml
@@ -119,11 +118,11 @@ tasks:
         - nas
 ```
 
-A written name also names a device that says no name at all. The web report shows the MAC address of each host found.
+A written name also works for a device that announces no name at all. The web report shows the MAC address of each host found.
 
 ## Across a restart
 
-The resolver keeps its names in memory, and leaves nothing behind when it stops. After a start, a name answers again once discovery has found its host again: most hosts answer its first probes, and a quiet one is found later. With `remember`, discovery keeps what it found in its [state folder](../configuration.md#state), and a restart answers the names at once:
+The resolver keeps its names in memory only, and leaves nothing behind when it stops. After a start, a name answers again once discovery finds its host again: most hosts answer the first probes, and quiet ones are found later. With `remember`, discovery saves what it found in its [state folder](../configuration.md#state), so the names answer right after a restart:
 
 <!-- part -->
 ```yaml
@@ -133,27 +132,27 @@ discovery:
   remember: true
 ```
 
-Each host comes back for what was left of its lifetime, and goes then if it isn't seen again: see [after a start](../discovery.md#after-a-start). In Docker, the state folder must be on a volume, or the container forgets it: the [Compose file](../installation.md#with-docker-compose) has it in `./config/state`.
+Each saved host is kept for the rest of its lifetime, and dropped then if it hasn't been seen again: see [after a start](../discovery.md#after-a-start). In Docker, the state folder must be on a volume, or the container forgets it: the [Compose file](../installation.md#with-docker-compose) has it in `./config/state`.
 
 ## Common problems
 
 - **`address already in use` at the start.** Another DNS server has port 53 on this machine: Pi-hole, AdGuard Home, or dnsmasq. For the first two, see the guides for [AdGuard Home](adguard-home.md) and [Pi-hole](pi-hole.md). systemd-resolved doesn't get in the way, because it only listens on `127.0.0.53`. See [port 53](../resolver.md#port-53).
-- **A device has no name.** The device says no name, or none that discovery hears. The web report lists every host found, with the names it has. A host with no name there needs a [plugin](../discovery.md#plugins) that reads the router's leases, or a [written name](#a-name-that-matters).
+- **A device has no name.** The device announces no name, or none that discovery hears. The web report lists every host found, with the names it has. A host with no name there needs a [plugin](../discovery.md#plugins) that reads the router's leases, or a [written name](#a-name-that-matters).
 - **The names answer when you ask the DNS server directly, as with `dig @192.168.1.2`, but not without.** The device asks another DNS server, such as the router. Check the device's DNS servers with `resolvectl status`, `ipconfig /all`, or its network settings, and renew its lease.
 - **Some names answer nothing for a while after a restart.** The resolver keeps its names in memory, so after a restart a name answers once its host is found again. To have them at once, turn on [`remember`](#across-a-restart).
-- **Two devices called the same.** Both are under `printer`. Each also has a name of its own, `1.printer` and `2.printer`, in the order of their MACs. Rename one of the devices, or [write a name](#a-name-that-matters) for the one that matters.
-- **A device's old name still answers for a while.** A name stays until discovery lets the host go, after the host's [lifetime](../discovery.md#lifetimes), an hour by default. If another device takes its address meanwhile, the old name loses that address at once. Discovery can't tell a host that left from a host that is quiet.
+- **Two devices with the same name.** Both answer as `printer`. Each also has a name of its own, `1.printer` and `2.printer`, in the order of their MACs. Rename one of the devices, or [write a name](#a-name-that-matters) for the one that matters.
+- **A device's old name still answers for a while.** A name stays until discovery lets the host go, after the host's [lifetime](../discovery.md#lifetimes), an hour by default. If another device takes its address meanwhile, the old name loses that address at once. Discovery can't tell a host that left from one that is just quiet.
 
 ## Your router's DNS instead
 
-Instead of answering the names itself, ipv6ddns can put them in your router's own DNS, or in a DNS server you already run: MikroTik, OpenWrt, OPNsense, pfSense, a UniFi gateway, Technitium, Windows DNS, Gravity, or any server of dynamic updates, as BIND. Then there's no new DNS server to give the devices, and you skip [pointing the network at it](#point-the-network-at-it). The task is the same, and only the zone changes: see [every device by name, in your router's DNS](router-dns.md).
+Instead of answering the names itself, ipv6ddns can put them in your router's own DNS, or in a DNS server you already run: MikroTik, OpenWrt, OPNsense, pfSense, a UniFi gateway, Technitium, Windows DNS, Gravity, or any server that takes dynamic updates, such as BIND. Then there's no new DNS server to give the devices, and you skip [pointing the network at it](#point-the-network-at-it). The task stays the same; only the zone changes: see [every device by name, in your router's DNS](router-dns.md).
 
 ## More
 
-- [Names by the hosts' names](../hostnames.md): the placeholders, and what happens when hosts share a name.
-- [A name with fixed addresses](../sources.md#a-name-with-fixed-addresses): a service's name of your own, in the router's DNS or the resolver's.
+- [Names from host names](../hostnames.md): the placeholders, and what happens when hosts share a name.
+- [A name with fixed addresses](../sources.md#a-name-with-fixed-addresses): your own name for a service, in the router's DNS or the resolver's.
 - [The resolver](../resolver.md): more zones, records of your own (`files CNAME nas`), encrypted upstream servers, and the cache.
 - [Discovery](../discovery.md): how hosts and their names are found.
 - [The same name inside and outside](same-name-inside-and-outside.md): a public name that the LAN gets its own addresses for.
 - [Encrypted DNS for every device](encrypted-dns.md): this resolver over TLS and HTTPS, with a certificate from Let's Encrypt.
-- [Names for the devices of other VLANs](other-vlans.md): the hosts of the networks this machine isn't on.
+- [Names for the devices of other VLANs](other-vlans.md): hosts on networks this machine isn't on.

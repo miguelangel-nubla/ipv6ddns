@@ -1,6 +1,6 @@
 #!/bin/sh
-# Puts the binaries of CI's artifacts, binary-<target> each, in binaries/<target>/, where
-# tools/release.sh takes them, and makes them executable, as an artifact keeps no mode.
+# Puts the binaries from CI artifacts, one binary-<target> each, in binaries/<target>/, where
+# tools/release.sh looks for them, and makes them executable, as artifacts keep no file mode.
 #
 #	tools/ci-binaries.sh <folder of the artifacts>
 set -eu

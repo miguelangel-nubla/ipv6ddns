@@ -1,4 +1,4 @@
-//! What the protocols put on the wire: read and written here, with no socket.
+//! The protocols' wire formats: read and written here, without sockets.
 
 pub mod arp;
 pub mod dhcp;

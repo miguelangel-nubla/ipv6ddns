@@ -1,9 +1,9 @@
 #!/bin/sh
-# The plugins against the real servers, each in a container that is removed
-# at the end: a Linux router read over SSH, which is OpenSSH's server on Alpine, and the UniFi
-# Network Application, self-hosted, with its MongoDB.
+# Tests the plugins against real servers, each in a container removed at the end: a Linux router
+# read over SSH, which is the OpenSSH server on Alpine, and the self-hosted UniFi Network
+# Application, with its MongoDB.
 #
-#   tools/live-plugins.sh [the arguments of the test binary, as a test's name]
+#   tools/live-plugins.sh [arguments for the test binary, such as a test name]
 #
 # UniFi takes minutes to come up: SKIP_UNIFI=1 leaves it out. It needs Docker, curl, openssl,
 # ssh-keygen and cargo. The images are pinned here.
@@ -24,8 +24,8 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# UniFi first, as it takes the longest: in the network of its MongoDB, which has the port, with
-# a user of each of its databases, made at MongoDB's first start.
+# UniFi first, as it takes longest: in the network of its MongoDB, which publishes the port, with
+# a user for each of its databases, created at the first start of MongoDB.
 if [ -z "${SKIP_UNIFI:-}" ]; then
 	cat >"$work/unifi-mongo.js" <<MONGO
 for (const name of ["unifi", "unifi_stat", "unifi_audit"]) {
@@ -59,9 +59,10 @@ port=$(docker port "$prefix-ssh" 22/tcp | sed -n 's/.*:\([0-9]*\)$/\1/p' | head 
 
 ssh-keygen -q -t ed25519 -N '' -f "$work/id"
 docker exec -i "$prefix-ssh" sh -c "echo 'root:$password' | chpasswd 2>/dev/null; mkdir -p /root/.ssh && cat > /root/.ssh/authorized_keys" <"$work/id.pub"
-# What the router knows: a neighbor it confirmed, one it did not, a lease of dnsmasq, and one of
-# Kea, in its memfile as NixOS names it. And its own addresses: on an interface with a MAC, on
-# WireGuard's, which has none and is given one, and on a tunnel's, which has none and isn't.
+# What the router knows: a confirmed neighbor, an unconfirmed one, a dnsmasq lease, and a Kea
+# lease in its memfile, named as NixOS names it. And its own addresses: on an interface with a
+# MAC, on a WireGuard one, which has none and is given one, and on a tunnel, which has none and
+# is not given one.
 docker exec "$prefix-ssh" sh -c "
 	ip neigh add 192.0.2.9 lladdr 02:00:00:00:00:09 dev eth0 nud permanent
 	ip neigh add 192.0.2.10 lladdr 02:00:00:00:00:0a dev eth0 nud stale
@@ -90,7 +91,7 @@ until docker logs "$prefix-ssh" 2>&1 | grep -q 'Server listening'; do
 done
 
 # The UniFi Network Application: its first start, set up as its wizard would, with an admin.
-# Its certificate is its own: the test pins it.
+# Its certificate is self-signed: the test pins it.
 if [ -z "${SKIP_UNIFI:-}" ]; then
 	unifi=https://127.0.0.1:$(docker port "$prefix-unifi-mongo" 8443/tcp | sed -n 's/.*:\([0-9]*\)$/\1/p' | head -n 1)
 	tries=0

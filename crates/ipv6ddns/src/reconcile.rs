@@ -1,14 +1,14 @@
-//! When each name of a zone is made as it should be: which name next, and when.
+//! When each name of a zone is brought to what it should be: which name next, and when.
 //!
-//! A pass of a name is one call of [`providers::Provider::set`] with what the name should have:
-//! the provider reads what is there, adds what is missing and removes the rest. Nothing is kept
-//! of what a pass wrote: a pass is made when what the name should have changes, when the retry
-//! of one that failed comes, and when one is asked for, and each starts again from what the
-//! provider has. The retries of a request are the provider's own, below.
+//! A pass over a name is one call of [`providers::Provider::set`] with what the name should have:
+//! the provider reads what is there, adds what is missing and removes the rest. Nothing a pass
+//! wrote is remembered. A pass runs when what the name should have changes, when a failed pass's
+//! retry comes due, and when one is requested, and each starts again from what the provider has.
+//! Retries of individual requests are the provider's own business.
 //!
-//! It is a state machine with no I/O and no clock of its own, as the table of hosts is. One
-//! task owns it, see [`crate::zone`], which calls the provider: so one call is made at a time
-//! at a zone, with no lock.
+//! It is a state machine with no I/O and no clock of its own, like the host table. One task owns
+//! it, see [`crate::zone`], and that task calls the provider, so a zone gets one call at a time
+//! without a lock.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -20,10 +20,10 @@ use values::Fqdn;
 
 use crate::desired::Wanted;
 
-/// The most texts of names left out kept, so that each is said once.
+/// The most texts about left-out names remembered, so that each is reported once.
 const SAID_MOST: usize = 4096;
 
-/// The least a retry waits, whatever the configuration says.
+/// The shortest retry wait, whatever the configuration says.
 const LEAST_RETRY: Duration = Duration::from_secs(1);
 
 pub struct Reconciler {
@@ -31,7 +31,7 @@ pub struct Reconciler {
     debounce: Duration,
     retry: Duration,
     names: BTreeMap<Fqdn, NameState>,
-    /// What was said of the names left out, each once.
+    /// What was reported about left-out names, each once.
     said: BTreeSet<String>,
 }
 
@@ -42,25 +42,25 @@ struct NameState {
     /// Whether the configuration, or a host, still has the name.
     present: bool,
     tasks: BTreeSet<String>,
-    /// Whether it ever had an address. No pass is made for a name before its first: at a start
-    /// with nothing discovered yet, that would remove its records.
+    /// Whether it ever had an address. No pass runs for a name before its first: at a start with
+    /// nothing discovered yet, that would remove its records.
     had: bool,
-    /// When its next pass is made.
+    /// When its next pass runs.
     due: Option<Instant>,
-    /// Until when a pass that failed keeps the next one away.
+    /// Until when a failed pass holds off the next one.
     retry_from: Option<Instant>,
-    /// Whether the provider is being asked now.
+    /// Whether the provider is being called now.
     writing: bool,
-    /// Whether the pass due was asked for.
+    /// Whether the due pass was requested.
     asked: bool,
     error: Option<String>,
-    /// When its last pass worked.
+    /// When its last pass succeeded.
     updated: Option<Instant>,
-    /// How many passes were made, and how many of them failed.
+    /// How many passes ran, and how many of them failed.
     updates: u64,
     failures: u64,
-    /// Whether it is a name written before the start that nothing has had since: its records
-    /// are removed when its pass comes, unless something has it by then.
+    /// Whether it is a name written before the start that nothing has had since: its records are
+    /// removed when its pass comes, unless something has it by then.
     orphan: bool,
 }
 
@@ -70,36 +70,38 @@ pub struct NameStatus {
     pub name: Fqdn,
     pub tasks: Vec<String>,
     pub wanted: Vec<IpAddr>,
-    /// Why the last pass failed, when it did.
+    /// Why the last pass failed, if it did.
     pub error: Option<String>,
-    /// When its last pass worked.
+    /// When its last pass succeeded.
     pub updated: Option<Instant>,
-    /// How many passes were made, and how many of them failed.
+    /// How many passes ran, and how many of them failed.
     pub updates: u64,
     pub failures: u64,
-    /// When its next pass is made, when one waits.
+    /// When its next pass runs, if one is waiting.
     pub due: Option<Instant>,
     /// Why the next pass waits until then.
     pub waits: Option<Why>,
-    /// Whether its provider is being asked now.
+    /// Whether its provider is being called now.
     pub writing: bool,
 }
 
-/// What a zone tells of the names it was given, once each: the log says it, and the report
-/// shows it with each name in its color.
+/// What a zone reports about the names it was given, once each: logged, and shown in the report
+/// with each name in its color.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Warning {
-    /// A name as a task spells it that is not of the zone, or not a name.
+    /// A name, as a task spells it, that isn't in the zone or isn't a valid name.
     LeftOut { text: String, why: String },
     /// A template gave a host the zone's own name.
     TheZone { name: Fqdn },
-    /// A name written in a task, which a template gave a host too.
+    /// A name written literally in a task, which a template also gave a host.
     Written { name: Fqdn },
 }
 
 impl Warning {
-    /// The words after the name that a warning is of, of those that start with one.
-    pub const WRITTEN: &str = " is written in the configuration, so it keeps its own addresses: hosts with that name, from a template, are left out of it";
+    /// For warnings that start with a name, the words after it.
+    pub const WRITTEN: &str = " is a fixed name in the configuration, so it keeps its own addresses: hosts a template would give that name are left out";
+    /// For a template's name of the zone itself, the words after it.
+    pub const THE_ZONE: &str = ", which is the zone itself: the host is left out, and the zone's own records stay as they are. Only a fixed name in a task can be the zone itself";
 }
 
 impl std::fmt::Display for Warning {
@@ -108,36 +110,37 @@ impl std::fmt::Display for Warning {
             Self::LeftOut { text, why } => write!(f, "the name {text:?} is left out: {why}"),
             Self::TheZone { name } => write!(
                 f,
-                "a template gives a host the name {name}, which is the zone itself: the host is left out of it, and the zone's own records stay as they are. Only a name written in a task as it is can be the zone"
+                "a template gives a host the name {name}{}",
+                Self::THE_ZONE
             ),
             Self::Written { name } => write!(f, "{name}{}", Self::WRITTEN),
         }
     }
 }
 
-/// A warning is what it says, to compare it.
+/// A warning is compared by its text.
 impl PartialEq<&str> for Warning {
     fn eq(&self, other: &&str) -> bool {
         *other == self.to_string().as_str()
     }
 }
 
-/// Why a name's next pass is made when it is.
+/// Why a name's next pass runs when it does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     /// What it should have changed: it waits for the debounce.
     Change,
     /// The last pass failed: it waits for the retry.
     Retry,
-    /// An update was asked for.
+    /// An update was requested.
     Asked,
-    /// It was written before the start, and nothing has had it since: its records are removed
-    /// then, unless something has it by then.
+    /// It was written before the start, and nothing has had it since: its records are removed at
+    /// that time, unless something has it by then.
     Orphan,
 }
 
 impl Why {
-    /// As `/status.json` says it.
+    /// As `/status.json` puts it.
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Change => "change",
@@ -159,14 +162,15 @@ impl Reconciler {
         }
     }
 
-    /// Takes in what the zone should have, as the tasks spell its names. It returns what the
-    /// log is to be told: each thing once.
+    /// Takes what the zone should have, with names as the tasks spell them. Returns what to log,
+    /// each item once.
     pub fn want(&mut self, desired: &BTreeMap<String, Wanted>, now: Instant) -> Vec<Warning> {
         let mut warnings = Vec::new();
         let mut once = |said: &mut BTreeSet<String>, warning: Warning| {
             let text = warning.to_string();
-            // Host names are made up on the network at will, and each says a new text: past
-            // SAID_MOST what was said is forgotten, and a warning still true is said again.
+            // Host names are made up freely on the network, and each produces a new text: past
+            // SAID_MOST the remembered texts are forgotten, and a warning that still applies is
+            // reported again.
             if said.len() >= SAID_MOST && !said.contains(&text) {
                 said.clear();
             }
@@ -174,8 +178,8 @@ impl Reconciler {
                 warnings.push(warning);
             }
         };
-        // Each name in full, with what every spelling of it gives. A name a task writes keeps
-        // its own addresses: a template's of the same name is left out of it.
+        // Each full name, with what every spelling of it gives. A fixed name keeps its own
+        // addresses: a template's name of the same spelling is left out of it.
         let mut full: BTreeMap<Fqdn, Wanted> = BTreeMap::new();
         for (text, wanted) in desired {
             let name = match in_zone(text, &self.zone) {
@@ -225,8 +229,8 @@ impl Reconciler {
             state.tasks = wanted.tasks;
             Self::set(state, wanted.addresses, now, self.debounce);
         }
-        // A name no host has any more: a pass makes it empty, and once one did, it is forgotten.
-        // One that never had an address had no pass: nothing of it to remove.
+        // A name no host has any more: a pass empties it, and once one has, it is forgotten. One
+        // that never had an address had no pass, so there is nothing to remove.
         let debounce = self.debounce;
         self.names.retain(|_, state| {
             if state.present {
@@ -235,7 +239,7 @@ impl Reconciler {
             if !state.had {
                 return false;
             }
-            // Empty with no pass due nor running: the last pass made it empty, and worked.
+            // Empty with no pass due or running: the last pass emptied it, and succeeded.
             let done = state.wanted.is_empty() && state.due.is_none() && !state.writing;
             Self::set(state, BTreeSet::new(), now, debounce);
             !done
@@ -257,9 +261,9 @@ impl Reconciler {
         state.asked = false;
     }
 
-    /// Takes in the names written before the start: each that nothing has now has its records
-    /// removed at `until`, unless something has it by then. A name of another zone is passed
-    /// over, as of a file of a zone whose name changed. It returns the names it took.
+    /// Takes the names written before the start: each one nothing has now gets its records removed
+    /// at `until`, unless something has it by then. A name from another zone is skipped, such as
+    /// one from the file of a zone whose name changed. Returns the names it took.
     pub fn orphans(&mut self, names: impl IntoIterator<Item = Fqdn>, until: Instant) -> Vec<Fqdn> {
         let mut taken = Vec::new();
         for name in names {
@@ -280,21 +284,21 @@ impl Reconciler {
         taken
     }
 
-    /// Whether the name is one written before the start that nothing has had since.
+    /// Whether the name was written before the start and nothing has had it since.
     pub fn is_orphan(&self, name: &Fqdn) -> bool {
         self.names.get(name).is_some_and(|state| state.orphan)
     }
 
-    /// Forgets an orphan, with no pass of it: its records are left as they are.
+    /// Forgets an orphan without a pass: its records are left as they are.
     pub fn let_go(&mut self, name: &Fqdn) {
         if self.names.get(name).is_some_and(|state| state.orphan) {
             self.names.remove(name);
         }
     }
 
-    /// Asks for a pass of every name now, past any retry. A name that never had an address is
-    /// left alone: a pass would remove its records. So is one written before the start that
-    /// nothing has had since, until its time: the hosts may not all be found again yet.
+    /// Requests a pass of every name now, overriding any retry. A name that never had an address is
+    /// left alone, since a pass would remove its records. So is a name written before the start
+    /// that nothing has had since, until its time: not all hosts may have been found again yet.
     pub fn update_now(&mut self, now: Instant) {
         for state in self
             .names
@@ -306,7 +310,7 @@ impl Reconciler {
         }
     }
 
-    /// When [`Reconciler::take`] next has a name to pass.
+    /// When [`Reconciler::take`] next has a name ready.
     pub fn next(&self) -> Option<Instant> {
         self.names
             .values()
@@ -315,8 +319,8 @@ impl Reconciler {
             .min()
     }
 
-    /// The name to pass now, with what it should have: the one that waited longest. None, when
-    /// none is due.
+    /// The name to pass now, with what it should have: the one that has waited longest. None when
+    /// nothing is due.
     pub fn take(&mut self, now: Instant) -> Option<(Fqdn, BTreeSet<IpAddr>)> {
         let (name, state) = self
             .names
@@ -329,8 +333,8 @@ impl Reconciler {
         Some((name.clone(), state.wanted.clone()))
     }
 
-    /// Takes in how the pass of the name went. A failure is passed again after the retry, from
-    /// the start: the provider reads what is there again.
+    /// Takes the result of the name's pass. A failure is retried after the retry delay, from
+    /// scratch: the provider reads what is there again.
     pub fn done(&mut self, name: &Fqdn, result: Result<(), providers::Error>, now: Instant) {
         let Some(state) = self.names.get_mut(name) else {
             return;
@@ -343,25 +347,25 @@ impl Reconciler {
                 state.retry_from = None;
                 state.error = None;
                 state.updated = Some(now);
-                // A change that came meanwhile waited for a retry that is over now.
+                // A change that arrived meanwhile waited for a retry that is now over.
                 state.due = state.due.map(|due| due.min(later(now, self.debounce)));
-                // Nothing came meanwhile: the name has what it should, and one no host has is
-                // empty now, so forgotten.
+                // Nothing arrived meanwhile: the name has what it should, and one no host has is
+                // now empty, so it is forgotten.
                 if !state.present && state.due.is_none() {
                     self.names.remove(name);
                 }
             }
             Err(error) => {
-                // As long as the provider asked, when it did and that is longer, but no more
-                // than an hour (or the retry, if longer): a Retry-After of a year, from a proxy
-                // or a slip, would hold the name's every change back for that year.
+                // As long as the provider asked, if it did and that is longer, but at most an hour
+                // (or the retry, if longer): a Retry-After of a year, from a proxy or a mistake,
+                // would hold back every change to the name for that year.
                 let wait = error.retry_after.map_or(self.retry, |asked| {
                     asked.min(ASKED_AT_MOST.max(self.retry)).max(self.retry)
                 });
                 let retry = later(now, wait);
                 state.retry_from = Some(retry);
                 state.error = Some(error.to_string());
-                // A change that came meanwhile waits for the retry too.
+                // A change that arrived meanwhile waits for the retry too.
                 state.due = Some(state.due.map_or(retry, |due| due.max(retry)));
             }
         }
@@ -396,11 +400,11 @@ impl Reconciler {
     }
 }
 
-/// The longest a provider's Retry-After holds a name back, when the retry is shorter.
+/// The longest a provider's Retry-After can hold a name back, when the retry is shorter.
 const ASKED_AT_MOST: Duration = Duration::from_secs(3600);
 
-/// `now` and `wait` after it. A wait past what an instant holds (a provider's Retry-After, or a
-/// debounce, of some billions of years) is taken as a century: `+` would panic the zone's task.
+/// `now` plus `wait`. A wait beyond what an instant can hold (a provider's Retry-After, or a
+/// debounce, of billions of years) is capped at a century: `+` would panic the zone's task.
 fn later(now: Instant, wait: Duration) -> Instant {
     now.checked_add(wait)
         .or_else(|| now.checked_add(Duration::from_secs(100 * 365 * 86_400)))
@@ -460,7 +464,7 @@ mod tests {
         Err(providers::Error::new(message))
     }
 
-    /// Writes what is due at `now`, with success, and returns what was written.
+    /// Writes what is due at `now`, successfully, and returns what was written.
     fn write(r: &mut Reconciler, now: Instant) -> Vec<String> {
         let mut all = Vec::new();
         while let Some((name, addresses)) = r.take(now) {
@@ -628,8 +632,8 @@ mod tests {
             ["nas.example.com = 2001:db8::2"]
         );
 
-        // One that goes and comes back within the debounce is one pass of what it has: nothing
-        // is kept of what the last one wrote, and the provider changes nothing.
+        // A name that goes and comes back within the debounce gets one pass with what it has:
+        // nothing the last pass wrote is remembered, and the provider changes nothing.
         r.want(&want(&[("nas", written(&[]))]), now + secs(30));
         r.want(&want(&[("nas", written(&["2001:db8::2"]))]), now + secs(35));
         assert_eq!(r.next(), Some(now + secs(45)));
@@ -637,7 +641,7 @@ mod tests {
             write(&mut r, now + secs(45)),
             ["nas.example.com = 2001:db8::2"]
         );
-        // And what is told again as it is changes nothing.
+        // And receiving the same state again changes nothing.
         r.want(&want(&[("nas", written(&["2001:db8::2"]))]), now + secs(50));
         assert_eq!(r.next(), None);
     }
@@ -654,7 +658,7 @@ mod tests {
         );
         assert_eq!(r.next(), Some(now + DEBOUNCE + RETRY));
 
-        // A change meanwhile waits for the retry: a provider that fails is not asked sooner.
+        // A change meanwhile waits for the retry: a failing provider isn't called sooner.
         r.want(&want(&[("nas", written(&["2001:db8::2"]))]), now + secs(20));
         assert_eq!(r.next(), Some(now + DEBOUNCE + RETRY));
         assert_eq!(
@@ -663,7 +667,7 @@ mod tests {
         );
         assert_eq!(r.status()[0].error, None);
 
-        // Once it worked, a change waits the debounce alone.
+        // Once it has succeeded, a change waits only for the debounce.
         r.want(
             &want(&[("nas", written(&["2001:db8::3"]))]),
             now + secs(200),
@@ -678,7 +682,7 @@ mod tests {
         let now = Instant::now();
         r.want(&want(&[("nas", written(&["2001:db8::1"]))]), now);
         let (nas, _) = r.take(now).unwrap();
-        // While the provider is asked, the addresses change.
+        // While the provider is being called, the addresses change.
         r.want(&want(&[("nas", written(&["2001:db8::2"]))]), now + secs(1));
         assert!(r.take(now + secs(1)).is_none(), "one pass at a time");
         r.done(&nas, failed("timed out"), now + secs(30));
@@ -711,8 +715,8 @@ mod tests {
         assert_eq!(r.next(), None);
     }
 
-    /// A pass that failed may have written part of what it was given: the retry stays, though
-    /// the name goes back to what an earlier pass wrote.
+    /// A failed pass may have written part of what it was given: the retry stays, even though the
+    /// name goes back to what an earlier pass wrote.
     #[test]
     fn a_retry_stays_when_the_name_goes_back_to_what_it_had() {
         let (mut r, now) = reconciler();
@@ -805,7 +809,7 @@ mod tests {
         limited.retry_after = Some(secs(300));
         r.done(&nas, Err(limited), now + DEBOUNCE);
         assert_eq!(r.next(), Some(now + DEBOUNCE + secs(300)));
-        // And for no less than the configuration's retry.
+        // And never less than the configured retry.
         let (nas, _) = r.take(now + secs(400)).unwrap();
         let mut brief = providers::Error::new("rate limited");
         brief.retry_after = Some(secs(2));
@@ -859,7 +863,7 @@ mod tests {
         assert_eq!(why(&r), (None, true), "being written");
         r.done(&nas, failed("down"), now + DEBOUNCE);
         assert_eq!(why(&r), (Some(Why::Retry), false));
-        // A change after the retry waits for the debounce, past it.
+        // A change after the retry waits for the debounce after it.
         r.want(
             &want(&[("nas", written(&["2001:db8::2"]))]),
             now + DEBOUNCE + RETRY,
@@ -922,8 +926,8 @@ mod tests {
         assert_eq!(r.next(), None);
     }
 
-    /// Of a host that came and went within the debounce, nothing is kept of whether a pass
-    /// wrote it: one pass makes the name empty, and then it is forgotten.
+    /// For a host that came and went within the debounce, nothing is remembered about whether a
+    /// pass wrote it: one pass empties the name, and then it is forgotten.
     #[test]
     fn a_name_of_a_template_that_went_before_its_pass_is_emptied_once() {
         let (mut r, now) = reconciler();
@@ -947,7 +951,7 @@ mod tests {
         assert_eq!(
             warnings,
             [
-                "nas.example.com is written in the configuration, so it keeps its own addresses: hosts with that name, from a template, are left out of it"
+                "nas.example.com is a fixed name in the configuration, so it keeps its own addresses: hosts a template would give that name are left out"
             ]
         );
         assert!(r.want(&both, now + secs(1)).is_empty(), "said once");
@@ -957,7 +961,7 @@ mod tests {
         );
     }
 
-    /// Of one spelling, the template's host is left out before: the name says so.
+    /// With a single spelling, the template's host is left out, and the name says so.
     #[test]
     fn a_name_written_that_a_template_gave_a_host_says_so() {
         let (mut r, now) = reconciler();
@@ -967,7 +971,7 @@ mod tests {
         assert_eq!(
             warnings,
             [
-                "nas.example.com is written in the configuration, so it keeps its own addresses: hosts with that name, from a template, are left out of it"
+                "nas.example.com is a fixed name in the configuration, so it keeps its own addresses: hosts a template would give that name are left out"
             ]
         );
     }
@@ -990,7 +994,7 @@ mod tests {
         );
         assert!(r.status().is_empty());
 
-        // Written in a task, the zone itself is a name, with its task's addresses alone.
+        // Written in a task, the zone apex is a name, with only its task's addresses.
         let (mut r, now) = reconciler();
         let warnings = r.want(
             &want(&[
@@ -1017,7 +1021,7 @@ mod tests {
         assert!(
             warnings[0]
                 .to_string()
-                .contains("is not of the zone example.com"),
+                .contains("is not in the zone example.com"),
             "{warnings:?}"
         );
         assert_eq!(
@@ -1057,7 +1061,7 @@ mod tests {
     #[test]
     fn what_is_said_of_names_left_out_is_bounded() {
         let (mut r, now) = reconciler();
-        // Every label is 65 characters, past the 63 a label may have, so every name is left out.
+        // Every label is 65 characters, over the 63 allowed, so every name is left out.
         let name = |n: usize| format!("{}{n:05}", "a".repeat(60));
         let mut said = 0;
         for n in 0..(SAID_MOST + 10) {

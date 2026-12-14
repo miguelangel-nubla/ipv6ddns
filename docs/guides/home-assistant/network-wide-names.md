@@ -2,7 +2,7 @@
 
 The Home Assistant machine is always on, and already on the network, so it makes a good DNS server for the network. The app answers `nas.lan.example.com`, `printer.lan.example.com`, and Home Assistant's own name, for every device on the network.
 
-This page is the app's side of the guide [every machine on the network by name](../network-wide-names.md). It has the configuration as it goes in the app's file, and how to check the result from Home Assistant. Pointing the network at the DNS server is the same as on any install, so that step sends you to the plain guide. The steps that every app guide shares are in [the app's side, for every guide](README.md#the-apps-side-for-every-guide).
+This is the app's side of [every machine on the network by name](../network-wide-names.md): the configuration as it goes in the app's file, and the steps that differ. Do [the steps every app guide shares](README.md#the-apps-side-for-every-guide) first.
 
 ## The configuration
 
@@ -87,11 +87,11 @@ The resolver listens on port 53 at two addresses:
 - Home Assistant's address on the LAN, for the devices.
 - `172.30.32.1` on Home Assistant's internal network, for Home Assistant and the apps.
 
-The Supervisor's own DNS is at `172.30.32.3`, so the two don't get in each other's way. The configuration leaves `allow` out, so every client that reaches the two addresses is answered, as from a VPN or another network routed to the LAN; `allow` narrows it.
+The Supervisor's own DNS is at `172.30.32.3`, so the two don't get in each other's way. The configuration has no `allow`, so the resolver answers every client that reaches those two addresses, including one on a VPN or another network routed to the LAN. Add `allow` to narrow that.
 
 Restart the app. Its *Log* says `the resolver lan listens` for each of the two addresses, `192.168.1.2:53` and `172.30.32.1:53`.
 
-Home Assistant also announces itself as `homeassistant` over mDNS, so the `lan` task may find a host with that name. The name written in the `homeassistant` task wins, and the log says so once: `homeassistant.lan.example.com is written in the configuration, so it keeps its own addresses`. That is expected.
+Home Assistant also announces itself as `homeassistant` over mDNS, so the `lan` task may find a host with that name. The name written in the `homeassistant` task wins, and the log says so once: `homeassistant.lan.example.com is a fixed name in the configuration, so it keeps its own addresses`. That is expected.
 
 ## Point the network at it
 
@@ -108,7 +108,7 @@ Point it at the app, so that Home Assistant can look the names up too. There are
 
 Give only the app's address. With a second server, such as the router, some lookups go to that server instead, and the local names fail now and then.
 
-While the app is stopped, the local names don't resolve. If you set the machine's DNS server to the app, the machine can't look up any name either until the app is started again, and that includes the names it needs for updates. The second way leaves the machine's own lookups alone.
+While the app is stopped, the local names don't resolve. With the first way, the machine also can't look up any name until the app starts again, including the names it needs for updates. The second way leaves the machine's own lookups alone.
 
 You can then give an integration a name instead of an address:
 

@@ -1,5 +1,5 @@
-//! The questions that wait for their answers, and what each datagram of a name's protocol
-//! tells: with no socket, which the worker has.
+//! The questions awaiting answers, and what each datagram of a name protocol tells, without the
+//! socket, which the worker owns.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
@@ -14,24 +14,24 @@ use crate::model::{Claim, Event, Hint, Interface, NameOrigin, Protocol, Way, Who
 
 /// How long a question waits for its answer.
 const WAIT: Duration = Duration::from_secs(5);
-/// How many questions wait at most: past that, no more are asked until some are answered, or
-/// waited long enough. Those waited long enough go before any is given up.
+/// The most questions waiting: past that, no more are asked until some are answered or time out.
+/// Timed-out ones go before any is given up.
 const MOST: usize = 1024;
 
-/// The socket a datagram came by, or leaves by.
+/// The socket a datagram arrived on, or leaves by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Socket {
-    /// mDNS's port, where what is said to the group is heard.
+    /// mDNS's port, where messages to the group are heard.
     MdnsGroup,
-    /// Where the mDNS questions are asked from, and their answers come.
+    /// Where mDNS questions are asked from, and their answers arrive.
     Mdns,
     Llmnr,
     Netbios,
-    /// Where the DNS servers are asked from.
+    /// Where DNS servers are queried from.
     Dns,
-    /// Where the devices of UPnP are searched from, and answer.
+    /// Where UPnP devices are searched from, and answer.
     Ssdp,
-    /// The same, of WS-Discovery.
+    /// The same, for WS-Discovery.
     Wsd,
 }
 
@@ -41,16 +41,16 @@ pub struct Send {
     pub socket: Socket,
     pub data: Vec<u8>,
     pub to: SocketAddr,
-    /// The index of the interface it leaves by: none of what a route takes to a server.
+    /// The index of the interface it leaves by: none when routed to a server.
     pub index: Option<u32>,
 }
 
 #[derive(Debug)]
 struct Waiting {
-    /// The address asked about: none of the question for every host with a service.
+    /// The address asked about: none for the query every host with a service answers.
     ip: Option<IpAddr>,
     on: Option<Interface>,
-    /// The server asked, of a question to one.
+    /// The server queried, for a question to one.
     server: Option<SocketAddr>,
     at: Instant,
 }
@@ -60,16 +60,15 @@ struct Waiting {
 pub struct Asked {
     servers: Vec<SocketAddr>,
     waiting: HashMap<(Socket, u16), Waiting>,
-    /// The types of services the answers to a browse told, of each interface's index and
-    /// family, until the worker takes them.
+    /// The service types the browse answers reported, per interface index and family, until the
+    /// worker takes them.
     types: Vec<(u32, bool, String)>,
 }
 
-/// How many types of services wait for the worker at most: an answer that tells more names no
-/// more.
+/// The most service types waiting for the worker: an answer listing more adds no more.
 const TYPES_MOST: usize = 64;
 
-/// A number nobody can tell before it is used, of the system's own randomness.
+/// An unpredictable number, from the system's randomness.
 fn random() -> u64 {
     std::collections::hash_map::RandomState::new()
         .build_hasher()
@@ -85,7 +84,7 @@ impl Asked {
         }
     }
 
-    /// An identifier for a question by that socket, which no question that waits has.
+    /// An identifier for a question on that socket that no waiting question uses.
     fn wait(&mut self, socket: Socket, waiting: Waiting) -> Option<u16> {
         let now = waiting.at;
         if self.waiting.len() >= MOST {
@@ -102,14 +101,14 @@ impl Asked {
         Some(id)
     }
 
-    /// The question that waits with that identifier, if it has not waited too long.
+    /// The waiting question with that identifier, if it hasn't timed out.
     fn waited(&self, socket: Socket, id: u16, now: Instant) -> Option<&Waiting> {
         self.waiting
             .get(&(socket, id))
             .filter(|w| now.saturating_duration_since(w.at) <= WAIT)
     }
 
-    /// What is sent to ask a question.
+    /// What to send to ask a question.
     pub fn ask(&mut self, question: &Question, links: &[Link], now: Instant) -> Vec<Send> {
         let ip = question.ip;
         let link = question
@@ -167,7 +166,7 @@ impl Asked {
         sends
     }
 
-    /// The question every host of the link with a service answers, over one family.
+    /// The query every host on the link with a service answers, over one family.
     pub fn browse(&mut self, link: &Link, v6: bool, now: Instant) -> Option<Send> {
         let id = self.wait(
             Socket::Mdns,
@@ -186,8 +185,8 @@ impl Asked {
         })
     }
 
-    /// The question every host of the link with a service of that type answers, over one
-    /// family, as the answers to [`Asked::browse`] tell the types.
+    /// The query every host on the link with a service of that type answers, over one family, for
+    /// the types the answers to [`Asked::browse`] reported.
     pub fn browse_type(&mut self, link: &Link, v6: bool, kind: &str, now: Instant) -> Option<Send> {
         let id = self.wait(
             Socket::Mdns,
@@ -206,14 +205,13 @@ impl Asked {
         })
     }
 
-    /// The types of services the answers told since last taken, each with the index of its
-    /// interface and its family.
+    /// The service types reported since last taken, each with its interface index and family.
     pub fn take_types(&mut self) -> Vec<(u32, bool, String)> {
         std::mem::take(&mut self.types)
     }
 
-    /// What a datagram tells the table of hosts. `index` is that of the interface it came by:
-    /// none of a server's.
+    /// What a datagram tells the host table. `index` is the interface it arrived on: none for a
+    /// server's.
     pub fn heard(
         &mut self,
         socket: Socket,
@@ -234,12 +232,12 @@ impl Asked {
             return Vec::new();
         };
         let ip = from.ip();
-        // Not what another program of this machine says, and nobody from past a router.
+        // Not what another program on this machine says, and nothing from beyond a router.
         if !link.on_link(ip) || link.addresses.iter().any(|(own, _)| *own == ip) {
             return Vec::new();
         }
         let on = link.interface.clone();
-        // Kept for the discovery's lifetime of names.
+        // Kept for the discovery's name lifetime.
         let answered = |protocol, name: String, about| {
             vec![
                 Event::Hint(Hint {
@@ -274,7 +272,7 @@ impl Asked {
                 if waiting.on.as_ref() != Some(&on) {
                     return Vec::new();
                 }
-                // A host asked alone answers once: every host answers the other question.
+                // A host asked directly answers once: every host answers the other query.
                 if waiting.ip.is_some() {
                     self.waiting.remove(&(socket, id));
                 } else {
@@ -304,8 +302,8 @@ impl Asked {
                         self.waiting.remove(&(socket, id));
                         Vec::new()
                     }
-                    // A host answers from an address of its choice: the table gives the name
-                    // only when it has the one asked about too.
+                    // A host answers from an address of its choosing: the table gives the name only
+                    // when the host also has the address asked about.
                     pointer::Answer::Name(name, _) => {
                         self.waiting.remove(&(socket, id));
                         answered(Protocol::Llmnr, name, asked)
@@ -329,7 +327,7 @@ impl Asked {
                     }
                 }
             }
-            // What these answer is read with the searches, elsewhere.
+            // Answers to these are read with the searches, elsewhere.
             Socket::Dns | Socket::Ssdp | Socket::Wsd => Vec::new(),
         }
     }
@@ -361,8 +359,8 @@ impl Asked {
                         on: None,
                     },
                     whose: Whose::Address(asked),
-                    // Kept for the discovery's lifetime: a server's TTL, as dnsmasq's zero, would
-                    // have it asked again and again.
+                    // Kept for the discovery's lifetime: a server's TTL, such as dnsmasq's zero,
+                    // would have it asked again and again.
                     lifetime: None,
                 })]
             }
@@ -370,9 +368,9 @@ impl Asked {
     }
 }
 
-/// Whether an answer from `from` is of the server configured as `server`: its address and
-/// port, an IPv4 one mapped or not, and the scope of a server configured with one. A socket
-/// adds a scope that the configuration may leave out.
+/// Whether an answer from `from` comes from the server configured as `server`: its address and
+/// port, IPv4-mapped or not, and the scope of a server configured with one. A socket adds a scope
+/// the configuration may leave out.
 fn same_server(server: SocketAddr, from: SocketAddr) -> bool {
     let scoped = |address: SocketAddr| match address {
         SocketAddr::V6(v6) => v6.scope_id(),
@@ -520,7 +518,7 @@ mod tests {
             );
             assert_eq!(told(events).len(), 1, "{host} is heard");
         }
-        // Each type the answers told is the worker's to browse once, of that link and family.
+        // The worker browses each reported type once, per link and family.
         assert_eq!(asked.take_types(), [(2, true, "_http._tcp".to_string())]);
         assert!(asked.take_types().is_empty());
         let browse = asked
@@ -631,7 +629,7 @@ mod tests {
             "for the discovery's lifetime, whatever the server's answer says"
         );
 
-        // A server that says its answer is not to be kept doesn't take the name back.
+        // A server saying its answer shouldn't be cached doesn't withdraw the name.
         let sends = asked.ask(&question(Protocol::Dns, "2001:db8:1::9"), &links(), now);
         let reverse = dns::reverse_name("2001:db8:1::9".parse().unwrap());
         let packet = answer(

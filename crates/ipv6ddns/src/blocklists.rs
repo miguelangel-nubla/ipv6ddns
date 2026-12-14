@@ -1,17 +1,23 @@
-//! The blocklists: each read from its copy at the start, and downloaded again every so often.
+//! The blocklists: each read from its copy at start, and downloaded again periodically.
 //!
 //! - The start never waits for a list: one without a copy is downloaded then, and the
 //!   resolvers answer without it meanwhile.
-//! - A download that fails, or that is no list, keeps the list as it was, on disk and in
-//!   memory, and is tried again ten minutes later.
-//! - A copy is named after its URL, as a hash: a list whose URL changed has no copy, and is
-//!   downloaded at once. A URL may have a token, so none is logged: its server's name alone.
+//! - A download that fails, or isn't a list, leaves the list as it was, on disk and in memory,
+//!   and is retried ten minutes later.
+//! - A copy is named by a hash of its URL, so a list whose URL changed has no copy and is
+//!   downloaded at once. A URL may hold a token, so only its server's name is logged.
 
 use std::path::{Path, PathBuf};
 
 use sha1::Digest;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+// The copies are written with the mode the umask gives, not 0600: a copy is the public list, its
+// `.json` holds an ETag and a time, and the URL, which may hold a token, appears in the name only as
+// a hash. Each is written whole, so a power cut can't leave a truncated copy next to an ETag that
+// says it is complete.
+use crate::files::{seconds_now, write_whole_public};
 
 use resolver::Blocklist;
 use serde::{Deserialize, Serialize};
@@ -19,45 +25,37 @@ use tokio::sync::{Notify, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-/// How long a download may take, and the longest list taken.
+/// How long a download may take, and the largest list accepted.
 const TIMEOUT: Duration = Duration::from_secs(120);
 const LONGEST: usize = 64 << 20;
-/// How long after a download that failed the next is tried.
+/// How long after a failed download the next is tried.
 const RETRY: Duration = Duration::from_secs(600);
 const REDIRECTS: usize = 5;
 
-/// A list as it is now, and how its downloads go.
+/// A list's current state, and how its downloads are going.
 #[derive(Clone, Debug, Default)]
 pub struct Loaded {
     pub list: Arc<Blocklist>,
-    /// The seconds, of the clock of the wall, of the last download that worked, of the last
-    /// one tried, and of the next.
+    /// The wall-clock seconds of the last successful download, the last attempt, and the next.
     pub last_success: Option<u64>,
     pub last_refresh: Option<u64>,
     pub next_refresh: Option<u64>,
     pub last_error: Option<String>,
 }
 
-/// What is kept beside a list's copy: what its server said of it, to ask whether it changed.
+/// What is kept beside a list's copy: what its server said about it, to ask whether it changed.
 #[derive(Default, Serialize, Deserialize)]
 struct Told {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     etag: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_modified: Option<String>,
-    /// When it was downloaded, or found not to have changed.
+    /// When it was downloaded, or found unchanged.
     #[serde(default)]
     at: u64,
 }
 
-fn seconds_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
-}
-
-/// The name of the copy of a list of that URL, without its extension: a hash of the URL, of
-/// 16 hex digits.
+/// The file name of the copy for that URL, without its extension: a 16-hex-digit hash of the URL.
 fn copy_of(url: &str) -> String {
     let hash = sha1::Sha1::digest(url.as_bytes());
     hash.iter()
@@ -66,16 +64,15 @@ fn copy_of(url: &str) -> String {
         .collect()
 }
 
-/// The server's name of a URL, which is all of it a log says: its path, its query and its
-/// user may have a token.
+/// A URL's server name, the only part a log shows: its path, query and user may hold a token.
 fn host_of(url: &str) -> String {
     url::Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_string))
-        .unwrap_or_else(|| "a URL that is none".to_string())
+        .unwrap_or_else(|| "an invalid URL".to_string())
 }
 
-/// Removes the copies, in the state folder, of the lists of URLs no list has now.
+/// Removes the copies in the state folder whose URLs no list uses any more.
 pub fn remove_unused(state_dir: &Path, urls: &[&str]) {
     let folder = state_dir.join("blocklists");
     let Ok(files) = std::fs::read_dir(&folder) else {
@@ -84,57 +81,35 @@ pub fn remove_unused(state_dir: &Path, urls: &[&str]) {
     let used: Vec<String> = urls.iter().map(|url| copy_of(url)).collect();
     for file in files.flatten() {
         let name = file.file_name().to_string_lossy().into_owned();
-        // Before the first dot: <hash>.txt.new follows its list, used or not.
+        // Up to the first dot: <hash>.txt.new goes with its list, used or not.
         let stem = name.split('.').next().unwrap_or_default();
         if used.iter().any(|used| used == stem) || !file.path().is_file() {
             continue;
         }
         match std::fs::remove_file(file.path()) {
             Ok(()) => info!(
-                "blocklists: {name} removed from {}: no list has its URL now",
+                "blocklists: removed {name} from {}: no list uses its URL any more",
                 folder.display()
             ),
             Err(error) => warn!(
-                "blocklists: {name} can't be removed from {}, where no list has its URL now: {error}",
+                "blocklists: can't remove {name} from {}, though no list uses its URL any more: {error}",
                 folder.display()
             ),
         }
     }
 }
 
-/// Writes a file whole, or not at all: beside it first, on the disk, and then in its place, so
-/// that a power cut can't leave a copy cut short beside an ETag that says it is whole.
-///
-/// Its mode is the umask's, not 0600: a copy is the public list, its `.json` an ETag and a
-/// time, and the URL, which may hold a token, is in the name only as a hash.
-fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut beside = file.as_os_str().to_owned();
-    beside.push(".new");
-    let result = std::fs::File::create(&beside)
-        .and_then(|mut written| {
-            written.write_all(bytes)?;
-            written.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&beside, file));
-    // What failed leaves nothing beside.
-    if result.is_err() {
-        let _ = std::fs::remove_file(&beside);
-    }
-    result
-}
-
-/// What a download gave.
+/// The result of a download.
 enum Downloaded {
-    /// The server says the copy is still the list.
+    /// The server says the copy is still current.
     Unchanged,
     List(String, Told),
 }
 
 fn client() -> Result<reqwest::Client, String> {
     let _ = rustls::crypto::ring::default_provider().install_default();
-    // A few redirects, and none of an https:// list to http://, which would have it in plain
-    // text. A proxy of the environment is used.
+    // A few redirects, but never from an https:// list to http://, which would expose it in plain
+    // text. A proxy set in the environment is used.
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         let from_https = attempt
             .previous()
@@ -153,7 +128,7 @@ fn client() -> Result<reqwest::Client, String> {
         .tls_backend_preconfigured(routers::tls::for_http())
         .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|error| format!("the HTTP client can't be made: {error}"))
+        .map_err(|error| format!("can't create the HTTP client: {error}"))
 }
 
 async fn download(
@@ -161,19 +136,8 @@ async fn download(
     url: &str,
     told: Option<&Told>,
 ) -> Result<Downloaded, String> {
-    // An error of reqwest names the URL, which may have a token.
-    let plain = |error: reqwest::Error| {
-        let error = error.without_url();
-        let mut said = error.to_string();
-        let mut cause = std::error::Error::source(&error);
-        while let Some(inner) = cause {
-            said = format!("{said}: {inner}");
-            cause = inner.source();
-        }
-        said
-    };
     let mut request = client.get(url);
-    // Whether it changed since the copy: one that didn't is not sent again.
+    // Whether it changed since the copy: an unchanged one isn't sent again.
     if let Some(told) = told {
         if let Some(etag) = &told.etag {
             request = request.header("if-none-match", etag);
@@ -182,7 +146,8 @@ async fn download(
             request = request.header("if-modified-since", modified);
         }
     }
-    let mut response = request.send().await.map_err(plain)?;
+    // A reqwest error names the URL, which may hold a token: `said` leaves it out.
+    let mut response = request.send().await.map_err(crate::forward::said)?;
     if response.status() == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(Downloaded::Unchanged);
     }
@@ -204,14 +169,19 @@ async fn download(
         last_modified: header("last-modified"),
         at: seconds_now(),
     };
-    let longer = || format!("it is longer than {} MiB, which no list is", LONGEST >> 20);
-    // The length its server says it has, taken at once: no more than any list.
+    let longer = || {
+        format!(
+            "it is larger than {} MiB, too large for a list",
+            LONGEST >> 20
+        )
+    };
+    // The length its server announces, reserved at once, capped at the largest list.
     let said = response.content_length();
     if said.is_some_and(|said| said > LONGEST as u64) {
         return Err(longer());
     }
     let mut body = Vec::with_capacity(capacity(said));
-    while let Some(chunk) = response.chunk().await.map_err(plain)? {
+    while let Some(chunk) = response.chunk().await.map_err(crate::forward::said)? {
         body.extend_from_slice(&chunk);
         if body.len() > LONGEST {
             return Err(longer());
@@ -220,30 +190,30 @@ async fn download(
     Ok(Downloaded::List(text_of(body), told))
 }
 
-/// The room to take for a download its server says the length of, at most the longest list:
-/// any more it sends is refused as it comes.
+/// The space to reserve for a download whose length the server announces, at most the largest list;
+/// anything beyond is refused as it arrives.
 fn capacity(said: Option<u64>) -> usize {
     said.map_or(0, |said| {
         usize::try_from(said).unwrap_or(LONGEST).min(LONGEST)
     })
 }
 
-/// The text of a download, in the bytes it came in, held once: copied only when it has bytes
-/// that are no UTF-8, each made a replacement character, so that only their lines are lost.
+/// A download's text, kept in the bytes it arrived in. It is copied only when it has bytes that
+/// aren't UTF-8, each replaced by a replacement character, so only their lines are lost.
 fn text_of(body: Vec<u8>) -> String {
     String::from_utf8(body)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
-/// Whether what was downloaded is a list: not one without names, nor what looks like the
-/// page a server or a proxy sends in a list's place.
+/// Whether the download is a list: not one without names, nor something that looks like the page a
+/// server or proxy sends instead of a list.
 fn is_a_list(list: &Blocklist, before: usize) -> Result<(), String> {
     if list.is_empty() {
-        return Err("what its server sent has no name it could read: it is no list".into());
+        return Err("its server sent nothing readable as a name: it isn't a list".into());
     }
     if list.unreadable > list.len() && list.len() < before / 2 {
         return Err(format!(
-            "what its server sent has {} names and {} lines that are none, where the copy has {before} names: it looks like a page sent in the list's place",
+            "its server sent {} names and {} lines that aren't names, while the copy has {before}: it looks like a page sent instead of the list",
             list.len(),
             list.unreadable
         ));
@@ -251,13 +221,13 @@ fn is_a_list(list: &Blocklist, before: usize) -> Result<(), String> {
     Ok(())
 }
 
-/// One list is read at a time, of all of them, at the start and after a download: what reading
-/// takes for a while is taken once, not for every list at once.
+/// Lists are parsed one at a time, at start and after a download, so the memory parsing takes for a
+/// while is taken once, not for every list at once.
 static PARSING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
-/// Reads a list away from the tasks that answer, once no other is read: None, if it panicked.
+/// Parses a list off the answering tasks, once no other is being parsed. None if it panicked.
 async fn parse_one<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    // The turn goes with the reading: a task stopped as it waits leaves no other reading
+    // The turn is held while parsing: a task stopped while waiting leaves no other parse running
     // beside it.
     let turn = PARSING.acquire().await.ok()?;
     tokio::task::spawn_blocking(move || {
@@ -269,7 +239,7 @@ async fn parse_one<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static)
     .ok()
 }
 
-/// Keeps a list: read from its copy, and downloaded when it is due, until `stop`.
+/// Keeps a list, read from its copy and downloaded when due, until `stop`.
 pub async fn run(
     name: String,
     settings: config::dns::Blocklist,
@@ -306,17 +276,17 @@ pub async fn run(
     };
     let mut due = Duration::ZERO;
     match read {
-        // A copy with no names, as one emptied by hand, is not used.
+        // A copy with no names, such as one emptied by hand, is not used.
         Some(list) if !list.is_empty() => {
             told = std::fs::read_to_string(&beside)
                 .ok()
                 .and_then(|text| serde_json::from_str(&text).ok());
-            // A time ahead of now, as after the clock is set back, is due within `every`.
+            // A time in the future, as after the clock is set back, is due within `every`.
             let at = told.as_ref().map_or(0, |told| told.at);
             due = settings
                 .every
                 .saturating_sub(Duration::from_secs(seconds_now().saturating_sub(at)));
-            info!(blocklist = %name, names = list.len(), "blocklist {name}: {} names, of its copy", list.len());
+            info!(blocklist = %name, names = list.len(), "blocklist {name}: {} names, from its copy", list.len());
             loaded.send_modify(|loaded| {
                 loaded.list = Arc::new(list);
                 loaded.last_success = (at > 0).then_some(at);
@@ -325,7 +295,7 @@ pub async fn run(
             changed.notify_one();
         }
         _ => {
-            warn!(blocklist = %name, "blocklist {name}: there is no copy of it yet: the resolvers answer without it until it is downloaded")
+            warn!(blocklist = %name, "blocklist {name}: no copy yet: the resolvers answer without it until it is downloaded")
         }
     }
     loop {
@@ -334,11 +304,11 @@ pub async fn run(
             () = tokio::time::sleep(due) => {}
         }
         let before = loaded.borrow().list.len();
-        // Only a copy that is used is asked about: without one, the list is asked for whole.
+        // Only a copy in use is checked for changes; without one, the whole list is requested.
         let asked = if before > 0 { told.as_ref() } else { None };
         let got = tokio::select! {
             () = stop.cancelled() => return,
-            got = tokio::time::timeout(TIMEOUT, download(&client, &settings.url, asked)) => got.unwrap_or_else(|_| Err(format!("it was not downloaded within {} seconds", TIMEOUT.as_secs()))),
+            got = tokio::time::timeout(TIMEOUT, download(&client, &settings.url, asked)) => got.unwrap_or_else(|_| Err(format!("the download didn't finish within {} seconds", TIMEOUT.as_secs()))),
         };
         let now = seconds_now();
         let result = match got {
@@ -350,14 +320,14 @@ pub async fn run(
                 Ok(None)
             }
             Ok(Downloaded::List(text, of_it)) => {
-                // The text is kept as the copy once it is found a list, and let go before the
-                // list is taken.
+                // Once found to be a list, the text is kept as the copy, and released before the
+                // list is used.
                 let (folder, copy) = (folder.clone(), copy.clone());
                 let parsed = parse_one(move || {
                     let list = Blocklist::parse(&text);
                     is_a_list(&list, before)?;
                     let kept = std::fs::create_dir_all(&folder)
-                        .and_then(|()| write_whole(&copy, text.as_bytes()));
+                        .and_then(|()| write_whole_public(&copy, text.as_bytes()));
                     Ok((list, kept))
                 })
                 .await;
@@ -365,8 +335,8 @@ pub async fn run(
                     None => Err("it could not be read".to_string()),
                     Some(Err(error)) => Err(error),
                     Some(Ok((list, kept))) => {
-                        // What the server said is of the copy: with none written, an older
-                        // copy must not be told it is the new one, so the list is asked whole.
+                        // What the server said belongs to the copy: if none was written, an older
+                        // copy must not be marked as the new one, so the whole list is requested.
                         told = kept.is_ok().then_some(of_it);
                         Ok(Some((list, kept)))
                     }
@@ -381,7 +351,7 @@ pub async fn run(
                 } else {
                     "the resolvers answer without it"
                 };
-                warn!(blocklist = %name, "blocklist {name}: its download from {host} failed: {error}. It is tried again in {} minutes, and {kept} meanwhile", RETRY.as_secs() / 60);
+                warn!(blocklist = %name, "blocklist {name}: the download from {host} failed: {error}. Retrying in {} minutes; meanwhile {kept}", RETRY.as_secs() / 60);
                 loaded.send_modify(|loaded| {
                     loaded.last_refresh = Some(now);
                     loaded.last_error = Some(error);
@@ -390,15 +360,15 @@ pub async fn run(
             }
             Ok(new) => {
                 due = settings.every;
-                // The copy, and what its server said of it: a start reads them.
+                // The copy, and what its server said about it: a start reads them.
                 let new = new.map(|(list, kept)| {
                     if let Err(error) = kept {
-                        warn!(blocklist = %name, "blocklist {name}: its copy can't be kept in {}: {error}. The next start downloads it again: is state_dir a folder ipv6ddns can write?", folder.display());
+                        warn!(blocklist = %name, "blocklist {name}: can't save its copy in {}: {error}. The next start downloads it again. Is state_dir a folder ipv6ddns can write?", folder.display());
                     }
                     list
                 });
                 let kept = std::fs::create_dir_all(&folder).and_then(|()| {
-                    write_whole(
+                    write_whole_public(
                         &beside,
                         serde_json::to_string(told.as_ref().unwrap_or(&Told::default()))
                             .unwrap_or_default()
@@ -406,7 +376,7 @@ pub async fn run(
                     )
                 });
                 if let Err(error) = kept {
-                    warn!(blocklist = %name, "blocklist {name}: its copy can't be kept in {}: {error}. The next start downloads it again: is state_dir a folder ipv6ddns can write?", folder.display());
+                    warn!(blocklist = %name, "blocklist {name}: can't save its copy in {}: {error}. The next start downloads it again. Is state_dir a folder ipv6ddns can write?", folder.display());
                 }
                 let differs = new.is_some();
                 loaded.send_modify(|loaded| {
@@ -436,8 +406,8 @@ mod tests {
 
     use super::*;
 
-    /// A server of a list: it answers each request with the next of these, and tells what
-    /// each request asked.
+    /// A list server: it answers each request with the next of these, and reports what each request
+    /// asked.
     async fn serve(
         answers: Vec<(u16, &'static str, &'static str)>,
     ) -> (String, Arc<Mutex<Vec<String>>>) {
@@ -518,8 +488,7 @@ mod tests {
             "ads.example.com\ntracker.example.net\n"
         );
 
-        // The next start reads the copy, and asks no server: it is not due, and the server is
-        // gone.
+        // The next start reads the copy and asks no server: it isn't due, and the server is gone.
         let (tx, mut loaded) = watch::channel(Loaded::default());
         let stop = CancellationToken::new();
         let task = tokio::spawn(run(
@@ -538,8 +507,8 @@ mod tests {
         stop.cancel();
         task.await.unwrap();
 
-        // Another URL has no copy: it is downloaded at once, and the old copy is not served.
-        // What fails says nothing of the URL, which has a token.
+        // Another URL has no copy: it is downloaded at once, and the old copy is not served. Errors
+        // say nothing of the URL, which has a token.
         let moved = config::dns::Blocklist {
             url: "http://user:secret@127.0.0.1:1/other.txt?key=token".into(),
             every: Duration::from_secs(3600),
@@ -566,7 +535,7 @@ mod tests {
         stop.cancel();
         task.await.unwrap();
 
-        // At a start, the copies no list's URL has are removed.
+        // At start, copies whose URL no list has are removed.
         std::fs::write(
             state.join("blocklists/0123456789abcdef.txt"),
             "old.example.com",
@@ -585,7 +554,7 @@ mod tests {
             host_of("https://user:pass@lists.example.com:8443/a/b.txt?key=token#x"),
             "lists.example.com"
         );
-        assert_eq!(host_of("not a url?key=token"), "a URL that is none");
+        assert_eq!(host_of("not a url?key=token"), "an invalid URL");
         assert_eq!(copy_of("https://a.example/list").len(), 16);
         assert_ne!(
             copy_of("https://a.example/list"),
@@ -598,7 +567,7 @@ mod tests {
         let state = folder("due");
         std::fs::create_dir_all(state.join("blocklists")).unwrap();
         let names: String = (0..10).map(|i| format!("ads{i}.example.com\n")).collect();
-        // A copy of the list of a URL, and what its server said of it.
+        // A copy of the list at a URL, and what its server said about it.
         let file = |url: &str, extension: &str| {
             state.join(format!("blocklists/{}.{extension}", copy_of(url)))
         };
@@ -607,7 +576,7 @@ mod tests {
             std::fs::write(file(url, "json"), told).unwrap();
         };
 
-        // Not changed: the copy stays, and is not due again.
+        // Unchanged: the copy stays, and isn't due again.
         let (url, asked) = serve(vec![(304, "", "")]).await;
         keep(
             &url,
@@ -648,14 +617,14 @@ mod tests {
         let told: Told = serde_json::from_str(&std::fs::read_to_string(json).unwrap()).unwrap();
         assert!(told.at > 1 && told.etag.as_deref() == Some("\"v1\""));
 
-        // A page in the list's place, and a server that fails: the list stays as it was.
+        // A page instead of the list, and a failing server: the list stays as it was.
         for (status, body, why) in [
             (
                 200,
                 "<html>\n<body>\nmaintenance.example.com\n</body>\n</html>\n",
                 "it looks like a page",
             ),
-            (200, "", "it is no list"),
+            (200, "", "it isn't a list"),
             (503, "busy", "HTTP 503"),
         ] {
             let (url, _) = serve(vec![(status, "", body)]).await;
@@ -844,8 +813,8 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = [0u8; 4096];
             let _ = stream.read(&mut request).await;
-            // No length said: the body ends as the connection does, and is counted as it
-            // comes.
+            // No length announced: the body ends when the connection does, and is counted as it
+            // arrives.
             let length = LONGEST + (1 << 20);
             let head = "HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n";
             let _ = stream.write_all(head.as_bytes()).await;
@@ -869,7 +838,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let (go, wait) = std::sync::mpsc::channel::<()>();
-        // The first reading waits until it is let go, and its task is stopped meanwhile.
+        // The first parse waits until released, and its task is stopped meanwhile.
         let first = {
             let now = Arc::clone(&now);
             tokio::spawn(parse_one(move || {
@@ -917,7 +886,7 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = [0u8; 4096];
             let _ = stream.read(&mut request).await;
-            // The length alone, and the connection closed: a body read would fail otherwise.
+            // Only the length, then the connection closes: reading a body would fail otherwise.
             let head = format!(
                 "HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\nads.example.com\n",
                 LONGEST + 1

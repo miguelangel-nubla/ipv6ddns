@@ -1,5 +1,5 @@
-//! A UniFi gateway, by the API of its Network application: the names are its DNS records,
-//! which have no zone.
+//! A UniFi gateway, through its Network application's API. The names are its DNS records, which
+//! have no zone.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -15,17 +15,17 @@ use values::{Fqdn, Secret, Span};
 use crate::records::verify_on;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
-/// The longest TTL a record of UniFi's takes.
+/// The longest TTL UniFi accepts for a record.
 const LONGEST_TTL: u64 = 86400;
 
-/// A UniFi gateway, by the API of its Network application: the names are its DNS records, which
-/// have no zone.
+/// A UniFi gateway, through the API of its Network application. The names are its DNS records,
+/// which have no zone.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`.
+    /// The controller's URL, such as `https://192.168.1.1` or `https://unifi.lan:8443`.
     pub url: String,
-    /// An API key of a UniFi OS console: in place of `username` and `password`.
+    /// An API key of a UniFi OS console, instead of `username` and `password`.
     #[serde(default)]
     pub api_key: Option<Secret>,
     /// A local user, without two-factor login.
@@ -34,17 +34,17 @@ pub struct Settings {
     /// The user's password.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The site, as the API names it: `default`, without it.
+    /// The site, as the API names it. Default: `default`.
     #[serde(default)]
     pub site: Option<String>,
-    /// The zone the names are of, as `lan`: UniFi has none, so it only completes a name
-    /// written without it.
+    /// The domain the names are in, such as `lan`. UniFi has no zones: this only completes names
+    /// written without a domain.
     pub zone: Fqdn,
-    /// The TTL of the records: a day at the most. Without it, the gateway's own.
+    /// The TTL of the records, a day at most. Default: the gateway's own.
     #[serde(default)]
     pub ttl: Option<Span>,
-    /// The SHA-256 fingerprint of the controller's certificate: no other is spoken with.
-    /// Without it the certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of the controller's certificate: only that certificate is accepted.
+    /// Without it, the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }
@@ -52,7 +52,7 @@ pub struct Settings {
 pub struct Unifi {
     zone: Fqdn,
     ttl: u64,
-    /// One request at a time: the session is the client's.
+    /// One request at a time, because the session belongs to the client.
     client: Mutex<Client>,
 }
 
@@ -77,15 +77,15 @@ fn enabled() -> bool {
     true
 }
 
-/// The address records of the name, each with its address. One of another type, as an alias,
-/// is whoever made it's.
+/// The name's address records, each with its address. Records of other types, such as an alias,
+/// belong to whoever made them.
 async fn records(client: &mut Client, name: &Fqdn) -> Result<Vec<(IpAddr, Record)>, Error> {
     let listed = client
         .call(Method::GET, "/static-dns", None)
         .await
         .map_err(Error::new)?;
     let all: Vec<Record> = serde_json::from_slice(&listed)
-        .map_err(|error| Error::new(format!("{} answered what is not the list of its DNS records: {error}. A UniFi Network older than 8.2.93 has none", client.base())))?;
+        .map_err(|error| Error::new(format!("{}'s answer is not a list of DNS records: {error}. UniFi Network before 8.2.93 has no DNS records", client.base())))?;
     Ok(all
         .into_iter()
         .filter(|record| {
@@ -113,7 +113,7 @@ impl Unifi {
         let ttl = settings.ttl.map_or(0, |span| span.0.as_secs());
         if ttl > LONGEST_TTL {
             return Err(format!(
-                "ttl: {ttl}s is a TTL UniFi refuses: write a day at the most, as ttl: 5m"
+                "ttl: {ttl}s is a TTL UniFi doesn't accept: write at most a day, such as ttl: 5m"
             ));
         }
         Ok(Self {
@@ -132,20 +132,20 @@ impl Provider for Unifi {
 
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let Values::Addresses(wanted) = values else {
-            return Err(Error::new("the TXT records of UniFi are not written"));
+            return Err(Error::new("ipv6ddns doesn't write TXT records at UniFi"));
         };
         let mut client = self.client.lock().await;
         let all = records(&mut client, name)
             .await
             .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?;
-        // The address records of the name, by the address.
+        // The name's address records, by address.
         let mut has: BTreeMap<IpAddr, Vec<&Record>> = BTreeMap::new();
         for (ip, record) in &all {
             has.entry(*ip).or_default().push(record);
         }
         let body = |ip: &IpAddr| json!({"enabled": true, "key": name.as_str(), "record_type": record_type(*ip), "value": ip.to_string(), "ttl": self.ttl});
-        // The missing are made first, and the others deleted after, so that the name is at
-        // no moment without an address, and an update that fails halfway leaves the old ones.
+        // Missing ones are created first and the others deleted after, so the name is never without
+        // an address, and an update that fails halfway leaves the old ones.
         let missing: Vec<IpAddr> = wanted
             .iter()
             .filter(|ip| !has.contains_key(ip))
@@ -157,12 +157,12 @@ impl Provider for Unifi {
                 .call(Method::POST, "/static-dns", Some(&body(ip)))
                 .await
                 .map_err(|e| {
-                    Error::new(e).while_doing(format_args!("making the record {ip} of {name}"))
+                    Error::new(e).while_doing(format_args!("creating the record {ip} of {name}"))
                 })?;
         }
         let mut again = Vec::new();
         for (ip, records) in &has {
-            // One that is turned off is left as it is, and its address is not written again.
+            // A disabled one is left alone, and its address isn't written again.
             if records.iter().any(|record| !record.enabled) {
                 continue;
             }
@@ -185,8 +185,8 @@ impl Provider for Unifi {
                 }
                 continue;
             }
-            // Twice, or of the wrong type, or not wanted: all of it goes, and it is written
-            // again once when it is wanted.
+            // Duplicates, wrong types and unwanted ones are all deleted, and written once more if
+            // wanted.
             changed = true;
             for record in records {
                 client
@@ -206,13 +206,13 @@ impl Provider for Unifi {
                 .call(Method::POST, "/static-dns", Some(&body(&ip)))
                 .await
                 .map_err(|e| {
-                    Error::new(e).while_doing(format_args!("making the record {ip} of {name}"))
+                    Error::new(e).while_doing(format_args!("creating the record {ip} of {name}"))
                 })?;
         }
         if !changed {
             return Ok(());
         }
-        // Read back: the gateway lists what it wrote at once.
+        // Read back: the gateway lists what it wrote right away.
         let after = records(&mut client, name).await.map_err(|e| {
             e.while_doing(format_args!(
                 "reading the records of {name} after the update"
@@ -235,14 +235,14 @@ mod tests {
     use super::*;
     use crate::testing::{Fake, Reply, Request};
 
-    /// The records: the identifier, whether it is on, the name, the type, the value, the TTL.
+    /// The records: ID, whether it's enabled, name, type, value and TTL.
     type Records = Arc<StdMutex<Vec<(String, bool, String, String, String, u64)>>>;
 
     fn serve(records: &Records) -> Fake {
         serve_counting(records, &Arc::default())
     }
 
-    /// The console, counting in `writes` each record it makes, changes or deletes.
+    /// The console, counting each record it creates, changes or deletes in `writes`.
     fn serve_counting(records: &Records, writes: &Arc<StdMutex<usize>>) -> Fake {
         let records = Arc::clone(records);
         let writes = Arc::clone(writes);
@@ -277,7 +277,7 @@ mod tests {
                     let list: Vec<Value> = records.iter().map(|r| json!({"_id": r.0, "enabled": r.1, "key": r.2, "record_type": r.3, "value": r.4, "ttl": r.5})).collect();
                     Reply::json(200, json!(list))
                 }
-                // An address it fails to take, as a console that is busy.
+                // An address it fails to accept, like a busy console.
                 "POST" if body["value"] == "2001:db8::bad" => {
                     Reply::json(500, json!({"message": "busy"}))
                 }
@@ -369,9 +369,9 @@ mod tests {
             put("e", true, "nas.lan", "AAAA", "2001:db8::2", 300);
             put("f", true, "nas.lan", "AAAA", "2001:0db8::2", 300);
             put("g", true, "nas.lan", "AAAA", "2001:db8::9", 300);
-            // The name in other letters, written with its final dot, is the name.
+            // The name in a different case, with its final dot, is the same name.
             put("h", true, "NAS.lan.", "AAAA", "2001:db8::1", 300);
-            // One turned off, of an address the name doesn't have.
+            // A disabled one, for an address the name doesn't have.
             put("i", false, "nas.lan", "AAAA", "2001:db8::6", 60);
         }
         let writes = Arc::default();
@@ -393,7 +393,7 @@ mod tests {
             ]
         );
 
-        // Once right, the same addresses are no write.
+        // Once correct, the same addresses cause no write.
         *writes.lock().unwrap() = 0;
         unifi.set(&name, &wanted).await.unwrap();
         assert_eq!(*writes.lock().unwrap(), 0);
@@ -444,7 +444,7 @@ mod tests {
             settings(json!({"api_key": "k", "ttl": "2d"}))
                 .err()
                 .unwrap()
-                .starts_with("ttl: 172800s is a TTL UniFi refuses")
+                .starts_with("ttl: 172800s is a TTL UniFi doesn't accept")
         );
     }
 }

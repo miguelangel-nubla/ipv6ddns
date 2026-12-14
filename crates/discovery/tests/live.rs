@@ -1,7 +1,7 @@
-//! The discovery against a real kernel: a network namespace with one host in it, at the other
-//! end of a veth pair. They need Linux, root and iproute2: `tools/live-test.sh` runs them.
+//! The discovery against a real kernel: a network namespace with one host in it, at the other end
+//! of a veth pair. These tests need Linux, root and iproute2: `tools/live-test.sh` runs them.
 #![cfg(all(target_os = "linux", feature = "live"))]
-// Helpers of tests, outside a test function, where clippy.toml already allows it.
+// Test helpers may unwrap too: clippy.toml allows it only inside test functions.
 #![allow(clippy::unwrap_used)]
 
 use std::net::IpAddr;
@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 
 static NEXT: AtomicU32 = AtomicU32::new(1);
 
-/// A link of this machine with one host at its other end, in a namespace of its own.
+/// A link from this machine to one host at the other end, in its own namespace.
 struct Lan {
     n: u32,
     namespace: String,
@@ -110,7 +110,7 @@ impl Lan {
         Mac::new([0x02, 0, 0, 0, self.n as u8, 2])
     }
 
-    /// An address of the link's network.
+    /// An address in the link's network.
     fn address(&self, host: u16) -> IpAddr {
         format!("2001:db8:{:x}::{host:x}", self.n).parse().unwrap()
     }
@@ -137,7 +137,7 @@ impl Drop for Lan {
     }
 }
 
-/// Waits until the hosts are as `wanted` says, and returns them: it fails after `within`.
+/// Waits until the hosts match `wanted`, and returns them; fails after `within`.
 async fn until(
     hosts: &mut Hosts,
     within: Duration,
@@ -184,8 +184,8 @@ const SOON: Duration = Duration::from_secs(10);
 async fn it_finds_the_host_of_a_link_and_this_machines_own_addresses() {
     let lan = Lan::new();
     let stop = CancellationToken::new();
-    // Asked again soon: the other host's link-local address may still be checked for a
-    // duplicate at the first ping, and a host answers from no address it is not sure of.
+    // Asked again soon: the other host's link-local address may still be in duplicate address
+    // detection at the first ping, and a host doesn't answer from an address it isn't sure of yet.
     let settings = Settings {
         rediscover: Duration::from_secs(2),
         ..lan.settings()
@@ -218,7 +218,7 @@ async fn it_finds_the_host_of_a_link_and_this_machines_own_addresses() {
         "nothing of another interface: {snapshot:#?}"
     );
 
-    // Its link-local address too: the ping from this machine's own finds it.
+    // Its link-local address too: the ping from this machine's link-local address finds it.
     until(
         &mut discovery.hosts,
         SOON,
@@ -247,7 +247,8 @@ async fn it_follows_this_machines_addresses_as_the_kernel_tells_them() {
     })
     .await;
 
-    // One that is checked for a duplicate first: its own once the check is over, not before.
+    // One that goes through duplicate address detection first: it is the host's only once the check
+    // is over.
     let added = Instant::now();
     ip(&[
         "addr",
@@ -281,7 +282,7 @@ async fn it_follows_this_machines_addresses_as_the_kernel_tells_them() {
     )
     .await;
 
-    // The interface down: this machine has no address on it.
+    // Interface down: this machine has no address on it.
     ip(&["link", "set", &lan.ours, "down"]);
     until(
         &mut discovery.hosts,
@@ -290,7 +291,7 @@ async fn it_follows_this_machines_addresses_as_the_kernel_tells_them() {
         |s| !s.hosts.contains_key(&lan.our_mac()),
     )
     .await;
-    // Up again, the kernel gives it a link-local address anew: the others it dropped with the link.
+    // Up again, the kernel assigns a new link-local address; it dropped the others with the link.
     ip(&["link", "set", &lan.ours, "up"]);
     until(&mut discovery.hosts, SOON, "the interface up again", |s| {
         s.hosts.get(&lan.our_mac()).is_some_and(|h| {
@@ -336,9 +337,8 @@ async fn it_finds_an_address_the_host_takes_later() {
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 
-/// A host's stable address, which it never sends from, as one with privacy addresses: a
-/// deprecated one, which the kernel chooses for nothing it sends. It is found when asked for,
-/// and only then.
+/// A host's stable address that it never sends from, as with privacy addresses: a deprecated one,
+/// which the kernel never picks as a source. It is found when asked for, and only then.
 #[tokio::test]
 async fn it_finds_a_stable_address_that_no_traffic_shows_when_asked_for_it() {
     let lan = Lan::new();
@@ -359,7 +359,7 @@ async fn it_finds_a_stable_address_that_no_traffic_shows_when_asked_for_it() {
         "0",
     ]);
 
-    // Without asking for it: the host is found, at its other address alone.
+    // Without asking for it: the host is found, at its other address only.
     let stop = CancellationToken::new();
     let quick = Settings {
         rediscover: Duration::from_secs(2),
@@ -378,7 +378,7 @@ async fn it_finds_a_stable_address_that_no_traffic_shows_when_asked_for_it() {
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 
-    // Asked for by its MAC: found, and seen as answered.
+    // Asked for by its MAC: found, and marked as answered.
     let stop = CancellationToken::new();
     let settings = Settings {
         solicit: vec![lan.their_mac()],
@@ -405,7 +405,7 @@ async fn a_host_stays_while_it_answers_and_expires_once_it_is_gone() {
     let lan = Lan::new();
     let stop = CancellationToken::new();
     let lifetime = Duration::from_secs(6);
-    // Asked for again only by the probes before the expiry.
+    // Asked for again only by the probes before it expires.
     let settings = Settings {
         table: Config {
             ipv6: Some(lifetime),
@@ -421,7 +421,7 @@ async fn a_host_stays_while_it_answers_and_expires_once_it_is_gone() {
     })
     .await;
 
-    // Two lifetimes later it is there still: it answered when it was asked.
+    // Two lifetimes later it is still there: it answered when asked.
     tokio::time::sleep(lifetime * 2).await;
     let snapshot = discovery.hosts.now();
     assert!(
@@ -452,7 +452,7 @@ async fn it_reports_the_kernels_neighbors() {
     })
     .await;
 
-    // A neighbor the kernel is told of, which answers nothing.
+    // A neighbor added to the kernel's table, which answers nothing.
     let silent = Mac::new([0x02, 0, 0, 0, lan.n as u8, 0x77]);
     ip(&[
         "neigh",
@@ -474,7 +474,7 @@ async fn it_reports_the_kernels_neighbors() {
         [format!("reported by kernel from neighbors on {}", lan.ours)]
     );
 
-    // An IPv4 one too, though the discovery doesn't look for IPv4 hosts itself.
+    // An IPv4 one too, although the discovery doesn't look for IPv4 hosts itself.
     assert!(!lan.settings().ipv4);
     let v4 = format!("10.78.{}.77", lan.n % 250);
     ip(&[
@@ -549,7 +549,7 @@ async fn it_finds_a_host_over_ipv4_by_arp_and_keeps_it_while_it_answers() {
     lan.peer(&["addr", "add", &format!("{theirs}/24"), "dev", &lan.theirs]);
     let stop = CancellationToken::new();
     let lifetime = Duration::from_secs(6);
-    // Asked for again only by the probes before the expiry.
+    // Asked for again only by the probes before it expires.
     let settings = Settings {
         table: Config {
             ipv6: None,
@@ -582,7 +582,7 @@ async fn it_finds_a_host_over_ipv4_by_arp_and_keeps_it_while_it_answers() {
         "no IPv6 address, which the table was told to leave out: {snapshot:#?}"
     );
 
-    // Two lifetimes later it is there still: it answered when it alone was asked.
+    // Two lifetimes later it is still there: it answered when it alone was asked.
     tokio::time::sleep(lifetime * 2).await;
     let snapshot = discovery.hosts.now();
     assert!(
@@ -603,8 +603,8 @@ async fn it_finds_a_host_over_ipv4_by_arp_and_keeps_it_while_it_answers() {
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 
-/// Runs `f` in a thread that is in the other host's namespace: the sockets it opens are that
-/// host's, wherever they are used after.
+/// Runs `f` on a thread inside the other host's namespace: the sockets it opens belong to that
+/// host, wherever they are used later.
 fn as_the_peer<T: Send + 'static>(lan: &Lan, f: impl FnOnce() -> T + Send + 'static) -> T {
     let path = format!("/var/run/netns/{}", lan.namespace);
     std::thread::spawn(move || {
@@ -616,9 +616,9 @@ fn as_the_peer<T: Send + 'static>(lan: &Lan, f: impl FnOnce() -> T + Send + 'sta
     .unwrap()
 }
 
-/// A router advertisement of the other host's: of one network, with its valid and preferred
-/// lifetimes, which it says is on the link, and no more, so that this machine's kernel makes
-/// no address of it and takes no route.
+/// A router advertisement from the other host, for one on-link network with the given valid and
+/// preferred lifetimes, and nothing else, so this machine's kernel makes no address from it and
+/// adds no route.
 fn router_advertisement(
     lan: &Lan,
     network: std::net::Ipv6Addr,
@@ -641,7 +641,7 @@ async fn it_asks_the_routers_of_a_link_and_hears_the_networks_they_advertise() {
     use discovery::{Network, Teller};
 
     let lan = Lan::new();
-    // A router listens to the group of all routers: the kernel joins it where it forwards.
+    // A router listens on the all-routers group: the kernel joins it where it forwards.
     let forwards = Command::new("ip")
         .args(["netns", "exec", &lan.namespace, "sh", "-c"])
         .arg("echo 1 > /proc/sys/net/ipv6/conf/all/forwarding")
@@ -654,7 +654,7 @@ async fn it_asks_the_routers_of_a_link_and_hears_the_networks_they_advertise() {
         let index = nix::net::if_::if_nametoindex(theirs.as_str()).unwrap();
         (Icmp6Socket::open().unwrap(), index)
     });
-    // The other host's address of the link alone, made of its MAC.
+    // The other host's link-local address, made from its MAC.
     let from: std::net::Ipv6Addr = format!("fe80::ff:fe00:{:02x}02", lan.n as u8)
         .parse()
         .unwrap();
@@ -665,7 +665,7 @@ async fn it_asks_the_routers_of_a_link_and_hears_the_networks_they_advertise() {
     let stop = CancellationToken::new();
     let mut discovery = Discovery::start(lan.settings(), stop.clone()).unwrap();
 
-    // The solicitation comes once this machine's own address of the link can be sent from.
+    // The solicitation comes once this machine's link-local address can be sent from.
     let asked = timeout(SOON, async {
         loop {
             let packet = router.receive().await.unwrap();
@@ -682,7 +682,7 @@ async fn it_asks_the_routers_of_a_link_and_hears_the_networks_they_advertise() {
     assert_eq!(asked.data[10..16], lan.our_mac().bytes(), "{asked:?}");
 
     let all_nodes = "ff02::1".parse().unwrap();
-    // Sent again until it is heard: the router's own address may still be checked.
+    // Resent until heard: the router's own address may still be in duplicate address detection.
     let network_of = Network::new(network, 64).unwrap();
     let advertised = |s: &Snapshot| {
         s.prefixes.get(&network_of).and_then(|prefix| {
@@ -727,8 +727,8 @@ async fn it_asks_the_routers_of_a_link_and_hears_the_networks_they_advertise() {
     assert_eq!(*said_from, from);
     assert_eq!(*mac, Some(lan.their_mac()));
     assert!(*on_link && !*autonomous && !*routes);
-    // The router is a host of the link, at the address it advertises from; and this
-    // machine's own address tells of the same network.
+    // The router is a host on the link, at the address it advertises from; and this machine's own
+    // address reports the same network.
     let snapshot = until(&mut discovery.hosts, SOON, "the router as a host", |s| {
         has(s, lan.their_mac(), IpAddr::V6(from))
     })
@@ -744,8 +744,8 @@ async fn it_asks_the_routers_of_a_link_and_hears_the_networks_they_advertise() {
         "{prefix:?}"
     );
 
-    // The addresses found in the network, of this machine and of the other host: each says
-    // whether its network is on its way out.
+    // The addresses found in the network, this machine's and the other host's: each shows whether
+    // its network is on its way out.
     let on_their_way_out = |s: &Snapshot| -> Vec<bool> {
         s.hosts
             .values()
@@ -782,9 +782,9 @@ async fn it_asks_the_routers_of_a_link_and_hears_the_networks_they_advertise() {
         |s| on_their_way_out(s).iter().all(|out| !out),
     )
     .await;
-    // Taken back, whatever it says of preferring it: the hosts keep their addresses of it for
-    // a while, so the network stays, no longer preferred, and its addresses are on their way
-    // out. This machine's own tells of it still.
+    // Withdrawn, whatever it says about preference: hosts keep their addresses in it for a while,
+    // so the network stays, no longer preferred, and its addresses are on their way out. This
+    // machine's own address still reports it.
     says(0, 3600).await;
     let snapshot = until(&mut discovery.hosts, SOON, "the network taken back", |s| {
         let out = on_their_way_out(s);
@@ -813,7 +813,7 @@ async fn it_asks_the_routers_of_a_link_and_hears_the_networks_they_advertise() {
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 
-/// A socket of the other host at a port, which takes what is sent to a group too.
+/// A socket of the other host on a port, which also receives what is sent to a multicast group.
 fn peer_socket(lan: &Lan, port: u16, group: Option<&str>) -> tokio::net::UdpSocket {
     let theirs = lan.theirs.clone();
     let group: Option<std::net::Ipv6Addr> = group.map(|g| g.parse().unwrap());
@@ -829,7 +829,7 @@ fn peer_socket(lan: &Lan, port: u16, group: Option<&str>) -> tokio::net::UdpSock
     tokio::net::UdpSocket::from_std(socket).unwrap()
 }
 
-/// A name as DNS writes it.
+/// A name in DNS wire format.
 fn dns_name(name: &str) -> Vec<u8> {
     let mut bytes = Vec::new();
     for label in name.split('.') {
@@ -840,7 +840,7 @@ fn dns_name(name: &str) -> Vec<u8> {
     bytes
 }
 
-/// Answers every pointer question the socket gets with `name`, as a responder would.
+/// Answers every PTR question the socket receives with `name`, like a responder.
 fn answer_with(socket: tokio::net::UdpSocket, name: &'static str) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut buffer = [0u8; 1500];
@@ -849,7 +849,7 @@ fn answer_with(socket: tokio::net::UdpSocket, name: &'static str) -> tokio::task
                 return;
             };
             let question = &buffer[..length];
-            // A question for one name, of the pointer type: not the one for the services.
+            // A question for one name, of PTR type: not the service enumeration one.
             if length < 17
                 || question[2] & 0x80 != 0
                 || !question.ends_with(&[4, b'a', b'r', b'p', b'a', 0, 0, 12, 0, 1])
@@ -926,7 +926,7 @@ async fn it_asks_by_llmnr_a_host_that_mdns_does_not_name_and_hears_what_it_says(
     )
     .await;
 
-    // It says another name of its address to mDNS's group, unasked.
+    // It announces another name for its address to the mDNS group, unasked.
     let announcer = peer_socket(&lan, 5353, None);
     let IpAddr::V6(address) = lan.address(2) else {
         unreachable!()
@@ -965,12 +965,12 @@ async fn a_name_said_over_mdns_lasts_the_discoverys_lifetime_and_goes_with_its_g
     let IpAddr::V6(address) = lan.address(2) else {
         unreachable!()
     };
-    // The host says its name from its address, as a responder does.
+    // The host announces its name from its address, like a responder.
     let (announcer, index) = {
         let theirs = lan.theirs.clone();
         as_the_peer(&lan, move || {
             let index = nix::net::if_::if_nametoindex(theirs.as_str()).unwrap();
-            // The group's scope, of the address it is sent to, is the interface it leaves by.
+            // The scope of the group address it is sent to is the interface it leaves by.
             let socket = std::net::UdpSocket::bind((address, 5353)).unwrap();
             socket.set_nonblocking(true).unwrap();
             (socket, index)
@@ -1072,13 +1072,13 @@ async fn it_hears_the_names_hosts_tell_their_dhcp_server_and_the_link() {
         })
     };
 
-    // Over IPv6: a solicitation to the servers' group, with its name.
+    // Over IPv6: a solicitation to the servers' multicast group, with its name.
     let client6 = peer_socket(&lan, 546, None);
     let mut solicit = vec![1, 0xaa, 0xbb, 0xcc, 0, 39, 0, 9, 0, 7];
     solicit.extend_from_slice(b"laptop6");
     let servers = std::net::SocketAddrV6::new("ff02::1:2".parse().unwrap(), 547, 0, index);
 
-    // Over IPv4: a request to every host of the network, with its name.
+    // Over IPv4: a broadcast request, with its name.
     let client4 = as_the_peer(&lan, move || {
         let socket = std::net::UdpSocket::bind((theirs.as_str(), 68)).unwrap();
         socket.set_broadcast(true).unwrap();
@@ -1093,7 +1093,7 @@ async fn it_hears_the_names_hosts_tell_their_dhcp_server_and_the_link() {
     request.extend_from_slice(b"laptop4");
     request.push(255);
 
-    // Over LLDP: a frame to the nearest bridge's group.
+    // Over LLDP: a frame to the nearest-bridge group.
     let handle = tokio::runtime::Handle::current();
     let lldp = as_the_peer(&lan, move || {
         let _runtime = handle.enter();
@@ -1130,9 +1130,9 @@ async fn it_hears_the_names_hosts_tell_their_dhcp_server_and_the_link() {
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 
-/// A device at the other host: it answers the searches sent to a group's port as `answers`
-/// says, from a link-local address the test gave it, and serves a document over HTTP at a
-/// port it returns, at any path.
+/// A device on the other host: it answers searches sent to a group's port as `answers` says, from a
+/// link-local address the test gave it, and serves a description document over HTTP, at any path,
+/// on a port it returns.
 async fn device(
     lan: &Lan,
     port: u16,
@@ -1162,7 +1162,7 @@ async fn device(
             .join_multicast_v6(&"ff02::c".parse().unwrap(), index)
             .unwrap();
         searches.set_nonblocking(true).unwrap();
-        // Its answers leave from the address its document is at.
+        // Its answers leave from the address its document is served at.
         let at = std::net::SocketAddrV6::new(from.parse().unwrap(), 0, 0, index);
         let answerer = std::net::UdpSocket::bind(at).unwrap();
         answerer.set_nonblocking(true).unwrap();
@@ -1231,13 +1231,13 @@ async fn it_asks_a_upnp_device_for_its_name() {
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 
-/// Whether the device of the next test answered a search.
+/// Whether the next test's device answered a search.
 static ANSWERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[tokio::test]
 async fn it_asks_a_upnp_device_for_its_document_again_before_its_name_expires() {
     let lan = Lan::new();
-    // It answers the first search alone, and serves its document always.
+    // It answers only the first search, and always serves its document.
     let device = device(
         &lan,
         1900,
@@ -1257,7 +1257,7 @@ async fn it_asks_a_upnp_device_for_its_document_again_before_its_name_expires() 
             names: Some(lifetime),
             ..Config::default()
         },
-        // No search again while the test runs.
+        // No further search while the test runs.
         rediscover: Duration::from_secs(3600),
         ..lan.settings()
     };
@@ -1272,7 +1272,7 @@ async fn it_asks_a_upnp_device_for_its_document_again_before_its_name_expires() 
     .await;
     assert!(ANSWERED.load(Ordering::Relaxed));
     let first = Instant::now();
-    // Three lifetimes later it still has it, said again lately.
+    // Three lifetimes later it still has it, recently said again.
     tokio::time::sleep(lifetime * 3).await;
     let snapshot = discovery.hosts.now();
     let name = snapshot.hosts[&lan.their_mac()]
@@ -1316,7 +1316,7 @@ async fn it_asks_a_ws_discovery_device_for_its_name() {
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 
-/// The packets the interface sent so far, as the kernel counts them.
+/// The packets the interface has sent so far, as counted by the kernel.
 fn sent_by(interface: &str) -> u64 {
     std::fs::read_to_string(format!("/sys/class/net/{interface}/statistics/tx_packets"))
         .unwrap()
@@ -1325,7 +1325,7 @@ fn sent_by(interface: &str) -> u64 {
         .unwrap()
 }
 
-/// The most of `counts`, each a time and a total so far, that came in any one second.
+/// The largest number of `counts`, each a time and a running total, that came in any one second.
 fn busiest_second(counts: &[(Instant, u64)]) -> u64 {
     let mut busiest = 0;
     for (i, (at, before)) in counts.iter().enumerate() {
@@ -1340,9 +1340,9 @@ fn busiest_second(counts: &[(Instant, u64)]) -> u64 {
     busiest
 }
 
-/// What the discovery sends, on a network of a full /24 to sweep and a host of three hundred
-/// IPv6 addresses that each speak: no more than its limits in any second, as the kernel counts
-/// what leaves the interface, and as the discovery counts it itself.
+/// What the discovery sends on a network with a full /24 to sweep and a host with three hundred
+/// IPv6 addresses that each send traffic: never more than its limits in any second, both as the
+/// kernel counts what leaves the interface and as the discovery counts it.
 #[tokio::test]
 async fn it_sends_within_its_budget_on_a_busy_network() {
     let lan = Lan::new();
@@ -1372,8 +1372,8 @@ async fn it_sends_within_its_budget_on_a_busy_network() {
         ]);
     }
     let stop = CancellationToken::new();
-    // A sweep is spread over a tenth of `rediscover`: of 30 s, the /24 is asked in 3 s, each
-    // question 12 ms after the last, which is within what is counted here.
+    // A sweep is spread over a tenth of `rediscover`: with 30 s, the /24 is asked in 3 s, one
+    // question every 12 ms, which is within what is counted here.
     let settings = Settings {
         ipv4: true,
         rediscover: Duration::from_secs(30),
@@ -1382,22 +1382,22 @@ async fn it_sends_within_its_budget_on_a_busy_network() {
     let mut counts = vec![(Instant::now(), sent_by(&lan.ours))];
     let discovery = Discovery::start(settings, stop.clone()).unwrap();
 
-    // The start: the sweep of the network, the ping of all hosts, and the questions for names.
+    // The start: the network sweep, the all-hosts ping, and the name questions.
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(6) {
         tokio::time::sleep(Duration::from_millis(50)).await;
         counts.push((Instant::now(), sent_by(&lan.ours)));
     }
     let at_start = busiest_second(&counts);
-    // A hundred ARP questions, a hundred checks, ten questions for names, and the few
-    // multicasts that start each protocol, with what the kernel itself answers.
+    // A hundred ARP questions, a hundred checks, ten name questions, the few multicasts that start
+    // each protocol, and what the kernel itself answers.
     assert!(
         at_start <= 250,
         "{at_start} packets in a second at the start"
     );
 
-    // Then each of the host's addresses speaks: the discovery hears three hundred addresses at
-    // once, which it asks about only as fast as its limits let it.
+    // Then each of the host's addresses sends: the discovery hears three hundred addresses at once,
+    // and asks about them only as fast as its limits allow.
     let theirs = lan.namespace.clone();
     let ours = lan.address(1).to_string();
     let addresses: Vec<String> = (0x100..0x100 + 300u16)
@@ -1451,8 +1451,8 @@ async fn it_sends_within_its_budget_on_a_busy_network() {
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 
-/// A socket keeps its groups while its interface is down: once the link is back, joining them
-/// again is no failure, so that the interface is taken as heard.
+/// A socket keeps its groups while its interface is down: once the link is back, joining them again
+/// is not a failure, so the interface counts as heard.
 #[tokio::test]
 async fn a_group_joined_before_the_link_dropped_is_joined_once_it_is_back() {
     let lan = Lan::new();
@@ -1467,7 +1467,7 @@ async fn a_group_joined_before_the_link_dropped_is_joined_once_it_is_back() {
         .expect("a group still joined is joined");
 }
 
-/// The DNR options of a router advertisement, each as its lifetime, its name and its addresses.
+/// The DNR options of a router advertisement, each as its lifetime, name and addresses.
 fn dnr_options(packet: &[u8]) -> Vec<(u32, String, Vec<std::net::Ipv6Addr>)> {
     let mut found = Vec::new();
     let mut at = 16;
@@ -1512,7 +1512,7 @@ async fn it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks
     use discovery::{Announcement, Instance, Place};
 
     let lan = Lan::new();
-    // A ULA beside the global address: it is the one told, as it doesn't change.
+    // A ULA beside the global address: it is the one announced, as it doesn't change.
     let ula: std::net::Ipv6Addr = format!("fd00:{:x}::53", lan.n).parse().unwrap();
     ip(&[
         "addr",
@@ -1568,7 +1568,7 @@ async fn it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks
         }
     };
 
-    // The first comes at once: of no router, from this machine's address of the link.
+    // The first comes at once: from no router, from this machine's link-local address.
     let first = advertisement(SOON)
         .await
         .expect("the resolver is advertised");
@@ -1600,11 +1600,12 @@ async fn it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks
     assert_eq!(status[0].interface.as_deref(), Some(lan.ours.as_str()));
     assert_eq!(status[0].problem, None);
 
-    // A host that comes asks the routers: it is answered within seconds, not at the next of
-    // the first three, 16 seconds after.
+    // A new host solicits the routers: it gets an answer within seconds, not at the next of the
+    // first three advertisements, 16 seconds later.
     let solicitation = [133, 0, 0, 0, 0, 0, 0, 0];
     let all_routers = "ff02::2".parse().unwrap();
-    // Its address of the link may still be checked: sent again until it can be.
+    // Its link-local address may still be in duplicate address detection: resent until it can be
+    // used.
     timeout(SOON, async {
         while host
             .send(&solicitation, all_routers, index, host_from)
@@ -1628,9 +1629,9 @@ async fn it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks
     .await
     .expect("the status counts the host that asked");
 
-    // A router of the link says its hosts take DHCPv6, M and O: what is sent after says it
-    // too, as a host takes the flags of the last advertisement it heard. The kernel's own,
-    // the hosts' answers, are sent at least 3 seconds apart: each is asked for again.
+    // A router on the link says its hosts use DHCPv6 (M and O): later advertisements say so too,
+    // since a host takes the flags of the last advertisement it heard. The kernel's own answers to
+    // the host are sent at least 3 seconds apart, so each is solicited again.
     let IpAddr::V6(network) = lan.address(0) else {
         unreachable!()
     };
@@ -1660,7 +1661,7 @@ async fn it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks
         "still of no default router: {flagged:?}"
     );
 
-    // At its stop, it withdraws what it told.
+    // When it stops, it withdraws what it announced.
     stop.cancel();
     let last = advertisement(SOON)
         .await
@@ -1673,7 +1674,7 @@ async fn it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 
-/// The guard's alarms that go on, by kind and subject.
+/// The guard's ongoing alarms, by kind and subject.
 fn alarms(guarded: &discovery::guard::Guarded) -> Vec<(discovery::guard::Kind, String)> {
     guarded
         .alarms
@@ -1718,8 +1719,8 @@ async fn it_asks_the_dhcp_servers_and_raises_the_alarms_of_a_rogue_router_server
     };
     let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
 
-    // The servers are asked: over IPv4 a DISCOVER whose answer is to be broadcast, over IPv6
-    // an INFORMATION-REQUEST.
+    // The servers are queried: over IPv4 with a DISCOVER whose answer is to be broadcast, over IPv6
+    // with an INFORMATION-REQUEST.
     let discover = timeout(SOON, async {
         loop {
             let frame = ipv4.receive().await.unwrap();
@@ -1746,11 +1747,11 @@ async fn it_asks_the_dhcp_servers_and_raises_the_alarms_of_a_rogue_router_server
     assert_eq!(buffer[0], 11, "an INFORMATION-REQUEST");
     assert!(length > 4);
 
-    // The other host answers both, as a server no one allowed.
+    // The other host answers both, as a server nobody allowed.
     let mut offer = discover.1.clone();
     offer[0] = 2;
     offer[16..20].copy_from_slice(&[10, 79, (lan.n % 250) as u8, 50]);
-    // Its message type: an OFFER.
+    // Its message type: OFFER.
     offer[242] = 2;
     let mut packet = Vec::new();
     let their_v4: std::net::Ipv4Addr = theirs.parse().unwrap();
@@ -1760,7 +1761,7 @@ async fn it_asks_the_dhcp_servers_and_raises_the_alarms_of_a_rogue_router_server
         .unwrap();
     let mut reply = vec![7, buffer[1], buffer[2], buffer[3]];
     reply.extend_from_slice(&buffer[4..length]);
-    // A gratuitous ARP of the other host's, that says this machine's address is its own.
+    // A gratuitous ARP from the other host, claiming this machine's address.
     let ours_v4: std::net::Ipv4Addr = ours.parse().unwrap();
     let mut arp = vec![0, 1, 8, 0, 6, 4, 0, 2];
     arp.extend_from_slice(&lan.their_mac().bytes());
@@ -1780,7 +1781,7 @@ async fn it_asks_the_dhcp_servers_and_raises_the_alarms_of_a_rogue_router_server
     let from: std::net::Ipv6Addr = format!("fe80::ff:fe00:{:02x}02", lan.n as u8)
         .parse()
         .unwrap();
-    // As an address is written: without the zeros a group starts with.
+    // As the address is written: without the leading zeros of the group.
     let their_link_local = from.to_string();
     let advertisement = router_advertisement(&lan, network, 3600, 3600);
     let telling = tokio::spawn(async move {
@@ -1844,8 +1845,8 @@ async fn a_dhcp_server_of_a_vlan_this_machine_is_not_of_is_no_alarm() {
     let theirs = format!("10.81.{}.2", lan.n % 250);
     ip(&["addr", "add", &format!("{ours}/24"), "dev", &lan.ours]);
     lan.peer(&["addr", "add", &format!("{theirs}/24"), "dev", &lan.theirs]);
-    // The other host is of VLAN 100 too, as a router of a port that carries it tagged: its
-    // frames there come to this machine with the tag, and no interface here is of it.
+    // The other host is also on VLAN 100, like a router on a trunk port: its frames there reach
+    // this machine tagged, and no interface here is on that VLAN.
     let tagged = format!("{}.100", lan.theirs);
     lan.peer(&[
         "link",
@@ -1872,7 +1873,7 @@ async fn a_dhcp_server_of_a_vlan_this_machine_is_not_of_is_no_alarm() {
             nix::net::if_::if_nametoindex(names.1.as_str()).unwrap(),
         )
     });
-    // No server is learned: one is allowed, and the other host is not it.
+    // No server is learned: one is allowed, and the other host isn't it.
     let someone_else = Allowed::Mac(Mac::new([0x02, 0, 0, 0, 0xee, 0xee]));
     let stop = CancellationToken::new();
     let settings = Settings {
@@ -1885,8 +1886,8 @@ async fn a_dhcp_server_of_a_vlan_this_machine_is_not_of_is_no_alarm() {
     };
     let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
 
-    // An OFFER of the other host's, broadcast: its first 236 bytes, the magic cookie, its
-    // message type and its server's identifier.
+    // A broadcast OFFER from the other host: its first 236 bytes, the magic cookie, its message
+    // type and its server identifier.
     let their_v4: std::net::Ipv4Addr = theirs.parse().unwrap();
     let mut offer = vec![0u8; 236];
     offer[0] = 2;
@@ -1908,7 +1909,7 @@ async fn a_dhcp_server_of_a_vlan_this_machine_is_not_of_is_no_alarm() {
             .any(|(kind, _)| *kind == Kind::RogueDhcp)
     };
 
-    // Of VLAN 100: heard by no one here.
+    // On VLAN 100: heard by nobody here.
     for _ in 0..8 {
         socket
             .send(&packet, tagged_index, Mac::new([0xff; 6]))
@@ -1922,7 +1923,8 @@ async fn a_dhcp_server_of_a_vlan_this_machine_is_not_of_is_no_alarm() {
         discovery.guarded.borrow().alarms
     );
 
-    // The same, of the link's own network: an alarm, so the one before was heard and let go.
+    // The same on the link's own network: an alarm, which proves the previous one was heard and
+    // ignored.
     let alarm = timeout(SOON, async {
         loop {
             socket

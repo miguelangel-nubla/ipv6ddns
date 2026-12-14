@@ -1,7 +1,6 @@
-//! What a configuration takes from outside its file: a variable of the environment, written
-//! as a dollar sign and the variable's name between braces, and a file's text, written the same
-//! way with `file:` and the path. They are put in the values after the YAML is read, so what a
-//! secret has in it is never read as YAML.
+//! Values a configuration takes from outside its file: an environment variable, written as a
+//! dollar sign and the name in braces, or a file's text, written the same way with `file:` and
+//! the path. They are substituted after the YAML is parsed, so a secret is never read as YAML.
 
 use std::path::PathBuf;
 
@@ -9,20 +8,20 @@ use serde_json::Value;
 
 use crate::load::Problem;
 
-/// What opens a reference to the outside.
+/// What starts an outside reference.
 const OPEN: &str = "${";
 
-/// Where a configuration's references to the outside are read from.
+/// Where outside references are resolved from.
 pub struct Sources {
     #[allow(clippy::type_complexity)]
-    /// The environment's variable of that name.
+    /// The environment variable of that name.
     pub variable: Box<dyn Fn(&str) -> Option<String>>,
-    /// The folder a file's path is from, when it doesn't start at the root: the configuration's.
+    /// The folder relative file paths start from: the configuration's.
     pub folder: PathBuf,
 }
 
 impl Sources {
-    /// The process's environment, and the files from that folder.
+    /// The process environment, and files relative to that folder.
     pub fn of_the_process(folder: PathBuf) -> Self {
         Self {
             variable: Box::new(|name| std::env::var(name).ok()),
@@ -39,9 +38,9 @@ impl Sources {
     }
 }
 
-/// Puts the value of each reference in every text of the tree. Before a brace, each pair of
-/// dollar signs is one, so a reference written with two is left as it is, with one.
-/// Each file read, as `${file:}` names it, goes in `read`.
+/// Substitutes every reference in every string of the tree. Before a brace, each pair of dollar
+/// signs becomes one, so a reference written with two is left as written, with one.
+/// Each file read through `${file:}` is added to `read`.
 pub(crate) fn expand(
     value: &mut Value,
     path: &str,
@@ -85,7 +84,7 @@ fn expand_text(
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find(OPEN) {
-        // The run of dollar signs before the brace: each pair is one, and an odd one left
+        // The dollar signs before the brace: each pair becomes one, and an odd one left over
         // starts a reference.
         let brace = at + 1;
         let start = rest[..brace].trim_end_matches('$').len();
@@ -93,13 +92,13 @@ fn expand_text(
         out.push_str(&rest[..start]);
         out.push_str(&"$".repeat(run / 2));
         if run.is_multiple_of(2) {
-            // Escaped: the brace itself.
+            // Escaped: a literal brace.
             out.push('{');
             rest = &rest[brace + 1..];
             continue;
         }
         let close = rest[at..].find('}').ok_or_else(|| {
-            format!("a {OPEN} has no }} after it: write {OPEN}NAME}} for a variable of the environment, {OPEN}file:PATH}} for a file's text, or ${OPEN} for the characters {OPEN} themselves")
+            format!("a {OPEN} has no }} after it: write {OPEN}NAME}} for an environment variable, {OPEN}file:PATH}} for a file's text, or ${OPEN} for the characters {OPEN} themselves")
         })?;
         let inside = &rest[at + OPEN.len()..at + close];
         out.push_str(&match inside.strip_prefix("file:") {
@@ -115,7 +114,7 @@ fn expand_text(
 fn variable(name: &str, sources: &Sources) -> Result<String, String> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err(format!(
-            "{OPEN}{name}}} is not the name of a variable: write {OPEN}NAME}}, with letters, digits and underscores"
+            "{OPEN}{name}}} is not a variable name: write {OPEN}NAME}}, with letters, digits and underscores"
         ));
     }
     (sources.variable)(name).ok_or_else(|| format!("the environment has no variable {name}: set it where ipv6ddns is started, or write the value here"))
@@ -124,14 +123,14 @@ fn variable(name: &str, sources: &Sources) -> Result<String, String> {
 fn read(path: &str, sources: &Sources, files: &mut Vec<PathBuf>) -> Result<String, String> {
     if path.is_empty() {
         return Err(format!(
-            "{OPEN}file:}} names no file: write {OPEN}file:PATH}}"
+            "{OPEN}file:}} has no path: write {OPEN}file:PATH}}"
         ));
     }
     let full = sources.folder.join(path);
     files.push(full.clone());
     let text = std::fs::read_to_string(&full)
         .map_err(|error| format!("the file {} can't be read: {error}", full.display()))?;
-    // Without the line's end a file made with an editor, or with echo, has after its text.
+    // Without the final newline that editors and echo add.
     Ok(text.trim_end_matches(['\n', '\r']).to_string())
 }
 
@@ -148,7 +147,7 @@ mod tests {
         }
     }
 
-    /// A reference to `inside`, as a configuration writes it.
+    /// A reference to `inside`, as written in a configuration.
     fn reference(inside: &str) -> String {
         format!("{OPEN}{inside}}}")
     }
@@ -190,8 +189,8 @@ mod tests {
                 format!("s3cret: [x]{}", reference("x"))
             ])
         );
-        // Before a brace, each pair of dollar signs is one, and an odd one left starts a
-        // reference. Elsewhere a dollar sign is as written.
+        // Before a brace, each pair of dollar signs becomes one, and an odd one left over starts
+        // a reference. Elsewhere a dollar sign stays as written.
         let (value, problems) = expanded(json!([
             format!("$${token}"),
             format!("$$${token}"),
@@ -248,9 +247,7 @@ mod tests {
         assert_eq!(value[1], "a-abs");
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
-            problems[0]
-                .to_string()
-                .contains("is not the name of a variable"),
+            problems[0].to_string().contains("is not a variable name"),
             "{problems:?}"
         );
     }
@@ -266,7 +263,7 @@ mod tests {
             problems[0],
             "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here"
         );
-        // On Windows, with the drive it is on: C:/no/such/file.
+        // On Windows, with the drive: C:/no/such/file.
         assert!(
             problems[1].starts_with("zones.a.list[1]: the file ")
                 && problems[1].contains("/no/such/file can't be read: "),
@@ -275,7 +272,7 @@ mod tests {
         );
         assert!(problems[2].contains("has no } after it"), "{}", problems[2]);
         assert!(
-            problems[3].contains("is not the name of a variable"),
+            problems[3].contains("is not a variable name"),
             "{}",
             problems[3]
         );

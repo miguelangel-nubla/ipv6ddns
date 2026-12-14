@@ -1,4 +1,4 @@
-//! The routers read by a command over SSH: a Linux one, as OpenWrt, and a FreeBSD one, as
+//! Routers read by a command over SSH: Linux ones, such as OpenWrt, and FreeBSD ones, such as
 //! pfSense and OPNsense.
 
 use routers::ssh::Ssh;
@@ -10,35 +10,35 @@ use crate::own::{OwnAddresses, assign};
 use crate::parse::{freebsd, linux};
 use crate::{Error, Report, Source};
 
-/// How a router is reached over SSH.
+/// How to reach a router over SSH.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The router: a name or an address, with a port or without, as `192.168.1.1` or
+    /// The router's host name or address, with an optional port, such as `192.168.1.1` or
     /// `[fd00::1]:2222`.
     pub address: String,
-    /// A user of the router that can read its tables of neighbors and of leases.
+    /// A user on the router that can read its neighbor and lease tables.
     pub username: String,
-    /// The password of the user: not needed with `identity_file`.
+    /// The user's password. Not needed with `identity_file`.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The file of a private key of the user, tried before the password: read once, at the
-    /// start, relative to the configuration's folder unless absolute.
+    /// The user's private key file, tried before the password. Read once, at start, relative to the
+    /// configuration's folder unless absolute.
     #[serde(default)]
     pub identity_file: Option<KeyFile>,
-    /// The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host
-    /// that shows none with it. Without it any host is believed, and the log tells the
-    /// fingerprint to write here.
+    /// The router's host key fingerprint, such as `SHA256:...`; nothing is sent to a host that
+    /// doesn't show it. Without it, any host key is accepted, and the log prints the fingerprint to
+    /// write here.
     #[serde(default)]
     pub host_key: Option<String>,
-    /// The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and
-    /// `ifconfig -a` on FreeBSD, each at the MAC of its interface.
+    /// Also read the router's own addresses, with `enabled: true`: by `ip -o addr` on Linux and
+    /// `ifconfig -a` on FreeBSD. Each is placed at its interface's MAC.
     #[serde(default)]
     pub own_addresses: Option<OwnAddresses>,
 }
 
 impl Settings {
-    /// What the types can't say: said at its key.
+    /// What the types can't express: reported at its key.
     pub fn check(&self) -> Result<(), String> {
         if let Some(own) = &self.own_addresses {
             own.check()?;
@@ -49,26 +49,22 @@ impl Settings {
                     .into(),
             );
         }
-        if let Some(host_key) = &self.host_key
-            && (!host_key.starts_with("SHA256:") || host_key.len() < 20)
-        {
-            return Err(format!(
-                "host_key: {host_key:?} is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:..."
-            ));
+        if let Some(host_key) = &self.host_key {
+            routers::ssh::check_host_key(host_key)?;
         }
         if self.address.trim().is_empty() || self.username.trim().is_empty() {
-            return Err("address: it and username must not be empty".into());
+            return Err("address: it and username can't be empty".into());
         }
         Ok(())
     }
 
-    /// The address with SSH's port, when it says none.
+    /// The address with SSH's port, when it has none.
     fn with_port(&self) -> String {
         crate::host_and_port(&self.address, 22).1
     }
 }
 
-/// The system of a router, which says what is run on it and how its output reads.
+/// A router's system, which decides what is run on it and how its output is parsed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum System {
     Linux,
@@ -80,9 +76,9 @@ pub struct OverSsh {
     name: String,
     system: System,
     ssh: Ssh,
-    /// What `own_addresses` says, when it is on.
+    /// The `own_addresses` settings, when it is on.
     own: Option<OwnAddresses>,
-    /// Whether the log already told the fingerprint of a host that is not pinned.
+    /// Whether the log already showed the fingerprint of an unpinned host.
     told: bool,
 }
 
@@ -116,7 +112,7 @@ impl Source for OverSsh {
             self.told = true;
             warn!(
                 plugin = %self.name,
-                "plugins.{}.host_key: it is missing, so any host at {} is believed. Its key is {}: write host_key: {} to speak with that host alone",
+                "plugins.{}.host_key: it is missing, so any host at {} is trusted. Its key is {}: write host_key: {} to trust only that host",
                 self.name, self.ssh.address, output.fingerprint, output.fingerprint
             );
         }
@@ -132,10 +128,10 @@ impl Source for OverSsh {
                     report.networks = Some(assigned.networks);
                     report.notes.extend(assigned.notes);
                 }
-                // The forced command of a login that runs a read of its own, as the NixOS
-                // module's, of an ipv6ddns of before them.
+                // The forced command of a login that runs its own read, such as the NixOS module's,
+                // from an ipv6ddns older than these.
                 None => report.notes.push(
-                    "own_addresses: the router printed none, as a command of an older ipv6ddns does: update the router's read, as the NixOS module nixosModules.router".into(),
+                    "own_addresses: the router printed none, as an older ipv6ddns's command does: update the router's command, such as the NixOS module nixosModules.router".into(),
                 ),
             }
         }

@@ -1,15 +1,15 @@
-//! Every example of the documentation, read as the program reads it: a configuration in YAML
-//! is loaded by the loader itself, and one that is only a part of one, marked so by the line
-//! `<!-- part -->` before it, is checked against the schema. An example of keys that are not
-//! the program's, or that the program refuses, fails here before it reaches a reader.
+//! Checks every example in the documentation as the program would read it. A YAML
+//! configuration is loaded by the loader itself; a partial one, marked by a `<!-- part -->`
+//! line before it, is checked against the schema. An example with unknown or refused keys fails
+//! here before it reaches a reader.
 
 use std::path::{Path, PathBuf};
 
 use crate::root;
 
-/// What marks an example as a part of a configuration, on the line before its fence.
+/// The marker, on the line before the fence, for a partial configuration.
 const PART: &str = "<!-- part -->";
-/// What marks a block of YAML that is not of ipv6ddns, as a router's or Docker Compose's.
+/// The marker for YAML that isn't ipv6ddns's, such as a router's or Docker Compose's.
 const OTHER: &str = "<!-- not ipv6ddns -->";
 
 /// The pages that have examples.
@@ -36,7 +36,7 @@ fn pages() -> Vec<PathBuf> {
     pages
 }
 
-/// An example: its page, its line, whether it is a part, and its text.
+/// An example: its page, its line, whether it is partial, and its text.
 struct Example {
     page: String,
     line: usize,
@@ -89,8 +89,8 @@ fn examples() -> Vec<Example> {
     examples
 }
 
-/// A value for each variable an example names: a key of 32 bytes in base64 where a key is
-/// asked for, and a word elsewhere.
+/// A value for each variable an example uses: a 32-byte base64 key where a key is expected,
+/// and a word elsewhere.
 fn variable(name: &str) -> Option<String> {
     let upper = name.to_uppercase();
     Some(
@@ -102,7 +102,7 @@ fn variable(name: &str) -> Option<String> {
     )
 }
 
-/// An example's text with each `${file:PATH}` as a variable: the files are the reader's.
+/// An example's text with each `${file:PATH}` turned into a variable: the files are the reader's.
 fn without_files(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
@@ -150,8 +150,8 @@ fn every_example_of_the_documentation_is_read() {
             };
             if let Err(problems) = config::load(&text, &sources) {
                 for problem in problems {
-                    // Of the system the test runs on, not of the example: an announce of the
-                    // router advertisements is refused where the discovery sends none.
+                    // Depends on the test machine, not the example: `announce` is refused where
+                    // discovery sends no router advertisements.
                     if problem
                         .to_string()
                         .contains("this system's discovery sends no router advertisements")
@@ -171,8 +171,8 @@ fn every_example_of_the_documentation_is_read() {
     );
 }
 
-/// The anchor GitHub gives a heading: in lower case, without its marks but `-` and `_`, its
-/// spaces as `-`. A second heading of one text has `-1` after it, a third `-2`.
+/// The anchor GitHub gives a heading: lower case, with punctuation other than `-` and `_`
+/// removed, and spaces as `-`. A second heading with the same text gets `-1`, a third `-2`.
 fn anchors(page: &str) -> Vec<String> {
     let mut seen: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
     let mut anchors = Vec::new();
@@ -200,7 +200,7 @@ fn anchors(page: &str) -> Vec<String> {
         });
         *count += 1;
     }
-    // Anchors written as HTML, as <a id="...">.
+    // Anchors written in HTML, such as <a id="...">.
     for part in page.split("id=\"").skip(1) {
         if let Some((id, _)) = part.split_once('"') {
             anchors.push(id.to_string());
@@ -298,7 +298,7 @@ fn every_metric_the_documentation_names_is_in_the_code() {
             .display()
             .to_string();
         for (at, _) in text.match_indices("ipv6ddns_") {
-            // A Home Assistant entity id, as sensor.ipv6ddns_www_example_com_addresses, is
+            // A Home Assistant entity id, such as sensor.ipv6ddns_www_example_com_addresses, is
             // the device's name and a domain, not a metric.
             if text[..at].ends_with('.') {
                 continue;

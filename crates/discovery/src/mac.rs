@@ -1,9 +1,10 @@
-//! A MAC address: what a host is told from another by.
+//! A MAC address: what tells one host from another.
 
 use std::fmt;
 use std::str::FromStr;
 
-/// An Ethernet MAC address. A host is its MAC: its addresses and its names are kept by it.
+/// An Ethernet MAC address. A host is identified by its MAC: its addresses and names are kept under
+/// it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Mac([u8; 6]);
 
@@ -16,19 +17,19 @@ impl Mac {
         self.0
     }
 
-    /// Whether the address is of a group, not of one interface: no host has one.
+    /// Whether the address is multicast rather than one interface's: no host has one.
     pub const fn is_multicast(self) -> bool {
         self.0[0] & 0x01 != 0
     }
 
-    /// Whether it was given by software, not by the maker of the hardware: a random one, as the
-    /// private addresses of phones are, or a virtual machine's.
+    /// Whether it was assigned by software rather than the hardware maker: a random one, such as a
+    /// phone's private address, or a virtual machine's.
     pub const fn is_local(self) -> bool {
         self.0[0] & 0x02 != 0
     }
 
-    /// The last half of the IPv6 address a host makes of this MAC, its stable one in a network
-    /// without privacy addresses (RFC 4291, appendix A).
+    /// The second half of the IPv6 address a host derives from this MAC: its stable address in a
+    /// network without privacy addresses (RFC 4291, appendix A).
     pub const fn eui64(self) -> [u8; 8] {
         let m = self.0;
         [m[0] ^ 0x02, m[1], m[2], 0xff, 0xfe, m[3], m[4], m[5]]
@@ -53,14 +54,14 @@ impl fmt::Debug for Mac {
     }
 }
 
-/// Why a text is not a MAC address.
+/// Why a text isn't a MAC address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParseMacError;
 
 impl fmt::Display for ParseMacError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
-            "not a MAC address: write six pairs of hexadecimal digits, as 00:11:22:33:44:55",
+            "not a MAC address: write six pairs of hexadecimal digits, such as 00:11:22:33:44:55",
         )
     }
 }
@@ -70,7 +71,7 @@ impl std::error::Error for ParseMacError {}
 impl FromStr for Mac {
     type Err = ParseMacError;
 
-    /// Six pairs of hexadecimal digits, in either case, with colons or hyphens between: as
+    /// Six pairs of hexadecimal digits, in either case, separated by colons or hyphens, such as
     /// `00:11:22:33:44:55` or `00-11-22-33-44-55`.
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let separator = if s.contains('-') { '-' } else { ':' };

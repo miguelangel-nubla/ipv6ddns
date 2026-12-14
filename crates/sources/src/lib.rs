@@ -1,11 +1,11 @@
-//! The sources: addresses that the discovery can't find on the network, as the public IPv4
-//! address of a connection. Each is asked every so often, and what it answers is given to the
-//! names of the tasks that name it.
+//! The sources: addresses that discovery can't find on the network, such as a connection's public
+//! IPv4 address. Each is asked periodically, and its answer goes to the names of the tasks that
+//! list it.
 //!
-//! What a source last answered stays until an answer takes its place, so that a service that
-//! fails for a while, however long, doesn't remove a name's records: see [`Kept`]. Nothing of a
-//! source expires by time, as of a source of Home Assistant's: see [`homeassistant`]. A push
-//! source alone may have a lifetime: see [`push`].
+//! A source's last answer stays until a new answer replaces it, so a service that fails for a
+//! while, however long, doesn't remove a name's records: see [`Kept`]. Nothing from a source
+//! expires with time, not even from a Home Assistant source: see [`homeassistant`]. Only a push
+//! source can have a lifetime: see [`push`].
 
 mod dns;
 pub mod homeassistant;
@@ -25,8 +25,8 @@ pub use push::Push;
 pub use remember::Remembered;
 pub use run::{Status, Waiting, run};
 
-/// What asking a source gave: the addresses it told, and what went wrong, if something did.
-/// Both, of one that told some and failed for others, as for one family of two.
+/// The result of asking a source: the addresses it gave, and what went wrong, if anything. Both,
+/// when it gave some and failed for others, such as for one of two families.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Outcome {
     pub addresses: BTreeSet<IpAddr>,
@@ -49,19 +49,19 @@ pub trait Source: Send {
     async fn ask(&mut self, within: Duration) -> Outcome;
 }
 
-/// The addresses a source told, until an answer takes their place: none expires by time.
+/// The addresses a source gave, until an answer replaces them: none expires with time.
 ///
-/// - **An answer without an error** is all there is: an address it no longer has goes at once.
-/// - **An answer with an error** takes the place of what it had of each family it told an
-///   address of, and keeps what it had of the others: those are the families it could not
-///   tell, as one of two that failed. An answer with an error and no address keeps all it had.
+/// - **An answer without an error** is complete: an address it no longer has goes at once.
+/// - **An answer with an error** replaces the addresses of each family it gave an address for,
+///   and keeps the others: those are the families it couldn't answer, such as one of two that
+///   failed. An answer with an error and no address keeps everything.
 #[derive(Debug, Default)]
 pub struct Kept {
     addresses: BTreeSet<IpAddr>,
 }
 
 impl Kept {
-    /// Takes in an answer. It returns whether the addresses changed.
+    /// Takes an answer, and returns whether the addresses changed.
     pub fn take(&mut self, outcome: &Outcome) -> bool {
         let before = self.addresses.clone();
         if outcome.error.is_none() {
@@ -76,7 +76,7 @@ impl Kept {
         self.addresses != before
     }
 
-    /// The addresses it has.
+    /// Its current addresses.
     pub fn addresses(&self) -> &BTreeSet<IpAddr> {
         &self.addresses
     }
@@ -87,73 +87,70 @@ fn default_families() -> Vec<u8> {
     vec![4]
 }
 
-/// The network's public address, as a service of the web tells it: asked over each family.
-/// What it told of a family stays while it can't tell it, however long.
+/// The network's public address, as reported by a web service, asked over each family. The last
+/// address of a family is kept for as long as the service can't be reached.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Http {
-    /// The families asked about, each `4` or `6`: IPv4 alone, without it.
+    /// The families to ask for, each `4` or `6`. Default: IPv4 only.
     #[serde(default = "default_families")]
     pub family: Vec<u8>,
-    /// The URLs that answer with the address of whoever asks, as text, tried in turn: three
-    /// public services, without it.
+    /// URLs that answer with the caller's address as text, tried in turn. Default: three public
+    /// services.
     #[serde(default)]
     pub urls: Vec<String>,
-    /// How often it is asked. Default: 5m.
+    /// How often to ask. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
-    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
-    /// has it at once, before it tells it again. Off by default: the file is written when the
-    /// addresses change.
+    /// Whether the last addresses are saved in `source-<name>.json` in `state_dir`, so a restart
+    /// has them at once. The file is written when the addresses change. Off by default.
     #[serde(default)]
     pub remember: bool,
 }
 
-/// The network's public address, as a public resolver tells it: asked directly, over each
-/// family. What it told of a family stays while it can't tell it, however long.
+/// The network's public address, as reported by a public DNS resolver, asked directly over each
+/// family. The last address of a family is kept for as long as the resolver can't be reached.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Dns {
-    /// The families asked about, each `4` or `6`: IPv4 alone, without it.
+    /// The families to ask for, each `4` or `6`. Default: IPv4 only.
     #[serde(default = "default_families")]
     pub family: Vec<u8>,
-    /// How often it is asked. Default: 5m.
+    /// How often to ask. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
-    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
-    /// has it at once, before it tells it again. Off by default: the file is written when the
-    /// addresses change.
+    /// Whether the last addresses are saved in `source-<name>.json` in `state_dir`, so a restart
+    /// has them at once. The file is written when the addresses change. Off by default.
     #[serde(default)]
     pub remember: bool,
 }
 
-/// The addresses in the state of an entity of Home Assistant's, or of its attribute. They
-/// stay until a new state takes their place, however long Home Assistant is away.
+/// Addresses from the state of a Home Assistant entity, or from one of its attributes. They stay
+/// until a new state replaces them, however long Home Assistant is away.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HomeAssistant {
-    /// The entity, as `sensor.router_wan_ip`.
+    /// The entity, such as `sensor.router_wan_ip`.
     pub entity: String,
-    /// Its attribute that has the addresses: its state, without it.
+    /// The attribute that holds the addresses. Default: the entity's state.
     #[serde(default)]
     pub attribute: Option<String>,
-    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
-    /// has it at once, before it tells it again. Off by default: the file is written when the
-    /// addresses change.
+    /// Whether the last addresses are saved in `source-<name>.json` in `state_dir`, so a restart
+    /// has them at once. The file is written when the addresses change. Off by default.
     #[serde(default)]
     pub remember: bool,
 }
 
-/// Addresses written here: with a task that takes them, a name of fixed addresses, at a
-/// provider or in a zone of the resolver.
+/// Fixed addresses written here. With a task that takes them, they give a name fixed addresses, at
+/// a provider or in a resolver zone.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Static {
-    /// The addresses, which never change.
+    /// The addresses.
     pub addresses: Vec<String>,
 }
 
-/// The settings of a source, by its type.
+/// A source's settings, by its type.
 #[derive(Clone, Debug)]
 pub enum Settings {
     Static(Static),
@@ -163,13 +160,13 @@ pub enum Settings {
     HomeAssistant(HomeAssistant),
 }
 
-/// The types of source, as `type:` takes them.
+/// The source types, as `type:` takes them.
 pub const TYPES: &[&str] = &["static", "http", "dns", "push", "homeassistant"];
 
 const EVERY: Duration = Duration::from_secs(300);
 
 impl Settings {
-    /// Reads the settings of the source of that type: none, of a name that is no type's.
+    /// Reads the settings of a source of that type: `None` for a name that isn't a type.
     pub fn read<'de, D: serde::Deserializer<'de>>(
         kind: &str,
         settings: D,
@@ -184,8 +181,8 @@ impl Settings {
         })
     }
 
-    /// The JSON schema of the settings of the source of that type, as [`Settings::read`]
-    /// reads them: none, of a name that is no type's.
+    /// The JSON schema of a source type's settings, as [`Settings::read`] reads them: `None` for a
+    /// name that isn't a type.
     pub fn schema(
         kind: &str,
         generator: &mut schemars::SchemaGenerator,
@@ -200,7 +197,7 @@ impl Settings {
         })
     }
 
-    /// The type, as `type:` says it.
+    /// The type, as written in `type:`.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Static(_) => "static",
@@ -211,7 +208,7 @@ impl Settings {
         }
     }
 
-    /// How often it is asked: every five minutes, without `every`.
+    /// How often it is asked: every five minutes without `every`.
     pub fn every(&self) -> Duration {
         let every = match self {
             Self::Static(_) | Self::Push(_) | Self::HomeAssistant(_) => None,
@@ -221,8 +218,8 @@ impl Settings {
         every.map_or(EVERY, |span| span.0)
     }
 
-    /// Whether what it told is kept across a restart, with `remember`. A push source's always
-    /// is, in a file of its own: see [`push`].
+    /// Whether its addresses are kept across a restart, with `remember`. A push source's always
+    /// are, in a file of its own: see [`push`].
     pub fn remember(&self) -> bool {
         match self {
             Self::Http(s) => s.remember,
@@ -232,7 +229,7 @@ impl Settings {
         }
     }
 
-    /// What the types can't say: said at its key.
+    /// What the types can't express: reported at its key.
     pub fn check(&self) -> Result<(), String> {
         let families = match self {
             Self::Http(s) => Some(&s.family),
@@ -245,7 +242,7 @@ impl Settings {
             }
             if let Some(other) = families.iter().find(|family| ![4, 6].contains(family)) {
                 return Err(format!(
-                    "family: {other} is no family of addresses: write 4 or 6"
+                    "family: {other} is not an address family: write 4 or 6"
                 ));
             }
         }
@@ -262,7 +259,7 @@ impl Settings {
                     .find(|address| address.trim().parse::<IpAddr>().is_err())
                 {
                     return Err(format!(
-                        "addresses: {other:?} is not an address: write it as 203.0.113.5 or 2001:db8::1"
+                        "addresses: {other:?} is not an address: write it such as 203.0.113.5 or 2001:db8::1"
                     ));
                 }
             }
@@ -289,7 +286,7 @@ impl Settings {
             if s.lifetime
                 .is_some_and(|span| span.0 < Duration::from_secs(60))
             {
-                return Err("lifetime: less than a minute is shorter than any router sends its address again: write a minute at the least, or leave it out for the addresses to stay until the next update".into());
+                return Err("lifetime: less than a minute is shorter than any router's update interval: write at least a minute, or leave it out to keep the addresses until the next update".into());
             }
             return Ok(());
         }
@@ -303,19 +300,19 @@ impl Settings {
             };
             if !valid(domain) || !valid(object) {
                 return Err(format!(
-                    "entity: {:?} is not the id of an entity of Home Assistant's: write it as sensor.router_wan_ip",
+                    "entity: {:?} is not a Home Assistant entity ID: write it such as sensor.router_wan_ip",
                     s.entity
                 ));
             }
             return Ok(());
         }
         if self.every() < Duration::from_secs(1) {
-            return Err("every: less than a second asks without a pause: write a second at the least, as every: 5m".into());
+            return Err("every: less than a second would ask without a pause: write at least a second, such as every: 5m".into());
         }
         Ok(())
     }
 
-    /// What asks, of these settings.
+    /// What does the asking, for these settings.
     pub fn source(&self) -> Result<Box<dyn Source>, String> {
         Ok(match self {
             Self::Static(s) => Box::new(Fixed(
@@ -328,7 +325,7 @@ impl Settings {
             Self::Http(s) => Box::new(http::Http::new(s)?),
             Self::Dns(s) => Box::new(dns::Dns::new(&s.family)),
             Self::Push(_) | Self::HomeAssistant(_) => {
-                return Err("this source is not asked: it is given its addresses".into());
+                return Err("this source isn't polled: its addresses are sent to it".into());
             }
         })
     }
@@ -347,14 +344,21 @@ impl Source for Fixed {
     }
 }
 
-/// The time each of what is left to try may take, of the time left: an equal part, so that
-/// one that hangs leaves the next its turn, and one that fails at once gives its time away.
+/// The wall clock, in seconds since 1970: 0 for a clock before it.
+pub(crate) fn seconds_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// How long each remaining try may take: an equal share of the time left, so one that hangs leaves
+/// the next its turn, and one that fails at once gives its time away.
 pub(crate) fn share(left: Duration, tries_left: usize) -> Duration {
     left / u32::try_from(tries_left.max(1)).unwrap_or(u32::MAX)
 }
 
-/// An address a service told, of the family asked: none of what is no address, or of the other
-/// family.
+/// An address a service gave, of the family asked: `None` for anything that isn't an address, or
+/// for the other family.
 pub(crate) fn of_family(text: &str, v6: bool) -> Option<IpAddr> {
     let ip = text.trim().parse::<IpAddr>().ok()?.to_canonical();
     (ip.is_ipv6() == v6).then_some(ip)
@@ -387,17 +391,17 @@ mod tests {
         assert!(kept.take(&told(&["203.0.113.6", "2001:db8::1"], None)));
         assert_eq!(kept.addresses(), &set(&["203.0.113.6", "2001:db8::1"]));
 
-        // The service fails: all it told stays.
+        // The service fails: everything it gave stays.
         assert!(!kept.take(&Outcome::failed("no answer")));
         assert_eq!(kept.addresses(), &set(&["203.0.113.6", "2001:db8::1"]));
 
-        // One family answered and the other failed: the one answered takes the place of what
-        // it had, and the other keeps it.
+        // One family answered and the other failed: the answered one replaces its addresses, and
+        // the other keeps its own.
         assert!(kept.take(&told(&["2001:db8::2"], Some("no IPv4 answer"))));
         assert_eq!(kept.addresses(), &set(&["203.0.113.6", "2001:db8::2"]));
         assert!(kept.take(&told(&["203.0.113.7"], Some("no IPv6 answer"))));
         assert_eq!(kept.addresses(), &set(&["203.0.113.7", "2001:db8::2"]));
-        // No address, said without an error, is no address.
+        // No address, without an error, means no address.
         assert!(kept.take(&told(&[], None)));
         assert!(kept.addresses().is_empty());
     }
@@ -413,7 +417,7 @@ mod tests {
             (
                 "http",
                 serde_json::json!({"family": [5]}),
-                "family: 5 is no family",
+                "family: 5 is not an address family",
             ),
             (
                 "dns",
@@ -441,7 +445,7 @@ mod tests {
         }
         assert!(Settings::read("ping", serde_json::json!({})).is_none());
         assert!(Settings::read("command", serde_json::json!({})).is_none());
-        // A lifetime, as one was before, is refused: nothing of these expires.
+        // A lifetime, as was once allowed, is refused: nothing here expires.
         for (kind, json) in [
             ("http", serde_json::json!({"lifetime": "15m"})),
             ("dns", serde_json::json!({"lifetime": "15m"})),

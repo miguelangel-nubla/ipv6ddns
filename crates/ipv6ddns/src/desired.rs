@@ -8,20 +8,20 @@ use config::filter::Refusal;
 use config::{Config, Filter, Task};
 use discovery::{Address, Host, Mac, Snapshot};
 
-/// What the sources give now, each by its name.
+/// What the sources give now, by source name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Given {
     pub addresses: BTreeMap<String, BTreeSet<IpAddr>>,
-    /// The IPv6 prefix of the LAN, of a push source whose router sent one.
+    /// The LAN's IPv6 prefix, for a push source whose router sent one.
     pub prefixes: BTreeMap<String, values::Prefix>,
 }
 
 /// What every zone should have.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Desired {
-    /// By the name the configuration calls each zone, and then by each name as the task spells
-    /// it, in lower case. The zone's reconciler makes each a name in full, once it knows the
-    /// zone: two spellings of one name are one there.
+    /// By configuration zone name, then by each name as the task spells it, in lower case. The
+    /// zone's reconciler makes each name full once it knows the zone, so two spellings of one name
+    /// become one there.
     pub zones: BTreeMap<String, BTreeMap<String, Wanted>>,
 }
 
@@ -29,34 +29,34 @@ pub struct Desired {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Wanted {
     pub addresses: BTreeSet<IpAddr>,
-    /// Whether a task writes the name as it is. One a template makes is there only while a host
-    /// has it, and gives way to one written.
+    /// Whether a task writes the name literally. A name from a template exists only while a host
+    /// has it, and yields to a literal one.
     pub written: bool,
-    /// Whether a template gave a host this name, written in a task, and the host was left out
-    /// of it: for the log.
+    /// Whether a template gave a host this name, which a task writes literally, so the host was
+    /// left out of it. For the log.
     pub shadowed: bool,
     /// The tasks that give it addresses.
     pub tasks: BTreeSet<String>,
 }
 
-/// The records every name should have, of these hosts and of what the sources give.
+/// The records every name should have, from these hosts and what the sources give.
 ///
-/// A source's addresses go to the names its tasks write as they are: a template's name is a
-/// host's, and a source has none.
+/// A source's addresses go to the fixed names of its tasks: a template's name belongs to a host,
+/// and a source has none.
 ///
-/// A name written in a task is always there, with no address when no host matches: so that one
-/// that had addresses and lost them is told from one that never had any. A name a template
-/// makes is there while a host has it.
+/// A fixed name in a task always exists, with no address when no host matches, so a name that
+/// lost its addresses can be told from one that never had any. A name a template makes exists while
+/// a host has it.
 ///
-/// A name written wins: any device can say it is called `nas`, so a template's name that a
-/// task of the zone writes as it is gets nothing from the template. It has its own tasks'
-/// addresses alone.
+/// A fixed name wins: any device can claim to be called `nas`, so a template name that a task in
+/// the zone also writes literally gets nothing from the template. It has only its own tasks'
+/// addresses.
 pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
     build(config, hosts, given, None)
 }
 
-/// The records every name should have, as [`desired`] makes them, with which names each
-/// address of each host went to: the report's and `--explain`'s, of the same code.
+/// The records every name should have, as [`desired`] makes them, plus which names each address of
+/// each host went to: for the report and `--explain`, from the same code.
 pub fn traced(config: &Config, hosts: &Snapshot, given: &Given) -> (Desired, Trace) {
     let mut trace = Trace::default();
     let desired = build(config, hosts, given, Some(&mut trace));
@@ -73,7 +73,7 @@ fn build(
     for name in config.zones.keys().chain(config.local_zones.keys()) {
         desired.zones.insert(name.clone(), BTreeMap::new());
     }
-    // The names written as they are, by zone, in lower case.
+    // The fixed names, by zone, in lower case.
     let mut written: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for task in config.tasks.values() {
         for (zone, specs) in &task.names {
@@ -86,7 +86,7 @@ fn build(
         }
     }
     for (task_name, task) in &config.tasks {
-        // The hosts the task takes addresses of, each with those addresses: by MAC's order.
+        // The hosts the task takes addresses from, each with those addresses, in MAC order.
         let taken: Vec<(&Host, BTreeSet<IpAddr>)> = hosts
             .hosts
             .values()
@@ -99,8 +99,8 @@ fn build(
             };
             let written_here = written.get(zone.as_str());
             for spec in specs {
-                // The name, in lower case, when it got the addresses: none, when one written
-                // shadows it.
+                // The name, in lower case, if it got the addresses; none if a fixed name shadows
+                // it.
                 let mut give = |name: String, addresses: &BTreeSet<IpAddr>, is_written: bool| {
                     let name = name.to_ascii_lowercase();
                     if !is_written && written_here.is_some_and(|names| names.contains(&name)) {
@@ -140,7 +140,7 @@ fn build(
                         record(name, host.mac, addresses);
                     }
                 } else {
-                    // The hosts of each name, by MAC's order: a host's place among them is {n}.
+                    // The hosts of each name, in MAC order: a host's position among them is {n}.
                     let mut called: BTreeMap<&str, Vec<(Mac, &BTreeSet<IpAddr>)>> = BTreeMap::new();
                     for (host, addresses) in &taken {
                         for name in host.names.keys() {
@@ -164,13 +164,13 @@ fn build(
     desired
 }
 
-/// The tasks some `allow` names, each once.
+/// The tasks named in some `allow`, each once.
 pub fn admitted_tasks(config: &Config) -> BTreeSet<String> {
     config::dns::admitted_tasks(config.listeners.values(), config.resolvers.values())
 }
 
-/// The addresses each of `tasks` takes now: those its filters match, of every host, and those
-/// of its sources. The same that the names of a task written as it is get.
+/// The addresses each of `tasks` takes now: those its filters match on every host, plus its
+/// sources'. The same addresses a task's fixed names get.
 pub fn task_addresses(
     config: &Config,
     tasks: &BTreeSet<String>,
@@ -199,7 +199,7 @@ pub fn task_addresses(
         .collect()
 }
 
-/// The addresses of the host that any filter of the task matches.
+/// The host's addresses that any of the task's filters match.
 fn matched(task: &Task, host: &Host, hosts: &Snapshot, given: &Given) -> BTreeSet<IpAddr> {
     host.addresses
         .values()
@@ -212,8 +212,8 @@ fn matched(task: &Task, host: &Host, hosts: &Snapshot, given: &Given) -> BTreeSe
         .collect()
 }
 
-/// Why one filter of a task leaves an address of a host: none, when it takes it. What
-/// [`desired`] takes by, so the reason is always the one that left the address.
+/// Why one of a task's filters leaves a host's address; none when it takes it. [`desired`] uses
+/// this same test, so the reason is always the real one.
 pub fn verdict(
     filter: &Filter,
     host: &Host,
@@ -225,7 +225,7 @@ pub fn verdict(
         return Some(Why::Filter(refusal));
     }
     let prefix = filter.address.prefix.as_ref()?;
-    // The prefix a push source's router sent last: no address is in it until it sends one.
+    // The prefix a push source's router sent last: no address is in it until one is sent.
     if let Some(source) = &prefix.source {
         let sent = given.prefixes.get(source).copied();
         if !sent.is_some_and(|sent| sent.contains(address.ip)) {
@@ -235,7 +235,7 @@ pub fn verdict(
             });
         }
     }
-    // A network the router of one of the plugins advertises.
+    // A network advertised by the router of one of the plugins.
     if !prefix.plugin.is_empty() {
         let within = |plugin: &String| {
             let std::net::IpAddr::V6(ip) = address.ip.to_canonical() else {
@@ -256,19 +256,19 @@ pub fn verdict(
     None
 }
 
-/// Why a filter of a task leaves an address.
+/// Why a task's filter leaves an address.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Why {
-    /// A rule of the filter doesn't hold.
+    /// A rule of the filter doesn't match.
     Filter(Refusal),
-    /// The address is outside the IPv6 prefix that the router of the push source sent last, or
-    /// the router sent none yet.
+    /// The address is outside the IPv6 prefix the push source's router sent last, or the router
+    /// hasn't sent one yet.
     Source {
         source: String,
         prefix: Option<values::Prefix>,
     },
-    /// The address is in no network that the router of one of the plugins advertises: in this
-    /// one, if any is known to hold it.
+    /// The address is in no network advertised by a plugin's router: in this one, if one is known
+    /// to contain it.
     Plugin {
         plugins: Vec<String>,
         network: Option<discovery::Network>,
@@ -276,7 +276,7 @@ pub enum Why {
 }
 
 impl Why {
-    /// How near the filter came to taking the address: the higher, the nearer.
+    /// How close the filter came to taking the address: higher is closer.
     pub fn stage(&self) -> u8 {
         match self {
             Self::Filter(refusal) => refusal.stage(),
@@ -315,14 +315,14 @@ impl fmt::Display for Why {
     }
 }
 
-/// A name an address went to, of a task, in a zone: by task, then zone, then name, in the order
-/// of [`values::name_order`].
+/// A name an address went to, from a task, in a zone: ordered by task, then zone, then name, in
+/// [`values::name_order`].
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Taken {
     pub task: String,
-    /// The zone as the configuration calls it.
+    /// The zone's configuration name.
     pub zone: String,
-    /// In full where the configuration says the zone's name, else as the task spells it: in
+    /// The full name where the configuration gives the zone's name, else as the task spells it; in
     /// lower case.
     pub name: String,
 }
@@ -341,7 +341,7 @@ impl PartialOrd for Taken {
     }
 }
 
-/// Which names each address of each host went to, as [`desired`] gave them.
+/// Which names each address of each host went to, as [`desired`] assigned them.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
     taken: BTreeMap<(Mac, IpAddr), BTreeSet<Taken>>,
@@ -370,8 +370,8 @@ impl Trace {
         }
     }
 
-    /// The names this address of the host of that MAC went to, by task, zone and name: none,
-    /// of one no task took, or whose names a name written shadows.
+    /// The names this address of the host with that MAC went to, by task, zone and name; none if no
+    /// task took it, or a fixed name shadows its names.
     pub fn of(&self, mac: Mac, ip: IpAddr) -> Vec<&Taken> {
         self.taken
             .get(&(mac, ip))
@@ -380,8 +380,8 @@ impl Trace {
     }
 }
 
-/// The name in full, in the zone the configuration calls so, when the configuration says the
-/// zone's name: else as it is.
+/// The full name, in the zone with that configuration name, when the configuration gives the zone's
+/// name; otherwise as it is.
 fn full_name(config: &Config, zone: &str, name: &str) -> String {
     let origin = config
         .zones
@@ -393,18 +393,18 @@ fn full_name(config: &Config, zone: &str, name: &str) -> String {
         .map_or_else(|| name.to_string(), |full| full.to_string())
 }
 
-/// Which hosts each filter of a task takes, and those it takes none of, each with the reason
-/// of the filter that came nearest.
+/// Which hosts each of a task's filters takes, and the hosts it takes none of, each with the reason
+/// from the closest filter.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sorted {
-    /// By filter, in the task's order: the hosts of an address it is the first to take.
+    /// By filter, in the task's order: the hosts with an address this filter is the first to take.
     pub filters: Vec<BTreeSet<Mac>>,
-    /// The hosts the task takes no address of, by MAC's order, each with the filter, by its
-    /// place, and the reason, that came nearest: none, of a host with no address.
+    /// The hosts the task takes no address from, in MAC order, each with the closest filter's
+    /// position and reason; none for a host with no address.
     pub left: Vec<(Mac, Option<(usize, Why)>)>,
 }
 
-/// Sorts the hosts by the filters of the task, by the same test [`desired`] takes them by.
+/// Sorts the hosts by the task's filters, using the same test [`desired`] uses.
 pub fn sort(task: &Task, hosts: &Snapshot, given: &Given) -> Sorted {
     let mut sorted = Sorted {
         filters: vec![BTreeSet::new(); task.hosts.len()],
@@ -439,7 +439,7 @@ pub fn sort(task: &Task, hosts: &Snapshot, given: &Given) -> Sorted {
     sorted
 }
 
-/// What the sources give now, of their states.
+/// What the sources give now, from their states.
 pub fn given_of(
     sources: &indexmap::IndexMap<
         String,
@@ -503,7 +503,7 @@ tasks:
       lan: ["{hostname}", "{n}.{hostname}", "dev-{mac}"]
 "#;
 
-    /// The same, with two sources, and a task that takes one beside a host's addresses.
+    /// The same, with two sources, and a task that takes one besides a host's addresses.
     const WITH_SOURCES: &str = r#"
 sources:
   wan:
@@ -637,8 +637,8 @@ tasks:
                 now,
             );
         }
-        // The fibre router advertises a, and b, the prefix it had before, as taken back; c is
-        // another router's, which no plugin reads.
+        // The fibre router advertises a, and b, its previous prefix, as withdrawn; c is another
+        // router's, which no plugin reads.
         let advertised = |from: &str, m: Mac, of: &str, valid: u64| {
             Event::Advertised(discovery::Advertisement {
                 on: on.clone(),
@@ -704,9 +704,9 @@ tasks:
                 now,
             );
         }
-        // The main line's router advertises a, and the backup's b, as no longer preferred. The
-        // backup's plugin reads b of its router's lan, and c of an interface it doesn't
-        // advertise on; nobody reads the main line's router.
+        // The main line's router advertises a, and the backup's advertises b as no longer
+        // preferred. The backup's plugin reads b on its router's lan, and c on an interface it
+        // doesn't advertise on; nobody reads the main line's router.
         let advertised = |from: &str, m: Mac, of: &str, preferred: u64| {
             Event::Advertised(discovery::Advertisement {
                 on: on.clone(),
@@ -757,7 +757,7 @@ tasks:
                 })
                 .collect()
         };
-        // The backup line's address is deprecated: left by default, whatever else is written.
+        // The backup line's address is deprecated: left out by default, whatever else is written.
         assert_eq!(
             said("address:\n  prefix:\n    plugin: backup"),
             [
@@ -771,7 +771,7 @@ tasks:
             said("address:\n  type: [deprecated]\n  prefix:\n    plugin: backup")[2],
             "2001:db8:b::55: taken"
         );
-        // Once the backup is the line in use, its address is taken with nothing more written.
+        // Once the backup is the line in use, its address is taken without writing anything more.
         table.apply(advertised("fe80::1", mac(1), "2001:db8:b::", 600), now);
         let snapshot = table.snapshot();
         let host = &snapshot.hosts[&nas];
@@ -825,8 +825,8 @@ tasks:
             (0x88, "2001:db8::88"),
         ];
         let desired = desired(&config(), &hosts(&seen, &[]), &Given::default());
-        // Of the first host its global address alone, of the second all that work past the
-        // link, and the third's from another task that names it too, spelled another way.
+        // Only the first host's global address; all of the second's that work beyond the link; and
+        // the third's from another task that names it too, spelled differently.
         assert_eq!(
             desired.zones["lan"]["nas"]
                 .addresses
@@ -880,7 +880,7 @@ tasks:
             ],
             "two hosts of one name share it, and are told apart by their number; a host the task takes no address of has no name"
         );
-        // The host gone, its names are gone: not left with no address.
+        // Once the host is gone, its names are gone, not left without an address.
         let fewer = super::desired(
             &config(),
             &hosts(&seen[..1], &named[..1]),
@@ -896,8 +896,8 @@ tasks:
                 "printer (template) = fd00::1"
             ]
         );
-        // The first of a shared name gone, the next is its first, and keeps the name: the
-        // second's number is no one's.
+        // When the first host of a shared name goes, the next becomes first and keeps the name: the
+        // second's number belongs to no one.
         let first_gone = super::desired(
             &config(),
             &hosts(&seen[1..2], &named[1..2]),
@@ -913,14 +913,14 @@ tasks:
                 "printer (template) = fd00::2"
             ]
         );
-        // Back, the names are as before.
+        // Once it is back, the names are as before.
         let back = super::desired(&config(), &hosts(&seen, &named), &Given::default());
         assert_eq!(of(&back, "lan"), of(&desired, "lan"));
     }
 
     #[test]
     fn a_host_that_calls_itself_a_name_written_gets_nothing_of_it() {
-        // A host the template task takes, which says it is nas: nas is written by two tasks.
+        // A host the template task takes, which claims to be nas: nas is written by two tasks.
         let seen = [(0x55, "2001:db8::55"), (0x09, "fd00::9")];
         let named = [(0x09, "nas"), (0x09, "NAS")];
         let desired = desired(&config(), &hosts(&seen, &named), &Given::default());
@@ -934,7 +934,7 @@ tasks:
             ],
             "the written name keeps its own tasks' addresses alone"
         );
-        // The two tasks that write it, and not the template's.
+        // The two tasks that write it, not the template's.
         assert_eq!(
             desired.zones["lan"]["nas"].tasks.iter().collect::<Vec<_>>(),
             ["also", "nas"]
@@ -970,7 +970,7 @@ tasks:
         let of = |task: &str| -> Vec<String> {
             admitted[task].iter().map(ToString::to_string).collect()
         };
-        // The host its filter takes, and its source: the addresses the name www gets.
+        // The host its filter takes, plus its source: the addresses the name www gets.
         assert_eq!(of("web"), ["203.0.113.5", "2001:db8::55"]);
         assert_eq!(
             desired(&config, &seen, &given).zones["public"]["www"]
@@ -980,7 +980,7 @@ tasks:
                 .collect::<Vec<_>>(),
             of("web")
         );
-        // A source that told nothing yet gives nothing: the task admits no one by it.
+        // A source that has reported nothing yet gives nothing: the task admits no one through it.
         assert_eq!(of("only"), ["203.0.113.5"]);
         let nothing = task_addresses(&config, &tasks, &hosts(&[], &[]), &Given::default());
         assert!(nothing.values().all(BTreeSet::is_empty), "{nothing:?}");
@@ -993,7 +993,7 @@ tasks:
             list.iter().map(|a| a.parse().unwrap()).collect()
         };
         let seen = hosts(&[(0x55, "2001:db8::55")], &[(0x55, "nas")]);
-        // Before the source told anything, and one that tells nothing yet.
+        // Before the source reports anything, and one that has reported nothing yet.
         let none = desired(&config, &seen, &Given::default());
         assert_eq!(
             of(&none, "public"),
@@ -1018,7 +1018,7 @@ tasks:
                 "www = 203.0.113.5 2001:db8::55"
             ]
         );
-        // A filter that takes the prefix a router sent: the address of the prefix before goes.
+        // A filter that takes the prefix a router sent: the address in the previous prefix goes.
         let text = WITH_SOURCES.replace("      - mac: 00:11:22:33:44:55\n    sources: [wan]", "      - mac: 00:11:22:33:44:55\n        address:\n          family: [4, 6]\n          prefix:\n            source: wan\n    sources: [wan]");
         let config_with_rule = config::load(
             &text.replace("type: dns", "type: push\n    password: x"),
@@ -1084,7 +1084,7 @@ tasks:
                 .map(|t| format!("{} {} {}", t.task, t.zone, t.name))
                 .collect()
         };
-        // A name before the names under it, its wildcard among them.
+        // A name before the names under it, including its wildcard.
         assert_eq!(
             names(0x55, "2001:db8::55"),
             [
@@ -1107,7 +1107,7 @@ tasks:
                 "everyone lan 1.printer.lan"
             ]
         );
-        // A name written shadows the template's: the host's address goes to the others alone.
+        // A fixed name shadows the template's: the host's address goes only to the others.
         assert_eq!(
             names(0x09, "fd00::9"),
             [
@@ -1115,7 +1115,8 @@ tasks:
                 "everyone lan 1.nas.lan"
             ]
         );
-        // Every address of every name, of the trace, is the name's in the records, and back.
+        // Every address of every name in the trace is in the name's records, and the other way
+        // round.
         for (zone, names) in &traced.zones {
             for (name, wanted) in names {
                 let full = full_name(&config, zone, name);
@@ -1165,7 +1166,7 @@ tasks:
                 (mac(0x77), Some((0, "its MAC is none of mac".to_string()))),
             ]
         );
-        // A prefix a push source sent leaves what is outside it, last of all.
+        // A prefix a push source sent excludes what is outside it, last of all.
         let config = config::load(
             &WITH_SOURCES
                 .replace(

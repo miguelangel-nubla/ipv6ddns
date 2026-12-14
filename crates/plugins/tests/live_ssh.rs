@@ -1,6 +1,5 @@
-//! The plugin of a Linux router against a real SSH server, which
-//! `tools/live-plugins.sh` starts in a container. Without the settings in the
-//! environment, there is no server, and the tests do nothing.
+//! The Linux router plugin against a real SSH server, which `tools/live-plugins.sh` starts in a
+//! container. Without the settings in the environment there is no server, and the tests do nothing.
 #![allow(clippy::unwrap_used)]
 
 use plugins::ssh::{OverSsh, Settings, System};
@@ -8,8 +7,8 @@ use plugins::{Report, Source};
 use serde_json::Value;
 use values::Secret;
 
-/// The server, as JSON: `address`, `username`, `password`, `identity_file`, and the
-/// fingerprint of each of its keys, as `ed25519`, `rsa` and `ecdsa`.
+/// The server, as JSON: `address`, `username`, `password`, `identity_file`, and the fingerprint of
+/// each of its keys, as `ed25519`, `rsa` and `ecdsa`.
 const SERVER: &str = "IPV6DDNS_LIVE_SSH";
 
 fn server() -> Option<Value> {
@@ -91,7 +90,7 @@ async fn it_reads_the_routers_own_addresses_at_their_macs() {
     );
     settings.check().unwrap();
     let report = read(&settings).await.unwrap();
-    // The IPv6 networks of its interfaces go with them, of one without a MAC too.
+    // The IPv6 networks of its interfaces come with them, including one without a MAC.
     let mut networks: Vec<String> = report
         .networks
         .clone()
@@ -118,7 +117,7 @@ async fn it_reads_the_routers_own_addresses_at_their_macs() {
         .clone()
         .unwrap()
         .iter()
-        // The container's own address, of Docker's network, is whatever Docker gave.
+        // The container's own address, on Docker's network, is whatever Docker assigned.
         .filter(|n| !n.ip.to_string().starts_with("172."))
         .map(|n| format!("{} {}", n.ip, n.mac))
         .collect();
@@ -134,7 +133,7 @@ async fn it_reads_the_routers_own_addresses_at_their_macs() {
     assert_eq!(
         report.notes,
         [
-            "interface wan0 has no MAC, so its addresses are left out (198.51.100.7): give it one in own_addresses.virtual_macs to tell them"
+            "interface wan0 has no MAC, so its addresses are left out (198.51.100.7): give it one in own_addresses.virtual_macs to report them"
         ]
     );
 }
@@ -156,7 +155,10 @@ async fn it_speaks_with_the_host_of_any_of_its_pinned_keys_and_with_no_other() {
         ..settings(&server)
     };
     let error = read(&other).await.unwrap_err();
-    assert!(error.contains("is not the host of host_key"), "{error}");
+    assert!(
+        error.contains("doesn't have the key of host_key"),
+        "{error}"
+    );
     for kind in ["ed25519", "rsa", "ecdsa"] {
         assert!(
             error.contains(server[kind].as_str().unwrap()),

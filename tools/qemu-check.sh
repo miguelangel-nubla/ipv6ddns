@@ -1,13 +1,13 @@
 #!/bin/sh
-# Runs each Linux binary of the release under QEMU's emulation of its processor: one that was
-# built and stops at its start, on an instruction its processor lacks, fails here. Each is run
-# on the oldest processor of its target: ARMv5 as an ARM926, ARMv6 as a Raspberry Pi Zero's.
-# --version runs little: what it catches is a binary that can't start.
+# Runs each Linux binary of the release under QEMU emulation of its processor: a binary that stops
+# at start, on an instruction its processor lacks, fails here. Each runs on the oldest processor
+# of its target: ARMv5 as an ARM926, ARMv6 as a Raspberry Pi Zero.
+# --version does little: what it catches is a binary that cannot start.
 #
 #   tools/qemu-check.sh      of the binaries tools/build.sh built; it needs QEMU's
 #                                 emulation of programs, Debian's and Ubuntu's qemu-user
 #
-# A target binaries/ has none of is left out: CI builds only some for a change of the packages.
+# A target with nothing in binaries/ is skipped: CI builds only some of them for a packages change.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 failed=0

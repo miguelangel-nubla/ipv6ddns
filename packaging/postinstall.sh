@@ -1,18 +1,18 @@
 #!/bin/sh
-# After the package's files are in place. A first install starts nothing: the configuration is
-# the user's to write first. An upgrade restarts the service, when it runs.
+# After the package files are in place. A first install starts nothing: the user writes the
+# configuration first. An upgrade restarts the service if it is running.
 set -e
 
-# The first argument: of a deb, configure, with the version before as the second, when there
-# was one; of an rpm, 1 at an install and 2 at an upgrade.
+# The first argument: for a deb, configure, with the previous version as the second when there
+# was one; for an rpm, 1 at install and 2 at upgrade.
 upgrade=no
 case "$1" in
 configure) [ -z "${2:-}" ] || upgrade=yes ;;
 2) upgrade=yes ;;
 esac
 
-# The user it runs as, made once, before the service restarts: by systemd's own way where it
-# is, which the package's sysusers.d file is for, and by useradd where it isn't.
+# Creates the user it runs as, once, before the service restarts: the systemd way where there is
+# systemd, which the sysusers.d file of the package is for, and useradd otherwise.
 if ! getent passwd ipv6ddns >/dev/null; then
 	if command -v systemd-sysusers >/dev/null; then
 		systemd-sysusers /usr/lib/sysusers.d/ipv6ddns.conf
@@ -21,7 +21,7 @@ if ! getent passwd ipv6ddns >/dev/null; then
 	fi
 fi
 
-# Without systemd, as in a container, there is no service to tell.
+# Without systemd, as in a container, there is no service to restart.
 [ -d /run/systemd/system ] || exit 0
 
 systemctl daemon-reload

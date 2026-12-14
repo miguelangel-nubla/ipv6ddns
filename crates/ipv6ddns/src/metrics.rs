@@ -1,5 +1,5 @@
-//! `/metrics`, for Prometheus: every value is read from the state when it is asked for, so
-//! nothing is counted apart, and the text is written here, as the format is a line a value.
+//! `/metrics`, for Prometheus. Every value is read from the state when asked for, so nothing is
+//! counted separately, and the text is written here, since the format is one line per value.
 
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,7 +8,7 @@ use tokio::time::Instant;
 
 use crate::app::State;
 
-/// A value of a label, as the format takes it.
+/// A label value, escaped as the format requires.
 fn escaped(value: &str) -> String {
     value
         .replace('\\', "\\\\")
@@ -24,7 +24,7 @@ fn labels(pairs: &[(&str, &str)]) -> String {
     format!("{{{}}}", all.join(","))
 }
 
-/// The metrics of the state as it is now.
+/// The metrics of the current state.
 pub fn metrics(state: &State) -> String {
     let mut out = String::new();
     let (now, wall) = (
@@ -33,7 +33,7 @@ pub fn metrics(state: &State) -> String {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_secs()),
     );
-    // The second of the wall's clock that a moment of this program's was.
+    // The wall-clock second that corresponds to an instant of this program.
     let at = |moment: Instant| wall.saturating_sub(now.saturating_duration_since(moment).as_secs());
     let metric =
         |out: &mut String, name: &str, kind: &str, help: &str, values: Vec<(String, String)>| {
@@ -78,7 +78,7 @@ pub fn metrics(state: &State) -> String {
                 ("result", result),
             ])
         };
-        // The reconciler counts an update each time, and a failure at most once of each.
+        // The reconciler counts every update, and each failure at most once.
         by_result.push((of("success"), (name.updates - name.failures).to_string()));
         by_result.push((of("failure"), name.failures.to_string()));
     }
@@ -134,7 +134,7 @@ pub fn metrics(state: &State) -> String {
     for (name, status) in &sources {
         runs.push((
             labels(&[("source", name), ("result", "success")]),
-            // A source counts a failure only of what it asked, and push sources only ask.
+            // A source counts only failures of its own requests, and push sources make none.
             (status.asked - status.failed).to_string(),
         ));
         runs.push((
@@ -422,7 +422,7 @@ pub fn metrics(state: &State) -> String {
             .filter_map(|(of, getting)| Some((of.clone(), getting.next_attempt?.to_string())))
             .collect(),
     );
-    // The program itself, where the system tells: both should stay level over days.
+    // The process itself, where the system reports it: both should stay level over days.
     #[cfg(target_os = "linux")]
     {
         let memory = resident();
@@ -468,8 +468,8 @@ pub fn metrics(state: &State) -> String {
         "The addresses of the hosts the discovery has.",
         vec![(String::new(), addresses.to_string())],
     );
-    // What the discovery sent and received, by interface and protocol: a DNS server is reached
-    // by no interface of its own.
+    // What discovery sent and received, by interface and protocol. A DNS server has no interface of
+    // its own.
     let traffic = state.traffic.report();
     let of = |on: &Option<String>, protocol: discovery::Protocol| {
         labels(&[
@@ -506,7 +506,7 @@ pub fn metrics(state: &State) -> String {
         "The most packets the discovery sent in one second since it started, of all protocols.",
         vec![(String::new(), traffic.all.busiest_second.to_string())],
     );
-    // The guard's alarms that go on, of each kind, and its alarms sent to each target.
+    // The guard's active alarms of each kind, and the alarms sent to each target.
     let guarded = std::sync::Arc::clone(&state.guarded.borrow());
     metric(
         &mut out,
@@ -696,8 +696,8 @@ mod tests {
     }
 }
 
-/// The memory the program has resident, in bytes: `VmRSS` of /proc/self/status, in kB
-/// whatever the kernel's page size (16 KiB on a Raspberry Pi 5, 64 KiB on some ppc64le).
+/// The process's resident memory, in bytes: `VmRSS` from /proc/self/status, which is in kB whatever
+/// the page size (16 KiB on a Raspberry Pi 5, 64 KiB on some ppc64le).
 #[cfg(target_os = "linux")]
 pub fn resident() -> Option<u64> {
     vm_rss(&std::fs::read_to_string("/proc/self/status").ok()?)

@@ -11,16 +11,16 @@ use ipv6ddns::privilege::RunAs;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
-/// The exit code of a configuration that can't be used: a service manager is told by it not to
-/// start the program again, as it would only end the same way.
+/// The exit code for an unusable configuration: it tells a service manager not to restart the
+/// program, since it would only fail the same way.
 const EXIT_CONFIGURATION: u8 = 78;
 
 /// Where the configuration is looked for, without `--config`.
 const DEFAULT_PATHS: [&str; 2] = ["config.yaml", "/etc/ipv6ddns/config.yaml"];
 
-/// The static Linux builds' allocator: musl's own keeps what this program frees under its
-/// steady churn of small allocations, and grows without end where mimalloc stays flat. Not where
-/// there are no 64-bit atomics, as on ARMv5, where mimalloc's C doesn't link.
+/// The allocator of the static Linux builds. musl's own allocator holds on to what this program
+/// frees under its steady churn of small allocations, and grows without end, where mimalloc stays
+/// flat. Not used without 64-bit atomics, as on ARMv5, where mimalloc's C code doesn't link.
 #[cfg(all(target_os = "linux", target_env = "musl", target_has_atomic = "64"))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -54,8 +54,8 @@ fn main() -> ExitCode {
     if let Some(query) = flags.explain.as_deref() {
         return explain(&config, query);
     }
-    // The keys are read now, while ipv6ddns still has the rights to: --check says what it
-    // can't read, as the start would.
+    // The keys are read now, while ipv6ddns still has the rights to read them: --check reports what
+    // it can't read, as the start would.
     let problems = config.read_keys(&folder_of(&path));
     if !problems.is_empty() {
         for problem in problems {
@@ -72,14 +72,14 @@ fn main() -> ExitCode {
     };
     if flags.check {
         println!(
-            "{}: the configuration is fine: {} zones, {} tasks",
+            "{}: the configuration is valid: {} zones, {} tasks",
             path.display(),
             config.zones.len(),
             config.tasks.len()
         );
         return ExitCode::SUCCESS;
     }
-    // As root, before a socket is open and before a second thread: then root is given up.
+    // As root, before any socket is open and before a second thread starts; then root is given up.
     ipv6ddns::dns::raise_open_files();
     let started = match start(&config, &path, &run_as) {
         Ok(started) => started,
@@ -123,10 +123,10 @@ fn main() -> ExitCode {
     }
 }
 
-/// What ipv6ddns does as root: its state folder made ready, and, on Linux, root given up for
-/// the user it runs as. It returns what it did, for the log, which starts after it.
+/// What ipv6ddns does as root: prepares its state folder and, on Linux, switches to the user it
+/// runs as. Returns what it did, for the log, which starts afterwards.
 fn start(config: &Config, path: &Path, run_as: &RunAs) -> Result<Vec<String>, String> {
-    // Nothing is done as root that a start which can't give it up would leave done.
+    // Nothing is done as root that would be left done by a start that then fails to give root up.
     #[cfg(target_os = "linux")]
     ipv6ddns::privilege::ready(config, path, run_as)?;
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
@@ -135,27 +135,27 @@ fn start(config: &Config, path: &Path, run_as: &RunAs) -> Result<Vec<String>, St
     {
         let given = ipv6ddns::privilege::give_up(config, path, run_as)?;
         said.push(format!(
-            "runs as uid {} and gid {}, with {}{}",
+            "running as uid {} and gid {}, with {}{}",
             given.uid,
             given.gid,
             given.kept.join(" and "),
-            // The count is of the folder and of what is in it.
+            // The count covers the folder and its contents.
             match given.owned {
                 0 => String::new(),
-                1 => format!("; {} made its own", config.state_dir.display()),
+                1 => format!("; took ownership of {}", config.state_dir.display()),
                 2 => format!(
-                    "; {} made its own, and the one file or folder in it",
+                    "; took ownership of {} and the one file or folder in it",
                     config.state_dir.display()
                 ),
                 owned => format!(
-                    "; {} made its own, and the {} files and folders in it",
+                    "; took ownership of {} and the {} files and folders in it",
                     config.state_dir.display(),
                     owned - 1
                 ),
             }
         ));
         for left in given.left {
-            said.push(format!("state_dir: left as it is: {left}"));
+            said.push(format!("state_dir: left unchanged: {left}"));
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -163,17 +163,17 @@ fn start(config: &Config, path: &Path, run_as: &RunAs) -> Result<Vec<String>, St
     Ok(said)
 }
 
-/// How long the end waits for blocking work still running (a lookup of a host name, on Apple a
-/// run of ndp or arp), whose time out left its thread behind: a drop of the runtime would wait
-/// for it without a bound, and with the signals' task gone, a second signal would not end it.
+/// How long the exit waits for blocking work still running (a host name lookup, or on Apple a run
+/// of ndp or arp) whose timeout left its thread behind. Dropping the runtime would wait for it
+/// without limit, and with the signal task gone, a second signal could not end it.
 const LEFT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Runs the program with the report on the terminal, and no log: what stops the start is said
-/// once the terminal is given back.
+/// Runs the program with the report in the terminal and no log. Whatever stops the start is printed
+/// once the terminal is restored.
 fn live(config: Config) -> ExitCode {
     if !std::io::stdout().is_terminal() {
         eprintln!(
-            "ipv6ddns: --live shows the report on a terminal, and the output is none: run it in one, or without --live"
+            "ipv6ddns: --live needs a terminal, and the output isn't one: run it in a terminal, or without --live"
         );
         return ExitCode::FAILURE;
     }
@@ -196,7 +196,7 @@ fn live(config: Config) -> ExitCode {
             stop.clone(),
             Some(started_tx),
         ));
-        // The state comes once the start is over: one that fails tells none.
+        // The state arrives once the start is over; a start that fails gives none.
         let shown = match started.await {
             Ok(state) => ipv6ddns::live::show(state, stop.clone()).await,
             Err(_) => Ok(()),
@@ -204,7 +204,7 @@ fn live(config: Config) -> ExitCode {
         stop.cancel();
         let ran = program
             .await
-            .unwrap_or_else(|error| Err(format!("the program ended by itself: {error}")));
+            .unwrap_or_else(|error| Err(format!("the program stopped unexpectedly: {error}")));
         shown.and(ran)
     });
     runtime.shutdown_timeout(LEFT);
@@ -217,7 +217,7 @@ fn live(config: Config) -> ExitCode {
     }
 }
 
-/// Says why the tasks take or leave each address of the host, of the hosts the running
+/// Explains why the tasks take or leave each address of the host, among the hosts the running
 /// ipv6ddns knows.
 fn explain(config: &Config, query: &str) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread()
@@ -242,17 +242,17 @@ fn explain(config: &Config, query: &str) -> ExitCode {
     }
 }
 
-/// How long the health check waits for the answer, all of it.
+/// How long the health check waits for the whole answer.
 const HEALTH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Asks a web server of http:// for that URL, and whether it answered 200. No TLS, no
-/// redirect: the health check asks its own machine's web server.
+/// Requests that http:// URL and says whether the server answered 200. No TLS and no redirects: the
+/// health check asks the web server on its own machine.
 fn health(url: &str) -> Result<(), String> {
     use std::io::{Read, Write};
     use std::net::ToSocketAddrs;
     let rest = url
         .strip_prefix("http://")
-        .ok_or("the URL is of http://, as http://127.0.0.1:8053/healthz")?;
+        .ok_or("the URL must start with http://, such as http://127.0.0.1:8053/healthz")?;
     let (host, path) = rest
         .split_once('/')
         .map_or((rest, "/".to_string()), |(host, path)| {
@@ -278,29 +278,29 @@ fn health(url: &str) -> Result<(), String> {
         .set_read_timeout(Some(HEALTH_WAIT))
         .and_then(|()| stream.set_write_timeout(Some(HEALTH_WAIT)))
         .map_err(|error| error.to_string())?;
-    // In one write: a request in pieces is read in pieces.
+    // In one write: a request sent in pieces is read in pieces.
     let request = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n");
     stream
         .write_all(request.as_bytes())
         .map_err(|error| error.to_string())?;
-    // "HTTP/1.1 200 ", to the end of the status: of three digits, and then a space or the
-    // line's end.
+    // "HTTP/1.1 200 ", up to the end of the status code: three digits, then a space or the end of
+    // the line.
     let mut first = [0u8; 13];
     stream
         .read_exact(&mut first)
         .map_err(|error| error.to_string())?;
     if !first.starts_with(b"HTTP/1.") || first[8] != b' ' || !matches!(first[12], b' ' | b'\r') {
-        return Err("it answered what is no HTTP".into());
+        return Err("the answer is not HTTP".into());
     }
     match std::str::from_utf8(&first[9..12]).ok() {
         Some("200") => Ok(()),
         Some(status) => Err(format!("it answered {status}")),
-        None => Err("it answered what is no HTTP".into()),
+        None => Err("the answer is not HTTP".into()),
     }
 }
 
-/// Writes the starting configuration at `config`, where there is none yet: readable by the
-/// owner alone, as it will have secrets. One already there is left as it is, whatever it has.
+/// Writes the starting configuration at `config` if there is none yet, readable by the owner only,
+/// since it will hold secrets. An existing file is left as it is, whatever it contains.
 fn write_starter(config: &Path, starter: &Path) -> Result<(), String> {
     use std::io::Write;
     if config.exists() {
@@ -308,12 +308,12 @@ fn write_starter(config: &Path, starter: &Path) -> Result<(), String> {
     }
     let text = std::fs::read(starter).map_err(|error| {
         format!(
-            "{}: the starting configuration can't be read: {error}",
+            "{}: can't read the starting configuration: {error}",
             starter.display()
         )
     })?;
     let mut options = std::fs::OpenOptions::new();
-    // Never over a file that came between: the user's is theirs.
+    // Never overwrite a file that appeared in the meantime: it is the user's.
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
@@ -325,28 +325,28 @@ fn write_starter(config: &Path, starter: &Path) -> Result<(), String> {
         })
         .map_err(|error| {
             format!(
-                "{}: the starting configuration can't be written there: {error}",
+                "{}: can't write the starting configuration there: {error}",
                 config.display()
             )
         })?;
     eprintln!(
-        "ipv6ddns: there was no configuration yet: wrote a starting one, {}. Edit it, and restart ipv6ddns.",
+        "ipv6ddns: there was no configuration yet, so a starting one was written to {}. Edit it, then restart ipv6ddns.",
         config.display()
     );
     Ok(())
 }
 
-/// Reads the configuration of that path, or of the first of the default ones that is there.
+/// Reads the configuration at that path, or at the first default path that exists.
 fn read(path: Option<&Path>) -> Result<(PathBuf, Config), Vec<String>> {
     let path = match path {
         Some(path) => path.to_path_buf(),
         None => DEFAULT_PATHS.iter().map(PathBuf::from).find(|path| path.exists()).ok_or_else(|| {
-            vec![format!("there is no configuration: neither {} nor {}. Write one, or say where it is with --config FILE", DEFAULT_PATHS[0], DEFAULT_PATHS[1])]
+            vec![format!("no configuration found at {} or {}. Write one, or give its path with --config FILE", DEFAULT_PATHS[0], DEFAULT_PATHS[1])]
         })?,
     };
     let text = std::fs::read_to_string(&path).map_err(|error| {
         vec![format!(
-            "{}: the configuration can't be read: {error}",
+            "{}: can't read the configuration: {error}",
             path.display()
         )]
     })?;
@@ -360,9 +360,9 @@ fn read(path: Option<&Path>) -> Result<(PathBuf, Config), Vec<String>> {
     }
 }
 
-/// The folder of the configuration, which its relative paths are of: of `config.yaml`, given
-/// without one, the folder ipv6ddns runs in, as `.`. The empty path `Path::parent` gives is no
-/// folder a path can be joined to and opened.
+/// The configuration's folder, which its relative paths are relative to. For `config.yaml` given
+/// without a folder, that is the working directory, `.`: the empty path that `Path::parent` returns
+/// can't be joined to and opened.
 fn folder_of(path: &Path) -> PathBuf {
     match path.parent() {
         Some(folder) if !folder.as_os_str().is_empty() => folder.to_path_buf(),
@@ -394,17 +394,17 @@ fn log(config: &Config) {
     }
 }
 
-/// Stops the program at the first signal to end, and ends it at once at the second.
+/// Stops the program at the first termination signal, and exits at once on the second.
 async fn signals(stop: CancellationToken) {
     let mut asked = false;
     loop {
         wait_for_signal().await;
         if asked {
-            eprintln!("ipv6ddns: asked to stop again: it ends at once");
+            eprintln!("ipv6ddns: asked to stop again: exiting now");
             std::process::exit(1);
         }
         asked = true;
-        info!("asked to stop: updates that run are let end");
+        info!("asked to stop: letting running updates finish");
         stop.cancel();
     }
 }
@@ -488,7 +488,7 @@ mod tests {
         std::fs::write(&config, "mine\n").unwrap();
         write_starter(&config, &starter).unwrap();
         assert_eq!(std::fs::read_to_string(&config).unwrap(), "mine\n");
-        // A starter that isn't there stops the start only where it would be written.
+        // A missing starter stops the start only where it would be written.
         let missing = folder.join("none.yaml");
         assert!(write_starter(&config, &missing).is_ok());
         let error = write_starter(&folder.join("other.yaml"), &missing).unwrap_err();
@@ -498,8 +498,8 @@ mod tests {
 
     #[test]
     fn a_configuration_given_without_its_folder_is_of_the_folder_ipv6ddns_runs_in() {
-        // The empty path, which Path::parent gives of config.yaml, is no folder: a command
-        // source's program, of before, could not be run in it.
+        // The empty path, which Path::parent returns for config.yaml, is not a folder: the old
+        // command source's program could not be run in it.
         assert_eq!(folder_of(Path::new("config.yaml")), PathBuf::from("."));
         assert_eq!(
             folder_of(Path::new("/etc/ipv6ddns/config.yaml")),

@@ -1,6 +1,5 @@
-//! pfSense, by the REST API package for it, version 2: the names are the host overrides of
-//! its DNS resolver, each a name with all its addresses, and the resolver is told to take
-//! them in after each change.
+//! pfSense, through its REST API package (version 2). The names are host overrides of its DNS
+//! Resolver, each a name with all its addresses, and the resolver reloads them after each change.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -17,24 +16,23 @@ use crate::http::{Answer, Http, send_listing};
 use crate::records::verify;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
-/// One update at a time, at any pfSense: an override is told by its place in the list, which
-/// moves when one before it is deleted.
+/// One update at a time, across all pfSense instances: an override is identified by its position in
+/// the list, which shifts when an earlier one is deleted.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 
-/// pfSense, by the REST API package for it, version 2: the names are the host overrides of its DNS
-/// resolver, each a name with all its addresses, and the resolver is told to take them in after
-/// each change.
+/// pfSense, through its REST API package (version 2). The names are host overrides of its DNS
+/// Resolver, each a name with all its addresses, and the resolver reloads them after each change.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Where its web interface is, as `https://192.168.1.1`.
+    /// The URL of its web interface, such as `https://192.168.1.1`.
     pub url: String,
-    /// An API key of the REST API package, of a user that can change the DNS resolver.
+    /// An API key of the REST API package, of a user that can change the DNS Resolver.
     pub key: Secret,
-    /// The zone the names are of, as `lan`.
+    /// The zone the names are in, such as `lan`.
     pub zone: Fqdn,
-    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
-    /// certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of its certificate: only that certificate is accepted. Without it,
+    /// the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }
@@ -43,8 +41,8 @@ pub struct Pfsense {
     settings: Settings,
     url: String,
     http: Http,
-    /// Whether an override changed and the resolver was not told yet: it stays so past an
-    /// update that fails, so that the next one tells it.
+    /// Whether an override changed and the resolver hasn't reloaded yet. It survives a failed
+    /// update so the next one reloads.
     unapplied: AtomicBool,
 }
 
@@ -96,25 +94,25 @@ impl Pfsense {
             return Ok(answer);
         }
         let said = match answer.status.as_u16() {
-            401 | 403 => "pfSense refuses the key: check it, and that its user may change the DNS resolver".to_string(),
-            _ if json.is_null() => "not an answer of pfSense's REST API: check the URL, and that the package is installed".to_string(),
+            401 | 403 => "pfSense refused the key: check it, and that its user may change the DNS resolver".to_string(),
+            _ if json.is_null() => "not an answer from pfSense's REST API: check the URL, and that the package is installed".to_string(),
             _ => json["message"].as_str().unwrap_or_default().to_string(),
         };
         Err(answer.refused(&said))
     }
 
-    /// Tells the resolver to take in the overrides as they are.
+    /// Tells the resolver to reload the overrides as they are.
     async fn apply(&self) -> Result<(), Error> {
         self.call(Method::POST, "apply", &[], Some(json!({})))
             .await
-            .map_err(|e| e.while_doing("telling the DNS resolver to take in its overrides"))?;
+            .map_err(|e| e.while_doing("telling the DNS resolver to apply its overrides"))?;
         self.unapplied.store(false, Ordering::Relaxed);
         Ok(())
     }
 
-    /// The overrides, of every name. They are asked without `limit`, as the whole list: that
-    /// the REST API then gives every one, and no page of them, is not seen of a real one with
-    /// very many.
+    /// Every name's overrides. They are requested without `limit`, as the whole list; that the REST
+    /// API then returns all of them rather than a page hasn't been tested on a real one with very
+    /// many.
     async fn overrides(&self) -> Result<Vec<Override>, Error> {
         let listed: Value = self
             .call(Method::GET, "host_overrides", &[], None)
@@ -127,11 +125,11 @@ impl Pfsense {
     async fn reconcile(&self, name: &Fqdn, wanted: &BTreeSet<IpAddr>) -> Result<(), Error> {
         if name.is_wildcard() {
             return Err(Error::new(format!(
-                "{name} is a wildcard, which an override of pfSense can't be"
+                "{name} is a wildcard, which a pfSense override can't be"
             )));
         }
         let (host, domain) = name.as_str().split_once('.').ok_or_else(|| {
-            Error::new(format!("{name} has one part alone, and an override of pfSense is a host and a domain: write a name with both, as nas.lan"))
+            Error::new(format!("{name} has only one part, but a pfSense override needs a host and a domain: write a name with both, such as nas.lan"))
         })?;
         let all = self
             .overrides()
@@ -175,7 +173,7 @@ impl Pfsense {
                     .map_err(writing)?
             }
         };
-        // Read back: the API lists what it saved at once, before the resolver takes it in.
+        // Read back: the API lists what it saved right away, before the resolver reloads.
         let after = self.overrides().await.map_err(|e| {
             e.while_doing(format_args!(
                 "reading the overrides of {name} after the update"
@@ -203,11 +201,11 @@ impl Provider for Pfsense {
 
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let Values::Addresses(wanted) = values else {
-            return Err(Error::new("the overrides of pfSense have no TXT records"));
+            return Err(Error::new("pfSense's overrides have no TXT records"));
         };
         let _one = ONE_AT_A_TIME.lock().await;
         let changed = self.reconcile(name, wanted).await;
-        // What changed is taken in also when the update failed after it.
+        // Changes are applied even when the update failed after making them.
         if self.unapplied.load(Ordering::Relaxed) {
             let applied = self.apply().await;
             changed?;
@@ -226,10 +224,10 @@ mod tests {
 
     #[derive(Default)]
     struct Server {
-        /// Each override: the host, the domain and the addresses. Its place is its identifier.
+        /// Each override: host, domain and addresses. Its position is its ID.
         overrides: Vec<(String, String, Vec<String>)>,
         calls: Vec<String>,
-        /// How many applies to fail yet.
+        /// How many more applies should fail.
         fail_apply: u32,
     }
 
@@ -392,7 +390,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("Unbound failed to restart"), "{error}");
-        // Nothing to change, and it applies all the same; then it applies nothing.
+        // Nothing to change, but it applies anyway; after that, it applies nothing.
         pfsense
             .set(&name, &addresses(&["2001:db8::1"]))
             .await
@@ -406,8 +404,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn two_providers_of_one_pfsense_delete_one_at_a_time() {
-        // Two credentials of one pfSense: the identifier of an override is its place, which a
-        // delete by the other changes.
+        // Two sets of credentials for one pfSense: an override's ID is its position, which a delete
+        // by the other shifts.
         let server = Arc::new(StdMutex::new(Server::default()));
         for host in ["a", "b", "c", "d"] {
             server.lock().unwrap().overrides.push((
@@ -447,7 +445,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("pfSense refuses the key") && !error.contains("guess"),
+            error.contains("pfSense refused the key") && !error.contains("guess"),
             "{error}"
         );
         let pfsense = provider(&fake.url(), "rest-key");
@@ -466,7 +464,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            elsewhere.contains("not an answer of pfSense's REST API"),
+            elsewhere.contains("not an answer from pfSense's REST API"),
             "{elsewhere}"
         );
     }

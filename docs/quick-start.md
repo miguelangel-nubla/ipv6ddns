@@ -1,6 +1,6 @@
 # Quick start
 
-This `config.yaml` keeps one server's global addresses at Cloudflare, for the internet, and answers the LAN for its name there, with every address it has:
+This `config.yaml` publishes one server's global addresses at Cloudflare, for the internet, and answers the same server's name on the LAN with every address it has:
 
 ```yaml
 listeners:
@@ -8,7 +8,7 @@ listeners:
     listen:
       - dns://53               # DNS, on every address of this machine, IPv4 and IPv6
       - http://8053            # the report
-    allow:                     # for these clients alone: the private networks
+    allow:                     # only these clients: the private networks
       - 127.0.0.0/8
       - ::1
       - 10.0.0.0/8
@@ -25,7 +25,7 @@ resolvers:
     listeners:
       - lan
     upstream:
-      - 9.9.9.9                # asked for every other name
+      - 9.9.9.9                # for every other name
 
 tasks:
   webserver:
@@ -51,13 +51,16 @@ zones:
     zone: example.com
     ttl: 1h
   lan:
-    provider: resolver         # answered by ipv6ddns itself as dns server
+    provider: resolver         # answered by ipv6ddns itself, as the DNS server
     zone: example.com
 ```
 
-Run it with Docker, on the host's network and with `CLOUDFLARE_TOKEN` in its environment: see [installation](installation.md#with-docker-compose). The report is then at port 8053 of the machine, as `http://192.168.1.2:8053`.
+Run it with Docker, on the host's network, with `CLOUDFLARE_TOKEN` in its environment: see [installation](installation.md#with-docker-compose). The report is then on port 8053 of the machine, for example `http://192.168.1.2:8053`.
 
-The devices of the LAN get `localonly.example.com` once they ask this machine: give them its address as their DNS server, in the router's DHCP settings. The [resolver](resolver.md) has the rest, and [network-wide names](guides/network-wide-names.md) names every device this way. A machine that already runs a DNS server, as systemd-resolved does on most Linux systems, has port 53 taken on some address: write the listener the machine's network in its place, as `dns://192.168.1.0/24`. For the public name alone, leave out `resolvers`, the `dns://53` line, the `webserver-lan` task and the `lan` zone.
+LAN devices can resolve `localonly.example.com` once they use this machine as their DNS server: set its address as the DNS server in the router's DHCP settings. See [the resolver](resolver.md) for more, and [network-wide names](guides/network-wide-names.md) to name every device this way.
 
-For a complete setup, pick a [guide](guides/README.md) instead. To choose which of the server's addresses its name gets, see [filtering](filtering.md). Updating from an earlier version: see [upgrading](migration.md).
+- **Port 53 already taken?** A machine that already runs a DNS server, as systemd-resolved does on most Linux systems, has port 53 taken on some address. Listen on the machine's network instead: `dns://192.168.1.0/24`.
+- **Only the public name?** Leave out `resolvers`, the `dns://53` line, the `webserver-lan` task and the `lan` zone.
+
+For a complete setup, pick a [guide](guides/README.md) instead. To choose which of the server's addresses its name gets, see [filtering](filtering.md). Updating from an earlier version? See [upgrading](migration.md).
 

@@ -1,4 +1,4 @@
-//! Gandi's LiveDNS, by its API: version 5, with a personal access token.
+//! Gandi LiveDNS, through its API (version 5), with a personal access token.
 
 use std::collections::BTreeSet;
 
@@ -9,23 +9,23 @@ use serde_json::{Value, json};
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, check, kinds, quoted, relative, unquoted};
+use crate::records::{canonical_set, check, kinds, relative, unquoted, written};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://api.gandi.net/v5";
 const DEFAULT_TTL: u64 = 10800;
-/// The least TTL Gandi takes, which a challenge's TXT records get.
+/// The lowest TTL Gandi accepts, used for a challenge's TXT records.
 const LEAST_TTL: u64 = 300;
 
-/// Gandi's LiveDNS, by its API: version 5, with a personal access token.
+/// Gandi LiveDNS, through its API (version 5), with a personal access token.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// A personal access token that can manage the domain's technical configuration.
     pub token: Secret,
-    /// The domain the names are of, as `example.com`: it must use Gandi's LiveDNS.
+    /// The domain the names are in, such as `example.com`. It must use Gandi LiveDNS.
     pub zone: Fqdn,
-    /// The TTL of the records: five minutes at the least, and three hours without it.
+    /// The TTL of the records, at least five minutes. Default: three hours.
     #[serde(default)]
     pub ttl: Option<Span>,
     /// Where the API is: another than Gandi's only in the tests.
@@ -52,7 +52,7 @@ impl Gandi {
         let ttl = settings.ttl.map_or(DEFAULT_TTL, |span| span.0.as_secs());
         if ttl < LEAST_TTL {
             return Err(format!(
-                "ttl: {ttl}s is a TTL Gandi refuses: write five minutes at the least, as ttl: 5m"
+                "ttl: {ttl}s is a TTL Gandi doesn't accept: write at least five minutes, such as ttl: 5m"
             ));
         }
         Ok(Self {
@@ -62,8 +62,7 @@ impl Gandi {
         })
     }
 
-    /// Asks the API about the records of one name and type: none, of a question for records
-    /// that are not there.
+    /// Queries the API for the records of one name and type. `None` when there are no such records.
     async fn call(
         &self,
         method: Method,
@@ -90,7 +89,7 @@ impl Gandi {
             return Ok(Some(answer));
         }
         let (said, cause) = (answer.field(&["message"]), answer.field(&["cause"]));
-        // A domain that is not there says so in other words than records that are not.
+        // A missing domain is reported in different words than missing records.
         if reads && answer.status.as_u16() == 404 && !said.to_ascii_lowercase().contains("domain") {
             return Ok(None);
         }
@@ -101,15 +100,15 @@ impl Gandi {
         };
         let hint = match answer.status.as_u16() {
             401 | 403 => {
-                ". The token is refused: it must be one that can manage the domain's technical configuration"
+                ". The token was refused: it needs permission to manage the domain's technical configuration"
             }
-            404 => ". The domain is not at Gandi's LiveDNS, or not the token's",
+            404 => ". The domain is not on Gandi's LiveDNS, or not in the token's account",
             _ => "",
         };
         Err(answer.refused(&format!("{said}{hint}")))
     }
 
-    /// The records of one name and type: none, when it has none.
+    /// The records of one name and type, or `None` if it has none.
     async fn rrset(&self, sub: &str, kind: &str) -> Result<Option<Rrset>, Error> {
         match self.call(Method::GET, sub, kind, None).await? {
             Some(answer) => Ok(Some(answer.json("Gandi's API")?)),
@@ -135,12 +134,7 @@ impl Provider for Gandi {
                 .rrset(&sub, kind)
                 .await
                 .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?;
-            let mut has = BTreeSet::new();
-            for value in current.iter().flat_map(|set| &set.rrset_values) {
-                has.insert(canonical(kind, value).ok_or_else(|| {
-                    Error::new(format!("{name} has a record of the type {kind} that is {value:?}, which is not of its type"))
-                })?);
-            }
+            let has = canonical_set(name, kind, current.iter().flat_map(|set| &set.rrset_values))?;
             let writing =
                 |e: Error| e.while_doing(format_args!("writing the {kind} records of {name}"));
             let changes = if wanted.is_empty() {
@@ -156,22 +150,13 @@ impl Provider for Gandi {
                     .await
                     .map_err(writing)?;
             } else {
-                let values: Vec<String> = wanted
-                    .iter()
-                    .map(|value| {
-                        if kind == "TXT" {
-                            quoted(value)
-                        } else {
-                            value.clone()
-                        }
-                    })
-                    .collect();
+                let values: Vec<String> = wanted.iter().map(|value| written(kind, value)).collect();
                 let set = json!({"rrset_ttl": ttl, "rrset_values": values});
                 self.call(Method::PUT, &sub, kind, Some(set))
                     .await
                     .map_err(writing)?;
             }
-            // Read back: Gandi's API lists what it wrote at once.
+            // Read back: Gandi's API lists what it wrote right away.
             let after = self.rrset(&sub, kind).await.map_err(|e| {
                 e.while_doing(format_args!(
                     "reading the {kind} records of {name} after the update"
@@ -302,7 +287,7 @@ mod tests {
             )
         );
 
-        // The same, and then another TTL at the server, which is put right.
+        // The same, then a different TTL on the server, which gets fixed.
         gandi
             .set(&name, &addresses(&["2001:db8::1", "2001:db8::2"]))
             .await
@@ -321,7 +306,7 @@ mod tests {
             .unwrap();
         assert_eq!(server.lock().unwrap().calls.len(), 2);
 
-        // The zone itself, with a text, and none.
+        // The zone apex, with a text, and then an empty set.
         let zone: Fqdn = "example.com".parse().unwrap();
         gandi
             .set(&zone, &Values::Text(["token".to_string()].into()))
@@ -358,7 +343,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "reading the A records of nas.example.org: HTTP 404: Not Found: Unknown domain. The domain is not at Gandi's LiveDNS, or not the token's"
+            "reading the A records of nas.example.org: HTTP 404: Not Found: Unknown domain. The domain is not on Gandi's LiveDNS, or not in the token's account"
         );
         let name: Fqdn = "nas.example.com".parse().unwrap();
         let error = provider(&fake, "leaked-token", "example.com")
@@ -368,7 +353,7 @@ mod tests {
             .to_string();
         assert!(
             error.contains("HTTP 401")
-                && error.contains("The token is refused")
+                && error.contains("The token was refused")
                 && !error.contains("leaked-token"),
             "{error}"
         );
@@ -382,7 +367,7 @@ mod tests {
         let error = Gandi::new(settings, Http::new().unwrap()).err().unwrap();
         assert_eq!(
             error,
-            "ttl: 60s is a TTL Gandi refuses: write five minutes at the least, as ttl: 5m"
+            "ttl: 60s is a TTL Gandi doesn't accept: write at least five minutes, such as ttl: 5m"
         );
     }
 }

@@ -1,5 +1,5 @@
-//! The task of a zone: it owns the zone's [`Reconciler`], and is the only one to call the
-//! zone's provider, one call at a time.
+//! A zone's task: it owns the zone's [`Reconciler`], and is the only caller of the zone's provider,
+//! one call at a time.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -21,54 +21,54 @@ use crate::report::{Line, Mood, Role};
 
 /// How long a whole update of a name may take, whatever its requests' own timeouts.
 const UPDATE_TIMEOUT: Duration = Duration::from_secs(120);
-/// How long an update that is running at the stop is waited for.
+/// How long a stop waits for an update in progress.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 
 /// A zone's state, for the report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ZoneStatus {
-    /// The zone's name in full: none, until its provider told it.
+    /// The zone's full name; none until its provider has reported it.
     pub zone: Option<Fqdn>,
-    /// Why the zone's name could not be asked for, while it can't.
+    /// Why the zone's name could not be fetched, while that lasts.
     pub error: Option<String>,
     pub names: Vec<NameStatus>,
 }
 
-/// What the task of a zone is given.
+/// What a zone's task is given.
 pub struct Zone {
-    /// The name the configuration calls the zone.
+    /// The zone's name in the configuration.
     pub key: String,
     pub provider: Arc<dyn Provider>,
     pub debounce: Duration,
     pub retry: Duration,
-    /// What every zone should have: this one reads its own.
+    /// What every zone should have; this one reads its own part.
     pub desired: watch::Receiver<Arc<Desired>>,
     pub status: watch::Sender<Arc<ZoneStatus>>,
-    /// How many updates were asked for. Each is a pass of every name, though it came while the
-    /// provider was being asked: the count is read once that is over.
+    /// How many updates were requested. Each is a pass over every name, even one that arrived while
+    /// the provider was busy: the count is read once that call is over.
     pub update_now: watch::Receiver<u64>,
-    /// Where what was written, what failed and the warnings are told.
+    /// Where writes, failures and warnings are reported.
     pub events: crate::events::Events,
-    /// Where the names written are kept, so that a start removes those that nothing has any
-    /// more: none, without `remove_orphans`.
+    /// Where the written names are kept, so that a start removes those nothing has any more; none
+    /// without `remove_orphans`.
     pub orphans: Option<Orphans>,
 }
 
-/// The names a zone wrote, kept so that a start removes those that nothing has any more.
+/// The names a zone wrote, kept so that a start removes those nothing has any more.
 #[derive(Clone, Debug)]
 pub struct Orphans {
     /// The file, `published-<zone>.json` in the state folder.
     pub file: PathBuf,
-    /// How long after the start a name in it that nothing has is removed: the discovery's
-    /// lifetime, by which a host that is there has been found again.
+    /// How long after the start a name in it that nothing has is removed: the discovery lifetime,
+    /// by which time a host that is present has been found again.
     pub after: Duration,
-    /// The other zones, by the name the configuration calls each, with their state: a name
-    /// another of them has now is not removed, as it may be at the same provider.
+    /// The other zones, by configuration name, with their state: a name another zone has now is not
+    /// removed, since it may be at the same provider.
     pub others: Vec<(String, watch::Receiver<Arc<ZoneStatus>>)>,
 }
 
-/// The other zone that has the name now, if one does: its tasks give the name, and it knows its
-/// own zone's name, so that what they spell is the name in full.
+/// The other zone that has the name now, if any: its tasks give the name, and it knows its own
+/// zone's full name, so the names compared are full names.
 fn had_elsewhere(
     name: &Fqdn,
     others: &[(String, watch::Receiver<Arc<ZoneStatus>>)],
@@ -89,24 +89,23 @@ pub fn published_file(state_dir: &Path, key: &str) -> PathBuf {
     state_dir.join(format!("published-{}.json", crate::updates::plain(key)))
 }
 
-/// What the file of the names written has.
+/// The contents of the written-names file.
 #[derive(Default, Serialize, Deserialize)]
 struct Published {
     #[serde(default)]
     names: BTreeSet<String>,
 }
 
-/// The names a zone has written records of, as its file has them.
+/// The names a zone has written records for, as its file has them.
 struct Kept {
     file: PathBuf,
     names: BTreeSet<Fqdn>,
-    /// Whether the last write failed: the log says it once, and again when one works.
+    /// Whether the last write failed: the log says so once, and again when one succeeds.
     failing: bool,
 }
 
 impl Kept {
-    /// What the file has: nothing, of a file there is none of or that can't be read, which
-    /// the log says.
+    /// The file's contents: empty when there is no file or it can't be read, which the log says.
     async fn read(key: &str, file: PathBuf) -> Self {
         let path = file.clone();
         let read = tokio::task::spawn_blocking(move || std::fs::read_to_string(&path))
@@ -120,13 +119,13 @@ impl Kept {
                     .filter_map(|name| name.parse().ok())
                     .collect(),
                 Err(error) => {
-                    warn!(zone = %key, file = %file.display(), %error, "the file of the names written is not as ipv6ddns writes it, and is passed over: the records of names written before the start that nothing has now stay at the provider");
+                    warn!(zone = %key, file = %file.display(), %error, "the file of written names isn't in the format ipv6ddns writes, and is ignored: records of names written before the start that no host has now stay at the provider");
                     BTreeSet::new()
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
             Err(error) => {
-                warn!(zone = %key, file = %file.display(), %error, "the file of the names written can't be read: the records of names written before the start that nothing has now stay at the provider");
+                warn!(zone = %key, file = %file.display(), %error, "can't read the file of written names: records of names written before the start that no host has now stay at the provider");
                 BTreeSet::new()
             }
         };
@@ -137,8 +136,8 @@ impl Kept {
         }
     }
 
-    /// Takes in a pass that worked: the name has records, or none. It writes the file when
-    /// that changed it.
+    /// Records a successful pass: the name has records, or none. Writes the file when that changed
+    /// it.
     async fn written(&mut self, key: &str, name: &Fqdn, has: bool) {
         let changed = if has {
             self.names.insert(name.clone())
@@ -153,19 +152,19 @@ impl Kept {
         };
         let text = serde_json::to_string(&published).unwrap_or_default();
         let file = self.file.clone();
-        let written = tokio::task::spawn_blocking(move || crate::acme::write_whole(&file, &text))
+        let written = tokio::task::spawn_blocking(move || crate::files::write_whole(&file, &text))
             .await
             .unwrap_or_else(|error| Err(std::io::Error::other(error)));
         match written {
             Ok(()) => {
                 if self.failing {
-                    info!(zone = %key, file = %self.file.display(), "the file of the names written is written again");
+                    info!(zone = %key, file = %self.file.display(), "writing the file of written names works again");
                 }
                 self.failing = false;
             }
             Err(error) => {
                 if !self.failing {
-                    warn!(zone = %key, file = %self.file.display(), %error, "the file of the names written can't be written: a restart can't remove the records of those that nothing has then. Is state_dir a folder ipv6ddns can write?");
+                    warn!(zone = %key, file = %self.file.display(), %error, "can't write the file of written names: after a restart, records of names no host has then can't be removed. Is state_dir a folder ipv6ddns can write?");
                 }
                 self.failing = true;
             }
@@ -176,11 +175,11 @@ impl Kept {
 /// Keeps the zone as it should be, until `stop` is cancelled.
 pub async fn run(mut zone: Zone, stop: CancellationToken) {
     let key = zone.key.clone();
-    // The zone's name first: every name is in full before anything uses it. A provider that
-    // must ask for it is asked again until it tells, so that a start needs no network.
+    // The zone's name first: every name is made full before anything uses it. A provider that has
+    // to look it up is asked again until it answers, so a start needs no network.
     let mut failing = false;
-    // It is not raced with the stop: each provider bounds its requests in time, so a stop
-    // waits for one of them at the most.
+    // Not raced against the stop: each provider bounds its requests in time, so a stop waits for at
+    // most one of them.
     let origin = loop {
         match zone.provider.zone().await {
             Ok(origin) => break origin,
@@ -189,13 +188,13 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                     zone.events.push(
                         Mood::Fails,
                         Line::new("zone ").part(Role::Zone, &key).text(format!(
-                            ": its name can't be asked of its provider: {}",
+                            ": can't get its name from its provider: {}",
                             short(&error.to_string())
                         )),
                     );
                     failing = true;
                 }
-                warn!(zone = %key, %error, "the zone's name can't be asked of its provider: it is asked again in {:?}", zone.retry);
+                warn!(zone = %key, %error, "can't get the zone's name from its provider: retrying in {:?}", zone.retry);
                 zone.status.send_replace(Arc::new(ZoneStatus {
                     zone: None,
                     error: Some(error.to_string()),
@@ -236,26 +235,26 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
     };
     let current = Arc::clone(&zone.desired.borrow_and_update());
     took(&mut reconciler, &current);
-    // The names written before the start that nothing has now: after the discovery's
-    // lifetime, those that nothing has had since are removed.
+    // The names written before the start that nothing has now: after the discovery lifetime, those
+    // nothing has had since are removed.
     let mut kept = None;
     if let Some(orphans) = &zone.orphans {
         let mut read = Kept::read(&key, orphans.file.clone()).await;
-        // Of a zone whose name changed: none is touched, and the file forgets them.
+        // For a zone whose name changed, none is touched, and the file forgets them.
         read.names.retain(|name| name.is_within(&origin));
         let taken = reconciler.orphans(read.names.iter().cloned(), Instant::now() + orphans.after);
         if !taken.is_empty() {
             let list: Vec<String> = taken.iter().map(ToString::to_string).collect();
-            info!(zone = %key, names = %list.join(" "), "written before the start, and nothing has them now: their records are removed in {:?}, unless a host has them again by then", orphans.after);
+            info!(zone = %key, names = %list.join(" "), "written before the start, and no host has them now: their records are removed in {:?}, unless a host has them again by then", orphans.after);
         }
         kept = Some(read);
     }
     publish(&reconciler);
 
-    // Whether anything can still ask for an update.
+    // Whether anything can still request an update.
     let mut asks = true;
     loop {
-        // After a stop, no update begins: the select below may find a name due as well.
+        // After a stop, no update starts, even if the select below also finds a name due.
         if stop.is_cancelled() {
             return;
         }
@@ -275,12 +274,12 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
             },
             () = until(next) => {
                 let Some((name, addresses)) = reconciler.take(Instant::now()) else { continue };
-                // A name moved to another zone of this ipv6ddns: that zone writes it, maybe at
-                // the same provider, and a removal here would take its records away.
+                // A name moved to another zone of this ipv6ddns: that zone writes it, maybe at the
+                // same provider, and removing it here would delete its records.
                 if reconciler.is_orphan(&name) {
                     let elsewhere = zone.orphans.as_ref().and_then(|orphans| had_elsewhere(&name, &orphans.others, &zone.desired.borrow()));
                     if let Some(other) = elsewhere {
-                        info!(zone = %key, %name, other = %other, "written before the start, and another zone has it now: its records are left as they are");
+                        info!(zone = %key, %name, other = %other, "written before the start, and another zone has it now: its records are left alone");
                         reconciler.let_go(&name);
                         if let Some(kept) = &mut kept {
                             kept.written(&key, &name, false).await;
@@ -291,7 +290,7 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                 }
                 // The report shows it being written.
                 publish(&reconciler);
-                debug!(zone = %key, %name, "making its records as they should be");
+                debug!(zone = %key, %name, "updating its records");
                 let values = Values::Addresses(addresses.clone());
                 let call = zone.provider.set(&name, &values);
                 tokio::pin!(call);
@@ -300,10 +299,10 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                     result = timeout(UPDATE_TIMEOUT, &mut call) => Some(result.unwrap_or_else(too_long)),
                     () = stop.cancelled() => None,
                 };
-                // A stop waits a while for the update that is running, and no more.
+                // A stop waits a while for the running update, and no longer.
                 let result = match finished {
                     Some(result) => result,
-                    None => timeout(STOP_GRACE, &mut call).await.unwrap_or_else(|_| Err(providers::Error::new("ipv6ddns stopped before the update ended"))),
+                    None => timeout(STOP_GRACE, &mut call).await.unwrap_or_else(|_| Err(providers::Error::new("ipv6ddns stopped before the update finished"))),
                 };
                 match &result {
                     Ok(()) => {
@@ -328,7 +327,7 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
     }
 }
 
-/// Waits until the time, or for ever without one.
+/// Waits until the deadline, or forever without one.
 async fn until(at: Option<Instant>) {
     match at {
         Some(at) => sleep_until(at).await,
@@ -347,8 +346,8 @@ mod tests {
     use super::*;
     use crate::desired::Wanted;
 
-    /// A provider that keeps what it is given, takes a while, and fails when told to. It learns
-    /// its zone late, as one that asks its server does.
+    /// A provider that keeps what it is given, takes a while, and fails on request. It learns its
+    /// zone late, like one that asks its server.
     #[derive(Default)]
     struct Fake {
         records: Mutex<BTreeMap<String, BTreeSet<IpAddr>>>,
@@ -409,7 +408,7 @@ mod tests {
         start_with(zone_known, Arc::new(watch::channel(0).0))
     }
 
-    /// A zone told of the updates asked for by `update_now`, which others may share.
+    /// A zone that gets the updates requested through `update_now`, which others may share.
     fn start_with(zone_known: bool, update_now: Arc<watch::Sender<u64>>) -> Running {
         let fake = Arc::new(Fake::default());
         *fake.zone_known.lock().unwrap() = zone_known;
@@ -542,7 +541,7 @@ mod tests {
 
         let fake = Arc::new(Fake::default());
         *fake.zone_known.lock().unwrap() = true;
-        // The task moved the name to the zone office, of the same domain: it writes it there.
+        // The task moved the name to the zone office, in the same domain: that zone writes it.
         let mut desired = (*want(&[])).clone();
         let moved = Wanted {
             addresses: ["2001:db8::7".parse().unwrap()].into(),
@@ -635,7 +634,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_provider_that_learns_its_zone_late_is_waited_for() {
         let running = start(false);
-        // Two spellings of one name, told before the zone is known.
+        // Two spellings of one name, given before the zone is known.
         running.desired.send_replace(want(&[
             ("nas", &["2001:db8::1"], true),
             ("nas.example.com", &["2001:db8::2"], true),
@@ -707,8 +706,8 @@ mod tests {
         running.task.await.unwrap();
     }
 
-    /// An update asked for while a zone's provider is being asked is not lost: each zone makes
-    /// a pass once its own is over.
+    /// An update requested while a zone's provider is busy is not lost: each zone makes a pass once
+    /// its current call is over.
     #[tokio::test(start_paused = true)]
     async fn an_update_asked_for_during_a_pass_is_made_by_every_zone() {
         let update_now = Arc::new(watch::channel(0).0);
@@ -720,7 +719,7 @@ mod tests {
             zone.desired
                 .send_replace(want(&[("nas", &[address], true)]));
         }
-        // Past the debounce, both providers are being asked: each takes two seconds.
+        // After the debounce, both providers are busy: each takes two seconds.
         sleep(Duration::from_secs(11)).await;
         assert!(
             zones
@@ -768,7 +767,7 @@ mod tests {
             .desired
             .send_replace(want(&[("nas", &["2001:db8::1"], true)]));
         sleep(Duration::from_secs(11)).await;
-        // The provider is being asked: it takes two seconds.
+        // The provider is busy: it takes two seconds.
         running.stop.cancel();
         let fake = Arc::clone(&running.fake);
         running.task.await.unwrap();

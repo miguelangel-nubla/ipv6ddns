@@ -1,6 +1,6 @@
-//! A UniFi controller, by the API of its Network application: the clients that are connected
-//! now, with their addresses and their names. It is a UniFi OS console, as a Dream Machine,
-//! or the Network application on a server of one's own.
+//! A UniFi controller, over its Network application's API: the clients connected now, with their
+//! addresses and names. It is a UniFi OS console, such as a Dream Machine, or the Network
+//! application on your own server.
 
 use reqwest::Method;
 use routers::unifi::{Access, Client};
@@ -10,26 +10,26 @@ use values::Secret;
 
 use crate::{Error, Lease, Neighbor, Report, Source, address, mac};
 
-/// How a UniFi controller is reached.
+/// How to reach a UniFi controller.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`.
+    /// The controller's URL, such as `https://192.168.1.1` or `https://unifi.lan:8443`.
     pub url: String,
-    /// An API key of a UniFi OS console: in place of `username` and `password`.
+    /// An API key of a UniFi OS console, instead of `username` and `password`.
     #[serde(default)]
     pub api_key: Option<Secret>,
-    /// A local user, without two-factor login.
+    /// A local user without two-factor login.
     #[serde(default)]
     pub username: Option<String>,
     /// The user's password.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The site, as the API names it: `default`, without it.
+    /// The site, as the API names it. Default: `default`.
     #[serde(default)]
     pub site: Option<String>,
-    /// The SHA-256 fingerprint of the controller's certificate: no other is spoken with.
-    /// Without it the certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of the controller's certificate; any other certificate is refused.
+    /// Without it, the certificate must be one the system trusts.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }
@@ -46,14 +46,14 @@ impl Settings {
         }
     }
 
-    /// What the types can't say: said at its key.
+    /// What the types can't express: reported at its key.
     pub fn check(&self) -> Result<(), String> {
         self.access().check()
     }
 }
 
-/// The clients of the answer of `clients/active`: each a MAC, with the addresses it has now
-/// and the names it told and was given.
+/// The clients in the `clients/active` answer: each a MAC, with its current addresses and the names
+/// it reported and was given.
 pub fn clients(answer: &Value) -> Report {
     let mut report = Report::default();
     for client in answer.as_array().into_iter().flatten() {
@@ -79,7 +79,7 @@ pub fn clients(answer: &Value) -> Report {
     report
 }
 
-/// A UniFi controller, read by its API.
+/// A UniFi controller, read over its API.
 pub struct Unifi {
     client: Client,
 }
@@ -106,12 +106,12 @@ impl Source for Unifi {
             .map_err(Error)?;
         let json: Value = serde_json::from_slice(&body).map_err(|error| {
             Error(format!(
-                "{} answered what is not the list of its clients: {error}",
+                "{}'s answer is not a list of clients: {error}",
                 self.client.base()
             ))
         })?;
-        // An object is an error or an envelope of a console or a proxy, said with 200: it is
-        // not a router with no clients, which would read as one that works.
+        // An object is an error, or a console's or proxy's envelope, sent with 200: it is not a
+        // router with no clients, which would look like one that works.
         if !json.is_array() {
             let said = routers::unifi::said(&body);
             let said = if said.is_empty() {
@@ -120,7 +120,7 @@ impl Source for Unifi {
                 format!(": {said}")
             };
             return Err(Error(format!(
-                "{} answered what is not the list of its clients{said}",
+                "{}'s answer is not a list of clients{said}",
                 self.client.base()
             )));
         }
@@ -185,7 +185,7 @@ mod tests {
     use hyper::{Request, Response};
     use hyper_util::rt::TokioIo;
 
-    /// What a request is: its method and path, its body, and the headers that say who asks.
+    /// A request: its method and path, its body, and the headers that identify the caller.
     #[derive(Clone, Debug)]
     struct Asked {
         line: String,
@@ -198,7 +198,7 @@ mod tests {
     type Answers =
         Arc<dyn Fn(&Asked) -> (u16, Vec<(&'static str, &'static str)>, String) + Send + Sync>;
 
-    /// A controller that answers each request as `answers` says, and keeps what it was asked.
+    /// A controller that answers each request as `answers` says, and records what it was asked.
     async fn controller(answers: Answers) -> (String, Arc<Mutex<Vec<Asked>>>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = format!("http://{}", listener.local_addr().unwrap());
@@ -311,7 +311,7 @@ mod tests {
                     "{}".into(),
                 );
             }
-            // The first session is one that ran out by the second reading.
+            // The first session expired by the second reading.
             let reads = asked.line.starts_with("GET /proxy/network/");
             match (reads, asked.cookie.as_str(), *count.lock().unwrap()) {
                 // The console renews the CSRF token in its answer.
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "{at} refused the login of admin: a user with two-factor login can't be used. It said: api.err.Invalid"
+                "{at} refused the login for admin: a user with two-factor login can't be used. It said: api.err.Invalid"
             )
         );
     }
@@ -415,7 +415,7 @@ mod tests {
         .to_string();
         assert_eq!(
             error,
-            format!("{at} answered what is not the list of its clients: api.err.Invalid")
+            format!("{at}'s answer is not a list of clients: api.err.Invalid")
         );
     }
 
@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "{at}: it has no site \"default\" there, or not what is asked of it: check site and url. An API key is of a UniFi OS console alone"
+                "{at}: it has no site \"default\", or not the page asked for: check site and url. API keys work only on a UniFi OS console"
             )
         );
     }

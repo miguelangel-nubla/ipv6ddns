@@ -1,9 +1,9 @@
-"""The other side of the device of crates/esphome: Home Assistant's own library.
+"""The other side of the crates/esphome device: the library Home Assistant itself uses.
 
     esphome-client.py <host> <port> <the key in base64, or none> <another port, of a device without a key>
 
-It does what Home Assistant does with a device, and ends with an error where the device does
-not answer as an ESPHome device answers.
+It does what Home Assistant does with a device, and exits with an error wherever the device
+does not answer as an ESPHome device would.
 """
 import asyncio
 import base64
@@ -99,8 +99,8 @@ async def given_its_key(host, port):
     entities, _ = await client.list_entities_services()
     client.button_command(next(entity.key for entity in entities if entity.object_id == "update_now"))
     await client.disconnect()
-    # Home Assistant keeps its connection without a key, and gives the key over another, with
-    # a key of zeros: the first is let go then, for it to connect again with the key.
+    # Home Assistant keeps its connection without a key, and hands the key over on a second one,
+    # encrypted with a key of zeros: the first is then dropped, so it reconnects with the key.
     stopped = asyncio.Event()
 
     async def on_stop(expected_disconnect):
@@ -125,7 +125,7 @@ async def given_its_key(host, port):
     await client.connect(login=True)
     info = await client.device_info()
     assert not info.api_encryption_provisionable, info
-    # Who has the key takes it away, as Home Assistant does when the device is deleted there.
+    # The key holder removes the key, as Home Assistant does when the device is deleted there.
     assert await client.noise_encryption_set_key(b""), "the key was not taken away"
     await client.disconnect()
     client = APIClient(host, port, None, noise_psk=ZERO_NOISE_PSK)

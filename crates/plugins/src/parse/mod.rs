@@ -1,5 +1,5 @@
-//! What the routers print, read: each function takes the text of a command or a file, and
-//! passes over every line it can't read, as a router's output has lines of other things.
+//! Parsers for what routers print: each takes the text of a command or file, and skips every line
+//! it can't parse, since a router's output contains other lines too.
 
 pub mod freebsd;
 pub mod leases;
