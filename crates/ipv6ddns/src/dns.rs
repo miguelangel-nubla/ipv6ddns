@@ -1,9 +1,9 @@
-//! A resolver at work: its view, its cache and its upstream servers, and how it serves plain
-//! DNS over UDP and TCP.
+//! A running resolver: its view, its cache and its upstream servers, and how it serves plain DNS
+//! over UDP and TCP.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-// A count of 64 bits where the processor has none, as ARMv5.
+// A 64-bit counter where the processor has no 64-bit atomics, such as ARMv5.
 use portable_atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -25,15 +25,14 @@ use values::Prefix;
 use crate::desired::Desired;
 use crate::forward::Forwarder;
 
-/// How many queries over UDP are answered at once, and how many connections over TCP are
-/// open: what is past them is not taken.
+/// How many UDP queries are answered concurrently, and how many TCP connections may be open;
+/// anything beyond is not accepted.
 const AT_ONCE: usize = 1024;
 const CONNECTIONS: usize = 256;
 
-/// Raises the number of files the process may have open to the most it may: each socket, each
-/// connection and each question upstream is one, and the bounds above add up, for each
-/// address of the machine, past the 1024 that systemd and most shells give. The Go runtime did
-/// it by itself.
+/// Raises the process's open file limit to its maximum. Each socket, connection and upstream query
+/// uses one, and the limits above add up, per machine address, past the 1024 that systemd and most
+/// shells set. The Go runtime did this by itself.
 pub fn raise_open_files() {
     #[cfg(unix)]
     {
@@ -50,12 +49,12 @@ pub fn raise_open_files() {
     }
 }
 
-/// How long a socket waits after a connection it could not accept. An error such as no files
-/// left leaves the socket ready, so that the next accept fails at once, and a loop without a
-/// wait would take a whole processor for as long as it lasts.
+/// How long a socket pauses after a connection it couldn't accept. An error such as running out of
+/// file descriptors leaves the socket ready, so the next accept fails at once, and a loop without a
+/// pause would spin a whole CPU for as long as it lasts.
 const ACCEPT_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Waits [`ACCEPT_PAUSE`] after a failed accept: false when `stop` comes first.
+/// Waits `ACCEPT_PAUSE` after a failed accept; false if `stop` comes first.
 pub async fn after_failed_accept(stop: &CancellationToken) -> bool {
     tokio::select! {
         () = stop.cancelled() => false,
@@ -63,16 +62,16 @@ pub async fn after_failed_accept(stop: &CancellationToken) -> bool {
     }
 }
 
-/// How many cached answers are asked again behind their clients at once: past it, one isn't
-/// until a later client asks for it, so that a burst does not flood upstream.
+/// How many cached answers are refreshed in the background at once. Past that, an answer isn't
+/// refreshed until a later client asks for it, so a burst doesn't flood upstream.
 const REFRESHES: usize = 64;
-/// How long a client waits for upstream when a stale answer is kept, as RFC 8767 recommends:
-/// past it, it is told the stale answer, and upstream's comes into the cache when it comes.
+/// How long a client waits for upstream when a stale answer is available, as RFC 8767 recommends.
+/// After that it gets the stale answer, and upstream's answer goes into the cache when it arrives.
 const CLIENT_TIME: std::time::Duration = std::time::Duration::from_millis(1800);
-/// Why a stale answer was told, as it is counted.
+/// Why a stale answer was given, as counted.
 const STALE_REASONS: [&str; 3] = ["failure", "timeout", "at_once"];
 
-/// Ends a task when it is dropped.
+/// Aborts a task when dropped.
 struct Abort(tokio::task::AbortHandle);
 
 impl Drop for Abort {
@@ -81,7 +80,7 @@ impl Drop for Abort {
     }
 }
 
-/// Asks upstream in a test, in place of its servers.
+/// Stands in for the upstream servers in a test.
 #[cfg(test)]
 type Upstream = Arc<
     dyn Fn(Message) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Message>> + Send>>
@@ -89,7 +88,7 @@ type Upstream = Arc<
         + Sync,
 >;
 
-/// Whether what upstream answered is a failure: none, or a server that could not answer.
+/// Whether upstream's result is a failure: no answer, or a server that couldn't answer.
 fn failed(answer: Option<&Message>) -> bool {
     answer.is_none_or(|answer| {
         matches!(
@@ -99,11 +98,11 @@ fn failed(answer: Option<&Message>) -> bool {
     })
 }
 
-/// The clock of the cache: tokio's, which a test can stop and move.
+/// The cache's clock: tokio's, which a test can pause and advance.
 fn cache_now() -> std::time::Instant {
     tokio::time::Instant::now().into_std()
 }
-/// How long a connection over TCP may say nothing.
+/// How long a TCP connection may stay silent.
 const IDLE: Duration = Duration::from_secs(10);
 
 const KINDS: [(Kind, &str); 7] = [
@@ -116,14 +115,14 @@ const KINDS: [(Kind, &str); 7] = [
     (Kind::ServFail, "servfail"),
 ];
 
-/// The addresses each task that an `allow` names takes now, by the task's name.
+/// The addresses each task named in an `allow` currently takes, by task name.
 pub type TaskAddresses = BTreeMap<String, std::collections::BTreeSet<IpAddr>>;
 
-/// The addresses of the tasks, as they change.
+/// The tasks' addresses, as they change.
 pub type Admitted = tokio::sync::watch::Receiver<Arc<TaskAddresses>>;
 
-/// The clients an `allow` admits: its networks, and the addresses its tasks take at the moment
-/// of each question. A task that takes no address now admits no one.
+/// The clients an `allow` admits: its networks, plus the addresses its tasks take at the moment of
+/// each query. A task that takes no address now admits no one.
 #[derive(Debug)]
 pub struct Clients {
     networks: Vec<Prefix>,
@@ -132,7 +131,7 @@ pub struct Clients {
 }
 
 impl Clients {
-    /// Those written, whose tasks' addresses `admitted` follows.
+    /// The written entries, whose tasks' addresses `admitted` tracks.
     pub fn of(written: &config::Clients, admitted: &Admitted) -> Self {
         Self {
             networks: written.networks.clone(),
@@ -141,7 +140,7 @@ impl Clients {
         }
     }
 
-    /// Every client: those of a server without an `allow`, which its `listen` alone limits.
+    /// Every client: for a server without an `allow`, limited only by its `listen`.
     pub fn everyone() -> Self {
         vec![
             Prefix::new(std::net::Ipv4Addr::UNSPECIFIED.into(), 0).expect("a prefix of no bits"),
@@ -151,7 +150,7 @@ impl Clients {
     }
 }
 
-/// Of networks alone.
+/// Networks only.
 impl From<Vec<Prefix>> for Clients {
     fn from(networks: Vec<Prefix>) -> Self {
         Self {
@@ -171,7 +170,7 @@ impl FromIterator<Prefix> for Clients {
 /// The clients a socket answers.
 pub type Allow = Arc<Clients>;
 
-/// Those written, as a server reads them: none, everyone.
+/// The written entries, as a server reads them; none means everyone.
 pub fn allow_of(written: Option<&config::Clients>, admitted: &Admitted) -> Option<Allow> {
     written.map(|written| Arc::new(Clients::of(written, admitted)))
 }
@@ -195,35 +194,34 @@ pub fn allows(allow: &Clients, client: IpAddr) -> bool {
     })
 }
 
-/// Who asks, and at which of the machine's addresses.
+/// Who is asking, and at which of the machine's addresses.
 #[derive(Clone, Copy, Debug)]
 pub struct Asked {
     pub client: IpAddr,
     pub at: IpAddr,
-    /// Whether it asks by a transport whose signatures are checked: plain DNS, or DNS over
-    /// TLS.
+    /// Whether it asks over a transport whose signatures are checked: plain DNS, or DNS over TLS.
     pub signable: bool,
 }
 
-/// A socket of an encrypted entry of a resolver, as it is served now: what a client that uses
+/// A socket of one of the resolver's encrypted entries, as currently served: what a client using
 /// the plain address is told it may use instead.
 #[derive(Clone)]
 pub struct Encrypted {
-    /// The entry it is of, as its listener and how it is written: the sockets of one entry
-    /// are told as one.
+    /// The entry it belongs to, as its listener and its written form: all sockets of one entry are
+    /// reported as one.
     pub entry: String,
     pub protocol: resolver::ddr::Protocol,
     pub at: std::net::SocketAddr,
-    /// Whether the entry is of every address of the machine.
+    /// Whether the entry covers every address of the machine.
     pub every: bool,
     pub allow: Allow,
     pub certificate: Arc<crate::certs::Cert>,
     pub server_name: Option<String>,
 }
 
-/// The name a client of an encrypted entry is told to check its certificate for: the
-/// listener's own, if the certificate is for it, or else the first of the certificate that is
-/// no wildcard and no address. None, of a certificate of wildcards alone.
+/// The name a client of an encrypted entry is told to verify the certificate against: the
+/// listener's own, if the certificate covers it, or else the certificate's first name that is
+/// neither a wildcard nor an address. None for a certificate with only wildcards.
 pub fn designated_name(server_name: Option<&str>, certificate: &[String]) -> Option<String> {
     server_name
         .filter(|name| certificate.iter().any(|of| crate::certs::is_for(of, name)))
@@ -236,31 +234,31 @@ pub fn designated_name(server_name: Option<&str>, certificate: &[String]) -> Opt
         })
 }
 
-/// A name a task publishes in a resolver's zone, with the addresses it has now.
+/// A name a task publishes in a resolver zone, with its current addresses.
 pub type Published = (String, Vec<IpAddr>);
 
-/// A resolver at work.
+/// A running resolver.
 pub struct Runtime {
     pub name: String,
     view: RwLock<Arc<View>>,
     cache: Mutex<Cache>,
-    /// Itself, for what it asks upstream behind its clients.
+    /// A handle to itself, for background refreshes upstream.
     me: std::sync::Weak<Runtime>,
-    /// The answers being asked again behind their clients.
+    /// The answers being refreshed in the background.
     refreshes: Arc<Semaphore>,
     prefetches: AtomicU64,
-    /// The stale answers told, by why: of `STALE_REASONS`.
+    /// The stale answers given, by reason: indexed like `STALE_REASONS`.
     stale: [AtomicU64; 3],
     #[cfg(test)]
     upstream: std::sync::OnceLock<Upstream>,
     pub forwarder: Forwarder,
-    /// The servers of each domain of `forward`, in the order of the configuration.
+    /// The servers of each `forward` domain, in configuration order.
     forwards: Vec<(String, Forwarder)>,
-    /// What it blocks, as the configuration says it, for the report.
+    /// What it blocks, as configured, for the report.
     block: Option<config::dns::Block>,
-    /// Its encrypted entries, as they are served now.
+    /// Its encrypted entries, as currently served.
     encrypted: RwLock<Vec<Encrypted>>,
-    /// Its keys of dynamic updates, once what they write to is there.
+    /// Its dynamic update keys, once what they write to exists.
     updates: std::sync::OnceLock<crate::updates::Updates>,
     /// How many of its sockets are open.
     sockets: std::sync::atomic::AtomicUsize,
@@ -302,13 +300,13 @@ impl Runtime {
         })
     }
 
-    /// What the resolver knows from now on: a query being answered ends with what it began
-    /// with.
+    /// What the resolver knows from now on; a query being answered finishes with the view it
+    /// started with.
     pub fn set_view(&self, view: View) {
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(view);
     }
 
-    /// How many of its sockets are open: with none, it serves no one.
+    /// How many of its sockets are open; with none, it serves no one.
     pub fn sockets(&self) -> usize {
         self.sockets.load(Ordering::Relaxed)
     }
@@ -317,8 +315,8 @@ impl Runtime {
         self.sockets.store(open, Ordering::Relaxed);
     }
 
-    /// Its zones, each with the names the tasks publish there and the addresses each has now:
-    /// the names in the order of [`values::name_order`], as a zone at a provider has them.
+    /// Its zones, each with the names tasks publish there and their current addresses, in
+    /// [`values::name_order`], as a provider zone has them.
     pub fn zones(&self, now: std::time::Instant) -> Vec<(String, Vec<Published>)> {
         let view = Arc::clone(&self.view.read().unwrap_or_else(PoisonError::into_inner));
         view.zones
@@ -345,7 +343,7 @@ impl Runtime {
             .collect()
     }
 
-    /// Its keys of dynamic updates: said once, at the start.
+    /// Its dynamic update keys: set once, at start.
     pub fn set_updates(&self, updates: crate::updates::Updates) {
         let _ = self.updates.set(updates);
     }
@@ -354,7 +352,7 @@ impl Runtime {
         self.updates.get()
     }
 
-    /// The encrypted entries that are served from now on.
+    /// The encrypted entries served from now on.
     pub fn set_encrypted(&self, entries: Vec<Encrypted>) {
         *self
             .encrypted
@@ -362,8 +360,8 @@ impl Runtime {
             .unwrap_or_else(PoisonError::into_inner) = entries;
     }
 
-    /// The encrypted entries a client may use: each one its `allow` admits, with the name its
-    /// certificate is for, read at each answer, so that a renewal for another is told at once.
+    /// The encrypted entries a client may use: each one whose `allow` admits it, with the name its
+    /// certificate covers, read at each answer so a renewal for another name shows at once.
     fn designated(&self, who: Asked) -> Vec<resolver::ddr::Designated> {
         let entries = self
             .encrypted
@@ -372,21 +370,21 @@ impl Runtime {
         let mut told: Vec<(String, resolver::ddr::Designated)> = Vec::new();
         let link_local = |ip: &IpAddr| match ip {
             IpAddr::V4(v4) => v4.is_link_local(),
-            IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+            IpAddr::V6(v6) => v6.is_unicast_link_local(),
         };
         for entry in entries
             .iter()
             .filter(|entry| allows(&entry.allow, who.client))
         {
-            // One that is not got yet can't be used.
+            // A certificate not obtained yet can't be used.
             let Some(shown) = entry.certificate.shown() else {
                 continue;
             };
             let Some(name) = designated_name(entry.server_name.as_deref(), &shown.names) else {
                 continue;
             };
-            // An address of a link would need its interface: it is never told. Of an entry
-            // on every address, the one the client asked.
+            // A link-local address would need its interface, so it is never offered. For an entry
+            // on every address, the one the client asked at.
             let ip = entry.at.ip();
             if link_local(&ip) || (entry.every && ip != who.at.to_canonical()) {
                 continue;
@@ -413,14 +411,14 @@ impl Runtime {
         }
     }
 
-    /// Answers a message of a client. `limit` is whether the answer goes over UDP, which has
-    /// one. None, of what is no message: nothing is answered to it.
+    /// Answers a client's message. `udp` says whether the answer goes over UDP, which has a size
+    /// limit. None for something that isn't a DNS message: nothing is answered.
     pub async fn answer(&self, bytes: &[u8], allowed: bool, udp: bool) -> Option<Vec<u8>> {
         self.answer_to(bytes, allowed, udp, None).await
     }
 
-    /// The same, of a client that is known: one that asks for the resolver's encrypted
-    /// entries is told those it may use.
+    /// The same, for a known client: one asking for the resolver's encrypted entries is told those
+    /// it may use.
     pub async fn answer_to(
         &self,
         bytes: &[u8],
@@ -429,13 +427,13 @@ impl Runtime {
         who: Option<Asked>,
     ) -> Option<Vec<u8>> {
         let query = Message::from_vec(bytes).ok()?;
-        // A response is no query: answering it could start a loop between two servers.
+        // A response is not a query: answering it could start a loop between two servers.
         if query.metadata.message_type == hickory_proto::op::MessageType::Response {
             return None;
         }
         let limit = udp.then(|| resolver::udp_limit(&query));
-        // A message signed with a key, or an update, first: before whom the resolver answers,
-        // as a key has its own.
+        // A message signed with a key, or an update, comes first, before the allowed-clients check,
+        // since a key has its own.
         let mut sign = None;
         if let Some(updates) = self.updates.get() {
             let signable = who.is_some_and(|who| who.signable);
@@ -449,8 +447,8 @@ impl Runtime {
                 crate::updates::Handled::No => {}
             }
         }
-        // A resolver without encrypted entries asks upstream about resolver.arpa, as about
-        // any other name.
+        // A resolver without encrypted entries asks upstream about resolver.arpa, like any other
+        // name.
         let has_encrypted = !self
             .encrypted
             .read()
@@ -475,8 +473,8 @@ impl Runtime {
         Some(resolver::wire(&reply.message, limit))
     }
 
-    /// Asks upstream, or the servers of a domain: only those are asked about its names, as the
-    /// upstream ones don't know them.
+    /// Asks upstream, or a forwarded domain's servers: only they are asked about the domain's
+    /// names, since the upstream servers don't know them.
     async fn ask_upstream(&self, route: Route, question: &Message) -> Option<Message> {
         #[cfg(test)]
         if let Some(upstream) = self.upstream.get() {
@@ -492,7 +490,7 @@ impl Runtime {
         }
     }
 
-    /// Asks upstream, and keeps what it answered.
+    /// Asks upstream, and caches the answer.
     async fn ask_and_keep(&self, route: Route, question: &Message) -> Option<Message> {
         let answer = self.ask_upstream(route, question).await;
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
@@ -503,8 +501,8 @@ impl Runtime {
         answer
     }
 
-    /// Asks upstream again about an answer kept, behind its client: of so many at once, not
-    /// now, and it may be asked again. Whether it is asked.
+    /// Refreshes a cached answer in the background. With too many refreshes running, it doesn't
+    /// now, and may be refreshed later. Returns whether it was refreshed.
     fn refresh(&self, route: Route, question: Message) -> bool {
         let (Some(me), Ok(permit)) = (
             self.me.upgrade(),
@@ -529,8 +527,7 @@ impl Runtime {
         }
     }
 
-    /// The reply to what is asked upstream: from the cache, fresh or stale, or what upstream
-    /// answers.
+    /// The reply to an upstream query: from the cache, fresh or stale, or what upstream answers.
     async fn ask(&self, pending: resolver::Pending) -> resolver::Reply {
         let question = pending.upstream();
         let route = pending.route;
@@ -540,7 +537,7 @@ impl Runtime {
         };
         match hit {
             Some(Hit::Fresh { answer, refresh }) => {
-                // Counted when it is asked again, not when there is no place for it.
+                // Counted when it is refreshed, not when there is no slot for it.
                 if refresh && self.refresh(route, question) {
                     self.prefetches.fetch_add(1, Ordering::Relaxed);
                 }
@@ -554,10 +551,10 @@ impl Runtime {
                 pending.complete(Some(&answer), true)
             }
             Some(Hit::Stale { answer: stale, .. }) => {
-                // Upstream is asked on its own, so that its answer is kept when it comes after
-                // the client's time: with a place among the refreshes, so that what goes on
-                // past its client is bounded. Without one, it is asked as the client's, and let
-                // go with it.
+                // Upstream is queried in its own task, so its answer is cached even when it arrives
+                // after the client's time, using a refresh slot so that work outliving its client
+                // is bounded. Without a slot, it is queried as part of the client's request, and
+                // dropped with it.
                 let Some(me) = self.me.upgrade() else {
                     return pending.complete(Some(&stale), true);
                 };
@@ -591,7 +588,7 @@ impl Runtime {
         }
     }
 
-    /// How it is doing, for `/status.json`.
+    /// Its status, for `/status.json`.
     pub fn status(&self) -> Value {
         let queries: serde_json::Map<String, Value> = KINDS
             .iter()
@@ -603,12 +600,13 @@ impl Runtime {
                 )
             })
             .collect();
-        let upstream: Vec<Value> = self
-            .forwarder
-            .status()
-            .into_iter()
-            .map(|(written, failures, addresses)| json!({"server": written, "failures": failures, "addresses": addresses}))
-            .collect();
+        let servers = |forwarder: &Forwarder| -> Vec<Value> {
+            forwarder
+                .status()
+                .into_iter()
+                .map(|(written, failures, addresses)| json!({"server": written, "failures": failures, "addresses": addresses}))
+                .collect()
+        };
         let view = Arc::clone(&self.view.read().unwrap_or_else(PoisonError::into_inner));
         let now = std::time::Instant::now();
         let zones: Vec<Value> = view
@@ -643,10 +641,7 @@ impl Runtime {
         let forwards: Vec<Value> = self
             .forwards
             .iter()
-            .map(|(domain, forwarder)| {
-                let servers: Vec<Value> = forwarder.status().into_iter().map(|(written, failures, addresses)| json!({"server": written, "failures": failures, "addresses": addresses})).collect();
-                json!({"domain": domain, "upstream": servers})
-            })
+            .map(|(domain, forwarder)| json!({"domain": domain, "upstream": servers(forwarder)}))
             .collect();
         let block = self.block.as_ref().map(|block| {
             json!({
@@ -658,7 +653,7 @@ impl Runtime {
         });
         json!({
             "queries": queries,
-            "upstream": upstream,
+            "upstream": servers(&self.forwarder),
             "forward": forwards,
             "keys": self.updates.get().map(crate::updates::Updates::status),
             "block": block,
@@ -673,8 +668,8 @@ impl Runtime {
     }
 }
 
-/// What a resolver knows: its zones, with the names the tasks publish there and the addresses
-/// each has now. `expiry` tells when an address ends: never, of one that no host has.
+/// What a resolver knows: its zones, with the names tasks publish there and their current
+/// addresses. `expiry` says when an address ends; never, for one no host has.
 pub fn view_of(
     config: &Config,
     resolver: &str,
@@ -692,9 +687,9 @@ pub fn view_of(
         .filter(|(_, zone)| zone.resolvers.iter().any(|name| name == resolver))
     {
         let mut hosts: BTreeMap<resolver::Name, Vec<Address>> = BTreeMap::new();
-        // Two spellings of one name are one name. A name written in a task keeps its own
-        // addresses: a template's of the same name is left out of it, as at a provider. So the
-        // names written go first.
+        // Two spellings of one name are one name. A fixed name in a task keeps its own addresses:
+        // a template name of the same spelling is left out of it, as at a provider. So literal
+        // names go first.
         let mut written: std::collections::BTreeSet<resolver::Name> = Default::default();
         let mut spellings: Vec<(&String, &crate::desired::Wanted)> =
             desired.zones.get(key).into_iter().flatten().collect();
@@ -719,8 +714,8 @@ pub fn view_of(
                 }
             }
         }
-        // A name the zone has records of an address or a CNAME for is answered by them alone,
-        // as they are written: a host that says it is called so changes nothing.
+        // A name the zone has address or CNAME records for is answered only by them, as written: a
+        // host claiming that name changes nothing.
         hosts.retain(|name, _| {
             !zone.records.get(name).is_some_and(|records| {
                 records.iter().any(|record| {
@@ -749,7 +744,7 @@ pub fn view_of(
             .iter()
             .map(|forward| forward.domain.clone())
             .collect(),
-        // A list that has no names yet, as one not downloaded, blocks nothing.
+        // A list with no names yet, such as one not downloaded, blocks nothing.
         block: settings.block.as_ref().map(|block| resolver::Block {
             lists: block
                 .lists
@@ -763,15 +758,16 @@ pub fn view_of(
     }
 }
 
-/// Answers the queries of a UDP socket, until `stop`.
+/// Answers a UDP socket's queries until `stop`.
 pub async fn serve_udp(
     socket: UdpSocket,
     runtime: Arc<Runtime>,
     allow: Allow,
     stop: CancellationToken,
 ) {
-    // A socket is of one address of the machine, never of all (listen.rs opens one for each):
-    // this is the address the client asked at, as the encrypted entries told it need.
+    // A socket is bound to one machine address, never all of them (listen.rs opens one per
+    // address): this is the address the client asked at, which offering the encrypted entries
+    // needs.
     let at = socket
         .local_addr()
         .map_or(IpAddr::from([0, 0, 0, 0]), |at| at.ip());
@@ -784,12 +780,12 @@ pub async fn serve_udp(
             received = socket.recv_from(&mut buffer) => match received {
                 Ok(received) => received,
                 Err(error) => {
-                    debug!(%error, "a query over UDP was not read");
+                    debug!(%error, "reading a query over UDP failed");
                     continue;
                 }
             },
         };
-        // Past what is answered at once, a query is not taken: its client asks again.
+        // Past the concurrency limit, a query is dropped: its client asks again.
         let Ok(permit) = Arc::clone(&at_once).try_acquire_owned() else {
             continue;
         };
@@ -816,7 +812,7 @@ pub async fn serve_udp(
     }
 }
 
-/// Answers the queries of one connection, each with its length before it.
+/// Answers one connection's queries, each prefixed with its length.
 pub async fn connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     mut stream: S,
     allowed: bool,
@@ -848,7 +844,7 @@ pub async fn connection<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>
     }
 }
 
-/// Answers the connections of a TCP socket, until `stop`.
+/// Answers a TCP socket's connections until `stop`.
 pub async fn serve_tcp(
     listener: TcpListener,
     runtime: Arc<Runtime>,
@@ -862,7 +858,7 @@ pub async fn serve_tcp(
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
                 Err(error) => {
-                    debug!(%error, "a connection to a resolver was not accepted");
+                    debug!(%error, "accepting a connection to a resolver failed");
                     if !after_failed_accept(&stop).await {
                         return;
                     }
@@ -905,7 +901,7 @@ mod tests {
         let (tx, admitted) = tokio::sync::watch::channel(Arc::new(TaskAddresses::new()));
         let allow = Clients::of(&written, &admitted);
         let laptop: IpAddr = "192.168.1.9".parse().unwrap();
-        // Before the discovery found it, the task admits no one; its networks do.
+        // Before discovery finds it, the task admits no one; its networks do.
         assert!(!allows(&allow, laptop));
         assert!(allows(&allow, "10.1.2.3".parse().unwrap()));
         let with = |ips: &[&str]| {
@@ -917,13 +913,13 @@ mod tests {
         tx.send_replace(with(&["192.168.1.9", "fd00::9"]));
         assert!(allows(&allow, laptop));
         assert!(allows(&allow, "fd00::9".parse().unwrap()));
-        // An IPv4 client of a socket of both families comes as an IPv6 address.
+        // An IPv4 client of a dual-stack socket arrives as an IPv6 address.
         assert!(allows(&allow, "::ffff:192.168.1.9".parse().unwrap()));
         assert!(!allows(&allow, "192.168.1.10".parse().unwrap()));
         // An address the task no longer takes is refused at once.
         tx.send_replace(with(&["fd00::9"]));
         assert!(!allows(&allow, laptop));
-        // A task of no allow is nobody's: another task's addresses admit no one here.
+        // A task not named in this allow admits no one here.
         tx.send_replace(Arc::new(TaskAddresses::from([(
             "phone".to_string(),
             [laptop].into(),
@@ -987,18 +983,18 @@ tasks:
       home: [NAS, nas.lan.example.com., "*.nas"]
 "#;
 
-    /// A resolver of the configuration above, with that upstream server, and the name `nas`
-    /// with an address.
+    /// A resolver for the configuration above, with that upstream server, and the name `nas` with
+    /// an address.
     fn runtime(server: std::net::SocketAddr) -> Arc<Runtime> {
         runtime_with(server, resolver::Policy::default())
     }
 
-    /// The same, of a cache of that policy.
+    /// The same, with a cache using that policy.
     fn runtime_with(server: std::net::SocketAddr, policy: resolver::Policy) -> Arc<Runtime> {
         let mut config = config::load(CONFIG, &config::Sources::none()).unwrap();
         config.resolvers["lan"].cache = policy;
         config.resolvers["lan"].upstream = vec![upstream(server)];
-        // The servers of the domain forwarded are others: where no one answers.
+        // The forwarded domain has different servers, where no one answers.
         config.resolvers["lan"].forward[0].upstream =
             vec![upstream("127.0.0.1:1".parse().unwrap())];
         let lists: BTreeMap<String, Arc<Blocklist>> = [(
@@ -1063,7 +1059,7 @@ tasks:
         .unwrap();
         let mut desired = Desired::default();
         let names = desired.zones.entry("home".into()).or_default();
-        // As a template makes them, of hosts that say they are called so.
+        // As a template makes them, from hosts claiming those names.
         for spelled in ["printer", "scanner"] {
             names
                 .entry(spelled.into())
@@ -1089,7 +1085,7 @@ tasks:
         let config = config::load(CONFIG, &config::Sources::none()).unwrap();
         let mut desired = Desired::default();
         let names = desired.zones.entry("home".into()).or_default();
-        // Written in full, and a template's of the same name, spelled short.
+        // Written in full, plus a template's name of the same spelling, written short.
         let written = names.entry("nas.lan.example.com.".into()).or_default();
         written.written = true;
         written.addresses.insert("2001:db8::55".parse().unwrap());
@@ -1233,8 +1229,8 @@ zones:
         );
         let status_of = |runtime: &Arc<Runtime>| runtime.status();
         let status = runtime.status();
-        // A name of a list is not asked, and one of a domain forwarded is asked of its
-        // servers alone: no one answers there, and the upstream is not asked in their place.
+        // A name on a list isn't queried, and one in a forwarded domain is queried only at its
+        // servers: no one answers there, and upstream isn't asked instead.
         assert_eq!(
             ask("x.ads.example.org.", RecordType::A).await,
             "NXDomain []"
@@ -1284,8 +1280,7 @@ zones:
         ));
         tokio::spawn(serve_tcp(tcp, Arc::clone(&runtime), allow, stop.clone()));
 
-        // The forwarder's own way of asking is a client's: over UDP, and over TCP for what
-        // doesn't fit.
+        // The forwarder queries like a client: over UDP, and over TCP for what doesn't fit.
         let client = Forwarder::new(&[upstream(at)], &[]);
         let answer = client
             .ask(&question("nas.lan.example.com.", RecordType::AAAA))
@@ -1298,7 +1293,7 @@ zones:
             .unwrap();
         assert_eq!(big.answers.len(), 20, "cut over UDP, and whole over TCP");
 
-        // A socket that answers no one refuses.
+        // A socket that allows no one refuses.
         let closed = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let closed_at = closed.local_addr().unwrap();
         tokio::spawn(serve_udp(
@@ -1317,7 +1312,7 @@ zones:
 
     #[tokio::test]
     async fn a_stop_while_upstream_never_answers_ends_the_server_and_the_query_is_answered() {
-        // An upstream server that takes the question and never answers.
+        // An upstream server that accepts the query and never answers.
         let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let runtime = runtime(silent.local_addr().unwrap());
         let stop = CancellationToken::new();
@@ -1387,7 +1382,7 @@ zones:
                 format!("{:?} {}", reply.metadata.response_code, told.join(" | "))
             }
         };
-        // Without encrypted entries, the name is asked upstream as any other.
+        // Without encrypted entries, the name is asked upstream like any other.
         assert_eq!(
             ask(&runtime, "192.168.1.50", "192.168.1.2").await,
             "NoError "
@@ -1488,7 +1483,7 @@ zones:
                 .await
                 .starts_with("NoError 1 dns.lan.example.com. alpn=dot, ipv6hint=fd00::2, | 2 doh")
         );
-        // A client its entries don't answer is told none, and nothing is asked upstream.
+        // A client none of its entries answers is offered none, and nothing is asked upstream.
         assert_eq!(ask(&runtime, "10.0.0.5", "192.168.1.2").await, "NoError ");
         assert_eq!(runtime.status()["queries"]["forwarded"], 1);
         let _ = std::fs::remove_dir_all(&folder);
@@ -1500,7 +1495,7 @@ zones:
         use hickory_proto::rr::rdata::{A, AAAA};
         use hickory_proto::rr::{Name, RData, Record};
         use std::sync::Mutex;
-        // Every answer carries records of other names, in every section: a bank's, and one of
+        // Every answer carries records for other names, in every section: a bank's, and one from
         // the resolver's own zone.
         let socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let server = socket.local_addr().unwrap();
@@ -1604,7 +1599,7 @@ zones:
             &|_| None,
         ));
         assert_eq!(ask("ads.example.org.").await.answers.len(), 1);
-        // Its download lands, and the view is made again.
+        // Its download lands, and the view is rebuilt.
         let lists: BTreeMap<String, Arc<Blocklist>> = [(
             "pro".to_string(),
             Arc::new(Blocklist::parse("tracker.example.org\n")),
@@ -1649,7 +1644,7 @@ zones:
         at
     }
 
-    /// One message over a new connection of TCP: the reply, or why there is none.
+    /// One message over a new TCP connection: the reply, or why there is none.
     async fn over_tcp(at: std::net::SocketAddr, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
         let mut stream = tokio::net::TcpStream::connect(at).await?;
         let mut framed = (bytes.len() as u16).to_be_bytes().to_vec();
@@ -1745,7 +1740,7 @@ zones:
         for i in 0..40 {
             let mut stream = tokio::net::TcpStream::connect(at).await.unwrap();
             if i % 2 == 1 {
-                // A length, and less than it says.
+                // A length prefix, followed by fewer bytes than it says.
                 let mut half = 100u16.to_be_bytes().to_vec();
                 half.extend_from_slice(&bytes[..10]);
                 stream.write_all(&half).await.unwrap();
@@ -1766,7 +1761,7 @@ zones:
             "{:?}",
             start.elapsed()
         );
-        // After the idle time, each is let go.
+        // After the idle time, each is dropped.
         for mut stream in idle {
             let mut buffer = [0u8; 1];
             let read = timeout(IDLE + Duration::from_secs(5), stream.read(&mut buffer))
@@ -1844,7 +1839,7 @@ zones:
             server_name: server_name.map(str::to_string),
         };
         runtime.set_encrypted(vec![
-            // A name the certificate is not for: its first name is told instead.
+            // A name the certificate doesn't cover: its first name is offered instead.
             entry("lan", 853, &renewed, Some("other.example.net")),
             entry("later", 854, &pending, None),
         ]);
@@ -1898,16 +1893,16 @@ zones:
         let _ = std::fs::remove_dir_all(&folder);
     }
 
-    /// How the upstream of a test answers.
+    /// How the test's upstream answers.
     #[derive(Clone, Copy)]
     enum Says {
-        /// An address of the count of questions, with that TTL.
+        /// An address derived from the query count, with that TTL.
         Address(u32),
         Nothing,
         ServFail,
     }
 
-    /// An upstream that answers after `delay` as it `says`, and counts its questions.
+    /// An upstream that answers after `delay` as `says` dictates, and counts its queries.
     struct Fake {
         asked: AtomicU64,
         says: Mutex<(Says, Duration)>,
@@ -1961,7 +1956,7 @@ zones:
         (runtime, fake)
     }
 
-    /// What a client is told of a name, and how long it waited.
+    /// What a client gets for a name, and how long it waited.
     async fn asked(runtime: &Runtime, name: &str) -> (String, Option<u32>, Duration) {
         let start = tokio::time::Instant::now();
         let reply = runtime
@@ -2015,7 +2010,7 @@ zones:
         assert_eq!(runtime.status()["cache_prefetches"], 1);
         assert_eq!(runtime.status()["queries"]["cached"], 5);
 
-        // Without prefetch, it ends and is asked as it is.
+        // Without prefetch, it expires and is then asked normally.
         let (runtime, fake) = faked(policy(false, 0, StaleAnswer::OnFailure));
         asked(&runtime, name).await;
         tokio::time::advance(Duration::from_secs(95)).await;
@@ -2042,10 +2037,10 @@ zones:
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
         assert_eq!(fake.asked(), 100 + REFRESHES as u64);
-        // Those with no place were not asked again, and are not counted as such.
+        // Those without a slot weren't refreshed, and aren't counted as refreshed.
         assert_eq!(runtime.status()["cache_prefetches"], REFRESHES as u64);
         tokio::time::sleep(Duration::from_secs(11)).await;
-        // Those not asked then may be asked once those are done.
+        // Those not refreshed then may be once the others are done.
         assert_eq!(asked(&runtime, &names[99]).await.2, Duration::ZERO);
         tokio::time::sleep(Duration::from_millis(1)).await;
         assert_eq!(fake.asked(), 100 + REFRESHES as u64 + 1);
@@ -2089,7 +2084,7 @@ zones:
         );
         assert_eq!(status["cache_stale_entries"], 1);
 
-        // Past keep, it is gone, and the failure is told.
+        // After keep, it is gone, and the failure is returned.
         let (runtime, fake) = faked(policy(true, 3600, StaleAnswer::OnFailure));
         fake.set(Says::Address(60), Duration::from_millis(50));
         asked(&runtime, name).await;
@@ -2147,7 +2142,7 @@ zones:
         assert_eq!((said.as_str(), ttl), ("NoError [A 203.0.113.2]", Some(60)));
         assert_eq!(runtime.status()["cache_stale_answers"]["at_once"], 2);
 
-        // When asking again fails, the stale answer stays, and is asked again later.
+        // When a refresh fails, the stale answer stays, and is refreshed again later.
         tokio::time::advance(Duration::from_secs(61)).await;
         fake.set(Says::Nothing, Duration::from_millis(50));
         assert_eq!(asked(&runtime, name).await.1, Some(30));

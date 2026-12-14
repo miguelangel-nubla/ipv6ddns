@@ -1,28 +1,27 @@
-//! The frames of the native API: plain, or over Noise, with the handshake that starts the
-//! second.
+//! Native API framing: plain, or encrypted with Noise, including the Noise handshake.
 
 use std::io;
 
 use snow::TransportState;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// The pattern of Noise ESPHome speaks, and what both sides say before anything else.
+/// ESPHome's Noise pattern, and the prologue both sides use.
 const PATTERN: &str = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
 const PROLOGUE: &[u8] = b"NoiseAPIInit\x00\x00";
-/// The first byte of a frame: of a plain one, and of one over Noise.
+/// The first byte of a plain frame, and of a Noise frame.
 const PLAIN: u8 = 0x00;
 const NOISE: u8 = 0x01;
-/// The longest message taken: what Home Assistant sends is far less.
+/// The longest message accepted; Home Assistant's are far shorter.
 const LONGEST: usize = 65535;
 
-/// Why a connection is not taken.
+/// Why a connection is refused.
 #[derive(Debug)]
 pub enum Refused {
-    /// It ended, or sent what is no frame.
+    /// It closed, or sent something that isn't a frame.
     Broken(io::Error),
-    /// It speaks plainly, and the device has a key.
+    /// It is unencrypted, but the device has a key.
     NeedsEncryption,
-    /// It speaks over Noise with another key than the device's, or the device has none.
+    /// It uses Noise with a different key, or the device has none.
     WrongKey,
 }
 
@@ -36,7 +35,7 @@ fn broken(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, what.to_string())
 }
 
-/// How a connection speaks, once it is taken.
+/// How an accepted connection communicates.
 pub enum Mode {
     Plain,
     Noise(Box<TransportState>),
@@ -51,7 +50,7 @@ async fn read_varint<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<u64> {
             return Ok(value);
         }
     }
-    Err(broken("a number of a frame is too long"))
+    Err(broken("a varint in a frame is too long"))
 }
 
 fn varint(mut value: u64, out: &mut Vec<u8>) {
@@ -62,7 +61,7 @@ fn varint(mut value: u64, out: &mut Vec<u8>) {
     out.push(value as u8);
 }
 
-/// The rest of a frame over Noise, after its first byte: its length, and that many bytes.
+/// The rest of a Noise frame after its first byte: its length, then that many bytes.
 async fn noise_rest<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Vec<u8>> {
     let length = usize::from(reader.read_u16().await?);
     let mut data = vec![0u8; length];
@@ -78,13 +77,13 @@ async fn noise_frame<W: AsyncWrite + Unpin>(writer: &mut W, data: &[u8]) -> io::
     writer.write_all(&frame).await
 }
 
-/// Takes a connection: tells how it speaks, and does the handshake of Noise.
+/// Accepts a connection: detects plain or Noise, and performs the Noise handshake.
 ///
-/// - With a key, only a connection over Noise with that key is taken.
-/// - Without one, as before Home Assistant gave it, a plain one is, and one over Noise with
-///   a key of zeros when the device may be given its key.
+/// - With a key, only a Noise connection using that key is accepted.
+/// - Without one, as before Home Assistant provides it, a plain connection is accepted, and a
+///   Noise one with an all-zero key when the device may be given its key.
 ///
-/// It returns how the connection speaks, and whether its client has the device's key.
+/// It returns how the connection communicates, and whether the client has the device's key.
 pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut S,
     name: &str,
@@ -101,16 +100,16 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
     match (first, key) {
         (PLAIN, None) => Ok((Mode::Plain, false)),
         (PLAIN, Some(_)) => {
-            // As a device with a key answers: its client learns that it needs one.
+            // Answer as a device with a key does, so the client learns it needs one.
             let _ = noise_frame(stream, &reject("Bad indicator byte")).await;
             Err(Refused::NeedsEncryption)
         }
         (NOISE, key) => {
-            // The client's hello, which is empty, and then the first message of the handshake.
+            // The client's empty hello, then the first handshake message.
             let _hello = noise_rest(stream).await?;
             if stream.read_u8().await? != NOISE {
                 return Err(Refused::Broken(broken(
-                    "the handshake is no frame of Noise",
+                    "the handshake is not a Noise frame",
                 )));
             }
             let message = noise_rest(stream).await?;
@@ -120,8 +119,8 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
             hello.extend_from_slice(mac.as_bytes());
             hello.push(0);
             noise_frame(stream, &hello).await?;
-            // A device that waits for its key is spoken to with a key of zeros, so that the key
-            // it is given is not sent in the clear: whoever does has no key, and is not trusted.
+            // A device waiting for its key uses an all-zero key, so the key it receives isn't sent
+            // in the clear. Such a client has no real key, and isn't trusted.
             let zeros = [0u8; 32];
             let (spoken, trusted) = match key {
                 Some(key) => (Some(key), true),
@@ -136,8 +135,8 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
                     .ok()?
                     .build_responder()
                     .ok()?;
-                // A payload that doesn't fit is an error of snow's, not a panic, and the
-                // reply is the ephemeral key and a tag, 48 bytes.
+                // A payload that doesn't fit is an error from snow, not a panic; the reply is the
+                // ephemeral key and a tag, 48 bytes.
                 let mut payload = [0u8; 128];
                 noise.read_message(message.get(1..)?, &mut payload).ok()?;
                 let mut reply = [0u8; 128];
@@ -157,21 +156,21 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
             Ok((Mode::Noise(Box::new(transport)), trusted))
         }
         _ => Err(Refused::Broken(broken(
-            "the first byte is of no kind of frame",
+            "the first byte is not a known frame type",
         ))),
     }
 }
 
-/// A frame as it is read, before what it has is known.
+/// A frame as read, before its content is decoded.
 pub enum Raw {
-    /// A plain one: the type of its message, and the message.
+    /// A plain frame: its message type and the message.
     Plain(u32, Vec<u8>),
-    /// One over Noise, still encrypted.
+    /// A Noise frame, still encrypted.
     Sealed(Vec<u8>),
 }
 
-/// Reads the next frame. `started` is whether the first byte of a plain frame was read
-/// already, as of the first one, whose byte told how the connection speaks.
+/// Reads the next frame. `started` is whether a plain frame's first byte was already read,
+/// as for the first frame, whose first byte revealed the connection type.
 pub async fn read<R: AsyncRead + Unpin>(
     reader: &mut R,
     plain: bool,
@@ -179,25 +178,25 @@ pub async fn read<R: AsyncRead + Unpin>(
 ) -> io::Result<Raw> {
     if !plain {
         if reader.read_u8().await? != NOISE {
-            return Err(broken("a frame is not of Noise"));
+            return Err(broken("a frame is not a Noise frame"));
         }
         return Ok(Raw::Sealed(noise_rest(reader).await?));
     }
     if !started && reader.read_u8().await? != PLAIN {
-        return Err(broken("a frame is not plain"));
+        return Err(broken("a frame is not a plaintext frame"));
     }
     let length = usize::try_from(read_varint(reader).await?)
         .ok()
         .filter(|length| *length <= LONGEST)
         .ok_or_else(|| broken("a message is too long"))?;
     let kind = u32::try_from(read_varint(reader).await?)
-        .map_err(|_| broken("a message's type is no type"))?;
+        .map_err(|_| broken("a message's type is out of range"))?;
     let mut data = vec![0u8; length];
     reader.read_exact(&mut data).await?;
     Ok(Raw::Plain(kind, data))
 }
 
-/// The message of a frame: its type, and its bytes.
+/// A frame's message: its type and its bytes.
 pub fn open(raw: Raw, mode: &mut Mode) -> io::Result<(u32, Vec<u8>)> {
     match (raw, mode) {
         (Raw::Plain(kind, data), _) => Ok((kind, data)),
@@ -218,11 +217,11 @@ pub fn open(raw: Raw, mode: &mut Mode) -> io::Result<(u32, Vec<u8>)> {
                     .to_vec(),
             ))
         }
-        (Raw::Sealed(_), Mode::Plain) => Err(broken("a frame of Noise on a plain connection")),
+        (Raw::Sealed(_), Mode::Plain) => Err(broken("a Noise frame on a plaintext connection")),
     }
 }
 
-/// A message as a frame, ready to be sent.
+/// A message framed, ready to send.
 pub fn seal(kind: u32, data: &[u8], mode: &mut Mode) -> io::Result<Vec<u8>> {
     match mode {
         Mode::Plain => {
@@ -233,7 +232,8 @@ pub fn seal(kind: u32, data: &[u8], mode: &mut Mode) -> io::Result<Vec<u8>> {
             Ok(frame)
         }
         Mode::Noise(noise) => {
-            let kind = u16::try_from(kind).map_err(|_| broken("a message's type is no type"))?;
+            let kind =
+                u16::try_from(kind).map_err(|_| broken("a message's type is out of range"))?;
             let length = u16::try_from(data.len()).map_err(|_| broken("a message is too long"))?;
             let mut plain = kind.to_be_bytes().to_vec();
             plain.extend_from_slice(&length.to_be_bytes());
@@ -258,7 +258,7 @@ pub fn seal(kind: u32, data: &[u8], mode: &mut Mode) -> io::Result<Vec<u8>> {
 pub(crate) mod testing {
     use super::*;
 
-    /// The other side: a client that speaks over Noise with a key, as Home Assistant does.
+    /// The other side: a client using Noise with a key, as Home Assistant does.
     pub async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
         stream: &mut S,
         key: &[u8; 32],
@@ -341,7 +341,7 @@ mod tests {
 
     #[tokio::test]
     async fn another_key_a_plain_connection_and_a_device_without_a_key_are_told_apart() {
-        // Another key than the device's.
+        // A different key from the device's.
         let (mut client, mut device) = tokio::io::duplex(4096);
         let served = tokio::spawn(async move {
             accept(
@@ -360,7 +360,7 @@ mod tests {
         );
         assert!(matches!(served.await.unwrap(), Some(Refused::WrongKey)));
 
-        // A plain connection to a device with a key: it is told that it needs one.
+        // A plain connection to a device with a key is told it needs one.
         let (mut client, mut device) = tokio::io::duplex(4096);
         let served = tokio::spawn(async move {
             accept(
@@ -384,7 +384,7 @@ mod tests {
             Some(Refused::NeedsEncryption)
         ));
 
-        // A device without a key yet takes a plain one, whose first byte is read already.
+        // A device without a key yet accepts a plain one, whose first byte was already read.
         let (mut client, mut device) = tokio::io::duplex(4096);
         let mut mode = Mode::Plain;
         client
@@ -403,7 +403,7 @@ mod tests {
             (300, vec![1, 2, 3]),
             "a type and a length of more than a byte"
         );
-        // And over Noise it is refused: there is no key to speak with.
+        // A Noise one is refused: there is no key to use.
         let (mut client, mut device) = tokio::io::duplex(4096);
         let served = tokio::spawn(async move {
             accept(&mut device, "ipv6ddns", "02:11:22:33:44:55", None, false)
@@ -412,7 +412,7 @@ mod tests {
         });
         assert!(connect(&mut client, &KEY).await.is_err());
         assert!(matches!(served.await.unwrap(), Some(Refused::WrongKey)));
-        // One that may be given its key is spoken to with a key of zeros, by one it doesn't
+        // One that may be given its key accepts an all-zero key, from a client it doesn't
         // trust.
         let (mut client, mut device) = tokio::io::duplex(4096);
         let served = tokio::spawn(async move {
@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(served.await.unwrap(), Some(false));
     }
 
-    /// What `read` makes of these bytes, of a plain connection whose first byte was not read.
+    /// What `read` makes of these bytes on a plain connection whose first byte wasn't read.
     async fn plain(bytes: &[u8]) -> io::Result<(u32, Vec<u8>)> {
         match read(&mut &bytes[..], true, false).await? {
             Raw::Plain(kind, data) => Ok((kind, data)),
@@ -458,7 +458,7 @@ mod tests {
         );
     }
 
-    /// Both sides of a connection over Noise with the key.
+    /// Both sides of a Noise connection with the key.
     async fn both() -> (Mode, Mode) {
         let (mut client, mut device) = tokio::io::duplex(4096);
         let served = tokio::spawn(async move {
@@ -483,7 +483,7 @@ mod tests {
             assert!(read(&mut &cut[..], false, false).await.is_err(), "{cut:?}");
         }
 
-        // A first byte of no kind of frame.
+        // A first byte that starts no kind of frame.
         let (mut client, mut device) = tokio::io::duplex(4096);
         client.write_all(&[2, 0, 0]).await.unwrap();
         let refused = accept(
@@ -497,7 +497,7 @@ mod tests {
         .err()
         .unwrap();
         assert!(matches!(refused, Refused::Broken(_)));
-        // A second frame of the handshake that is not of Noise.
+        // A second handshake frame that isn't a Noise frame.
         let (mut client, mut device) = tokio::io::duplex(4096);
         client.write_all(&[NOISE, 0, 0, PLAIN, 0, 0]).await.unwrap();
         let refused = accept(
@@ -512,16 +512,16 @@ mod tests {
         .unwrap();
         assert!(matches!(refused, Refused::Broken(_)));
 
-        // What is too long for a frame of Noise is not sealed.
+        // A message too long for a Noise frame isn't sealed.
         let (mut client, mut device) = both().await;
         assert!(seal(7, &vec![0; 65536], &mut client).is_err());
         assert!(seal(0x10000, b"hello", &mut client).is_err());
-        // Nothing was sealed: what is sealed next is the next the device opens.
+        // Nothing was sealed, so the next sealed message is the next one the device opens.
         let frame = seal(7, b"hello", &mut client).unwrap();
         let raw = read(&mut &frame[..], false, false).await.unwrap();
         assert_eq!(open(raw, &mut device).unwrap(), (7, b"hello".to_vec()));
 
-        // A message shorter than it says.
+        // A message shorter than its stated length.
         let Mode::Noise(noise) = &mut client else {
             panic!()
         };
@@ -538,8 +538,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_noise_frame_said_again_or_out_of_turn_is_an_error() {
-        // Each frame is opened with the next nonce, so one heard again, or before the one
-        // that came first, does not open.
+        // Each frame opens with the next nonce, so a replayed or reordered frame doesn't
+        // open.
         let (mut client, mut device) = both().await;
         seal(7, b"first", &mut client).unwrap();
         let second = seal(7, b"second", &mut client).unwrap();

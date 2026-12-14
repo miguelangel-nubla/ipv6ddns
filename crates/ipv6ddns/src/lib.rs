@@ -12,6 +12,7 @@ pub mod dns;
 pub mod encrypted;
 pub mod events;
 pub mod explain;
+mod files;
 pub mod flags;
 pub mod forward;
 pub mod insight;

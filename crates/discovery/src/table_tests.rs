@@ -85,12 +85,12 @@ fn both() -> Config {
     }
 }
 
-/// A table, and a time long enough after the clock's start for sightings of the past.
+/// A table, and a time long enough after the clock's start to allow sightings in the past.
 fn table() -> (Table, Instant) {
     (Table::new(both()), Instant::now() + HOUR * 24)
 }
 
-/// Lets the time pass until `until`, doing what comes due at its own time.
+/// Advances time until `until`, doing whatever falls due at its own time.
 fn run(table: &mut Table, until: Instant) -> Effects {
     let mut all = Effects::default();
     while let Some(at) = table.next_deadline().filter(|at| *at <= until) {
@@ -187,7 +187,7 @@ fn an_address_seen_again_stays_and_is_not_asked_for() {
     let again = t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(2000));
     assert!(!again.changed, "the same record seen again is no change");
     assert!(again.notices.is_empty());
-    // Past the first sighting's probes and its end: nothing, as the second moved them.
+    // Past the first sighting's probes and end: nothing, since the second moved them.
     let effects = run(&mut t, now + secs(4399));
     assert_eq!(probes(&effects), 0);
     assert!(!effects.changed);
@@ -250,8 +250,8 @@ fn a_family_the_table_does_not_take_is_left_out() {
 
 #[test]
 fn an_ipv4_address_told_is_kept_by_default() {
-    // Whether the discovery looks for IPv4 hosts itself or not, what tells one is kept: a
-    // router's neighbors, and the names of a DHCP server.
+    // Whether or not the discovery looks for IPv4 hosts itself, what other sources report is kept:
+    // a router's neighbors, and a DHCP server's names.
     let mut t = Table::new(Config::default());
     let now = Instant::now() + HOUR;
     assert!(
@@ -327,7 +327,7 @@ fn a_lease_finds_nobody_and_keeps_nothing() {
         origins(&mut t, mac(1), "192.168.1.10"),
         ["ndp:answered on eth0", "reported by router from leases"]
     );
-    // The lease is told again and again, and the address goes all the same.
+    // The lease is reported again and again, and the address goes anyway.
     t.apply(
         seen(mac(1), "192.168.1.10", lease("router")),
         now + secs(3500),
@@ -475,7 +475,7 @@ fn an_address_a_router_no_longer_lists_goes_at_once_whatever_else_saw_it() {
         origins(&mut t, mac(9), "2001:db8::9"),
         ["reported by router from addresses", "ndp:answered on eth0"]
     );
-    // Another router's word, or the listing of another MAC, changes nothing.
+    // Another router's report, or a listing for another MAC, changes nothing.
     assert!(
         !t.apply(unlisted(mac(9), "2001:db8::9", "other"), now)
             .changed
@@ -497,7 +497,7 @@ fn an_address_a_router_no_longer_lists_goes_at_once_whatever_else_saw_it() {
 
 #[test]
 fn an_address_another_router_lists_at_the_same_mac_stays() {
-    // A virtual MAC of VRRP: the old master no longer lists the address, the new one does.
+    // A VRRP virtual MAC: the old master no longer lists the address, the new one does.
     let (mut t, now) = table();
     t.apply(seen(mac(11), "2001:db8::1", addresses("old")), now);
     t.apply(
@@ -565,7 +565,7 @@ fn an_address_moves_to_the_mac_that_showed_it_last_on_a_link() {
     );
     assert!(has(&mut t, mac(2), "2001:db8::1"));
 
-    // Its last address moves too: the host is gone, and the name of its MAC waits for it.
+    // Its last address moves too: the host is gone, and its MAC's name waits for it.
     t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + secs(61));
     assert!(!t.snapshot().hosts.contains_key(&mac(1)));
     assert!(names(&mut t, mac(2)).is_empty(), "the name is of the MAC");
@@ -578,7 +578,7 @@ fn an_address_moves_only_where_it_was_seen() {
     let (mut t, now) = table();
     t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
     t.apply(seen(mac(1), "2001:db8::1", neighbors("router")), now);
-    // Another link says nothing of this one, nor of the router's table.
+    // Another link says nothing about this one, nor about the router's table.
     let effects = t.apply(seen(mac(2), "2001:db8::1", ndp(1)), now + secs(60));
     assert!(
         !effects
@@ -661,7 +661,7 @@ fn a_sighting_older_than_the_move_is_left_out() {
         now + secs(100),
     );
     assert!(!has(&mut t, mac(1), "2001:db8::1"));
-    // The table read again lists the MAC the address left, as seen before it moved.
+    // The table, read again, lists the MAC the address left, as seen before it moved.
     let effects = t.apply(
         seen_ago(mac(1), "2001:db8::1", neighbors("router"), secs(50)),
         now + secs(120),
@@ -707,7 +707,7 @@ fn an_address_that_goes_back_and_forth_is_told_once_in_a_while() {
         }));
     }
     assert_eq!(warned, [false, true, false, false, false, false, false]);
-    // And again once that while passed.
+    // And again once that time has passed.
     let effects = t.apply(seen(mac(1), "192.168.1.10", ndp(0)), now + secs(700));
     assert!(effects.notices.iter().any(|n| matches!(
         n,
@@ -741,13 +741,13 @@ fn a_hint_of_a_known_address_is_a_record_at_once() {
         origins(&mut t, mac(1), "2001:db8::1"),
         ["ndp:answered on eth0", "mdns:announced on eth0"]
     );
-    // Of another MAC than the one that has it: nothing.
+    // From a MAC other than the one that has it: nothing.
     let effects = t.apply(
         hint(0, "2001:db8::1", Protocol::Dhcp, Way::Heard, Some(mac(2))),
         now + secs(6),
     );
     assert!(!effects.changed);
-    // It keeps the address, as any record of a protocol.
+    // It keeps the address, like any protocol record.
     assert_eq!(
         t.snapshot().hosts[&mac(1)].addresses[&ip("2001:db8::1")].expires,
         Some(now + secs(5) + HOUR)
@@ -823,7 +823,7 @@ fn a_hint_waits_for_the_mac_and_asks_for_it_once() {
             "ssdp:answered on eth0"
         ]
     );
-    // The one of another MAC waited on, for that MAC.
+    // The one for another MAC kept waiting, for that MAC.
     t.apply(seen(mac(2), "2001:db8::1", ndp(0)), now + secs(3));
     assert_eq!(
         origins(&mut t, mac(2), "2001:db8::1"),
@@ -868,7 +868,7 @@ fn hints_made_up_fill_no_more_than_their_share() {
         );
     }
     assert_eq!(t.hints[&(eth(0), ip("2001:db8::1"))].len(), HINTS_EACH);
-    // Once they waited too long, others take their place.
+    // Once they have waited too long, others take their place.
     let effects = t.apply(
         hint(0, "2001:db8:1::1", Protocol::Mdns, Way::Announced, None),
         now + secs(11),
@@ -1002,8 +1002,8 @@ fn a_name_withdrawn_goes_at_once_unless_another_says_it() {
     assert_eq!(names(&mut t, mac(1)), ["nas"], "mDNS still says it");
     assert!(!t.apply(unnamed("nas"), now + secs(2)).changed);
 
-    // A name kept for an address no host has yet is withdrawn too, and one said from an
-    // address that waits for its MAC.
+    // A name kept for an address no host has yet is withdrawn too, and so is one said from an
+    // address still waiting for its MAC.
     t.apply(
         named("phone", dhcp.clone(), Whose::Address(ip("2001:db8::2"))),
         now + secs(3),
@@ -1046,7 +1046,7 @@ fn a_goodbye_takes_the_name_from_its_host_alone() {
     let (mut t, now) = table();
     t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
     t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
-    // Two devices that say one name, as two of a kind that came with the same.
+    // Two devices with one name, such as two of the same model with the same default.
     t.apply(named("printer", mdns(0), sender("2001:db8::1")), now);
     t.apply(named("printer", mdns(0), sender("2001:db8::2")), now);
     t.apply(named("printer", router_lease(), Whose::Mac(mac(2))), now);
@@ -1090,8 +1090,8 @@ fn of(from: &str, about: &str) -> Whose {
 
 #[test]
 fn a_goodbye_of_one_address_keeps_the_name_of_the_others() {
-    // A phone with a link-local and a ULA address, both named iphone.local, as one message
-    // says: it drops its ULA, saying goodbye to that record from it, and keeps its name.
+    // A phone with a link-local and a ULA address, both named iphone.local in one message: it drops
+    // its ULA, saying goodbye to that record, and keeps its name.
     let (mut t, now) = table();
     t.apply(seen(mac(1), "fe80::1", ndp(0)), now);
     t.apply(seen(mac(1), "fd00::1", ndp(0)), now);
@@ -1105,7 +1105,7 @@ fn a_goodbye_of_one_address_keeps_the_name_of_the_others() {
     assert!(!effects.changed && effects.notices.is_empty());
     assert_eq!(names(&mut t, mac(1)), ["iphone"], "no flap");
 
-    // The last address it was said of says goodbye: the name goes at once.
+    // The last address it named says goodbye: the name goes at once.
     let effects = t.apply(
         lasting("iphone", sender("fe80::1"), Duration::ZERO),
         now + secs(751),
@@ -1139,7 +1139,7 @@ fn a_host_that_leaves_says_goodbye_to_every_address_and_its_name_goes() {
     );
     assert!(names(&mut t, mac(1)).is_empty());
 
-    // An address the host no longer has keeps nothing: a goodbye of the one left takes it.
+    // An address the host no longer has keeps nothing: a goodbye for the remaining one removes it.
     t.apply(
         named("nas", mdns(0), of("fe80::1", "fe80::1")),
         now + secs(2),
@@ -1163,7 +1163,7 @@ fn a_host_that_renames_itself_has_its_new_name_at_once() {
     t.apply(seen(mac(1), "fd00::1", ndp(0)), now);
     t.apply(named("iphone", mdns(0), of("fe80::1", "fe80::1")), now);
     t.apply(named("iphone", mdns(0), of("fe80::1", "fd00::1")), now);
-    // Renamed: goodbye to the old name's records, the new name's said.
+    // Renamed: goodbye to the old name's records, and the new name announced.
     for about in ["fe80::1", "fd00::1"] {
         t.apply(
             lasting("iphone", of("fe80::1", about), Duration::ZERO),
@@ -1186,7 +1186,8 @@ fn a_name_lasts_as_long_as_its_claim_says() {
     t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
     t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
     t.apply(lasting("nas", Whose::Mac(mac(1)), secs(120)), now);
-    // A zero from a DNS server is no goodbye: it is told as a second, which is kept a minute.
+    // A zero TTL from a DNS server isn't a goodbye: it counts as one second, which is kept for a
+    // minute.
     t.apply(lasting("tv", Whose::Mac(mac(2)), secs(1)), now);
     let expires = |t: &mut Table, m: Mac| {
         t.snapshot().hosts[&m]
@@ -1201,7 +1202,7 @@ fn a_name_lasts_as_long_as_its_claim_says() {
     assert_eq!(effects.notices.len(), 2, "{:?}", effects.notices);
     assert!(names(&mut t, mac(1)).is_empty() && names(&mut t, mac(2)).is_empty());
 
-    // One without a lifetime of its own lasts the table's, and the latest claim says.
+    // One without its own lifetime lasts the table's, and the latest claim decides.
     t.apply(named("nas", mdns(0), Whose::Mac(mac(1))), now + secs(200));
     assert_eq!(expires(&mut t, mac(1)), Some(now + secs(200) + HOUR));
     t.apply(
@@ -1249,7 +1250,7 @@ fn a_name_of_a_mac_expires_after_its_lifetime_unless_it_is_said_again() {
     let (mut t, now) = table();
     t.apply(named("nas", router_lease(), Whose::Mac(mac(1))), now);
     t.apply(named("tv", router_lease(), Whose::Mac(mac(2))), now);
-    // Said again by the same: its lifetime starts again.
+    // Said again by the same source: its lifetime restarts.
     t.apply(
         named("tv", router_lease(), Whose::Mac(mac(2))),
         now + secs(3000),
@@ -1288,7 +1289,7 @@ fn the_names_kept_are_no_more_than_their_most() {
             at,
         );
         if n == 200 {
-            // The host's name is said again: it is not among the oldest.
+            // The host's name is said again: it isn't among the oldest.
             t.apply(named("h1", router_lease(), Whose::Mac(of(1))), at);
         }
     }
@@ -1316,10 +1317,10 @@ fn a_name_of_an_address_is_of_the_host_that_has_it_alone() {
     );
     t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(60));
     assert_eq!(names(&mut t, mac(1)), ["nas"]);
-    // Another host has it too, on another link: neither is named by it.
+    // Another host has it too, on another link: neither gets the name from it.
     t.apply(seen(mac(2), "2001:db8::1", ndp(1)), now + secs(61));
     assert!(names(&mut t, mac(1)).is_empty() && names(&mut t, mac(2)).is_empty());
-    // It moves to the other on this link: it is the other's now.
+    // It moves to the other host on this link: it is the other's now.
     t.apply(seen(mac(2), "2001:db8::1", ndp(0)), now + secs(62));
     assert!(!has(&mut t, mac(1), "2001:db8::1"));
     assert_eq!(names(&mut t, mac(2)), ["nas"]);
@@ -1337,12 +1338,12 @@ fn a_name_said_of_anothers_address_names_nobody() {
         about: ip(about),
         via,
     };
-    // A proxy's record of another host.
+    // A proxy's record for another host.
     t.apply(
         named("other", mdns(0), sender("2001:db8::1", "2001:db8::2", None)),
         now,
     );
-    // Sent from another MAC than the one that has the address.
+    // Sent from a MAC other than the one that has the address.
     t.apply(
         named(
             "forged",
@@ -1482,7 +1483,7 @@ fn a_service_is_its_senders_and_waits_for_its_mac() {
     );
     t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now + secs(1));
     assert_eq!(services(&mut t, mac(2)), ["_esphomelib._tcp Kitchen:6053"]);
-    // Said again, with another port: the one service, as now said.
+    // Said again with another port: the same service, as now announced.
     assert!(
         t.apply(offer("2001:db8::2", "kitchen", 6054, None), now + secs(2))
             .changed
@@ -1513,7 +1514,7 @@ fn a_pointers_goodbye_takes_a_service_named_beyond_ascii() {
     let (mut t, now) = table();
     t.apply(seen(mac(2), "2001:db8::2", ndp(0)), now);
     t.apply(offer("2001:db8::2", "Salón", 6053, Some(secs(4500))), now);
-    // A pointer alone says the instance as a name's text: `?` for each byte beyond ASCII.
+    // A pointer alone gives the instance as name text: `?` for each non-ASCII byte.
     assert!(
         t.apply(
             offer("2001:db8::2", "sal??n", 0, Some(Duration::ZERO)),
@@ -1613,7 +1614,7 @@ fn how_an_address_was_found_is_said_in_a_few_words_each_once() {
 
 #[test]
 fn a_name_said_again_is_of_the_addresses_its_host_still_has() {
-    // A phone that goes through a temporary address after another, and says its name of each.
+    // A phone that cycles through temporary addresses, naming itself on each.
     let (mut t, now) = table();
     t.apply(seen(mac(1), "fe80::1", ndp(0)), now);
     t.apply(named("iphone", mdns(0), of("fe80::1", "fe80::1")), now);
@@ -1640,20 +1641,20 @@ fn a_name_said_again_is_of_the_addresses_its_host_still_has() {
 fn addresses_made_up_fill_no_more_than_their_share() {
     let (mut t, now) = table();
     t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now);
-    // One host that says it has address after address.
+    // One host that claims address after address.
     for i in 0..ADDRESSES_EACH as u32 + 10 {
         let address = format!("2001:db8:1::{:x}:{:x}", i >> 16, i & 0xffff);
         t.apply(seen(mac(2), &address, ndp(0)), now);
     }
     assert_eq!(t.hosts[&mac(2)].addresses.len(), ADDRESSES_EACH);
-    // Hosts made up by the thousand, each with an address of its own.
+    // Hosts made up by the thousand, each with its own address.
     for i in 0..ADDRESSES_MOST as u32 {
         let m = Mac::new([0x02, 0, (i >> 16) as u8, (i >> 8) as u8, i as u8, 1]);
         let address = format!("2001:db8:2::{:x}:{:x}", i >> 16, i & 0xffff);
         t.apply(seen(m, &address, ndp(0)), now);
     }
     assert_eq!(t.by_ip.len(), ADDRESSES_MOST);
-    // What was there stays, and is seen again; a new one is not taken.
+    // What was there stays, and is refreshed; a new one isn't taken.
     t.apply(seen(mac(1), "2001:db8::1", ndp(0)), now + secs(1));
     assert!(has(&mut t, mac(1), "2001:db8::1"));
     t.apply(seen(mac(3), "2001:db8::3", ndp(0)), now + secs(1));
@@ -1683,7 +1684,7 @@ fn an_address_that_goes_between_two_macs_leaves_few_entries_in_the_queue() {
         );
     }
     assert!(t.deadlines.len() < 2048, "{}", t.deadlines.len());
-    // What is left still comes due: the address goes after its lifetime.
+    // What is left still falls due: the address goes after its lifetime.
     run(&mut t, now + HOUR * 2);
     assert!(t.hosts.is_empty() && t.deadlines.is_empty());
 }
@@ -1693,7 +1694,7 @@ fn network(text: &str) -> Network {
     Network::new(address.parse().unwrap(), length.parse().unwrap()).unwrap()
 }
 
-/// An advertisement on eth0 from `from`, of networks with their valid and preferred seconds.
+/// An advertisement on eth0 from `from`, of prefixes with their valid and preferred seconds.
 fn advertised(from: &str, m: Option<Mac>, networks: &[(&str, Option<u64>, u64)]) -> Event {
     Event::Advertised(Advertisement {
         on: eth(0),
@@ -1714,7 +1715,7 @@ fn advertised(from: &str, m: Option<Mac>, networks: &[(&str, Option<u64>, u64)])
     })
 }
 
-/// The networks, each with who tells of it.
+/// The networks, each with who reports it.
 fn prefixes(table: &mut Table) -> Vec<String> {
     table
         .snapshot()
@@ -1756,8 +1757,8 @@ fn a_router_advertisement_tells_a_network_and_its_router_is_a_host() {
     assert!(snapshot.prefix_of(ip("2001:db8:2::9")).is_none());
     assert!(snapshot.prefix_of(ip("192.168.1.9")).is_none());
 
-    // Said again, nothing comes or goes; and it stays two hours after it was last heard,
-    // whatever its lifetime.
+    // Said again, nothing comes or goes; and it stays two hours after it was last heard, whatever
+    // its lifetime.
     let before = snapshot.generation;
     let again = t.apply(
         advertised(
@@ -1801,7 +1802,7 @@ fn a_router_that_tells_no_mac_is_the_host_that_has_its_address_on_that_link() {
     let told = &snapshot.prefixes[&network("2001:db8:1::/64")].told[0];
     assert_eq!(snapshot.router(told), None);
     t.apply(seen(mac(1), "fe80::1", ndp(0)), now);
-    // The same address on another link is another router's.
+    // The same address on another link is another router.
     t.apply(seen(mac(2), "fe80::1", ndp(1)), now);
     let snapshot = t.snapshot();
     assert_eq!(snapshot.router(told), Some(mac(1)));
@@ -1823,7 +1824,7 @@ fn a_network_is_on_its_way_out_when_no_longer_preferred_or_taken_back() {
             "fd00:1::/64: advertised by fe80::1 on eth0",
         ]
     );
-    // No longer preferred: something of it changed.
+    // No longer preferred: something about it changed.
     let effects = t.apply(
         advertised("fe80::1", Some(mac(1)), &[("fd00:1::/64", Some(3600), 0)]),
         now + secs(1),
@@ -1836,9 +1837,9 @@ fn a_network_is_on_its_way_out_when_no_longer_preferred_or_taken_back() {
         panic!("not advertised");
     };
     assert_eq!(*preferred, Some(now + secs(1)));
-    // Taken back by one router, whatever preferred time it says with it: it is kept, as the
-    // hosts keep their addresses of it, and is no longer preferred. The other router prefers
-    // the first network still, so that one is not on its way out.
+    // Withdrawn by one router, whatever preferred time it gives: it is kept, as hosts keep their
+    // addresses in it, and is no longer preferred. The other router still prefers the first
+    // network, so that one isn't on its way out.
     t.apply(seen(mac(5), "2001:db8:1::5", ndp(0)), now + secs(2));
     t.apply(seen(mac(5), "fd00:1::5", ndp(0)), now + secs(2));
     t.apply(
@@ -1878,8 +1879,8 @@ fn a_network_is_on_its_way_out_when_no_longer_preferred_or_taken_back() {
     let addresses = &snapshot.hosts[&mac(5)].addresses;
     assert!(addresses[&ip("fd00:1::5")].deprecated);
     assert!(!addresses[&ip("2001:db8:1::5")].deprecated);
-    // Two hours after it was last taken back, with nothing more heard of it, it goes: an
-    // address a host has of it still is then of no network, and not on its way out.
+    // Two hours after it was last withdrawn, with nothing more heard, it goes: an address a host
+    // still has in it then belongs to no network, and isn't on its way out.
     run(&mut t, taken_back + secs(7199));
     assert!(
         prefixes(&mut t)
@@ -1891,7 +1892,7 @@ fn a_network_is_on_its_way_out_when_no_longer_preferred_or_taken_back() {
         prefixes(&mut t).is_empty(),
         "the other router's ended before"
     );
-    // Advertised again as it was, it is preferred again at once.
+    // Advertised again as before, it is preferred again at once.
     let again = taken_back + secs(7300);
     t.apply(seen(mac(5), "fd00:1::5", ndp(0)), again);
     t.apply(
@@ -1958,7 +1959,7 @@ fn this_machines_addresses_tell_their_networks_until_the_last_in_one_goes() {
     for (address, prefix_len) in [
         ("2001:db8:1::9", 64),
         ("2001:db8:1::a", 64),
-        // No network: of its link alone, an address alone, and IPv4.
+        // No network: link-local, a full-length address, and IPv4.
         ("fe80::9", 64),
         ("2001:db8:2::9", 128),
         ("192.168.1.9", 24),
@@ -1969,7 +1970,7 @@ fn this_machines_addresses_tell_their_networks_until_the_last_in_one_goes() {
     assert_eq!(t.next_deadline(), None, "its own never expire");
     t.apply(gone("2001:db8:1::9"), now);
     assert_eq!(prefixes(&mut t).len(), 1);
-    // With another length it is of another network.
+    // With another length it is in another network.
     t.apply(own("2001:db8:1::a", 56), now);
     assert_eq!(prefixes(&mut t), ["2001:db8:1::/56: own on eth0"]);
     assert!(t.apply(gone("2001:db8:1::a"), now).changed);
@@ -2023,7 +2024,7 @@ fn a_router_lists_its_networks_and_one_it_no_longer_lists_goes_at_once() {
             "2001:db8:2::/64: reported by other on its lan",
         ]
     );
-    // Not listed again, as while its router can't be read, each stays for its lifetime.
+    // Not listed again, as while its router can't be read: each stays for its lifetime.
     run(&mut t, now + HOUR);
     assert_eq!(
         prefixes(&mut t),
@@ -2062,14 +2063,14 @@ fn an_address_is_deprecated_while_no_router_prefers_its_network() {
     let said = |preferred| [("2001:db8:1::/64", Some(7200), preferred)];
     t.apply(advertised("fe80::1", Some(mac(1)), &said(60)), now);
     assert!(!deprecated(&mut t, "2001:db8:1::5"));
-    // The time the router said passes, with nothing heard: the hosts are shown again.
+    // The time the router gave passes with nothing heard: the hosts are shown again.
     let before = t.snapshot().generation;
     run(&mut t, now + secs(61));
     assert!(t.snapshot().generation > before);
     assert!(deprecated(&mut t, "2001:db8:1::5"));
     assert!(!deprecated(&mut t, "2001:db8:2::5"));
     assert!(!deprecated(&mut t, "192.168.1.5"));
-    // Another router prefers it still: it is not on its way out.
+    // Another router still prefers it: it isn't on its way out.
     t.apply(
         advertised("fe80::2", Some(mac(2)), &said(600)),
         now + secs(62),

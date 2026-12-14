@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
-"""Stages the website's pages from the repository's own Markdown.
+"""Stages the website pages from the Markdown in the repository.
 
-docs/ stays the one source: it is written for GitHub, and this copies it to
-site/.build/docs with what only GitHub understands turned into what the site does:
+docs/ stays the single source: it is written for GitHub, and this copies it to
+site/.build/docs, turning what only GitHub understands into what the site does:
 
-- a link out of docs/, as ../README.md or ../tools/release.sh, goes to the site's
-  page of it when it has one, and to the file on GitHub when it has not;
-- a link to a page of docs/ on GitHub, as the Home Assistant app's page has, goes
-  to the site's page;
-- <picture> with a dark source becomes two images, one per color scheme of the
-  site, which has its own switch, apart from the system's;
-- GitHub's alerts, > [!NOTE], become admonitions.
+- a link out of docs/, such as ../README.md or ../tools/release.sh, goes to the site
+  page for it when there is one, and to the file on GitHub otherwise;
+- a link to a docs/ page on GitHub, such as those on the Home Assistant app page, goes
+  to the site page;
+- <picture> with a dark source becomes two images, one per color scheme of the site,
+  which has its own switch, separate from the system setting;
+- GitHub alerts, > [!NOTE], become admonitions.
 
-The pages are docs/ as they are, docs/README.md as documentation.md, a folder's README.md as
-its index.md, the Home
-Assistant app's DOCS.md as home-assistant-app.md, and site/home.md as the home
-page. Run it from anywhere; zensical then builds site/.build/docs.
+The pages are docs/ as it is, docs/README.md as documentation.md, the README.md of each
+folder as its index.md, the DOCS.md of the Home Assistant app as home-assistant-app.md,
+and site/home.md as the home page. Run it from anywhere; zensical then builds
+site/.build/docs.
 """
 
 from __future__ import annotations
@@ -33,17 +33,17 @@ OUT = SITE / ".build" / "docs"
 REPO = "https://github.com/miguelangel-nubla/ipv6ddns"
 BRANCH = "main"
 
-# The repository's files the site has a page for: repository path -> page path.
+# Repository files the site has a page for: repository path -> page path.
 PAGES: dict[str, str] = {
     "README.md": "index.md",
     "docs/README.md": "documentation.md",
     "homeassistant/addon/DOCS.md": "home-assistant-app.md",
 }
 
-# Pages the site makes, of no file of the repository: home.md links to them by these names.
+# Pages the site makes with no file in the repository: home.md links to them by these names.
 SITE_ONLY: set[str] = set()
 
-# What of docs/ is not copied.
+# What in docs/ is not copied.
 SKIP_SUFFIXES = {".report"}
 
 LINK = re.compile(r"(!?\[[^\]]*\]\()([^)\s]+)(\))")
@@ -58,18 +58,18 @@ ALERT_KIND = {"NOTE": "note", "TIP": "tip", "IMPORTANT": "info", "WARNING": "war
 
 
 def page_of(repo_path: str) -> str | None:
-    """The site's page of a repository file, or None when the site has none."""
+    """The site page for a repository file, or None when the site has none."""
     if repo_path in PAGES:
         return PAGES[repo_path]
     if repo_path.startswith("docs/"):
         page = repo_path.removeprefix("docs/")
-        # A folder's README.md is the folder's index page.
+        # The README.md of a folder is its index page.
         return re.sub(r"(^|/)README\.md$", r"\1index.md", page)
     return None
 
 
 def rewrite_target(target: str, source_repo: str, page: str) -> str:
-    """A link's target in source_repo, the repository file, for the site's page."""
+    """The target of a link in source_repo, a repository file, rewritten for the site page."""
     if target.startswith(f"{REPO}/blob/{BRANCH}/"):
         target_repo, _, fragment = target.removeprefix(f"{REPO}/blob/{BRANCH}/").partition("#")
     elif re.match(r"^[a-z]+:|^#|^/", target):
@@ -119,12 +119,12 @@ def convert(text: str, source_repo: str, page: str) -> str:
     return "".join(parts)
 
 
-# Pages made of the code, by cargo xtask reference: their edit is in the code, not in the page.
+# Pages generated from the code by cargo xtask reference: they are edited in the code, not here.
 GENERATED = {"docs/reference/configuration.md", "docs/reference/providers.md"}
 
 
 def with_edit_url(text: str, source_repo: str | None) -> str:
-    """The page with edit_url in its front matter: the file it is made of, for the edit button."""
+    """The page with edit_url in its front matter: the file it is made from, for the edit button."""
     url = "none" if source_repo is None or source_repo in GENERATED else f"{REPO}/edit/{BRANCH}/{source_repo}"
     if text.startswith("---\n"):
         return f"---\nedit_url: {url}\n" + text[4:]
@@ -141,7 +141,7 @@ def stage_page(source_repo: str, page: str, source: Path | None = None, edit: st
 
 
 def fill_compose(home: Path) -> None:
-    """The home page's Compose file: the one of docs/installation.md, so there is one to keep."""
+    """The Compose file for the home page: the one in docs/installation.md, so only one is kept."""
     installation = (ROOT / "docs/installation.md").read_text(encoding="utf-8")
     m = re.search(r"^## With Docker Compose\n.*?^```yaml\n(.*?)^```", installation, re.S | re.M)
     if not m:
@@ -173,13 +173,13 @@ def main() -> int:
             shutil.copy2(file, OUT / page)
 
     stage_page("homeassistant/addon/DOCS.md", PAGES["homeassistant/addon/DOCS.md"])
-    # The home page is written for the site, in the README's place: its links are
-    # the repository's, as if it stood at the top of it.
+    # The home page is written for the site, in place of the README: its links are
+    # repository links, as if it stood at the top of the repository.
     stage_page("README.md", "index.md", SITE / "home.md", edit="site/home.md")
     fill_compose(OUT / "index.md")
 
     shutil.copy2(SITE / "_headers", OUT / "_headers")
-    # The icon as PNG, for what doesn't take SVG: made of docs/images/icon.svg.
+    # The icon as PNG, for what does not take SVG: made from docs/images/icon.svg.
     for size in (32, 180):
         subprocess.run(
             ["rsvg-convert", "-w", str(size), "-h", str(size), "-o", str(OUT / "images" / f"icon-{size}.png"),

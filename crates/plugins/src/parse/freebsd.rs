@@ -1,5 +1,5 @@
-//! A FreeBSD router, as pfSense and OPNsense: its neighbors by `ndp` and `arp`, the leases of
-//! ISC dhcpd, Kea and dnsmasq, and its own addresses by `ifconfig -a`.
+//! A FreeBSD router, such as pfSense or OPNsense: its neighbors from `ndp` and `arp`, the leases of
+//! ISC dhcpd, Kea and dnsmasq, and its own addresses from `ifconfig -a`.
 
 use std::collections::BTreeSet;
 
@@ -16,15 +16,15 @@ const KEA: &str = "--- ipv6ddns kea ---";
 const DNSMASQ: &str = "--- ipv6ddns dnsmasq ---";
 const INTERFACES: &str = "--- ipv6ddns interfaces ---";
 
-/// What is run on the router. A file that is not there is no error: the last command ends
-/// well whatever the others did. Kea's lease file cleanup moves its file to `.1` every hour and
-/// merges what was before into `.completed` and then `.2`, so its file of now has only the
-/// leases given or renewed since: its files are read as Kea itself loads them, the oldest
-/// first, and the last row of an address holds. The interfaces come last: a reader of before
-/// them takes them as dnsmasq's leases, where no line of them is one.
+/// What is run on the router. A missing file is not an error: the last command succeeds whatever
+/// the others did. Kea's lease file cleanup moves its file to `.1` every hour and merges the
+/// previous ones into `.completed` and then `.2`, so the current file has only leases given or
+/// renewed since: the files are read as Kea itself loads them, oldest first, and the last row for
+/// an address wins. The interfaces come last: an older reader takes them as dnsmasq leases, and
+/// none of their lines is one.
 pub const COMMAND: &str = "ndp -an; echo '--- ipv6ddns arp ---'; arp -an; echo '--- ipv6ddns isc ---'; cat /var/dhcpd/var/db/dhcpd.leases 2>/dev/null; echo '--- ipv6ddns kea ---'; cat /var/lib/kea/dhcp4.leases.2 /var/lib/kea/dhcp4.leases.completed /var/lib/kea/dhcp4.leases.1 /var/lib/kea/dhcp4.leases /var/lib/kea/dhcp6.leases.2 /var/lib/kea/dhcp6.leases.completed /var/lib/kea/dhcp6.leases.1 /var/lib/kea/dhcp6.leases /var/db/kea/kea-leases4.csv.2 /var/db/kea/kea-leases4.csv.completed /var/db/kea/kea-leases4.csv.1 /var/db/kea/kea-leases4.csv /var/db/kea/kea-leases6.csv.2 /var/db/kea/kea-leases6.csv.completed /var/db/kea/kea-leases6.csv.1 /var/db/kea/kea-leases6.csv 2>/dev/null; echo '--- ipv6ddns dnsmasq ---'; cat /var/db/dnsmasq.leases 2>/dev/null; echo '--- ipv6ddns interfaces ---'; ifconfig -a; true";
 
-/// Reads what [`COMMAND`] printed.
+/// Parses what [`COMMAND`] printed.
 pub fn read(output: &str) -> Report {
     let part = |text, mark| -> (&str, &str) { str::split_once(text, mark).unwrap_or((text, "")) };
     let (ndp, rest) = part(output, ARP);
@@ -44,26 +44,26 @@ pub fn read(output: &str) -> Report {
     }
 }
 
-/// The router's own addresses, of what [`COMMAND`] printed: none of a router whose command is
-/// of before them.
+/// The router's own addresses, from what [`COMMAND`] printed: `None` for a router whose command
+/// predates them.
 pub fn own(output: &str) -> Option<Vec<Listed>> {
     output
         .split_once(INTERFACES)
         .map(|(_, interfaces)| ifconfig(interfaces))
 }
 
-/// The addresses of `ifconfig -a`, each at its interface's `ether`. An address of CARP, with a
-/// `vhid`, is at CARP's virtual MAC, `00:00:5e:00:01:` and the vhid, while the router is its
-/// master: a backup has it too, and uses it not. Left out: a loopback's, the link-local ones,
-/// which each link has the same of, and those the router doesn't use, `tentative`,
-/// `duplicated` and `detached`.
+/// The addresses of `ifconfig -a`, each at its interface's `ether`. A CARP address, with a `vhid`,
+/// is at CARP's virtual MAC, `00:00:5e:00:01:` plus the vhid, while the router is its master: a
+/// backup has it too, but doesn't use it. Left out: the loopback's, link-local addresses, which
+/// every link has alike, and those the router doesn't use: `tentative`, `duplicated` and
+/// `detached`.
 pub fn ifconfig(text: &str) -> Vec<Listed> {
     struct Interface {
         name: String,
         loopback: bool,
         mac: Option<Mac>,
         masters: BTreeSet<u8>,
-        /// Each with its CARP vhid and the length of its network, of an IPv6 one.
+        /// Each with its CARP vhid, and for IPv6 its network's length.
         addresses: Vec<(std::net::IpAddr, Option<u8>, Option<u8>)>,
     }
     let mut interfaces: Vec<Interface> = Vec::new();
@@ -141,7 +141,7 @@ pub fn ifconfig(text: &str) -> Vec<Listed> {
     found
 }
 
-/// The neighbors of `ndp -an` that the router confirmed lately.
+/// The neighbors of `ndp -an` that the router confirmed recently.
 pub fn ndp(text: &str) -> Vec<Neighbor> {
     confirmed(tables::ndp(text))
 }
@@ -318,7 +318,7 @@ address,hwaddr,hostname,state
         let row = |ip: &str, name: &str, state: u8| {
             format!("{ip},00:11:22:33:44:55,,86400,1800000000,1,0,0,{name},{state}\n")
         };
-        // Before the last cleanup: the tv's lease, and the old one of the phone's address.
+        // Before the last cleanup: the TV's lease, and the old lease of the phone's address.
         std::fs::write(
             folder.join("kea-leases4.csv.2"),
             format!(
@@ -328,7 +328,7 @@ address,hwaddr,hostname,state
             ),
         )
         .unwrap();
-        // Since: the phone renewed, and the printer's lease went.
+        // Since then: the phone renewed, and the printer's lease ended.
         std::fs::write(
             folder.join("kea-leases4.csv.1"),
             format!("{header}{}", row("192.168.1.40", "printer", 0)),

@@ -1,5 +1,5 @@
-//! The name of an address, asked by a pointer question: of every host of the link, by LLMNR
-//! (RFC 4795), or of a DNS server.
+//! An address's name, asked with a PTR query: of every host on the link over LLMNR (RFC 4795), or
+//! of a DNS server.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -9,8 +9,8 @@ pub const LLMNR_PORT: u16 = 5355;
 pub const LLMNR_GROUP_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 252);
 pub const LLMNR_GROUP_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 3);
 
-/// Where LLMNR's question for an address of that family is sent: the group, also for the
-/// question of one host, as a host answers none that is sent to it alone.
+/// Where LLMNR's query for an address of that family is sent: the multicast group, even for a query
+/// to one host, since a host answers no query sent to it alone.
 pub fn llmnr_group(v6: bool) -> SocketAddr {
     if v6 {
         SocketAddr::new(IpAddr::V6(LLMNR_GROUP_V6), LLMNR_PORT)
@@ -19,21 +19,21 @@ pub fn llmnr_group(v6: bool) -> SocketAddr {
     }
 }
 
-/// The question for the name of `ip`. `of_a_server` asks it to find the answer elsewhere when
-/// it doesn't have it.
+/// The query for the name of `ip`. `of_a_server` sets recursion desired, asking the server to look
+/// up an answer it doesn't have.
 pub fn question(id: u16, ip: IpAddr, of_a_server: bool) -> Option<Vec<u8>> {
     let flags = if of_a_server { RECURSION_DESIRED } else { 0 };
     dns::query(id, &dns::reverse_name(ip), TYPE_PTR, flags)
 }
 
-/// What a message answers to the question for the name of `asked`.
+/// What a message means for the query for the name of `asked`.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// It is not an answer to that question: the question waits on.
+    /// It isn't an answer to that query, which keeps waiting.
     Other,
     /// It answers, with no name.
     Nothing,
-    /// The name, and how long the answer may be kept, in seconds.
+    /// The name, and how long the answer may be cached, in seconds.
     Name(String, u32),
 }
 
@@ -52,9 +52,9 @@ pub fn read(packet: &[u8], asked: IpAddr) -> Answer {
         return Answer::Nothing;
     }
     let answers = &message.records[..usize::from(message.answers).min(message.records.len())];
-    // The name of the record wanted: the one asked, or the one it is an alias of, as the reverse
-    // zone of a block smaller than a /24 is delegated (RFC 2317). Followed a few times at most,
-    // within the answer alone, so that aliases of each other end.
+    // The name of the wanted record: the one asked, or the one it is an alias of, as with reverse
+    // zones of blocks smaller than a /24 (RFC 2317). Followed only a few times, within the answer
+    // itself, so mutual aliases terminate.
     let mut owner = name;
     for _ in 0..ALIASES {
         let mut alias = None;
@@ -73,7 +73,7 @@ pub fn read(packet: &[u8], asked: IpAddr) -> Answer {
     Answer::Nothing
 }
 
-/// How many names of a reverse answer are looked at: the one asked and the aliases it leads to.
+/// How many names of a reverse answer are examined: the one asked and the aliases it leads to.
 const ALIASES: usize = 4;
 
 #[cfg(test)]
@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn a_name_given_by_an_alias_of_a_smaller_zone_is_followed() {
-        // RFC 2317: the reverse zone of a block smaller than a /24 is delegated by aliases.
+        // RFC 2317: the reverse zone of a block smaller than a /24 is delegated through aliases.
         let asked = ip("192.0.2.9");
         let question = question(7, asked, true).unwrap();
         let name = dns::reverse_name(asked);

@@ -5,7 +5,7 @@ log:
   level: info                   # debug, info, warn, error
 
 # Where the servers listen, each entry with its scheme: dns://, tls://, quic://, https://, http://
-# and esphome://. A network is each of the machine's addresses in it.
+# or esphome://. A network means each address the machine has in it.
 listeners:
   web:
     listen:
@@ -32,8 +32,8 @@ sources:
     family:
       - 4
       - 6
-  # Or what a script of yours puts at the web server's /push/wan-script, with its password:
-  #   ./wan_address.sh | curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @- http://192.168.1.2:8053/push/wan-script
+  # Or what a script of yours sends to /push/wan-script on the web server, with its password:
+  #   addresses=$(./wan_address.sh) && printf '%s\n' "$addresses" | curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" --data-binary @- http://192.168.1.2:8053/push/wan-script
   wan-script:
     type: push
     password: ${WAN_SCRIPT_TOKEN}
@@ -79,7 +79,7 @@ tasks:
       gravity:
         - myserver
         - "*.myserver"
-  # A device's local IPv4 addresses alone: a filter takes both families unless its family says.
+  # Only the local IPv4 addresses of a device: a filter takes both families unless family says.
   nas:
     hosts:
       - mac: 00:11:22:33:44:57
@@ -104,8 +104,8 @@ tasks:
       home:
         - "{hostname}"
 
-# A DNS server of ipv6ddns's own, for the clients of the LAN: it answers the zones of the
-# provider resolver, and asks the router the rest. See docs/resolver.md.
+# A DNS server of ipv6ddns itself, for the clients on the LAN: it answers the zones whose
+# provider is resolver, and asks the router for the rest. See docs/resolver.md.
 resolvers:
   lan:
     listeners:
@@ -116,7 +116,7 @@ resolvers:
     records:
       - www.example.com. CNAME nas.lan.example.com.
 
-# The zones the names are written in: each at a provider, with the access to it.
+# The zones the names are written to: each at a provider, with the credentials for it.
 zones:
   home:
     provider: resolver
@@ -141,8 +141,8 @@ zones:
     address: 192.168.1.1
     username: root
     identity_file: /etc/ipv6ddns/id_ed25519
-    # Recommended: the fingerprint of the router's key. Without it any key is believed, and the
-    # log tells the one it saw. To get it: ssh-keyscan HOST | ssh-keygen -lf -
+    # Recommended: the fingerprint of the router key. Without it any key is trusted, and the log
+    # prints the one it saw. To get it: ssh-keyscan HOST | ssh-keygen -lf -
     # host_key: SHA256:...
     zone: lan
   opnsense:
@@ -153,14 +153,14 @@ zones:
     zone: example.com
     ttl: 1h
     retry: 1m
-    # tls_fingerprint: the server certificate's SHA-256, when it can't be verified
+    # tls_fingerprint: the SHA-256 of the server certificate, when it cannot be verified
   mikrotik:
     provider: mikrotik
     address: 192.168.88.1
     username: admin
     password: password
     tls: true
-    # tls_fingerprint: the router's certificate's SHA-256, as its own is signed by itself
+    # tls_fingerprint: the SHA-256 of the router certificate, as it is self-signed
     zone: lan
     ttl: 5m
   route53:
@@ -177,14 +177,14 @@ zones:
     password: password
     zone: corp.example.com
 
-# What asks a router for the hosts it knows: its neighbor table, and its DHCP leases.
+# What reads a router for the hosts it knows: its neighbor table and its DHCP leases.
 plugins:
   router:
     type: mikrotik
     every: 90s
     address: 192.168.88.1
     username: admin
-    # From the environment's variable: see Secrets in docs/configuration.md.
+    # From an environment variable: see Secrets in docs/configuration.md.
     password: ${ROUTER_PASSWORD}
     tls: true
   firewall:
@@ -199,7 +199,7 @@ discovery:
   ipv4: true                    # look for the IPv4 hosts too, by ARP
   name_servers:                 # asked for the names of the hosts' addresses
     - 192.168.1.1
-  # Not on the bridges of containers: their hosts aren't the network's.
+  # Not on container bridges: their hosts are not on the network.
   exclude_interfaces:
     - docker*
     - br-*

@@ -1,6 +1,6 @@
-//! A UniFi controller, by the API of its Network application: a UniFi OS console, as a Dream
-//! Machine, or the application on a server of one's own. With an API key, or with a user's
-//! login, whose session is kept: a console lets a user log in only so often.
+//! A UniFi controller, through its Network application's API: a UniFi OS console, such as a Dream
+//! Machine, or a self-hosted Network application. Logs in with an API key, or as a user whose
+//! session is kept, because a console rate-limits logins.
 
 use std::time::Duration;
 
@@ -11,44 +11,44 @@ use values::Secret;
 
 use crate::tls;
 
-/// The longest answer read: a site of thousands of clients is less.
+/// The longest answer read; a site with thousands of clients is smaller.
 const LONGEST: usize = 16 << 20;
-/// Where the Network application's API is under a console's URL.
+/// Where the Network application's API is, under a console's URL.
 const UNIFI_OS: &str = "/proxy/network";
 
-/// How a controller is reached, and as whom.
+/// How to reach a controller, and as whom.
 #[derive(Clone, Debug)]
 pub struct Access {
-    /// The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`.
+    /// The controller's URL, such as `https://192.168.1.1` or `https://unifi.lan:8443`.
     pub url: String,
-    /// An API key of a UniFi OS console: in place of `username` and `password`.
+    /// An API key of a UniFi OS console, instead of `username` and `password`.
     pub api_key: Option<Secret>,
-    /// A local user, without two-factor login.
+    /// A local user without two-factor login.
     pub username: Option<String>,
     pub password: Option<Secret>,
-    /// The site, as the API names it: `default`, without it.
+    /// The site, as the API names it. Default: `default`.
     pub site: Option<String>,
-    /// The SHA-256 fingerprint of the controller's certificate: no other is spoken with.
+    /// The SHA-256 fingerprint of the controller's certificate: only that certificate is accepted.
     pub tls_fingerprint: Option<String>,
 }
 
 impl Access {
-    /// What the types can't say: said at its key.
+    /// Rules the types can't express, reported at the offending key.
     pub fn check(&self) -> Result<(), String> {
         let url = reqwest::Url::parse(self.url.trim()).ok();
         if !url.is_some_and(|url| ["http", "https"].contains(&url.scheme()) && url.has_host()) {
             return Err(format!(
-                "url: {:?} is not the URL of a controller: write it as https://192.168.1.1",
+                "url: {:?} is not a controller's URL: write it like https://192.168.1.1",
                 self.url
             ));
         }
         match (&self.api_key, &self.username, &self.password) {
             (Some(_), None, None) | (None, Some(_), Some(_)) => {}
             (Some(_), _, _) => {
-                return Err("api_key: it is there with username or password: write the key alone, or the two of a user".into());
+                return Err("api_key: it is set together with username or password: write either the key, or a username and password".into());
             }
             (None, None, None) => {
-                return Err("api_key: it is missing, and so are username and password: write the key, or the two of a user".into());
+                return Err("api_key: it is missing, and so are username and password: write either the key, or a username and password".into());
             }
             (None, Some(_), None) => return Err("password: it is missing".into()),
             (None, None, Some(_)) => return Err("username: it is missing".into()),
@@ -56,14 +56,14 @@ impl Access {
         if let Some(fingerprint) = &self.tls_fingerprint {
             tls::fingerprint(fingerprint).map_err(|error| format!("tls_fingerprint: {error}"))?;
             if !self.url.trim().to_ascii_lowercase().starts_with("https:") {
-                return Err("tls_fingerprint: it is of a certificate, and the URL is not https: write the URL with https, or the key or the password is sent as it is".into());
+                return Err("tls_fingerprint: it checks a certificate, but the URL isn't https: use https, or the key or password is sent unencrypted".into());
             }
         }
         Ok(())
     }
 }
 
-/// What a controller says is wrong, of the answer's body: cut short, as it is a server's text.
+/// The controller's error from the answer's body, cut short since it's a server's text.
 pub fn said(body: &[u8]) -> String {
     let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let text = [
@@ -77,12 +77,12 @@ pub fn said(body: &[u8]) -> String {
     text.chars().take(200).collect()
 }
 
-/// A session of a user: what the login gave, sent back with each request.
+/// A user's session: what the login returned, sent back with each request.
 struct Session {
     cookies: String,
     csrf: Option<String>,
-    /// Where the API is under the URL: under `/proxy/network` on a console, and at the root
-    /// on a server of one's own.
+    /// Where the API is under the URL: `/proxy/network` on a console, and the root on a self-hosted
+    /// application.
     prefix: &'static str,
 }
 
@@ -92,7 +92,7 @@ struct Answer {
     body: Vec<u8>,
 }
 
-/// A controller, spoken with.
+/// A connected controller.
 pub struct Client {
     access: Access,
     base: String,
@@ -109,8 +109,8 @@ impl Client {
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")));
-        // Without a fingerprint, the certificates the system trusts, read as every client of
-        // HTTP reads them: a system that has none is said in the log, and only the requests fail.
+        // Without a fingerprint, use the system's trusted certificates, read as every HTTP client
+        // reads them. A system without any is logged, and only the requests fail.
         builder = match &access.tls_fingerprint {
             Some(fingerprint) => {
                 let config = tls::client(Some(tls::fingerprint(fingerprint)?))?;
@@ -120,7 +120,7 @@ impl Client {
         };
         let http = builder
             .build()
-            .map_err(|error| format!("the HTTP client can't be made: {error}"))?;
+            .map_err(|error| format!("the HTTP client can't be created: {error}"))?;
         Ok(Self {
             access: access.clone(),
             base: access.url.trim().trim_end_matches('/').to_string(),
@@ -183,8 +183,8 @@ impl Client {
         })
     }
 
-    /// Logs the user in: at a UniFi OS console first, and at a Network application of a
-    /// server of one's own when the answer is that application's.
+    /// Logs the user in: at a UniFi OS console first, then at a self-hosted Network application if
+    /// the answer comes from one.
     async fn login(&mut self) -> Result<(), String> {
         let (Some(username), Some(password)) = (&self.access.username, &self.access.password)
         else {
@@ -208,7 +208,7 @@ impl Client {
             let refused = [400, 401, 403].contains(&answer.status.as_u16());
             return Err(if refused {
                 format!(
-                    "{} refused the login of {username}: a user with two-factor login can't be used. It said: {}",
+                    "{} refused the login for {username}: a user with two-factor login can't be used. It said: {}",
                     self.base,
                     said(&answer.body)
                 )
@@ -235,9 +235,9 @@ impl Client {
         Ok(())
     }
 
-    /// Asks the API of the site: `path` is what follows the site in the URL, as
-    /// `/clients/active`. It returns the body of an answer that says it did it, and why not
-    /// of any other. A session that ran out is refused: the user logs in again, once.
+    /// Calls the site's API, where `path` follows the site in the URL, such as `/clients/active`.
+    /// Returns the body of a successful answer, and the reason for any other. An expired session is
+    /// refused, and the user logs in again once.
     pub async fn call(
         &mut self,
         method: Method,
@@ -245,7 +245,7 @@ impl Client {
         body: Option<&Value>,
     ) -> Result<Vec<u8>, String> {
         let site = self.access.site.as_deref().unwrap_or("default");
-        // The site is one segment, percent-encoded: a `/` or `?` in it stays in it.
+        // The site is one percent-encoded segment, so a `/` or `?` in it stays in it.
         let site: String = reqwest::Url::parse("http://x/")
             .ok()
             .and_then(|mut url| {
@@ -274,9 +274,9 @@ impl Client {
                 }
                 401 => "it refused the key or the login".to_string(),
                 404 => format!(
-                    "it has no site {site:?} there, or not what is asked of it: check site and url. An API key is of a UniFi OS console alone"
+                    "it has no site {site:?}, or not the page asked for: check site and url. API keys work only on a UniFi OS console"
                 ),
-                429 => "it is asked too often: it is tried again later".to_string(),
+                429 => "too many requests: it is tried again later".to_string(),
                 status => format!("HTTP {status}"),
             };
             let detail = said(&answer.body);
@@ -287,7 +287,7 @@ impl Client {
             };
             return Err(format!("{}: {why}{detail}", self.base));
         }
-        Err(format!("{} refused the login it just gave", self.base))
+        Err(format!("{} refused the session it just granted", self.base))
     }
 }
 
@@ -371,7 +371,7 @@ mod tests {
                     tls_fingerprint: Some("ab".repeat(32)),
                     ..access()
                 },
-                "tls_fingerprint: it is of a certificate, and the URL is not https",
+                "tls_fingerprint: it checks a certificate, but the URL isn't https",
             ),
         ] {
             let error = wrong.check().unwrap_err();

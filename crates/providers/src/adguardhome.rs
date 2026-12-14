@@ -1,4 +1,4 @@
-//! AdGuard Home, by the API of its web interface: the names are DNS rewrites, which have no
+//! AdGuard Home, through the API of its web interface. The names are DNS rewrites, which have no
 //! zone and no TTL.
 
 use std::collections::BTreeMap;
@@ -13,24 +13,24 @@ use crate::http::{Answer, Http, send_listing};
 use crate::records::verify_on;
 use crate::{Error, Provider, Values, parse_address};
 
-/// AdGuard Home, by the API of its web interface: the names are DNS rewrites, which have no zone
-/// and no TTL.
+/// AdGuard Home, through the API of its web interface. The names are DNS rewrites, which have no
+/// zone and no TTL.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Where its web interface is, as `http://192.168.1.2:3000`.
+    /// The URL of its web interface, such as `http://192.168.1.2:3000`.
     pub url: String,
-    /// The user of the web interface: not needed when it asks for none.
+    /// The web interface's user. Not needed when it asks for no login.
     #[serde(default)]
     pub username: Option<String>,
     /// The user's password.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The zone the names are of, as `lan`: AdGuard Home has none, so it only completes a
-    /// name written without it.
+    /// The domain the names are in, such as `lan`. AdGuard Home has no zones: this only completes
+    /// names written without a domain.
     pub zone: Fqdn,
-    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
-    /// certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of its certificate: only that certificate is accepted. Without it,
+    /// the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }
@@ -48,7 +48,7 @@ struct Rewrite {
     domain: String,
     #[serde(default)]
     answer: String,
-    /// Absent before the version that has it, where every rewrite is on.
+    /// Absent before the version that added it, where every rewrite is enabled.
     #[serde(default)]
     enabled: Option<bool>,
 }
@@ -80,16 +80,16 @@ impl AdGuardHome {
             return Ok(answer);
         }
         let said = match answer.status.as_u16() {
-            401 | 403 if user.is_none() && password.is_none() => "AdGuard Home asks for a user: write username and password".to_string(),
-            401 | 403 => "AdGuard Home refuses the user: check username and password. After several refusals it takes nothing from this address for 15 minutes".to_string(),
+            401 | 403 if user.is_none() && password.is_none() => "AdGuard Home requires a login: write username and password".to_string(),
+            401 | 403 => "AdGuard Home refused the login: check username and password. After several failures, it blocks this address for 15 minutes".to_string(),
             _ if text.trim().is_empty() || text.trim_start().starts_with('<') => "not an answer of AdGuard Home's API: check that the URL is that of its web interface".to_string(),
             _ => text.trim().to_string(),
         };
         Err(answer.refused(&said))
     }
 
-    /// The rewrites of the name to an address, with the address. One to another name, or to
-    /// nothing, is whoever made it's.
+    /// The name's rewrites to an address, with the address. A rewrite to another name, or to
+    /// nothing, belongs to whoever made it.
     async fn rewrites(&self, name: &Fqdn) -> Result<Vec<(Rewrite, IpAddr)>, Error> {
         let all: Vec<Rewrite> = self.call("list", None).await?.json("AdGuard Home's API")?;
         Ok(all
@@ -123,7 +123,7 @@ impl Provider for AdGuardHome {
             .rewrites(name)
             .await
             .map_err(|e| e.while_doing(format_args!("reading the rewrites of {name}")))?;
-        // The rewrites of the name, by the address, each as it is written.
+        // The name's rewrites by address, each as written.
         let mut has: BTreeMap<IpAddr, Vec<&Rewrite>> = BTreeMap::new();
         for (rewrite, ip) in &all {
             has.entry(*ip).or_default().push(rewrite);
@@ -137,8 +137,8 @@ impl Provider for AdGuardHome {
                 })
             }
         };
-        // The missing are made first, and the others deleted after, so that the name is at
-        // no moment without an address, and an update that fails halfway leaves the old ones.
+        // Missing ones are created first and the others deleted after, so the name is never without
+        // an address, and an update that fails halfway leaves the old ones.
         let missing: Vec<IpAddr> = wanted
             .iter()
             .filter(|ip| !has.contains_key(ip))
@@ -150,7 +150,7 @@ impl Provider for AdGuardHome {
         }
         let mut again = Vec::new();
         for (ip, rewrites) in &has {
-            // One that is turned off is left as it is, and its address is not written again.
+            // A disabled one is left alone, and its address isn't written again.
             if rewrites
                 .iter()
                 .any(|rewrite| rewrite.enabled == Some(false))
@@ -160,8 +160,8 @@ impl Provider for AdGuardHome {
             if wanted.contains(ip) && rewrites.len() == 1 {
                 continue;
             }
-            // A delete takes every rewrite of a name and an answer as written: each way the
-            // address is written goes, and it is written again once when it is wanted.
+            // A delete removes every rewrite with that name and answer as written: every spelling
+            // of the address is removed, and it's written once more if wanted.
             let mut written: Vec<(&str, &str)> = rewrites
                 .iter()
                 .map(|r| (r.domain.as_str(), r.answer.as_str()))
@@ -182,7 +182,7 @@ impl Provider for AdGuardHome {
         if !changed {
             return Ok(());
         }
-        // Read back: the rewrites are listed as they are at once.
+        // Read back: the rewrites are listed as they are right away.
         let after = self.rewrites(name).await.map_err(|e| {
             e.while_doing(format_args!(
                 "reading the rewrites of {name} after the update"
@@ -209,12 +209,12 @@ mod tests {
         serve_counting(rewrites, &Arc::default())
     }
 
-    /// The server, counting in `writes` each rewrite it adds or deletes.
+    /// The server, counting each rewrite it adds or deletes in `writes`.
     fn serve_counting(rewrites: &Rewrites, writes: &Arc<Mutex<usize>>) -> Fake {
         let rewrites = Arc::clone(rewrites);
         let writes = Arc::clone(writes);
         Fake::start(move |request: Request| {
-            // "admin:secret", as HTTP's basic authentication writes it.
+            // "admin:secret", as HTTP basic authentication encodes it.
             if request.headers.get("authorization").map(String::as_str)
                 != Some("Basic YWRtaW46c2VjcmV0")
             {
@@ -244,7 +244,7 @@ mod tests {
                 "/control/rewrite/add" => {
                     *writes.lock().unwrap() += 1;
                     let (domain, answer) = pair();
-                    // An address it fails to take, as a server that is busy.
+                    // An address it fails to accept, like a busy server.
                     if answer == "2001:db8::bad" {
                         return Reply::text(500, "busy");
                     }
@@ -306,8 +306,8 @@ mod tests {
         let rewrites: Rewrites = Arc::default();
         {
             let mut has = rewrites.lock().unwrap();
-            // Another name, a wildcard over the name, the name to another name, one turned
-            // off, one address twice in two ways, and one that is not wanted.
+            // Another name, a wildcard over the name, the name pointing to another name, a disabled
+            // one, one address twice in two spellings, and one that isn't wanted.
             has.push(("other.lan".into(), "2001:db8::f".into(), None));
             has.push(("*.lan".into(), "2001:db8::9".into(), None));
             has.push(("nas.lan".into(), "elsewhere.lan".into(), None));
@@ -344,7 +344,7 @@ mod tests {
             "the one turned off is as it was"
         );
 
-        // Once right, the same addresses are no write.
+        // Once correct, the same addresses cause no write.
         *writes.lock().unwrap() = 0;
         adguard.set(&name, &wanted).await.unwrap();
         assert_eq!(*writes.lock().unwrap(), 0);
@@ -374,7 +374,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "reading the rewrites of nas.lan: HTTP 401: AdGuard Home asks for a user: write username and password"
+            "reading the rewrites of nas.lan: HTTP 401: AdGuard Home requires a login: write username and password"
         );
         let error = provider(&fake.url(), Some("guess"))
             .set(&name, &addresses(&[]))
@@ -382,7 +382,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("refuses the user") && !error.contains("guess"),
+            error.contains("refused the login") && !error.contains("guess"),
             "{error}"
         );
         let error = provider(&format!("{}/elsewhere", fake.url()), Some("secret"))
@@ -394,8 +394,7 @@ mod tests {
             error.contains("not an answer of AdGuard Home's API"),
             "{error}"
         );
-        // After several refusals it takes nothing from this address for a while, and says so
-        // in text.
+        // After several refused logins it blocks this address for a while, and says so in text.
         let blocked = Fake::start(|_| Reply::text(429, "auth: blocked for 14m55s"));
         let error = provider(&blocked.url(), Some("secret"))
             .set(&name, &addresses(&[]))
@@ -421,7 +420,7 @@ mod tests {
         assert!(make(settings("192.168.1.2:3000", None)).starts_with("url: "));
         assert!(
             make(settings("http://192.168.1.2", Some(&"ab".repeat(32))))
-                .starts_with("tls_fingerprint: it is of a certificate")
+                .starts_with("tls_fingerprint: it checks a certificate")
         );
         assert!(
             make(settings("https://192.168.1.2", Some("xx")))

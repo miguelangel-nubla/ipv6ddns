@@ -1,16 +1,16 @@
 #!/bin/sh
-# The providers against the real servers, each in a container that is
-# removed at the end: Technitium DNS Server, Gravity, AdGuard Home, Pi-hole, BIND and OpenWrt.
-# Each provider writes, and its server's own DNS is asked what it answers.
+# Tests the providers against real servers, each in a container removed at the end: Technitium
+# DNS Server, Gravity, AdGuard Home, Pi-hole, BIND and OpenWrt. Each provider writes records, and
+# the DNS of its server is asked what it answers.
 #
-#   tools/live-providers.sh [the arguments of the test binary, as a test's name]
+#   tools/live-providers.sh [arguments for the test binary, such as a test name]
 #
-# With ROUTEROS=1 a MikroTik RouterOS is started too, a machine under QEMU in a container:
-# its image is downloaded the first time, and kept in a Docker volume. The MikroTik plugin is
-# tested against it as well.
+# With ROUTEROS=1 it also starts MikroTik RouterOS, a QEMU machine in a container: its image is
+# downloaded the first time and kept in a Docker volume. The MikroTik plugin is tested against
+# it too.
 #
-# With UNIFI=1 the UniFi Network Application is started too, with its MongoDB: it takes
-# minutes to come up, and has no DNS to ask, so its records are read back by its API.
+# With UNIFI=1 it also starts the UniFi Network Application, with its MongoDB: it takes minutes
+# to come up and has no DNS to query, so its records are read back over its API.
 #
 # It needs Docker, curl, openssl, ssh-keygen, ssh-keyscan and cargo. The images are pinned here.
 set -eu
@@ -19,17 +19,17 @@ cd "$(dirname "$0")/.."
 TECHNITIUM_IMAGE=${TECHNITIUM_IMAGE:-technitium/dns-server:15.6.2@sha256:eb48ac5c135f4ab936b536f74f853d53e15ab39ef37fdbc9598a089b90d9f245}
 GRAVITY_IMAGE=${GRAVITY_IMAGE:-ghcr.io/beryju/gravity:v0.34.0@sha256:477047a127d07a5c5d96691a668939e74ab7a348aa8e766b5ba9c35b30135acc}
 ADGUARDHOME_IMAGE=${ADGUARDHOME_IMAGE:-adguard/adguardhome:v1.0.0@sha256:f00a586f0d1caa74f149340bfb225014960310488ffa838406b89256900a96c2}
-# ISC's image is of amd64 alone.
+# The ISC image is amd64 only.
 BIND_IMAGE=${BIND_IMAGE:-internetsystemsconsortium/bind9:9.20@sha256:978201d91548ec63c3b1c1befd5e6a3c9fa127f79f9058fd82d8e3493fe90ce1}
 UNIFI_IMAGE=${UNIFI_IMAGE:-lscr.io/linuxserver/unifi-network-application:10.6.109-ls155@sha256:053a608b25f578bb92b7b4f59e3835f6cc6dd0c7500c30b24ac0e27e1742ab20}
 MONGO_IMAGE=${MONGO_IMAGE:-mongo@sha256:41e8195b2791692695e1dc9bd21cd51d0a3af05fff8ace9304a5c1acf94f1ae1}
-# The machine RouterOS runs in, under QEMU: Alpine 3.22 has QEMU 10.0, and the 11.0 of later
-# ones forwards no UDP to the machine, so its DNS never answers.
+# The machine RouterOS runs in, under QEMU: Alpine 3.22 has QEMU 10.0; the 11.0 of later
+# releases forwards no UDP to the machine, so its DNS never answers.
 ROUTEROS_RUNNER_IMAGE=${ROUTEROS_RUNNER_IMAGE:-alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f}
 ROUTEROS_VERSION=${ROUTEROS_VERSION:-7.20.4}
 ROUTEROS_SHA256=${ROUTEROS_SHA256:-336946180bc979e04118e718c157b6cfc214a7f0ed5d9e4a6a9f3ac64b9c417c}
 OPENWRT_VERSION=${OPENWRT_VERSION:-25.12.6}
-# OpenWrt's images are one of each target, without an index: a digest for each.
+# OpenWrt publishes one image per target, without an index: a digest for each.
 case $(docker version --format '{{.Server.Arch}}') in
 arm64 | aarch64) openwrt_target=armsr-armv8 openwrt_platform=linux/aarch64_generic openwrt_digest=sha256:22f13387da208c0fb4150c41f3ec12e34cc5994a0717a49e50aa9f9ae6cb5e7b ;;
 *) openwrt_target=x86-64 openwrt_platform=linux/amd64 openwrt_digest=sha256:14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af ;;
@@ -52,12 +52,12 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# port <server> <port/protocol>: where this machine has that port of the server's.
+# port <server> <port/protocol>: the port on this machine that maps to that port of the server.
 port() {
 	docker port "$prefix-$1" "$2" | sed -n 's/.*:\([0-9]*\)$/\1/p' | head -n 1
 }
 
-# wait_for <what> <command...>: until the command succeeds, for two minutes at the most.
+# wait_for <what> <command...>: retries the command until it succeeds, for two minutes at most.
 wait_for() {
 	what=$1
 	shift
@@ -73,19 +73,19 @@ wait_for() {
 	done
 }
 
-# The value of a key of the JSON on standard input, of a text value.
+# The value of a key in the JSON on standard input, for a text value.
 json_field() {
 	sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"
 }
 
 publish='-p 127.0.0.1::53/udp'
 
-# They all start at once, and are set up as each comes up.
+# They all start at once, and each is set up as it comes up.
 docker run -d --name "$prefix-technitium" $publish -p 127.0.0.1::5380/tcp \
 	-e DNS_SERVER_ADMIN_PASSWORD="$password" "$TECHNITIUM_IMAGE" >/dev/null
 docker run -d --name "$prefix-gravity" $publish -p 127.0.0.1::8008/tcp \
 	-e ADMIN_PASSWORD="$password" -e ADMIN_TOKEN="$password" "$GRAVITY_IMAGE" >/dev/null
-# AdGuard Home starts with its setup, on port 3000, and has its web interface on 80 once set up.
+# AdGuard Home starts with its setup on port 3000, and serves its web interface on 80 once set up.
 docker run -d --name "$prefix-adguardhome" $publish -p 127.0.0.1::3000/tcp -p 127.0.0.1::80/tcp "$ADGUARDHOME_IMAGE" >/dev/null
 docker run -d --name "$prefix-pihole" $publish -p 127.0.0.1::80/tcp \
 	-e FTLCONF_webserver_api_password="$password" -e FTLCONF_dns_listeningMode=all "$PIHOLE_IMAGE" >/dev/null
@@ -119,8 +119,8 @@ if [ -n "${ROUTEROS:-}" ]; then
 				-device virtio-net-pci,netdev=net -netdev "user,id=net,$forward"' >/dev/null
 fi
 
-# UniFi first, as it takes the longest: in the network of its MongoDB, which has the port, with
-# a user of each of its databases, made at MongoDB's first start.
+# UniFi first, as it takes longest: in the network of its MongoDB, which publishes the port, with
+# a user for each of its databases, created at the first start of MongoDB.
 if [ -n "${UNIFI:-}" ]; then
 	cat >"$work/unifi-mongo.js" <<MONGO
 for (const name of ["unifi", "unifi_stat", "unifi_audit"]) {
@@ -135,8 +135,8 @@ MONGO
 		-e MONGO_DBNAME=unifi -e MONGO_AUTHSOURCE=unifi "$UNIFI_IMAGE" >/dev/null
 fi
 
-# BIND: the primary of the zone, which takes the updates a TSIG key signs, with a record that
-# is none of an update's. Its zone file is copied where BIND can write its journal.
+# BIND: the primary of the zone, which accepts updates signed by a TSIG key, plus a record that
+# no update touches. Its zone file is copied to where BIND can write its journal.
 bind_secret=$(head -c 32 /dev/urandom | base64)
 mkdir -p "$work/bind"
 cat >"$work/bind/named.conf" <<CONF
@@ -172,10 +172,10 @@ docker run -d --name "$prefix-bind" --platform linux/amd64 $publish -p 127.0.0.1
 	cp /etc/bind/live/$zone.zone /var/lib/bind/ && chown bind:bind /var/lib/bind/$zone.zone
 	exec named -u bind -g -c /etc/bind/live/named.conf" >/dev/null
 
-# OpenWrt boots as on a router, with procd, which a reload of dnsmasq goes through: its lan is
-# the container's interface, and the firewall, which has no zone for this machine, stays off.
-# A domain section of another name, and a static lease of the name the test writes: an update
-# touches neither.
+# OpenWrt boots as on a router, with procd, which a dnsmasq reload goes through: its lan is the
+# interface of the container, and the firewall, which has no zone for this machine, stays off.
+# A domain section for another name, and a static lease for the name the test writes: an
+# update touches neither.
 ssh-keygen -q -t ed25519 -N '' -f "$work/key"
 # shellcheck disable=SC2086 # The ports are several arguments.
 docker run -d --name "$prefix-openwrt" --platform "$openwrt_platform" --privileged $publish -p 127.0.0.1::22/tcp \
@@ -211,7 +211,7 @@ DHCP
 		chmod 600 /etc/dropbear/authorized_keys
 		exec /sbin/init' >/dev/null
 
-# Technitium: an API token, a primary zone, and a record that is none of an update's.
+# Technitium: an API token, a primary zone, and a record that no update touches.
 technitium=http://127.0.0.1:$(port technitium 5380/tcp)
 wait_for Technitium curl -fs "$technitium/api/user/login?user=admin&pass=$password"
 token=$(curl -fs "$technitium/api/user/createToken?user=admin&pass=$password&tokenName=live" | json_field token)
@@ -228,8 +228,8 @@ technitium_api records/add -G -d "domain=other.$zone" -d type=AAAA -d ipAddress=
 export IPV6DDNS_LIVE_TECHNITIUM="{\"url\":\"$technitium\",\"token\":\"$token\",\"zone\":\"$zone\",\"ttl\":\"5m\"}"
 export IPV6DDNS_LIVE_TECHNITIUM_DNS="127.0.0.1:$(port technitium 53/udp)"
 
-# Gravity: the token is the one it starts with. An authoritative zone that answers from etcd,
-# without the memory handler in front of it, which answers one record of each type.
+# Gravity: the token is the one it starts with. An authoritative zone answered from etcd, without
+# the memory handler in front of it, which answers only one record per type.
 gravity=http://127.0.0.1:$(port gravity 8008/tcp)
 gravity_api() {
 	path=$1
@@ -243,8 +243,8 @@ gravity_api "zones/records?zone=$zone.&hostname=live&uid=fixture" -d '{"type":"T
 export IPV6DDNS_LIVE_GRAVITY="{\"url\":\"$gravity\",\"token\":\"$password\",\"zone\":\"$zone\",\"ttl\":\"5m\"}"
 export IPV6DDNS_LIVE_GRAVITY_DNS="127.0.0.1:$(port gravity 53/udp)"
 
-# AdGuard Home: its setup, as its first page would do it, and a rewrite that is another's. It
-# has no server to ask for what it has no rewrite of: the zone's other names are none.
+# AdGuard Home: its setup, as its first page would do it, and a rewrite owned by someone else.
+# It has no upstream for names without a rewrite, so the other names of the zone do not exist.
 setup=http://127.0.0.1:$(port adguardhome 3000/tcp)
 adguardhome=http://127.0.0.1:$(port adguardhome 80/tcp)
 wait_for 'AdGuard Home' curl -fs "$setup/control/install/get_addresses"
@@ -258,14 +258,14 @@ adguardhome_api filtering/set_rules "{\"rules\":[\"||$zone^\$dnsrewrite=NXDOMAIN
 export IPV6DDNS_LIVE_ADGUARDHOME="{\"url\":\"$adguardhome\",\"username\":\"admin\",\"password\":\"$password\",\"zone\":\"$zone\"}"
 export IPV6DDNS_LIVE_ADGUARDHOME_DNS="127.0.0.1:$(port adguardhome 53/udp)"
 
-# Pi-hole: a record that is another's, written with a session that is given back, as it has
-# few of them.
+# Pi-hole: a record owned by someone else, written with a session that is then released, as it
+# has few sessions.
 pihole=http://127.0.0.1:$(port pihole 80/tcp)
 pihole_login() {
 	curl -fs -H 'Content-Type: application/json' "$pihole/api/auth" -d "{\"password\":\"$password\"}"
 }
-# Ready once it takes the password: each try that works takes one of its few sessions, so the
-# first that does is the one used.
+# Ready once it accepts the password: each successful try uses one of its few sessions, so the
+# first that succeeds is the one used.
 tries=0
 until sid=$(pihole_login 2>/dev/null | json_field sid) && [ -n "$sid" ]; do
 	tries=$((tries + 1))
@@ -285,7 +285,7 @@ export IPV6DDNS_LIVE_RFC2136="{\"server\":\"127.0.0.1:$(port bind 53/tcp)\",\"zo
 export IPV6DDNS_LIVE_RFC2136_DNS="127.0.0.1:$(port bind 53/udp)"
 
 # The UniFi Network Application: its first start, set up as its wizard would, with an admin.
-# Its certificate is its own: the test pins it.
+# Its certificate is self-signed: the test pins it.
 tests="--test live --test live_technitium"
 if [ -n "${UNIFI:-}" ]; then
 	unifi=https://127.0.0.1:$(port unifi-mongo 8443/tcp)
@@ -307,8 +307,8 @@ if [ -n "${UNIFI:-}" ]; then
 	echo "live-providers: UniFi Network ($UNIFI_IMAGE)"
 fi
 
-# OpenWrt: up once dnsmasq serves, and dropbear has made its host keys, whose fingerprints
-# these are: the test pins each in turn.
+# OpenWrt: up once dnsmasq serves and dropbear has made its host keys, whose fingerprints these
+# are: the test pins each in turn.
 openwrt_ssh=$(port openwrt 22/tcp)
 openwrt_scan() {
 	ssh-keyscan -t rsa,ed25519 -p "$openwrt_ssh" 127.0.0.1 2>/dev/null | grep -v '^#' >"$work/host_keys"
@@ -321,9 +321,9 @@ export IPV6DDNS_LIVE_OPENWRT="{\"address\":\"127.0.0.1:$openwrt_ssh\",\"username
 export IPV6DDNS_LIVE_OPENWRT_DNS="127.0.0.1:$(port openwrt 53/udp)"
 export IPV6DDNS_LIVE_OPENWRT_HOST_KEYS="$openwrt_host_keys"
 
-# RouterOS: as it boots the first time, with the user admin and no password. Over its REST API:
-# its DNS answers this machine, a record that is none of an update's, and a certificate of its
-# own for the API over TLS, which the tests pin.
+# RouterOS: as at its first boot, with the user admin and no password. Over its REST API: its DNS
+# answers this machine, a record that no update touches, and a self-signed certificate for the
+# API over TLS, which the tests pin.
 plugins=
 if [ -n "${ROUTEROS:-}" ]; then
 	routeros=http://127.0.0.1:$(port routeros 80/tcp)
@@ -349,9 +349,9 @@ if [ -n "${ROUTEROS:-}" ]; then
 	routeros_api certificate/sign -d '{".id":"live"}' >/dev/null
 	routeros_api ip/service/set -d '{".id":"api-ssl","certificate":"live"}' >/dev/null
 	routeros_fingerprint=$(routeros_api 'certificate?name=live' | json_field fingerprint)
-	# Its own addresses, for the plugin: on a bridge with a MAC, one disabled, one on a bridge
-	# that is off, which RouterOS marks invalid, and on two WireGuard interfaces, which have no
-	# MAC: the test gives the first a virtual one.
+	# Its own addresses, for the plugin: on a bridge with a MAC, one disabled, one on a bridge that
+	# is off, which RouterOS marks invalid, and on two WireGuard interfaces, which have no MAC: the
+	# test gives the first a virtual one.
 	routeros_api interface/bridge/add -d '{"name":"lan","auto-mac":"no","admin-mac":"02:00:00:00:00:01"}' >/dev/null
 	routeros_api interface/bridge/add -d '{"name":"off","disabled":"yes"}' >/dev/null
 	routeros_api interface/wireguard/add -d '{"name":"wg-live"}' >/dev/null
@@ -375,7 +375,7 @@ fi
 echo "live-providers: BIND ($BIND_IMAGE), Technitium ($TECHNITIUM_IMAGE), Gravity ($GRAVITY_IMAGE), AdGuard Home ($ADGUARDHOME_IMAGE), Pi-hole ($PIHOLE_IMAGE)"
 # shellcheck disable=SC2086 # The tests are several arguments.
 cargo test --locked -p providers $tests -- --nocapture --test-threads=1 "$@"
-# The static lease of the name the test wrote is as it was.
+# The static lease for the name the test wrote is unchanged.
 lease=$(docker exec "$prefix-openwrt" uci get dhcp.fixture_host.ip)
 if [ "$lease" != 192.0.2.99 ]; then
 	echo "live-providers: the static lease of live.lan was changed: its address is ${lease:-gone}" >&2

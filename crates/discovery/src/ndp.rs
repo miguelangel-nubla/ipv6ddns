@@ -1,5 +1,5 @@
-//! The hosts of each link over IPv6: found by a ping to all of them at once, told from each
-//! other by neighbor discovery, and asked for again before they expire.
+//! IPv6 hosts on each link: found by pinging all of them at once, told apart by neighbor discovery,
+//! and asked for again before they expire.
 
 use std::net::{IpAddr, Ipv6Addr};
 
@@ -7,9 +7,9 @@ use crate::links::Link;
 use crate::model::{Advertisement, Event, Hint, Origin, Protocol, Sighting, Way};
 use crate::wire::icmp6::{Message, NEIGHBOR_HOP_LIMIT};
 
-/// The flags of DHCPv6 of a router's advertisement, as one of ipv6ddns's own tells them on
-/// the link: of a router that is one, a default router or one that tells a network. Another
-/// ipv6ddns's, which is neither, says only what it heard.
+/// The DHCPv6 flags of a router advertisement, for ipv6ddns's own advertisements to copy: only from
+/// a real router, one that is a default router or announces a prefix. Another ipv6ddns's is
+/// neither, and only repeats what it heard.
 #[cfg_attr(
     not(any(target_os = "linux", target_vendor = "apple")),
     allow(dead_code)
@@ -32,23 +32,22 @@ fn router_flags(data: &[u8], from: Ipv6Addr, hop_limit: u8) -> Option<crate::wir
     }
 }
 
-/// What an ICMPv6 message that came by `link`, from `from`, tells the table of hosts.
+/// What an ICMPv6 message received on `link` from `from` tells the host table.
 ///
-/// - **An advertisement** says its sender has the target, and at which MAC. Without the MAC,
-///   which an answer sent to one host may leave out, it is a hint for the table to match.
-/// - **A solicitation** shows its sender using the address it asks from. One from no address is
-///   a host that checks whether an address is free, which is not its own yet.
-/// - **A router advertisement** tells the networks of the link, and shows its sender, a router,
-///   using the address it sends from, which is always one of the link alone.
-/// - **A reply to this discovery's ping** is a hint: a raw socket doesn't tell the MAC it came
-///   from, so the table asks for it. One from outside the networks of the link is not a
-///   neighbor's, and anyone can send one: it is passed over, so that it makes nothing be sent.
+/// - **An advertisement** says its sender has the target, and at which MAC. Without the MAC, which
+///   a unicast answer may omit, it is a hint for the table to match.
+/// - **A solicitation** shows its sender using the address it asks from. One from the unspecified
+///   address is a host checking whether an address is free, so it isn't its own yet.
+/// - **A router advertisement** gives the link's prefixes, and shows its sender, a router, using
+///   the address it sends from, which is always link-local.
+/// - **A reply to the discovery's ping** is a hint: a raw socket doesn't give the source MAC, so
+///   the table asks for it. One from outside the link's networks isn't a neighbor's, and anyone can
+///   send one: it is ignored, so it can't trigger any sending.
 ///
-/// A neighbor discovery message whose hop limit is not 255 passed a router, and is nobody's.
-/// What has 255 is from the link, and its addresses are not held to the link's prefixes: a
-/// host of the link can say any address is its own, as over ARP, which gives that address to
-/// its own MAC and no other host's, and a link of /128 addresses alone (DHCPv6) has no prefix
-/// to hold them to.
+/// A neighbor discovery message whose hop limit isn't 255 has passed a router, and belongs to
+/// nobody. One with 255 is from the link, and its addresses aren't checked against the link's
+/// prefixes: a host on the link can claim any address, as over ARP, which only gives that address
+/// to its own MAC; and a link of /128 addresses only (DHCPv6) has no prefix to check against.
 pub fn interpret(
     data: &[u8],
     from: Ipv6Addr,
@@ -63,7 +62,7 @@ pub fn interpret(
             target_mac,
             solicited,
         } => {
-            // An IPv4 address written as IPv6 would be kept as IPv4, past ARP's checks.
+            // An IPv4-mapped address would be kept as IPv4, bypassing ARP's checks.
             if hop_limit != NEIGHBOR_HOP_LIMIT
                 || target.is_unspecified()
                 || target.is_loopback()
@@ -130,7 +129,7 @@ pub fn interpret(
             prefixes,
             ..
         } => {
-            // A router sends them from its address of the link alone (RFC 4861, 6.1.2).
+            // A router sends them only from its link-local address (RFC 4861, 6.1.2).
             if hop_limit != NEIGHBOR_HOP_LIMIT || !from.is_unicast_link_local() {
                 return None;
             }
@@ -158,10 +157,10 @@ pub fn interpret(
     }
 }
 
-/// The address a link's ping to all hosts is sent from, one a round. The hosts answer from
-/// their address that best matches it, and the published addresses are mostly the global
-/// ones: so a global address of the link, or else a unique local one, or else its link-local
-/// one; the lowest of the kind, so that a privacy address coming or going doesn't change it.
+/// The address a link's all-hosts ping is sent from, one per round. Hosts answer from their address
+/// that best matches it, and the published addresses are mostly global ones: so a global address on
+/// the link, or else a unique local one, or else its link-local one; the lowest of that kind, so a
+/// privacy address coming or going doesn't change it.
 pub fn ping_source(link: &Link) -> Option<Ipv6Addr> {
     link.addresses
         .iter()
@@ -183,8 +182,8 @@ pub fn ping_source(link: &Link) -> Option<Ipv6Addr> {
         })
 }
 
-/// The address of the link to ask about `target` from: one of the same network, so that the
-/// answer comes to it, or else the link's own link-local address, which every neighbor reaches.
+/// The address on the link to ask about `target` from: one in the same network, so the answer comes
+/// back to it, or else the link's own link-local address, which every neighbor can reach.
 pub fn source_for(link: &Link, target: Ipv6Addr) -> Option<Ipv6Addr> {
     let own = || {
         link.addresses
@@ -240,14 +239,14 @@ mod worker {
         router_solicitation, solicitation, solicited_node,
     };
 
-    /// What the router advertisements of the encrypted DNS are to tell, and where what they
-    /// tell is said.
+    /// What the encrypted-DNS router advertisements should announce, and where to report what they
+    /// announce.
     pub(crate) type Advertise = (
         watch::Receiver<Arc<Vec<Announcement>>>,
         watch::Sender<Arc<Vec<Advertising>>>,
     );
 
-    /// Runs neighbor discovery and the pings on the interfaces `links` has, until `stop`.
+    /// Runs neighbor discovery and the pings on the interfaces in `links`, until `stop`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run(
         socket: Icmp6Socket,
@@ -266,9 +265,9 @@ mod worker {
                 "router advertisements need a raw socket: run ipv6ddns as root".to_string(),
             )
         };
-        // The interfaces whose hosts' solicitations of the routers are heard.
+        // The interfaces where hosts' router solicitations are heard.
         let mut joined: HashSet<u32> = HashSet::new();
-        // Whoever tells the announcements may be gone, and then they stay as they are.
+        // The source of the announcements may be gone; then they stay as they are.
         let mut told = true;
         replan(
             &mut advertiser,
@@ -278,22 +277,22 @@ mod worker {
             &mut joined,
             &advertising,
         );
-        // Told from the pings of anything else on this machine by their identifier.
+        // Told apart from other pings on this machine by their identifier.
         let echo_id = (std::process::id() as u16) ^ 0x6dd6;
         let mut sequence = 0u16;
-        // The addresses a ping was sent from since the interface has them, or shortly before.
+        // Addresses a ping was sent from since the interface got them, or shortly before.
         let mut swept: Swept<(u32, Ipv6Addr)> = Swept::default();
-        // The interfaces whose routers were asked since they are there, in the same way.
+        // Interfaces whose routers were solicited since they appeared, likewise.
         let mut asked: Swept<u32> = Swept::default();
         let mut again = interval(rediscover);
         again.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        // The addresses whose MAC the kernel is asked for, once it had the time to find it.
+        // Addresses whose MAC to ask the kernel for, once it has had time to find it.
         let mut wanted: Vec<(Ipv6Addr, crate::model::Interface)> = Vec::new();
         let mut look = interval(Duration::from_secs(1));
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        // The addresses whose ping the system refused, with how often: an address it still
-        // checks for a duplicate can't be sent from yet, and where the system doesn't tell
-        // that it checks, only trying again finds out when it can.
+        // Addresses whose ping the system refused, and how often: an address still in duplicate
+        // address detection can't be sent from yet, and where the system doesn't say so, only
+        // retrying shows when it can.
         let mut unsent: HashMap<(u32, Ipv6Addr), u32> = HashMap::new();
         let mut retry = interval(Duration::from_secs(1));
         retry.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -307,7 +306,7 @@ mod worker {
                         let on = current.iter().find(|link| link.index == send.index).map(|link| link.interface.clone());
                         traffic.sent(on.as_ref(), Protocol::Ndp);
                         if let Err(error) = socket.send(&send.packet, ALL_NODES, send.index, send.from).await {
-                            warn!(%error, on = ?on, "discovery: a router advertisement of the encrypted DNS was not sent");
+                            warn!(%error, on = ?on, "discovery: a router advertisement for the encrypted DNS couldn't be sent");
                         }
                     }
                     advertising.send_replace(Arc::new(advertiser.status()));
@@ -340,18 +339,18 @@ mod worker {
                         }
                     }
                     Err(error) => {
-                        warn!(%error, "discovery: reading ICMPv6 failed: it is tried again in a second");
+                        warn!(%error, "discovery: reading ICMPv6 failed: retrying in a second");
                         sleep(Duration::from_secs(1)).await;
                     }
                 },
                 request = requests.recv() => {
-                // The links as they are now: a request can come with a change of them, as when
-                // an interface gets its first address, before this loop took that change.
+                // The links as they are now: a request can arrive along with a change to them, such
+                // as an interface's first address, before this loop has seen it.
                 let current = Arc::clone(&links.borrow());
                 match request {
                     Some(request) if socket.can_solicit() => ask(&socket, &current, &traffic, &budget, request).await,
-                    // Without the right to solicit, the host is pinged, which makes the
-                    // kernel find its MAC: the kernel is asked for it after.
+                    // Without permission to solicit, the host is pinged, which makes the kernel
+                    // find its MAC; the kernel is asked for it afterwards.
                     Some(request) => {
                         let (target, on, resolve) = match request {
                             Request::Probe { ip: IpAddr::V6(ip), on, .. } => (ip, on, false),
@@ -364,11 +363,11 @@ mod worker {
                             budget.take(link.index).await;
                             traffic.sent(Some(&link.interface), Protocol::Ping);
                             if let Err(error) = socket.send(&echo_request(echo_id, sequence), target, link.index, from).await {
-                                debug!(%error, on = %link.interface, %target, "discovery: the ping was not sent");
+                                debug!(%error, on = %link.interface, %target, "discovery: the ping couldn't be sent");
                             }
                             if resolve && wanted.len() < 1024 {
-                                // A second from the first that waits: a tick missed while
-                                // nothing waited would be due at once.
+                                // A second after the first waiting one: a tick missed while nothing
+                                // waited would otherwise fire at once.
                                 if wanted.is_empty() {
                                     look.reset();
                                 }
@@ -376,7 +375,7 @@ mod worker {
                             }
                         }
                     }
-                    // The discovery stops: the table ends with it.
+                    // The discovery is stopping: the table ends with it.
                     None => break,
                 }},
                 changed = links.changed() => {
@@ -428,20 +427,20 @@ mod worker {
                 }
             }
         }
-        // The hosts drop at once what is no longer told, however the discovery stops: its
-        // links and its table end with it, and either may be seen gone before `stop` is.
+        // Hosts drop what is no longer announced at once, however the discovery stops: its links
+        // and its table end with it, and either may be seen gone before `stop` is.
         for send in advertiser.stop() {
             if let Err(error) = socket
                 .send(&send.packet, ALL_NODES, send.index, send.from)
                 .await
             {
-                debug!(%error, "discovery: the last router advertisement was not sent");
+                debug!(%error, "discovery: the last router advertisement couldn't be sent");
             }
         }
     }
 
-    /// Takes what is to be told as it is now, hears the routers' group where something is told,
-    /// and says what is told.
+    /// Updates the announcements to the current state, joins the all-routers group where something
+    /// is announced, and reports what is announced.
     fn replan(
         advertiser: &mut Advertiser,
         announcements: &[Announcement],
@@ -453,7 +452,7 @@ mod worker {
         advertiser.update(announcements, links, std::time::Instant::now());
         let wanted: HashSet<u32> = advertiser.indexes().collect();
         for index in joined.difference(&wanted).copied().collect::<Vec<_>>() {
-            // Of an interface that went, there is nothing to leave.
+            // An interface that is gone has nothing to leave.
             let _ = socket.leave(ALL_ROUTERS, index);
             joined.remove(&index);
         }
@@ -463,15 +462,15 @@ mod worker {
                     joined.insert(*index);
                 }
                 Err(error) => {
-                    debug!(%error, index, "discovery: the routers' group can't be heard: hosts that come are told at the next advertisement")
+                    debug!(%error, index, "discovery: can't join the all-routers group: new hosts wait for the next periodic advertisement")
                 }
             }
         }
         advertising.send_replace(Arc::new(advertiser.status()));
     }
 
-    /// What the system's neighbor table says of the addresses whose MAC is wanted. Each was
-    /// just seen to be there, so an entry the system only keeps tells its MAC as well.
+    /// What the system's neighbor table says about the addresses whose MAC is wanted. Each was just
+    /// seen, so even an entry the system only keeps around gives its MAC.
     #[cfg(target_vendor = "apple")]
     async fn from_the_kernel(
         links: &[Link],
@@ -507,7 +506,7 @@ mod worker {
         Vec::new()
     }
 
-    /// The protocol of an ICMPv6 message: a ping's reply, or what neighbor discovery says.
+    /// The protocol of an ICMPv6 message: a ping reply, or neighbor discovery.
     fn of(data: &[u8]) -> Protocol {
         match data.first() {
             Some(128 | 129) => Protocol::Ping,
@@ -515,16 +514,17 @@ mod worker {
         }
     }
 
-    /// Each link with the address its ping is sent from: one ping a link, whatever the number
-    /// of its addresses, as every host answers each.
+    /// Each link with the address its ping is sent from: one ping per link, however many addresses
+    /// it has, since every host answers each.
     fn sources(links: &[Link]) -> impl Iterator<Item = (&Link, Ipv6Addr)> {
         links
             .iter()
             .filter_map(|link| Some((link, super::ping_source(link)?)))
     }
 
-    /// Each link with its own address of the link alone, which its routers are asked from:
-    /// none without one, as while the system still checks it, and it is asked once it is there.
+    /// Each link with its own link-local address, which its routers are solicited from. None
+    /// without one, such as while the system is still checking it; it is solicited once the address
+    /// is ready.
     fn routers(links: &[Link]) -> impl Iterator<Item = (&Link, Ipv6Addr)> {
         links.iter().filter_map(|link| {
             let from = link.addresses.iter().find_map(|(ip, _)| match ip {
@@ -535,9 +535,9 @@ mod worker {
         })
     }
 
-    /// Asks the routers of a link for their advertisements, which tell the link's networks:
-    /// they send them every few minutes, and at once to who asks. Without the right to a raw
-    /// socket nothing is asked, and they are heard when they come.
+    /// Solicits a link's routers for their advertisements, which give the link's prefixes: routers
+    /// send them every few minutes, and at once when solicited. Without a raw socket nothing is
+    /// solicited, and they are heard when they come.
     async fn solicit_routers(
         socket: &Icmp6Socket,
         traffic: &Traffic,
@@ -559,15 +559,15 @@ mod worker {
             )
             .await
         {
-            debug!(%error, on = %link.interface, "discovery: the router solicitation was not sent");
+            debug!(%error, on = %link.interface, "discovery: the router solicitation couldn't be sent");
         }
     }
 
-    /// How many times a ping the system refused is tried again, a second apart: past the
-    /// time a system takes to check an address, it is refused for another reason.
+    /// How many times a ping the system refused is retried, a second apart: past the time a system
+    /// takes to check an address, it is refused for some other reason.
     const UNSENT_TRIES: u32 = 10;
 
-    /// Sends a ping to all hosts, and returns whether the system took it.
+    /// Sends a ping to all hosts, and returns whether the system accepted it.
     async fn ping(
         socket: &Icmp6Socket,
         traffic: &Traffic,
@@ -585,14 +585,14 @@ mod worker {
         {
             Ok(()) => true,
             Err(error) => {
-                debug!(%error, on = %link.interface, %from, "discovery: the ping to all hosts was not sent");
+                debug!(%error, on = %link.interface, %from, "discovery: the ping to all hosts couldn't be sent");
                 false
             }
         }
     }
 
-    /// Asks what the table wants to know: whether a host still has an address, of the host
-    /// itself, or which MAC has an address, of the group that address listens to.
+    /// Asks what the table wants to know: whether a host still has an address (asking that host),
+    /// or which MAC has an address (asking the address's solicited-node group).
     async fn ask(
         socket: &Icmp6Socket,
         links: &[Link],
@@ -627,7 +627,7 @@ mod worker {
                 .send(&solicitation(target, link.mac), to, link.index, from)
                 .await
             {
-                debug!(%error, on = %link.interface, %target, "discovery: the solicitation was not sent");
+                debug!(%error, on = %link.interface, %target, "discovery: the solicitation couldn't be sent");
             }
         }
     }
@@ -726,7 +726,7 @@ mod tests {
         let network = prefix_option("2001:db8:1::", 64, 0xc0, 86400, 14400);
         let flags =
             |packet: &[u8], from: &str, hop_limit| router_flags(packet, v6(from), hop_limit);
-        // A default router of DHCPv6, and one that tells a network alone.
+        // A DHCPv6 default router, and one that only announces a prefix.
         assert_eq!(
             flags(&router_advertisement(0xc0, 1800, &[]), "fe80::1", 255),
             Some(Flags {
@@ -741,7 +741,7 @@ mod tests {
                 other: true
             })
         );
-        // Another ipv6ddns's, which is neither; one that passed a router; one not of the link.
+        // Another ipv6ddns's, which is neither; one that passed a router; one not from the link.
         assert_eq!(
             flags(&router_advertisement(0, 0, &[]), "fe80::1", 255),
             None
@@ -773,7 +773,7 @@ mod tests {
         assert!(said.router && !said.managed);
         assert_eq!(said.prefixes.len(), 1);
         assert_eq!(said.prefixes[0].network.to_string(), "2001:db8:1::/64");
-        // One that passed a router, or from an address that is not of the link alone.
+        // One that passed a router, or from an address that isn't link-local.
         assert!(interpret(&packet, v6("fe80::9"), 64, &link(), ID).is_none());
         assert!(interpret(&packet, v6("2001:db8:1::9"), 255, &link(), ID).is_none());
     }
@@ -851,8 +851,8 @@ mod tests {
             many.addresses.push((extra.parse().unwrap(), 64));
         }
         assert_eq!(ping_source(&many), Some(v6("2001:db8:1::1")));
-        // A unique local address listed first, and a privacy address lower than the
-        // global one: the global, lowest, is still the source.
+        // A unique local address listed first, and a privacy address lower than the global one: the
+        // global, lowest, is still the source.
         let ula_first = Link {
             addresses: vec![
                 ("fe80::1".parse().unwrap(), 64),

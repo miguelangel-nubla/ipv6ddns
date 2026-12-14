@@ -1,4 +1,4 @@
-//! The task of a plugin: it reads its router at once, and then every so often.
+//! A plugin's task: it reads its router at once, then periodically.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -12,7 +12,7 @@ use tracing::{info, warn};
 
 use crate::{Source, events};
 
-/// How long one reading may take, with the connection and the login.
+/// How long one reading may take, including connecting and logging in.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How a plugin is doing, for the report.
@@ -25,20 +25,20 @@ pub struct Status {
     pub leases: usize,
     /// How many of its own addresses the router listed, with `own_addresses`.
     pub addresses: usize,
-    /// How many IPv6 networks its interfaces have, read with them.
+    /// How many IPv6 networks its interfaces have, read along with them.
     pub networks: usize,
-    /// What the last reading could not tell, as an interface whose addresses are left out.
+    /// What the last reading couldn't determine, such as an interface whose addresses are left out.
     pub notes: Vec<String>,
-    /// Why the last reading failed: none when it did not.
+    /// Why the last reading failed: `None` when it didn't.
     pub error: Option<String>,
 }
 
-/// Reads the router every `every`, and tells the discovery, until `stop`.
+/// Reads the router every `every` and passes the result to discovery, until `stop`.
 ///
-/// A reading that fails tells nothing, and removes nothing: what the last one told stays for
-/// its lifetime, and the next is tried in its turn. An error is logged when it starts, and
-/// when it is over: not at every reading while it lasts. An own address of the router that a
-/// reading no longer lists goes at once: the router knows it gone.
+/// A failed reading adds and removes nothing: what the last one reported stays for its lifetime,
+/// and the next is tried on schedule. An error is logged when it starts and when it ends, not on
+/// every reading in between. A router's own address that a reading no longer lists goes at once:
+/// the router knows it is gone.
 pub async fn run(
     mut source: Box<dyn Source>,
     by: Reporter,
@@ -56,8 +56,8 @@ pub async fn run(
             () = stop.cancelled() => return,
             _ = ticks.tick() => {}
         }
-        // A stop may drop a reading half-way: a reading only asks the router and writes
-        // nothing, and the status and the events are told after it, so nothing is half-told.
+        // A stop may drop a reading halfway: a reading only asks the router and writes nothing, and
+        // the status and events are updated after it, so nothing is half-done.
         let read = tokio::select! {
             () = stop.cancelled() => return,
             read = timeout(READ_TIMEOUT, source.read()) => read,
@@ -66,7 +66,7 @@ pub async fn run(
             Ok(Ok(report)) => Ok(report),
             Ok(Err(error)) => Err(error.to_string()),
             Err(_) => Err(format!(
-                "it did not answer within {} seconds",
+                "it didn't answer within {} seconds",
                 READ_TIMEOUT.as_secs()
             )),
         };
@@ -75,7 +75,7 @@ pub async fn run(
         match result {
             Ok(report) => {
                 if failing.take().is_some() {
-                    info!(plugin = %by.name, "plugin {}: its router is read again", by.name);
+                    info!(plugin = %by.name, "plugin {}: its router can be read again", by.name);
                 }
                 now.neighbors = report.neighbors.len();
                 now.leases = report.leases.len();
@@ -106,7 +106,7 @@ pub async fn run(
             }
             Err(error) => {
                 if failing.as_ref() != Some(&error) {
-                    warn!(plugin = %by.name, "plugin {}: {error}: it is tried again every {} seconds", by.name, every.as_secs());
+                    warn!(plugin = %by.name, "plugin {}: {error}: retrying every {} seconds", by.name, every.as_secs());
                 }
                 now.error = Some(error.clone());
                 failing = Some(error);
@@ -177,11 +177,11 @@ mod tests {
         );
         assert_eq!(hosts.now().address_count(), 1, "what was told stays");
 
-        // The third reading never ends: it is given up after its time.
+        // The third reading never ends: it is abandoned after its time.
         status.changed().await.unwrap();
         assert_eq!(
             status.borrow().error.as_deref(),
-            Some("it did not answer within 30 seconds")
+            Some("it didn't answer within 30 seconds")
         );
         assert_eq!(status.borrow().readings, 3);
 
@@ -231,7 +231,7 @@ mod tests {
 
         status.changed().await.unwrap();
         assert_eq!(status.borrow().addresses, 1);
-        // The table takes the removal in its turn: wait for the snapshot that has it.
+        // The table applies the removal in turn: wait for the snapshot that has it.
         let mut generation = 0;
         loop {
             let snapshot = hosts.changed_since(generation).await.unwrap();

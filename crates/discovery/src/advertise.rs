@@ -1,21 +1,21 @@
-//! Router advertisements of this machine's encrypted DNS resolvers, by Discovery of
-//! Network-designated Resolvers (DNR, RFC 9463, section 6): a host of the link takes the
-//! resolvers of every router that advertises them, so a machine that is no router can tell its
-//! own beside the link's routers, which say nothing of them.
+//! Router advertisements announcing this machine's encrypted DNS resolvers, using Discovery of
+//! Network-designated Resolvers (DNR, RFC 9463, section 6). A host on the link takes the resolvers
+//! of every router that advertises them, so a machine that isn't a router can announce its own
+//! alongside the link's routers, which announce none.
 //!
-//! What it sends is a router advertisement of the DNR options alone: with a router lifetime
-//! of zero, it is no default router, and with no network and no hop limit, it changes nothing
-//! else of what the hosts have of the link's routers. Its flags of DHCPv6 are the link's
-//! routers' own, which a host takes of the last advertisement it heard.
+//! It sends a router advertisement containing only the DNR options: with a router lifetime of zero
+//! it is not a default router, and with no prefix and no hop limit it changes nothing else hosts
+//! know about the link's routers. Its DHCPv6 flags copy the link's routers' flags, since a host
+//! takes them from the last advertisement it heard.
 //!
-//! It is sent as RFC 4861 has a router send them: three at first, 16 seconds apart, then once
-//! every one to three minutes, and to a host that asks for the routers' advertisements, as one
-//! does when it comes to the link, at once, though no more often than every three seconds.
-//! A resolver told is used for ten minutes after the last advertisement, and one no longer
-//! told, as when ipv6ddns stops, is sent once more with a lifetime of zero, so the hosts drop
-//! it at once.
+//! It is sent on the schedule RFC 4861 gives routers: three at first, 16 seconds apart, then once
+//! every one to three minutes, and at once to a host that solicits routers, as a host does when it
+//! joins the link, though no more often than every three seconds. A resolver is used for ten
+//! minutes after the last advertisement. One no longer announced, for example when ipv6ddns stops,
+//! is sent once more with a lifetime of zero, so hosts drop it at once.
 
-// Sent by the NDP worker of Linux and macOS alone: elsewhere, its types are the report's.
+// Sent only by the NDP worker on Linux and macOS: elsewhere, only its types are used, for the
+// report.
 #![cfg_attr(
     not(any(target_os = "linux", target_vendor = "apple")),
     allow(dead_code)
@@ -30,33 +30,34 @@ use crate::Mac;
 use crate::links::Link;
 use crate::wire::icmp6::{Dnr, Flags, dnr_option, router_advertisement};
 
-/// How long a host uses a resolver after the last advertisement of it.
+/// How long a host uses a resolver after its last advertisement.
 pub const LIFETIME: Duration = Duration::from_secs(600);
-/// The first advertisements, and how far apart.
+/// The initial advertisements, and their spacing.
 const INITIAL: u8 = 3;
 const INITIAL_INTERVAL: Duration = Duration::from_secs(16);
-/// How far apart the others are, at random between the two.
+/// The spacing of the rest, random between the two.
 const LEAST_INTERVAL: Duration = Duration::from_secs(60);
 const MOST_INTERVAL: Duration = Duration::from_secs(180);
-/// No two advertisements of one interface are nearer.
+/// The minimum time between two advertisements on one interface.
 const LEAST_APART: Duration = Duration::from_secs(3);
-/// How long the first advertisement of an interface waits for its routers' flags of DHCPv6,
-/// which the discovery asks them for as it starts: sent without them, it would turn off the
-/// DHCPv6 of the clients of a network that uses it, as they take the flags of the last.
+/// How long an interface's first advertisement waits for its routers' DHCPv6 flags, which the
+/// discovery solicits at start. Sent without them, it would turn off DHCPv6 for clients of a
+/// network that uses it, since they take the flags of the last advertisement.
 const ROUTERS_WAIT: Duration = Duration::from_secs(4);
 
-/// What a listener tells, as ipv6ddns has it of its encrypted entries.
+/// What a listener announces, built from its encrypted entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Announcement {
     pub listener: String,
-    /// The interfaces it is told on, by name: none written, those of the listener's addresses.
+    /// The interfaces it is announced on, by name. None configured: those of the listener's
+    /// addresses.
     pub interfaces: Vec<String>,
-    /// The addresses told: none written, the listener's own on each interface.
+    /// The addresses announced. None configured: the listener's own on each interface.
     pub addresses: Vec<Ipv6Addr>,
     /// Where the listener's encrypted entries listen.
     pub at: Vec<Place>,
-    /// Its resolvers, told with the addresses of each interface: none, of one that serves
-    /// nothing encrypted yet, as before its certificate is got.
+    /// Its resolvers, announced with each interface's addresses. None for a listener that serves
+    /// nothing encrypted yet, such as before its certificate is obtained.
     pub instances: Vec<Instance>,
 }
 
@@ -78,22 +79,22 @@ pub struct Instance {
     pub dohpath: Option<String>,
 }
 
-/// How a listener is told on an interface, for the report: or why it isn't.
+/// How a listener is announced on an interface, for the report, or why it isn't.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Advertising {
     pub listener: String,
-    /// None, of a listener that is told on no interface.
+    /// None for a listener announced on no interface.
     pub interface: Option<String>,
     pub told: Vec<Dnr>,
     /// How many advertisements were sent on the interface, and when the last one was.
     pub sent: u64,
     pub last: Option<SystemTime>,
-    /// How many hosts asked for the advertisements.
+    /// How many hosts solicited the advertisements.
     pub solicited: u64,
     pub problem: Option<String>,
 }
 
-/// What one interface is told, and of which listener each resolver is.
+/// What one interface announces, and which listener each resolver belongs to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Planned {
     pub listener: String,
@@ -106,8 +107,8 @@ fn told_address(ip: &Ipv6Addr) -> bool {
     !ip.is_unicast_link_local() && !ip.is_multicast() && !ip.is_loopback() && !ip.is_unspecified()
 }
 
-/// The listener's own addresses on the link that are told: its addresses there that don't
-/// change, those of a ULA if it has any, as a provider's prefix can change and a ULA can't.
+/// The listener's own addresses on the link that are announced: those that don't change, so its
+/// ULAs if it has any, since a provider's prefix can change and a ULA can't.
 fn own(link: &Link, at: &[Place]) -> Vec<Ipv6Addr> {
     let listened: Vec<Ipv6Addr> = link
         .addresses
@@ -132,7 +133,7 @@ fn own(link: &Link, at: &[Place]) -> Vec<Ipv6Addr> {
     if ula.is_empty() { listened } else { ula }
 }
 
-/// What each interface is told of each listener, and what can't be told.
+/// What each interface announces for each listener, and what can't be announced.
 pub(crate) fn plan(announcements: &[Announcement], links: &[Link]) -> Vec<Planned> {
     let mut planned = Vec::new();
     for announcement in announcements {
@@ -144,7 +145,7 @@ pub(crate) fn plan(announcements: &[Announcement], links: &[Link]) -> Vec<Planne
         };
         if announcement.instances.is_empty() {
             planned.push(none(
-                "it serves nothing encrypted yet, as before its certificate is got".to_string(),
+                "it serves no encrypted DNS yet: its certificate hasn't been obtained".to_string(),
             ));
             continue;
         }
@@ -225,7 +226,7 @@ pub(crate) fn plan(announcements: &[Announcement], links: &[Link]) -> Vec<Planne
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Send {
     pub index: u32,
-    /// The link-local address it goes from, as every router advertisement does.
+    /// The link-local address it is sent from, like every router advertisement.
     pub from: Ipv6Addr,
     pub packet: Vec<u8>,
 }
@@ -234,12 +235,12 @@ struct LinkState {
     interface: String,
     mac: Mac,
     from: Option<Ipv6Addr>,
-    /// Each resolver told, with its listener.
+    /// Each resolver announced, with its listener.
     told: Vec<(String, Dnr)>,
-    /// Those told no longer, sent once with a lifetime of zero.
+    /// Those no longer announced, sent once with a lifetime of zero.
     withdrawn: Vec<Dnr>,
     next: Instant,
-    /// Until when nothing is sent, as its routers' flags are not heard yet.
+    /// Until when nothing is sent, while the routers' flags haven't been heard yet.
     hold: Option<Instant>,
     initial: u8,
     last: Option<(Instant, SystemTime)>,
@@ -247,19 +248,19 @@ struct LinkState {
     solicited: u64,
 }
 
-/// The advertisements of every interface: when each is due, and what it has.
+/// The advertisements of every interface: when each is due, and what it contains.
 #[derive(Default)]
 pub(crate) struct Advertiser {
     links: BTreeMap<u32, LinkState>,
-    /// What can't be told, of the last plan.
+    /// What can't be announced, as of the last plan.
     problems: Vec<Planned>,
     /// Whether it can send at all: not without a raw socket.
     unable: Option<String>,
-    /// The flags of DHCPv6 the routers of each interface said last, by its index.
+    /// The DHCPv6 flags each interface's routers last sent, by interface index.
     flags: BTreeMap<u32, Flags>,
 }
 
-/// A time between the two, at random.
+/// A random time between the two.
 fn between(least: Duration, most: Duration) -> Duration {
     let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
     hasher.write_u8(0);
@@ -268,7 +269,7 @@ fn between(least: Duration, most: Duration) -> Duration {
 }
 
 impl Advertiser {
-    /// One that can't send, and says why in its status.
+    /// One that can't send, and gives the reason in its status.
     pub fn unable(why: String) -> Self {
         Self {
             unable: Some(why),
@@ -276,12 +277,12 @@ impl Advertiser {
         }
     }
 
-    /// Takes in a router's advertisement heard on the interface: what is sent there says its
-    /// flags of DHCPv6. Only a router's that is one, a default router or one that tells a
-    /// network: another of ipv6ddns's, or this one's, says neither.
+    /// Takes in a router advertisement heard on the interface: advertisements sent there copy its
+    /// DHCPv6 flags. Only from a real router, one that is a default router or announces a prefix:
+    /// another ipv6ddns's, or this one's, is neither.
     pub fn heard(&mut self, index: u32, flags: Flags, now: Instant) {
         self.flags.insert(index, flags);
-        // What waited for them goes now.
+        // What was waiting for them is sent now.
         if let Some(state) = self.links.get_mut(&index)
             && state.hold.take().is_some()
         {
@@ -289,18 +290,18 @@ impl Advertiser {
         }
     }
 
-    /// Whether any interface is told something, or was and isn't withdrawn yet.
+    /// Whether any interface announces something, or did and hasn't withdrawn it yet.
     #[cfg(test)]
     pub fn advertises(&self) -> bool {
         !self.links.is_empty()
     }
 
-    /// The interfaces it advertises on: those whose hosts' solicitations it hears.
+    /// The interfaces it advertises on: those where it listens for hosts' solicitations.
     pub fn indexes(&self) -> impl Iterator<Item = u32> + '_ {
         self.links.keys().copied()
     }
 
-    /// Takes the plan as the announcements and the links are now.
+    /// Updates the plan to the current announcements and links.
     pub fn update(&mut self, announcements: &[Announcement], links: &[Link], now: Instant) {
         let planned = plan(announcements, links);
         let mut by_link: BTreeMap<u32, Vec<(String, Dnr)>> = BTreeMap::new();
@@ -316,7 +317,7 @@ impl Advertiser {
                 _ => self.problems.push(planned),
             }
         }
-        // An interface that went can't be told anything any more.
+        // An interface that is gone can't be sent anything.
         self.links
             .retain(|index, _| links.iter().any(|link| link.index == *index));
         for link in links {
@@ -347,7 +348,7 @@ impl Advertiser {
                     );
                 }
                 Some(state) => {
-                    // Its address of the link can be sent from now: what waited for it goes.
+                    // Its link-local address can be sent from now: what was waiting for it is sent.
                     if state.from.is_none() && from.is_some() {
                         state.next = soon(state, now);
                     }
@@ -369,7 +370,7 @@ impl Advertiser {
         }
     }
 
-    /// A host on the interface of that index asked for the advertisements.
+    /// A host on the interface with that index solicited the advertisements.
     pub fn solicited(&mut self, index: u32, now: Instant) {
         if let Some(state) = self.links.get_mut(&index)
             && !state.told.is_empty()
@@ -382,7 +383,7 @@ impl Advertiser {
         }
     }
 
-    /// When the next advertisement is due: none, of none to send.
+    /// When the next advertisement is due: none if there is nothing to send.
     pub fn due(&self) -> Option<Instant> {
         if self.unable.is_some() {
             return None;
@@ -409,13 +410,13 @@ impl Advertiser {
                 None => {}
             }
             let Some(from) = state.from else {
-                // Every interface of IPv6 has one, which it may still be checking: it is sent
-                // as the interface has it, and tried again in a while if nothing says so.
+                // Every IPv6 interface has one, which may still be in duplicate address detection:
+                // it is sent anyway, and retried later if nothing confirms it.
                 state.next = now + LEAST_INTERVAL;
                 continue;
             };
-            // What is withdrawn first: a client that keys a resolver by less than the whole
-            // option takes the one told again after it, and keeps it.
+            // Withdrawals go first: a client that identifies a resolver by less than the whole
+            // option takes the one announced again after it, and keeps it.
             let options: Vec<Vec<u8>> = state
                 .withdrawn
                 .drain(..)
@@ -448,13 +449,13 @@ impl Advertiser {
                 now + between(LEAST_INTERVAL, MOST_INTERVAL)
             };
         }
-        // An interface told nothing any more, once it is told so, is done with.
+        // An interface with nothing left to announce is done once it has been told so.
         self.links
             .retain(|_, state| !state.told.is_empty() || !state.withdrawn.is_empty());
         sends
     }
 
-    /// The advertisements that withdraw everything told, as ipv6ddns stops.
+    /// The advertisements that withdraw everything announced, as ipv6ddns stops.
     pub fn stop(&mut self) -> Vec<Send> {
         if self.unable.is_some() {
             return Vec::new();
@@ -484,7 +485,7 @@ impl Advertiser {
         sends
     }
 
-    /// What is told on each interface, and what can't be, for the report.
+    /// What each interface announces, and what it can't, for the report.
     pub fn status(&self) -> Vec<Advertising> {
         let mut status: Vec<Advertising> = Vec::new();
         for state in self.links.values() {
@@ -529,7 +530,7 @@ impl Advertiser {
     }
 }
 
-/// As soon as the interface may have another advertisement.
+/// As soon as the interface may send another advertisement.
 fn soon(state: &LinkState, now: Instant) -> Instant {
     match state.last {
         Some((last, _)) => now.max(last + LEAST_APART),
@@ -696,7 +697,7 @@ mod tests {
         // Nothing before it is due.
         assert!(advertiser.take(third + Duration::from_secs(1)).is_empty());
 
-        // A host that asks is answered at once, but not nearer than three seconds to the last.
+        // A soliciting host is answered at once, but no sooner than three seconds after the last.
         advertiser.solicited(2, third + Duration::from_secs(1));
         assert_eq!(advertiser.due(), Some(third + LEAST_APART));
         assert_eq!(advertiser.take(third + LEAST_APART).len(), 1);
@@ -718,7 +719,7 @@ mod tests {
             managed: true,
             other: true,
         };
-        // The first waits for the routers' flags, and goes once they are heard.
+        // The first waits for the routers' flags, and is sent once they are heard.
         let mut advertiser = Advertiser::default();
         advertiser.update(&announcements, &links, start);
         assert!(advertiser.take(start).is_empty());
@@ -727,10 +728,10 @@ mod tests {
         advertiser.heard(2, managed, heard);
         assert_eq!(advertiser.due(), Some(heard));
         assert_eq!(advertiser.take(heard)[0].packet[5], 0xc0);
-        // The withdrawal at the stop has them too.
+        // The withdrawal at stop carries them too.
         assert_eq!(advertiser.stop()[0].packet[5], 0xc0);
 
-        // Of a link whose routers say nothing, after the wait: none said.
+        // On a link whose routers say nothing, after the wait: no flags.
         let mut advertiser = Advertiser::default();
         advertiser.update(&announcements, &links, start);
         assert_eq!(advertiser.take(start + ROUTERS_WAIT)[0].packet[5], 0);
@@ -751,7 +752,7 @@ mod tests {
         advertiser.heard(2, Flags::default(), start);
         advertiser.update(&announcements, &links, start);
         advertiser.take(start);
-        // Its certificate is for another name now.
+        // Its certificate is now for another name.
         announcements[0].instances[0].name = "dns2.lan.example.com".to_string();
         let later = start + Duration::from_secs(1);
         advertiser.update(&announcements, &links, later);
@@ -765,7 +766,7 @@ mod tests {
         let next = advertiser.due().unwrap();
         assert_eq!(told_lifetimes(&advertiser.take(next)[0].packet), vec![600]);
 
-        // The listener no longer announces: one last advertisement, and then none.
+        // The listener stops announcing: one last advertisement, then none.
         announcements.clear();
         let much_later = next + Duration::from_secs(1);
         advertiser.update(&announcements, &links, much_later);

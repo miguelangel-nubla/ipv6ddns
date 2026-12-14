@@ -1,16 +1,18 @@
-//! `cargo xtask oui`: the IEEE's registry of MAC blocks, as crates/discovery/data/oui.bin, in the
-//! form crates/discovery/src/vendor.rs reads.
+//! `cargo xtask oui`: writes the IEEE's registry of MAC blocks to crates/discovery/data/oui.bin,
+//! in the format crates/discovery/src/vendor.rs reads.
 //!
-//! It reads the IEEE's public lists, downloaded first:
+//! It reads the IEEE's public lists, which you download first:
 //!
-//!   curl -O https://standards-oui.ieee.org/oui/oui.csv
-//!   curl -O https://standards-oui.ieee.org/oui28/mam.csv
-//!   curl -O https://standards-oui.ieee.org/oui36/oui36.csv
-//!   cargo xtask oui oui.csv mam.csv oui36.csv
+//! ```sh
+//! curl -O https://standards-oui.ieee.org/oui/oui.csv
+//! curl -O https://standards-oui.ieee.org/oui28/mam.csv
+//! curl -O https://standards-oui.ieee.org/oui36/oui36.csv
+//! cargo xtask oui oui.csv mam.csv oui36.csv
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The fields of one line of CSV: a field in quotes may hold commas, and "" is a quote.
+/// Splits one CSV line into fields: a quoted field may contain commas, and "" is a quote.
 fn fields(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut field = String::new();
@@ -31,9 +33,9 @@ fn fields(line: &str) -> Vec<String> {
     out
 }
 
-/// The registry file of the lists' text: see crates/discovery/src/vendor.rs for its form.
+/// Encodes the lists into the registry file: see crates/discovery/src/vendor.rs for its format.
 pub fn encode(lists: &[String]) -> Result<Vec<u8>, String> {
-    // Per width in hex digits (6, 7, 9), each block's name.
+    // For each prefix width in hex digits (6, 7, 9), each block's name.
     let mut tables: [BTreeMap<u64, String>; 3] = Default::default();
     for list in lists {
         for line in list.lines().skip(1).filter(|line| !line.trim().is_empty()) {
@@ -48,7 +50,7 @@ pub fn encode(lists: &[String]) -> Result<Vec<u8>, String> {
                 _ => continue,
             };
             let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-            // A block whose holder asked not to be named says nothing of who made the card.
+            // A block whose holder asked to stay unnamed says nothing about the maker.
             if name.is_empty() || name.eq_ignore_ascii_case("private") {
                 continue;
             }
@@ -57,8 +59,8 @@ pub fn encode(lists: &[String]) -> Result<Vec<u8>, String> {
             tables[table].insert(prefix, name);
         }
     }
-    // Each name once, and each word of them once: a name is the list of its words' indexes, as
-    // the same words ("Co.,", "Ltd.", "Technology") make most of the names.
+    // Each name and each word is stored once, and a name is a list of word indexes, since the
+    // same words ("Co.,", "Ltd.", "Technology") make up most names.
     let names: Vec<&str> = tables
         .iter()
         .flat_map(|table| table.values().map(String::as_str))

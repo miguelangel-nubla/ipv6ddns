@@ -1,17 +1,18 @@
 #!/bin/sh
-# UniFi OS Server on this Linux machine, for the live tests of the unifi provider and plugin
-# against UniFi OS, which no container runs: it installs the version written here, sets it up
-# offline with a local admin, makes an API key, and writes the tests' variables to the file given:
+# Runs UniFi OS Server on this Linux machine, for the live tests of the unifi provider and plugin
+# against UniFi OS, which no container runs: it installs the version pinned here, sets it up
+# offline with a local admin, makes an API key, and writes the test variables to the given file:
 #
 #	tools/unifi-os-server.sh /tmp/unifi-os.env && . /tmp/unifi-os.env
 #	cargo test -p providers --test live_unifi && cargo test -p plugins --test live_unifi
 #
-# IPV6DDNS_LIVE_UNIFI has the settings of the admin, which the tests take; IPV6DDNS_LIVE_UNIFI_KEY
-# those of the API key. It needs root, or sudo, Podman 4.9.3 or later, and curl and OpenSSL; on Debian or
-# Ubuntu it installs Podman and what UniFi OS Server runs it with. It takes minutes, most of them
-# the UniFi Network application's start. On macOS, tools/unifi-os-vm.sh runs it in a VM.
+# IPV6DDNS_LIVE_UNIFI holds the admin settings, which the tests use; IPV6DDNS_LIVE_UNIFI_KEY holds
+# those of the API key. It needs root or sudo, Podman 4.9.3 or later, curl and OpenSSL; on Debian
+# or Ubuntu it installs Podman and what UniFi OS Server needs to run with it. It takes minutes,
+# mostly for the UniFi Network application to start. On macOS, tools/unifi-os-vm.sh runs it in a
+# VM.
 #
-# A machine it set up already is set up again: its admin's password is the one in the file.
+# A machine already set up is set up again: its admin password is the one in the file.
 set -eu
 
 UOS_VERSION=5.1.42
@@ -36,10 +37,10 @@ sudo=
 [ "$(id -u)" = 0 ] || sudo=sudo
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-# dash runs no EXIT trap of a signal by itself.
+# dash runs no EXIT trap on a signal by itself.
 trap 'exit 1' INT TERM
 
-# wait_for <what> <seconds> <command...>: until the command succeeds.
+# wait_for <what> <seconds> <command...>: retries the command until it succeeds.
 wait_for() {
 	what=$1 seconds=$2
 	shift 2
@@ -62,7 +63,7 @@ if ! command -v podman >/dev/null && command -v apt-get >/dev/null; then
 	$sudo apt-get update -qq
 	$sudo apt-get install -y -qq podman slirp4netns uidmap passt curl openssl >/dev/null
 fi
-# UniFi OS Server starts its container with pasta: Ubuntu's Podman comes without.
+# UniFi OS Server starts its container with pasta, which the Podman of Ubuntu lacks.
 if command -v apt-get >/dev/null && ! command -v pasta >/dev/null; then
 	$sudo apt-get install -y -qq passt >/dev/null
 fi
@@ -78,13 +79,13 @@ if ! curl -fsk -o /dev/null "$console/api/system"; then
 	}
 fi
 # Its updater installs a newer UniFi OS within minutes of the first start, and removes the
-# container the tests speak to while it does: the version written here stays.
+# container the tests talk to while it does: this keeps the version pinned here.
 if systemctl list-unit-files uosserver-updater.service >/dev/null 2>&1; then
 	$sudo systemctl disable --now uosserver-updater.service >/dev/null 2>&1 || true
 fi
 wait_for 'UniFi OS Server' 300 curl -fsk "$console/api/system"
 
-# Set up offline, with a local admin: no Ubiquiti account. Its password stays in the file.
+# Set up offline, with a local admin and no Ubiquiti account. Its password stays in the file.
 password=
 [ -f "$out" ] && password=$(sed -n 's/^IPV6DDNS_LIVE_UNIFI_OS_PASSWORD=//p' "$out")
 if [ "$(curl -fsk "$console/api/system" | json "['isSetup']")" != True ]; then
@@ -98,7 +99,7 @@ fi
 	exit 1
 }
 
-# An API key of the admin's: made at its login, with the CSRF token of its session.
+# An API key for the admin, made at its login with the CSRF token of its session.
 curl -fsk -c "$work/cookies" -D "$work/headers" -o /dev/null -H 'Content-Type: application/json' \
 	"$console/api/auth/login" -d "{\"username\":\"admin\",\"password\":\"$password\",\"rememberMe\":true}"
 csrf=$(tr -d '\r' <"$work/headers" | sed -n 's/^[Xx]-[Cc]srf-[Tt]oken: //p')
@@ -106,13 +107,13 @@ user=$(curl -fsk -b "$work/cookies" "$console/proxy/users/api/v2/user/self" | js
 key=$(curl -fsk -b "$work/cookies" -H "X-Csrf-Token: $csrf" -H 'Content-Type: application/json' \
 	"$console/proxy/users/api/v2/user/$user/keys" -d '{"name":"ipv6ddns-live"}' | json "['data']['full_api_key']")
 
-# The UniFi Network application answers last.
+# The UniFi Network application is the last to answer.
 wait_for 'UniFi Network' 600 curl -fsk -H "X-API-KEY: $key" "$console/proxy/network/integration/v1/sites"
 
 fingerprint=$(openssl s_client -connect "${console#https://}" </dev/null 2>/dev/null | openssl x509 -outform der | openssl dgst -sha256 -r | cut -d' ' -f1)
 version=$(curl -fsk -H "X-API-KEY: $key" "$console/proxy/network/integration/v1/info" | json "['applicationVersion']")
 common="\"url\":\"$console\",\"zone\":\"example.test\",\"ttl\":\"5m\",\"tls_fingerprint\":\"$fingerprint\""
-# Of sh, single-quoted, as the values are JSON.
+# As sh assignments, single-quoted, since the values are JSON.
 cat >"$out" <<EOF
 export IPV6DDNS_LIVE_UNIFI='{$common,"username":"admin","password":"$password"}'
 export IPV6DDNS_LIVE_UNIFI_KEY='{$common,"api_key":"$key"}'

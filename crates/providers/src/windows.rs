@@ -1,5 +1,5 @@
-//! The DNS server of Windows, by its PowerShell cmdlets: run over SSH, or on the server
-//! itself when ipv6ddns runs there.
+//! Windows DNS Server, through its PowerShell cmdlets: run over SSH, or locally when ipv6ddns runs
+//! on the server itself.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine;
 use routers::host_and_port;
-use routers::ssh::Ssh;
+use routers::ssh::{Ssh, check_host_key};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::time::timeout;
@@ -20,38 +20,38 @@ use values::{Fqdn, KeyFile, Secret, Span};
 use crate::records::{relative, verify};
 use crate::{Error, Provider, Values, parse_address, record_type};
 
-/// What a script prints last when every part of it worked.
+/// The last line a script prints when every part of it succeeded.
 const DONE: &str = "ipv6ddns-done";
-/// How long a script may take on the server itself.
+/// How long a script may take when run locally on the server.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The DNS server of Windows, by its PowerShell cmdlets: run over SSH, or on the server itself when
-/// ipv6ddns runs there.
+/// Windows DNS Server, through its PowerShell cmdlets: run over SSH, or locally when ipv6ddns runs
+/// on the server itself.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The zone the names are of, as `corp.example.com`.
+    /// The zone the names are in, such as `corp.example.com`.
     pub zone: Fqdn,
-    /// The server, reached over SSH: a name or an address, with a port or without. Without
-    /// it, the cmdlets are run on this machine, which is the server itself.
+    /// The server's name or address, with an optional port, reached over SSH. Without it, the
+    /// cmdlets run on this machine, which must be the server.
     #[serde(default)]
     pub address: Option<String>,
     /// A user of the server that may change the zone's records.
     #[serde(default)]
     pub username: Option<String>,
-    /// The user's password: not needed with `identity_file`.
+    /// The user's password. Not needed with `identity_file`.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The file of a private key of the user, tried before the password: read once, at the
-    /// start, relative to the configuration's folder unless absolute.
+    /// A private key file of the user, tried before the password. Read once at start; a relative
+    /// path is relative to the configuration's folder.
     #[serde(default)]
     pub identity_file: Option<KeyFile>,
-    /// The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host
-    /// that shows none with it. Without it any host is believed, and the log tells the
+    /// The fingerprint of one of the server's host keys, such as `SHA256:...`: nothing is sent to a
+    /// host that doesn't show it. Without it, any host is trusted, and the log prints the
     /// fingerprint to write here.
     #[serde(default)]
     pub host_key: Option<String>,
-    /// The TTL of the records. Without it they get the zone's own.
+    /// The TTL of the records. Default: the zone's own.
     #[serde(default)]
     pub ttl: Option<Span>,
 }
@@ -59,14 +59,14 @@ pub struct Settings {
 pub struct Windows {
     zone: Fqdn,
     ttl: Option<u64>,
-    /// None, of the server itself.
+    /// `None` when running on the server itself.
     ssh: Option<Ssh>,
-    /// Whether the log already told the fingerprint of a host that is not pinned.
+    /// Whether the log has already printed the fingerprint of an unpinned host.
     told: AtomicBool,
-    /// What a test's server prints for a command, in place of SSH or of PowerShell here.
+    /// What a test's server prints for a command, replacing SSH or local PowerShell.
     #[cfg(test)]
     fake: Option<FakeRun>,
-    /// The PowerShell run here, and how long it may take: a test's own, that may hang.
+    /// The local PowerShell command, and how long it may take: a test's own, which may hang.
     #[cfg(test)]
     local: (std::path::PathBuf, Duration),
 }
@@ -75,8 +75,8 @@ pub struct Windows {
 #[cfg(test)]
 type FakeRun = std::sync::Arc<dyn Fn(&str) -> String + Send + Sync>;
 
-/// A text as PowerShell takes it for one string, whatever is in it: in single quotes, with
-/// each one inside it doubled. PowerShell ends a string at the typographic ones too.
+/// Text quoted as one PowerShell string, whatever it contains: in single quotes, with inner ones
+/// doubled. PowerShell also ends a string at typographic quotes, so those are doubled too.
 fn quoted(text: &str) -> String {
     let mut out = String::from("'");
     for c in text.chars() {
@@ -89,7 +89,7 @@ fn quoted(text: &str) -> String {
     out
 }
 
-/// A time as a TimeSpan is written: `[d.]hh:mm:ss`.
+/// A duration as a TimeSpan is written: `[d.]hh:mm:ss`.
 fn time_span(seconds: u64) -> String {
     let (days, rest) = (seconds / 86400, seconds % 86400);
     let clock = format!(
@@ -105,8 +105,8 @@ fn time_span(seconds: u64) -> String {
     }
 }
 
-/// A script as PowerShell's `-EncodedCommand` takes it, which no shell on the way reads:
-/// without the progress it would print among its output.
+/// A script encoded for PowerShell's `-EncodedCommand`, which no shell on the way interprets, with
+/// the progress output it would otherwise print suppressed.
 fn encoded(script: &str) -> String {
     let script = format!(
         "$ProgressPreference='SilentlyContinue'; $InformationPreference='SilentlyContinue'; {script}"
@@ -115,8 +115,8 @@ fn encoded(script: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-/// The script that prints the address records of the name, each as `address seconds`, as
-/// JSON. `-Node` asks for the name alone: without it, the names under it come too.
+/// The script that prints the name's address records as JSON, each as `address seconds`. `-Node`
+/// asks for the name alone; without it, the names under it come too.
 fn read_script(zone: &Fqdn, name: &str) -> String {
     let (zone, name) = (quoted(zone.as_str()), quoted(name));
     format!(
@@ -124,8 +124,8 @@ fn read_script(zone: &Fqdn, name: &str) -> String {
     )
 }
 
-/// The records of what the read script printed: each address with its TTL. PowerShell writes
-/// one string where a list has one item, and nothing where it has none.
+/// The records from the read script's output: each address with its TTL. PowerShell prints a bare
+/// string for a one-item list, and nothing for an empty one.
 fn records(output: &str) -> Result<BTreeMap<IpAddr, u64>, Error> {
     let text = output.trim().trim_start_matches('\u{feff}');
     let json: Value = if text.is_empty() {
@@ -133,7 +133,7 @@ fn records(output: &str) -> Result<BTreeMap<IpAddr, u64>, Error> {
     } else {
         serde_json::from_str(text).map_err(|_| {
             Error::new(format!(
-                "PowerShell printed what is no list of records: {}",
+                "PowerShell's output is not a list of records: {}",
                 text.chars().take(200).collect::<String>()
             ))
         })?
@@ -152,7 +152,7 @@ fn records(output: &str) -> Result<BTreeMap<IpAddr, u64>, Error> {
         .collect())
 }
 
-/// The script that deletes and adds records, and stops at the first that fails.
+/// The script that deletes and adds records, stopping at the first failure.
 fn write_script(
     zone: &Fqdn,
     name: &str,
@@ -176,9 +176,9 @@ fn write_script(
         )
     };
     let mut parts = vec!["$ErrorActionPreference='Stop'".to_string()];
-    // The new addresses are made first, and the others removed after, so that the name is at
-    // no moment without an address, and a script that stops halfway leaves the old ones. One
-    // made again, of another TTL, is made after it is removed.
+    // New addresses are added first and the others removed after, so the name is never without an
+    // address, and a script that stops halfway leaves the old ones. A record recreated with another
+    // TTL is added after it is removed.
     let (again, new): (Vec<&IpAddr>, Vec<&IpAddr>) = add.iter().partition(|ip| delete.contains(ip));
     parts.extend(new.into_iter().map(adding));
     for ip in delete {
@@ -199,7 +199,7 @@ impl Windows {
                     || settings.identity_file.is_some()
                     || settings.host_key.is_some()
                 {
-                    return Err("address: it is missing, and there is what a login over SSH has: write the server's address, or leave those out to run on the server itself".into());
+                    return Err("address: it is missing, but the SSH login settings are set: write the server's address, or leave those out to run on the server itself".into());
                 }
                 None
             }
@@ -214,12 +214,8 @@ impl Windows {
                 if settings.password.is_none() && settings.identity_file.is_none() {
                     return Err("password: it is missing, and so is identity_file: write one of the two, or both".into());
                 }
-                if let Some(host_key) = &settings.host_key
-                    && (!host_key.starts_with("SHA256:") || host_key.len() < 20)
-                {
-                    return Err(format!(
-                        "host_key: {host_key:?} is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:..."
-                    ));
+                if let Some(host_key) = &settings.host_key {
+                    check_host_key(host_key)?;
                 }
                 let (_, address) = host_and_port(address, 22);
                 Some(Ssh::new(
@@ -243,7 +239,7 @@ impl Windows {
         })
     }
 
-    /// Runs a script, and returns what it printed.
+    /// Runs a script and returns what it printed.
     async fn run(&self, script: &str) -> Result<String, Error> {
         let script = encoded(script);
         let command = format!("powershell -NoProfile -NonInteractive -EncodedCommand {script}");
@@ -255,7 +251,7 @@ impl Windows {
             let output = ssh.run(&command).await.map_err(Error::new)?;
             if ssh.host_key.is_none() && !self.told.swap(true, Ordering::Relaxed) {
                 warn!(
-                    "the zone of Windows at {} has no host_key, so any host there is believed. Its key is {}: write host_key: {} to speak with that host alone",
+                    "the Windows zone at {} has no host_key, so any host there is trusted. Its key is {}: write host_key: {} to trust only that host",
                     ssh.address, output.fingerprint, output.fingerprint
                 );
             }
@@ -286,7 +282,7 @@ impl Windows {
                 "PowerShell can't be run on this machine: {error}. Write address to reach the DNS server over SSH"
             ))),
             Err(_) => Err(Error::new(format!(
-                "PowerShell did not end within {} seconds",
+                "PowerShell didn't finish within {} seconds",
                 limit.as_secs()
             ))),
         }
@@ -302,7 +298,7 @@ impl Provider for Windows {
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let Values::Addresses(wanted) = values else {
             return Err(Error::new(
-                "the TXT records of a Windows DNS server are not written",
+                "ipv6ddns doesn't write TXT records at a Windows DNS server",
             ));
         };
         let node = relative(name, &self.zone, "@")?;
@@ -311,7 +307,7 @@ impl Provider for Windows {
             .await
             .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?;
         let has = records(&printed)?;
-        // A record has no TTL to change: one of another TTL is deleted, and made again.
+        // A record's TTL can't be changed: one with another TTL is deleted and recreated.
         let stays = |ip: &IpAddr| {
             has.get(ip)
                 .is_some_and(|ttl| self.ttl.is_none_or(|wanted| wanted == *ttl))
@@ -325,8 +321,7 @@ impl Provider for Windows {
         if delete.is_empty() && add.is_empty() {
             return Ok(());
         }
-        // The records are read back after the line that says the write is done, in the same
-        // script.
+        // The records are read back after the line that says the write is done, in the same script.
         let script = format!(
             "{}; {}",
             write_script(&self.zone, &node, &delete, &add, self.ttl),
@@ -486,18 +481,18 @@ mod tests {
         );
     }
 
-    /// A DNS server of Windows, as the scripts see it: its records, each a node, an address
-    /// and a TTL, and the cmdlets that changed them.
+    /// A Windows DNS server as the scripts see it: its records, each a node, an address and a TTL,
+    /// and the cmdlets that changed them.
     #[derive(Default)]
     struct Server {
         records: Vec<(String, String, u64)>,
-        /// Each change, as `Add nas 2001:db8::1 300` or `Remove nas 2001:db8::1`.
+        /// Each change, such as `Add nas 2001:db8::1 300` or `Remove nas 2001:db8::1`.
         changes: Vec<String>,
         /// How many commands ran.
         runs: usize,
     }
 
-    /// The text of a parameter of a cmdlet, as `-Name 'nas'` has it.
+    /// The text of a cmdlet parameter, such as the `'nas'` in `-Name 'nas'`.
     fn parameter<'a>(cmdlet: &'a str, name: &str) -> Option<&'a str> {
         let (_, rest) = cmdlet.split_once(&format!("{name} '"))?;
         rest.split_once('\'').map(|(value, _)| value)
@@ -592,7 +587,7 @@ mod tests {
                 .records
                 .push((node.into(), ip.into(), ttl));
         }
-        // Over SSH, which the command is the same for.
+        // Over SSH, where the command is the same.
         let windows = provider(
             &server,
             json!({"address": "dc1", "username": "admin", "password": "x", "ttl": "5m"}),
@@ -620,7 +615,7 @@ mod tests {
             .collect();
         assert_eq!(others, ["a.nas", "*.nas"]);
 
-        // Once right, only the read runs.
+        // Once correct, only the read runs.
         server.lock().unwrap().runs = 0;
         windows.set(&name, &wanted).await.unwrap();
         assert_eq!(server.lock().unwrap().runs, 1);
@@ -743,7 +738,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("did not answer within"),
+            error.to_string().contains("didn't answer within"),
             "{error}"
         );
 
@@ -756,7 +751,9 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("the command did not end within"),
+            error
+                .to_string()
+                .contains("the command didn't finish within"),
             "{error}"
         );
     }
@@ -785,7 +782,9 @@ mod tests {
             .unwrap_err();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
-            error.to_string().contains("PowerShell did not end within"),
+            error
+                .to_string()
+                .contains("PowerShell didn't finish within"),
             "{error}"
         );
         assert!(started.elapsed() < Duration::from_secs(5));

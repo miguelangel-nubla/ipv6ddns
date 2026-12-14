@@ -1,7 +1,7 @@
-//! Which addresses of which hosts a task takes.
+//! Which hosts' addresses a task takes.
 //!
 //! A task has a list of filters, and takes an address that any of them matches. A filter
-//! matches an address when everything it says holds.
+//! matches an address when all of its rules hold.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -15,25 +15,24 @@ use values::Prefix;
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
-    /// The host's MAC is one of these: each a MAC, or a MAC and a mask, as
-    /// `00:11:22:00:00:00/ff:ff:ff:00:00:00` for every MAC of a maker.
+    /// The host's MAC is one of these: a MAC, or a MAC and a mask such as
+    /// `00:11:22:00:00:00/ff:ff:ff:00:00:00` for every MAC of one maker.
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<MacPattern>")]
     pub mac: Vec<MacPattern>,
-    /// The host's MAC is of every one of these kinds, and of none of those written with a `!`
-    /// before.
+    /// The host's MAC is of every kind listed, and of none written with `!`.
     #[serde(default)]
     pub mac_type: Vec<MacTypeRule>,
-    /// Whether the address is of the machine ipv6ddns runs on: true for those alone, false for
-    /// all but those.
+    /// Whether the address belongs to the machine ipv6ddns runs on: `true` takes only those,
+    /// `false` everything else.
     #[serde(default, rename = "self")]
     pub own: Option<bool>,
-    /// What the address is.
+    /// Rules about the address itself.
     #[serde(default)]
     pub address: AddressFilter,
-    /// The host offers a DNS-SD service of one of these types, as it announces over mDNS: a
-    /// type, as `_esphomelib._tcp`, a list of them, or `type` and an `instance` whose name the
-    /// service's matches.
+    /// The host announces a DNS-SD service of one of these types over mDNS: a type such as
+    /// `_esphomelib._tcp`, a list of types, or `type` with an `instance` pattern the service's
+    /// instance name must match.
     #[serde(default)]
     pub service: Option<ServiceFilter>,
 }
@@ -84,15 +83,15 @@ impl<'de> Deserialize<'de> for PrefixFilter {
         };
         if filter == Self::default() {
             return Err(de::Error::custom(
-                "a prefix has nothing in it: write a network, as 2001:db8::/32, or address, source or plugin",
+                "a prefix is empty: write a network, such as 2001:db8::/32, or address, source or plugin",
             ));
         }
         Ok(filter)
     }
 }
 
-/// The services a filter takes a host by: of one of its types, and of an instance whose name
-/// matches its pattern, if it has one.
+/// The services a filter selects hosts by: one of its types, and, if it has a pattern, an
+/// instance name that matches it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServiceFilter {
     pub types: Vec<ServiceType>,
@@ -103,12 +102,12 @@ pub struct ServiceFilter {
 #[derive(Clone, Debug, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceWritten {
-    /// The service is of one of these types, as `_googlecast._tcp`.
+    /// The service is of one of these types, such as `_googlecast._tcp`.
     #[serde(rename = "type", deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<ServiceType>")]
     pub types: Vec<ServiceType>,
-    /// Its instance's name matches this, whatever its case: `*` stands for any characters, and
-    /// `?` for one, as `Living*`.
+    /// Its instance name matches this, in any case: `*` matches any characters and `?` one,
+    /// such as `Living*`.
     #[serde(default)]
     pub instance: Option<InstancePattern>,
 }
@@ -131,7 +130,7 @@ impl<'de> Deserialize<'de> for ServiceFilter {
         };
         if filter.types.is_empty() {
             return Err(de::Error::custom(
-                "a service filter has no type: write one at least, as _esphomelib._tcp",
+                "a service filter has no type: write at least one, such as _esphomelib._tcp",
             ));
         }
         Ok(filter)
@@ -150,7 +149,7 @@ impl ServiceFilter {
     }
 }
 
-/// A type of DNS-SD service, as `_esphomelib._tcp`, in lower case.
+/// A DNS-SD service type, such as `_esphomelib._tcp`, in lower case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceType(pub String);
 
@@ -167,23 +166,23 @@ impl<'de> Deserialize<'de> for ServiceType {
         });
         if !good {
             return Err(de::Error::custom(format!(
-                "{text:?} is not a type of service: write it as DNS-SD names it, an underscore, its name of up to 15 letters, digits or hyphens, then ._tcp or ._udp, as _esphomelib._tcp or _googlecast._tcp"
+                "{text:?} is not a service type: write it as DNS-SD does: an underscore, a name of up to 15 letters, digits or hyphens, then ._tcp or ._udp, such as _esphomelib._tcp or _googlecast._tcp"
             )));
         }
         Ok(Self(kind.to_string()))
     }
 }
 
-/// A pattern of an instance's name: `*` for any characters, `?` for one, whatever the case.
+/// A pattern for an instance name: `*` matches any characters and `?` one, in any case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstancePattern(Vec<char>);
 
 impl InstancePattern {
     pub fn matches(&self, name: &str) -> bool {
         let name: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
-        // Glob matching with the last star to go back to. Each step moves on in the name or
-        // moves that star's start on, so it is at most the name's length times the pattern's,
-        // of 63 letters at the most, however many stars there are.
+        // Glob matching that backtracks to the last star only. Each step advances in the name or
+        // moves that star's start forward, so the cost is at most the name's length times the
+        // pattern's (63 characters at most), however many stars there are.
         let pattern = &self.0;
         let (mut p, mut n) = (0, 0);
         let mut star: Option<(usize, usize)> = None;
@@ -216,36 +215,37 @@ impl<'de> Deserialize<'de> for InstancePattern {
         let text = String::deserialize(deserializer)?;
         if text.is_empty() || text.chars().count() > 63 {
             return Err(de::Error::custom(format!(
-                "{text:?} is no pattern of an instance's name: write one of 1 to 63 characters, with * for any characters and ? for one, as \"Living*\""
+                "{text:?} is not an instance name pattern: write 1 to 63 characters, with * for any characters and ? for one, such as \"Living*\""
             )));
         }
         Ok(Self(text.chars().flat_map(char::to_lowercase).collect()))
     }
 }
 
-/// What a filter says of the address.
+/// Rules about the address.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddressFilter {
-    /// Its family is one of these: 4, 6, or both. Both, without it.
+    /// The address family: 4, 6, or both. Default: both.
     #[serde(default)]
     pub family: Vec<Family>,
-    /// It is of every one of these kinds, and of none of those written with a `!` before.
+    /// The address is of every kind listed, and of none written with `!`.
     #[serde(default, rename = "type")]
     pub kinds: Vec<KindRule>,
-    /// It is in this network: one written as it is, as `2001:db8::/32`, or `address`, `source`
-    /// and `plugin`, for the network a router has now.
+    /// The address is in this network: written out, such as `2001:db8::/32`, or `address`, `source`
+    /// and `plugin` for the network a router has now.
     #[serde(default)]
     pub prefix: Option<PrefixFilter>,
-    /// Its bits are those of every one of these, where the mask has a one: as
-    /// `::1/::ffff:ffff:ffff:ffff`, for the addresses that end in `::1` in any network. For one
-    /// mask or another, write a filter for each.
+    /// The address matches every one of these where the mask has a 1 bit:
+    /// `::1/::ffff:ffff:ffff:ffff` matches addresses ending in `::1` in any network. To match any
+    /// of several masks, write a filter for each.
     #[serde(default)]
     pub mask: Vec<MaskedAddress>,
-    /// It was seen in each of these ways. For one way or another, write a filter for each.
+    /// The address was seen in every one of these ways. To match any of several, write a filter for
+    /// each.
     #[serde(default)]
     pub seen: Vec<SeenBy>,
-    /// It was seen in none of these ways.
+    /// The address was seen in none of these ways.
     #[serde(default)]
     pub not_seen: Vec<SeenBy>,
 }
@@ -269,7 +269,7 @@ impl<'de> Deserialize<'de> for Family {
                     4 => Ok(Family::V4),
                     6 => Ok(Family::V6),
                     _ => Err(E::custom(format!(
-                        "{n} is no family of addresses: write 4 or 6"
+                        "{n} is not an address family: write 4 or 6"
                     ))),
                 }
             }
@@ -288,7 +288,7 @@ impl<'de> Deserialize<'de> for Family {
                     "4" => Ok(Family::V4),
                     "6" => Ok(Family::V6),
                     _ => Err(E::custom(format!(
-                        "{text:?} is no family of addresses: write 4 or 6"
+                        "{text:?} is not an address family: write 4 or 6"
                     ))),
                 }
             }
@@ -300,13 +300,13 @@ impl<'de> Deserialize<'de> for Family {
 /// A kind of MAC address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MacType {
-    /// Given by the maker of the hardware.
+    /// Assigned by the hardware's maker.
     Global,
-    /// Given by software: a random one, or a virtual machine's.
+    /// Assigned by software, such as a random MAC or a virtual machine's.
     Local,
-    /// Of one interface.
+    /// A single interface's.
     Unicast,
-    /// Of a group: a host doesn't have one, but a table can list one.
+    /// A group's: no host has one, but a table can list one.
     Multicast,
 }
 
@@ -328,7 +328,7 @@ impl MacType {
     }
 }
 
-/// A kind a MAC must be of, or must not.
+/// A kind the MAC must be, or must not be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MacTypeRule {
     pub kind: MacType,
@@ -347,7 +347,7 @@ impl<'de> Deserialize<'de> for MacTypeRule {
             None => {
                 let known: Vec<&str> = MAC_TYPES.iter().map(|(name, _)| *name).collect();
                 Err(de::Error::custom(format!(
-                    "{text:?} is no kind of MAC: write one of {}, with a ! before it for all but that kind",
+                    "{text:?} is not a MAC kind: write one of {}, with ! before it for every kind but that one",
                     known.join(", ")
                 )))
             }
@@ -358,24 +358,24 @@ impl<'de> Deserialize<'de> for MacTypeRule {
 /// A kind of address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// One the whole internet reaches: not private, nor of one link.
+    /// Reachable from the whole internet: neither private nor link-local.
     Global,
-    /// An IPv4 address of a private network (RFC 1918): 10/8, 172.16/12 or 192.168/16. IPv6's
-    /// are `ula`.
+    /// An IPv4 address in a private network (RFC 1918): 10/8, 172.16/12 or 192.168/16. For
+    /// IPv6, see `ula`.
     Private,
     /// A unique local IPv6 address: fc00::/7.
     Ula,
-    /// An IPv4 address a provider shares among its customers: 100.64/10.
+    /// An IPv4 address shared by a provider among its customers (CGNAT): 100.64/10.
     Cgnat,
-    /// One that works on its own link alone: fe80::/10, or 169.254/16.
+    /// Usable only on its own link: fe80::/10, or 169.254/16.
     LinkLocal,
     /// An IPv6 address whose last half is made from the host's MAC.
     Eui64,
     /// An IPv6 address whose last half is not made from the host's MAC.
     Random,
-    /// A temporary address of the machine ipv6ddns runs on, which the system replaces.
+    /// A temporary (privacy) address of the machine ipv6ddns runs on, which the system rotates.
     Temporary,
-    /// An IPv6 address of a network its router advertises as no longer preferred.
+    /// An IPv6 address in a network its router advertises as no longer preferred.
     Deprecated,
 }
 
@@ -391,7 +391,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("deprecated", Kind::Deprecated),
 ];
 
-/// A kind an address must be of, or must not.
+/// A kind the address must be, or must not be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KindRule {
     pub kind: Kind,
@@ -410,7 +410,7 @@ impl<'de> Deserialize<'de> for KindRule {
             None => {
                 let known: Vec<&str> = KINDS.iter().map(|(name, _)| *name).collect();
                 Err(de::Error::custom(format!(
-                    "{text:?} is no kind of address: write one of {}, with a ! before it for all but that kind",
+                    "{text:?} is not an address kind: write one of {}, with ! before it for every kind but that one",
                     known.join(", ")
                 )))
             }
@@ -418,7 +418,7 @@ impl<'de> Deserialize<'de> for KindRule {
     }
 }
 
-/// A MAC, or the MACs that have the bits of one where a mask has a one.
+/// A MAC, or with a mask, every MAC that matches it in the bits the mask sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MacPattern {
     value: [u8; 6],
@@ -434,7 +434,7 @@ impl MacPattern {
             .all(|((byte, value), mask)| byte & mask == value & mask)
     }
 
-    /// The one MAC it is, of a pattern without a mask.
+    /// The single MAC of a pattern without a mask.
     pub fn exact(&self) -> Option<Mac> {
         (self.mask == [0xff; 6]).then(|| Mac::new(self.value))
     }
@@ -445,7 +445,7 @@ impl<'de> Deserialize<'de> for MacPattern {
         let text = String::deserialize(deserializer)?;
         let wrong = |what: &str| {
             de::Error::custom(format!(
-                "{what:?} is not a MAC address: write six pairs of hexadecimal digits, as 00:11:22:33:44:55, or a MAC and a mask, as 00:11:22:00:00:00/ff:ff:ff:00:00:00"
+                "{what:?} is not a MAC address: write six pairs of hexadecimal digits, such as 00:11:22:33:44:55, or a MAC and a mask, such as 00:11:22:00:00:00/ff:ff:ff:00:00:00"
             ))
         };
         let (value, mask) = match text.split_once('/') {
@@ -464,7 +464,7 @@ impl<'de> Deserialize<'de> for MacPattern {
     }
 }
 
-/// The addresses that have the bits of one where a mask has a one.
+/// The addresses that match a value in the bits a mask sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaskedAddress {
     value: IpAddr,
@@ -472,8 +472,8 @@ pub struct MaskedAddress {
 }
 
 impl MaskedAddress {
-    // An address of IPv4 mapped in IPv6 is never seen here as IPv6: whatever tells of a host
-    // makes it IPv4 first (`to_canonical`), so it is compared with a mask of IPv4.
+    // An IPv4-mapped IPv6 address never arrives here as IPv6: every reporter converts it to IPv4
+    // first (`to_canonical`), so it is compared with an IPv4 mask.
     pub fn matches(&self, address: IpAddr) -> bool {
         match (address, self.value, self.mask) {
             (IpAddr::V6(a), IpAddr::V6(value), IpAddr::V6(mask)) => {
@@ -492,7 +492,7 @@ impl<'de> Deserialize<'de> for MaskedAddress {
         let text = String::deserialize(deserializer)?;
         let wrong = || {
             de::Error::custom(format!(
-                "{text:?} is not an address and a mask: write both, of one family, as ::1/::ffff:ffff:ffff:ffff"
+                "{text:?} is not an address and a mask: write both, in the same family, such as ::1/::ffff:ffff:ffff:ffff"
             ))
         };
         let (value, mask) = text.split_once('/').ok_or_else(wrong)?;
@@ -507,35 +507,35 @@ impl<'de> Deserialize<'de> for MaskedAddress {
     }
 }
 
-/// A way an address was seen: by a protocol of the discovery, or reported from a table.
+/// A way the address was seen: by a discovery protocol, or reported from a table.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SeenBy {
-    /// By this protocol, as `ndp`.
+    /// Seen by this protocol, such as `ndp`.
     #[serde(default)]
     pub protocol: Option<ProtocolName>,
-    /// In this way: `announced`, `answered` or `heard`.
+    /// Seen this way: `announced`, `answered` or `heard`.
     #[serde(default)]
     pub way: Option<WayName>,
-    /// On one of these interfaces.
+    /// Seen on one of these interfaces.
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<String>")]
     pub on: Vec<String>,
-    /// Reported by something else than a protocol.
+    /// Reported from a table rather than seen by a protocol.
     #[serde(default)]
     pub reported: Option<Reported>,
 }
 
-/// A table an address was reported from, by a plugin's router or by this machine's kernel.
+/// The table the address was reported from: a plugin's router, or this machine's kernel.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reported {
-    /// By one of these: a plugin's name, a type of plugin, as `mikrotik`, for every plugin of
-    /// it, or `kernel`.
+    /// Reported by one of these: a plugin's name, a plugin type such as `mikrotik` (every plugin of
+    /// that type), or `kernel`.
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<String>")]
     pub by: Vec<String>,
-    /// From one of these tables: `neighbors`, `leases`, or `addresses`, the router's own.
+    /// From one of these tables: `neighbors`, `leases`, or `addresses` (the router's own).
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<TableName>")]
     pub from: Vec<TableName>,
@@ -642,21 +642,21 @@ impl SeenBy {
                         }))
                     && on(interface.as_ref())
             }
-            // That an address is this machine's own is `self`, not a way it was seen.
+            // Being this machine's own address is `self`, not a way of being seen.
             Origin::Own { .. } => false,
         }
     }
 }
 
 impl Filter {
-    /// Whether the filter takes this address of this host: when it has no reason to leave it.
+    /// Whether the filter takes this host's address: when it has no reason to leave it.
     pub fn matches(&self, host: &Host, address: &Address) -> bool {
         self.refusal(host, address).is_none()
     }
 
-    /// Why the filter leaves this address of this host: the first of its rules that doesn't
-    /// hold, in the order it tests them. None, when it takes the address. [`Filter::matches`]
-    /// is this, so the reason given is always the filter's own.
+    /// Why the filter leaves this host's address: the first rule that fails, in test order.
+    /// `None` when it takes the address. [`Filter::matches`] uses this, so the reason given is
+    /// always the one the filter acted on.
     pub fn refusal(&self, host: &Host, address: &Address) -> Option<Refusal> {
         let mac = host.mac;
         if !(self.mac.is_empty() || self.mac.iter().any(|pattern| pattern.matches(mac))) {
@@ -682,8 +682,8 @@ impl Filter {
         self.address.refusal(mac, address)
     }
 
-    /// The MACs whose stable IPv6 address, the one made of the MAC, the filter asks for: those
-    /// it names one by one, when it asks for the kind `eui64`. Solicitation asks for them.
+    /// The MACs whose stable, MAC-derived IPv6 address the filter wants: those it names
+    /// individually, when it asks for the kind `eui64`. Solicitation probes for them.
     pub fn solicited(&self) -> impl Iterator<Item = Mac> {
         let eui64 = self
             .address
@@ -709,8 +709,8 @@ impl AddressFilter {
         if !families.contains(&family) {
             return Some(Refusal::Family(family));
         }
-        // An address that works on its own link alone is in no record unless the filter asks for
-        // it by its kind: a name with it would be of no use to anyone on another link.
+        // A link-local address goes in no record unless the filter asks for that kind: a name with
+        // it would be useless to anyone on another link.
         let asks_link_local = self
             .kinds
             .iter()
@@ -725,9 +725,9 @@ impl AddressFilter {
         {
             return Some(Refusal::Kind(*rule));
         }
-        // An address of a network on its way out is in no record unless the filter asks for it
-        // by its kind: after the provider gives another prefix nothing reaches it from outside,
-        // and the hosts no longer use it for what they start.
+        // An address in a deprecated network goes in no record unless the filter asks for that
+        // kind: once the provider hands out a new prefix, nothing outside reaches it, and hosts no
+        // longer use it for new connections.
         let asks_deprecated = self
             .kinds
             .iter()
@@ -743,7 +743,7 @@ impl AddressFilter {
         {
             return Some(Refusal::Prefix(prefix));
         }
-        // Every rule of a filter must hold: one or another is a filter for each.
+        // Every rule of a filter must hold; for "either", write a filter for each.
         if let Some(masked) = self.mask.iter().find(|masked| !masked.matches(ip)) {
             return Some(Refusal::Mask(*masked));
         }
@@ -763,38 +763,38 @@ impl AddressFilter {
     }
 }
 
-/// Why a filter leaves an address: the rule of it that doesn't hold.
+/// Why a filter leaves an address: the rule that fails.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Refusal {
-    /// The host's MAC is none of `mac`.
+    /// The host's MAC isn't in `mac`.
     Mac,
-    /// The host's MAC is not of the kind the rule asks, or is of the kind it refuses.
+    /// The host's MAC isn't of the required kind, or is of an excluded kind.
     MacType(MacTypeRule),
-    /// `self` asks for this machine's own addresses (true), or for all but those (false).
+    /// `self` asks for only this machine's addresses (true), or all others (false).
     Own(bool),
-    /// The host offers no service of `service`.
+    /// The host offers none of the `service` services.
     Service,
-    /// The address is of this family, which `family` leaves.
+    /// The address is of this family, which `family` excludes.
     Family(Family),
-    /// The address is of its link alone, and `type` doesn't ask for `link_local`.
+    /// The address is link-local, and `type` doesn't ask for `link_local`.
     LinkLocal,
-    /// The address is not of the kind the rule asks, or is of the kind it refuses.
+    /// The address isn't of the required kind, or is of an excluded kind.
     Kind(KindRule),
-    /// The address's network is on its way out, and `type` doesn't ask for `deprecated`.
+    /// The address's network is deprecated, and `type` doesn't ask for `deprecated`.
     Deprecated,
     /// The address is outside `prefix`.
     Prefix(Prefix),
-    /// The address's bits are not those of this `mask`.
+    /// The address doesn't match this `mask`.
     Mask(MaskedAddress),
-    /// The address was never seen in this way of `seen`.
+    /// The address was never seen this way, required by `seen`.
     NotSeen(SeenBy),
-    /// The address was seen in this way of `not_seen`.
+    /// The address was seen this way, excluded by `not_seen`.
     Seen(SeenBy),
 }
 
 impl Refusal {
-    /// How far the filter got before it left the address: the later its rule, the nearer it
-    /// came to taking it.
+    /// How far the filter got before leaving the address: the later the rule, the closer it came
+    /// to taking it.
     pub fn stage(&self) -> u8 {
         match self {
             Self::Mac => 0,
@@ -828,7 +828,7 @@ fn kind_name(kind: Kind) -> &'static str {
 }
 
 impl fmt::Display for Refusal {
-    /// In a few words, with the rule of the filter that leaves the address.
+    /// A short description naming the rule that left the address.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Mac => f.write_str("its MAC is none of mac"),
@@ -844,7 +844,7 @@ impl fmt::Display for Refusal {
             }
             Self::Own(true) => f.write_str("it is not this machine's: self true"),
             Self::Own(false) => f.write_str("it is this machine's: self false"),
-            Self::Service => f.write_str("it offers no service of service"),
+            Self::Service => f.write_str("it offers none of the services in service"),
             Self::Family(Family::V4) => f.write_str("it is IPv4: family leaves 4"),
             Self::Family(Family::V6) => f.write_str("it is IPv6: family leaves 6"),
             Self::LinkLocal => f.write_str("it is link_local, which type doesn't ask for"),
@@ -854,7 +854,7 @@ impl fmt::Display for Refusal {
                 "it is deprecated, its network no longer preferred, which type doesn't ask for",
             ),
             Self::Prefix(prefix) => write!(f, "it is not in prefix {prefix}"),
-            Self::Mask(masked) => write!(f, "its bits are not those of mask {masked}"),
+            Self::Mask(masked) => write!(f, "it doesn't match mask {masked}"),
             Self::NotSeen(seen) => write!(f, "it was never seen {seen}: seen"),
             Self::Seen(seen) => write!(f, "it was seen {seen}: not_seen"),
         }
@@ -868,7 +868,7 @@ impl fmt::Display for MaskedAddress {
 }
 
 impl fmt::Display for SeenBy {
-    /// As `by ndp, answered, on eth0`, or `reported by mikrotik from leases`.
+    /// Such as `by ndp, answered, on eth0`, or `reported by mikrotik from leases`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut parts: Vec<String> = Vec::new();
         if let Some(reported) = &self.reported {
@@ -906,9 +906,9 @@ impl fmt::Display for SeenBy {
     }
 }
 
-/// The names of the kinds the address of the host of that MAC is of, as a filter's `type`
-/// writes them, in the order of the list of kinds: `global`, `private`, `ula`, `cgnat`,
-/// `link_local`, `eui64`, `random`, `temporary`, `deprecated`. The same test as a filter's.
+/// The kinds of this address of the host with that MAC, named as in a filter's `type`, in
+/// this order: `global`, `private`, `ula`, `cgnat`, `link_local`, `eui64`, `random`,
+/// `temporary`, `deprecated`. It uses the same test as a filter.
 pub fn kinds_of(mac: Mac, address: &Address) -> Vec<&'static str> {
     KINDS
         .iter()
@@ -917,7 +917,7 @@ pub fn kinds_of(mac: Mac, address: &Address) -> Vec<&'static str> {
         .collect()
 }
 
-/// Whether the address of the host of that MAC is of the kind.
+/// Whether this address of the host with that MAC is of the kind.
 pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
     match (kind, address.ip) {
         (Kind::LinkLocal, IpAddr::V6(v6)) => v6.is_unicast_link_local(),
@@ -925,9 +925,9 @@ pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
         (Kind::Ula, IpAddr::V6(v6)) => v6.is_unique_local(),
         (Kind::Private, IpAddr::V4(v4)) => v4.is_private(),
         (Kind::Cgnat, IpAddr::V4(v4)) => v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64,
-        // What every network routes: 2000::/3 of IPv6, and of IPv4 what is of no network set apart.
-        // The ranges of benchmarks (198.18.0.0/15), 192.0.0.0/24 and IPv6's 2001:db8::/32 count
-        // as global: no host of a network has them, and `global` is said of addresses seen there.
+        // Globally routed: 2000::/3 for IPv6, and for IPv4 anything outside the reserved ranges.
+        // The benchmarking range (198.18.0.0/15), 192.0.0.0/24 and IPv6's 2001:db8::/32 count as
+        // global: no real host has them, and addresses seen in them are called `global`.
         (Kind::Global, IpAddr::V6(v6)) => v6.octets()[0] & 0xe0 == 0x20,
         (Kind::Global, IpAddr::V4(v4)) => {
             let o = v4.octets();
@@ -949,11 +949,11 @@ pub fn is_kind(kind: Kind, mac: Mac, address: &Address) -> bool {
     }
 }
 
-/// A list, or one value alone, which is the list of it.
+/// A list, or a single value as a one-item list.
 fn one_or_many<'de, D: Deserializer<'de>, T: de::DeserializeOwned>(
     deserializer: D,
 ) -> Result<Vec<T>, D::Error> {
-    // By the value's shape, so that what is wrong with an item is said in the item's own words.
+    // Dispatch on the value's shape, so an item's error is reported in the item's own terms.
     match serde_json::Value::deserialize(deserializer)? {
         serde_json::Value::Array(items) => items
             .into_iter()

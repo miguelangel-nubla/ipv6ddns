@@ -1,5 +1,5 @@
-//! A MikroTik router, by its API: its IPv6 neighbors, its ARP table, the leases of its DHCP
-//! server, and with `own_addresses` its own addresses.
+//! A MikroTik router, over its API: its IPv6 neighbors, its ARP table, its DHCP server's leases,
+//! and with `own_addresses` its own addresses.
 
 use routers::routeros::{RouterOs, Row};
 use routers::tls;
@@ -11,33 +11,32 @@ use crate::own::{Listed, OwnAddresses, assign};
 use crate::parse::linux::link_local;
 use crate::{Error, Lease, Neighbor, Report, Source, address, host_and_port, mac};
 
-/// How a MikroTik router is reached.
+/// How to reach a MikroTik router.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The router: a name or an address, with a port or without. The API's port is 8728, or
-    /// 8729 with TLS.
+    /// The router's host name or address, with an optional port. The API port is 8728, or 8729 with
+    /// TLS.
     pub address: String,
-    /// A user that may read and use the API: one of a group with the policies `read` and
-    /// `api` alone is enough.
+    /// A user that may use the API; a group with only the `read` and `api` policies is enough.
     pub username: String,
     /// The user's password.
     pub password: Secret,
-    /// Whether the API is spoken over TLS: the service `api-ssl` of the router.
+    /// Whether to use the API over TLS (the router's `api-ssl` service).
     #[serde(default)]
     pub tls: bool,
-    /// The SHA-256 fingerprint of the router's certificate: no other is spoken with. Without
-    /// it the certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of the router's certificate; any other certificate is refused.
+    /// Without it, the certificate must be one the system trusts.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
-    /// The router's own addresses: read too with `enabled: true`, from `/ip/address` and
-    /// `/ipv6/address`, each at the MAC of its interface.
+    /// Also read the router's own addresses, from `/ip/address` and `/ipv6/address`, with `enabled:
+    /// true`. Each is placed at its interface's MAC.
     #[serde(default)]
     pub own_addresses: Option<OwnAddresses>,
 }
 
 impl Settings {
-    /// What the types can't say: said at its key.
+    /// What the types can't express: reported at its key.
     pub fn check(&self) -> Result<(), String> {
         if let Some(own) = &self.own_addresses {
             own.check()?;
@@ -45,11 +44,11 @@ impl Settings {
         if let Some(fingerprint) = &self.tls_fingerprint {
             tls::fingerprint(fingerprint).map_err(|error| format!("tls_fingerprint: {error}"))?;
             if !self.tls {
-                return Err("tls_fingerprint: it is of a certificate, and tls is not on: write tls: true too, or the password is sent as it is".into());
+                return Err("tls_fingerprint: it checks a certificate, but tls is off: write tls: true too, or the password is sent unencrypted".into());
             }
         }
         if self.address.trim().is_empty() || self.username.trim().is_empty() {
-            return Err("address: it and username must not be empty".into());
+            return Err("address: it and username can't be empty".into());
         }
         Ok(())
     }
@@ -70,9 +69,9 @@ impl Settings {
     }
 }
 
-/// The neighbors of the rows of `/ipv6/neighbor/print` or `/ip/arp/print`: those the router
-/// confirmed lately. It keeps for long the row of a host that left, as stale: told at every
-/// reading, it would never expire here. It lists the groups it is in too, which are no hosts.
+/// The neighbors in the rows of `/ipv6/neighbor/print` or `/ip/arp/print`: those the router
+/// confirmed recently. It keeps a departed host's row as stale for a long time; reported at every
+/// reading, it would never expire here. It also lists the groups it is in, which aren't hosts.
 pub fn neighbors(rows: &[Row]) -> Vec<Neighbor> {
     rows.iter()
         .filter_map(|row| {
@@ -88,7 +87,7 @@ pub fn neighbors(rows: &[Row]) -> Vec<Neighbor> {
         .collect()
 }
 
-/// The leases of the rows of `/ip/dhcp-server/lease/print`: those a host holds now.
+/// The leases in the rows of `/ip/dhcp-server/lease/print`: those a host holds now.
 pub fn leases(rows: &[Row]) -> Vec<Lease> {
     rows.iter()
         .filter(|row| row.get("status").is_some_and(|status| status == "bound"))
@@ -107,11 +106,11 @@ pub fn leases(rows: &[Row]) -> Vec<Lease> {
         .collect()
 }
 
-/// The router's own addresses, of the rows of `/interface/print`, `/ip/address/print` and
-/// `/ipv6/address/print`: each at the MAC of its interface, which an interface of WireGuard or
-/// PPPoE has none of. Left out: what the router marks `invalid`, as an address of VRRP on a
-/// backup, or `disabled`, a loopback's, and the link-local ones, which each link has the same of.
-/// Each with the length of its network, and an IPv6 one with whether the router advertises it.
+/// The router's own addresses, from the rows of `/interface/print`, `/ip/address/print` and
+/// `/ipv6/address/print`: each at its interface's MAC, which WireGuard and PPPoE interfaces don't
+/// have. Left out: what the router marks `invalid`, such as a VRRP address on a backup, or
+/// `disabled`, a loopback's, and link-local addresses, which every link has alike. Each has its
+/// network's length, and an IPv6 one whether the router advertises it.
 pub fn own(interfaces: &[Row], addresses: &[Row]) -> Vec<Listed> {
     let interface = |name: &str| {
         interfaces
@@ -141,7 +140,7 @@ pub fn own(interfaces: &[Row], addresses: &[Row]) -> Vec<Listed> {
             }
             Some(Listed {
                 prefix_len: length,
-                // Of an IPv6 address alone: whether the router advertises its network.
+                // For an IPv6 address only: whether the router advertises its network.
                 advertised: row.get("advertise").map(|value| value == "true"),
                 interface: name.clone(),
                 mac: of
@@ -154,26 +153,26 @@ pub fn own(interfaces: &[Row], addresses: &[Row]) -> Vec<Listed> {
         .collect()
 }
 
-/// What is read of a router: its neighbors of each family, and the leases of its DHCP server.
+/// What is read from a router: its neighbors of each family, and its DHCP server's leases.
 const TABLES: [&str; 3] = [
     "/ipv6/neighbor/print",
     "/ip/arp/print",
     "/ip/dhcp-server/lease/print",
 ];
 
-/// What is read of it too with `own_addresses`.
+/// What is also read with `own_addresses`.
 const OWN: [&str; 3] = [
     "/interface/print",
     "/ip/address/print",
     "/ipv6/address/print",
 ];
 
-/// A MikroTik router, read by its API.
+/// A MikroTik router, read over its API.
 pub struct Mikrotik {
     client: RouterOs,
-    /// What `own_addresses` says, when it is on.
+    /// The `own_addresses` settings, when it is on.
     own: Option<OwnAddresses>,
-    /// The tables the router refused at the last reading, said already.
+    /// The tables the router refused at the last reading, already reported.
     refused: std::collections::BTreeSet<&'static str>,
 }
 
@@ -191,9 +190,9 @@ impl Mikrotik {
 impl Source for Mikrotik {
     async fn read(&mut self) -> Result<Report, Error> {
         let mut connection = self.client.connect().await.map_err(Error)?;
-        // A table the router refuses, as the neighbors of IPv6 where its package is off, is
-        // none, and the others are read still: the reading fails when all three fail, as a
-        // connection that broke fails each. Each is said once while it lasts.
+        // A table the router refuses, such as IPv6 neighbors when its package is off, counts as
+        // empty, and the others are still read: the reading fails only when all three fail, as a
+        // broken connection fails each. Each refusal is reported once while it lasts.
         let mut asked = Vec::new();
         for command in TABLES {
             asked.push((command, connection.ask(&[command]).await));
@@ -212,7 +211,7 @@ impl Source for Mikrotik {
                 }
                 Err(error) => {
                     if self.refused.insert(command) {
-                        warn!("{error}: it is read as empty");
+                        warn!("{error}: it is treated as empty");
                     }
                     Vec::new()
                 }
@@ -226,14 +225,15 @@ impl Source for Mikrotik {
             ..Report::default()
         };
         if let Some(settings) = &self.own {
-            // A table of these refused is said in the status: the router's user may lack it.
+            // A refused table of these is shown in the status: the router's user may lack access to
+            // it.
             let mut own = Vec::new();
             for command in OWN {
                 match connection.ask(&[command]).await {
                     Ok(rows) => own.push(rows),
                     Err(error) => {
                         report.notes.push(format!(
-                            "own_addresses: {command} could not be read, so no own address is told: {error}"
+                            "own_addresses: {command} couldn't be read, so the router's own addresses aren't reported: {error}"
                         ));
                         own.clear();
                         break;
@@ -390,7 +390,7 @@ mod tests {
             settings
                 .check()
                 .unwrap_err()
-                .starts_with("tls_fingerprint: it is of a certificate")
+                .starts_with("tls_fingerprint: it checks a certificate")
         );
         assert_eq!(settings.client().address, "192.168.88.1:8728");
         settings.tls = true;

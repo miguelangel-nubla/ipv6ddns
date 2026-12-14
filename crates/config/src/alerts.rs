@@ -1,4 +1,4 @@
-//! `alerts`: what the guard of the discovery allows, and where its alarms are sent.
+//! `alerts`: what the network guard allows, and where its alarms are sent.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -10,40 +10,40 @@ use values::{Secret, Span};
 
 use crate::load::Problem;
 
-/// The shortest an alarm may last without another of it: an address that goes back and forth
-/// is said once in 10 minutes, and a router advertises every 10 minutes at the most by default,
-/// so a shorter one would end and begin again while it goes on.
+/// The shortest `quiet` allowed. An address that flaps is reported once per 10 minutes, and a
+/// router advertises at most every 10 minutes by default, so anything shorter would end and
+/// restart an alarm while the problem continues.
 const QUIET_LEAST: Duration = Duration::from_secs(10 * 60);
 
 /// The guard's settings, as they are written.
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AlertsSection {
-    /// Whether the guard runs. On by default, wherever the discovery runs.
+    /// Whether the guard runs. Default: true, wherever discovery runs.
     #[serde(default)]
     enabled: Option<bool>,
-    /// Where each alarm is sent, as it begins and as it ends, besides the log, the report,
-    /// `/status.json`, the metrics and Home Assistant's device. Each a URL: `apprise://` or
-    /// `apprises://`, of an Apprise API server, which sends it on to any of its services, as
-    /// `apprises://apprise.example.com/KEY?tags=security`; or `https://` and `http://`, where
-    /// it is posted as JSON.
+    /// Where each alarm is sent when it starts and ends, besides the log, the report,
+    /// `/status.json`, the metrics and Home Assistant's device. Each is a URL: `apprise://` or
+    /// `apprises://` for an Apprise API server, which forwards to any of its services, such as
+    /// `apprises://apprise.example.com/KEY?tags=security`; or `https://` or `http://`, where the
+    /// alarm is posted as JSON.
     #[serde(default)]
     notify: Vec<Secret>,
-    /// The routers that may advertise themselves, each a MAC or the address they advertise
-    /// from, as `fe80::1`. Without them, those heard in the guard's first 10 minutes, which it
-    /// asks for at once.
+    /// Routers allowed to send router advertisements, each a MAC or the address they advertise
+    /// from, such as `fe80::1`. Default: those heard in the guard's first 10 minutes, which it
+    /// solicits at start.
     #[serde(default)]
     routers: Vec<String>,
-    /// The DHCP servers that may answer, each a MAC or the server's address, as `192.168.1.1`.
-    /// Without them, those heard in the guard's first 10 minutes.
+    /// DHCP servers allowed to answer, each a MAC or the server's address, such as `192.168.1.1`.
+    /// Default: those heard in the guard's first 10 minutes.
     #[serde(default)]
     dhcp_servers: Vec<String>,
-    /// The addresses no other MAC may answer for, besides each router's: each an address, and
-    /// the MACs that may have it after it, as `192.168.1.1 00:00:5e:00:01:01`. Without MACs,
-    /// the first it is seen at. A VRRP group's virtual MACs may have any of them.
+    /// Addresses no other MAC may answer for, in addition to each router's. Each is an address,
+    /// optionally followed by the MACs allowed to have it, such as `192.168.1.1 00:00:5e:00:01:01`.
+    /// Without MACs, the first MAC seen with it. VRRP virtual MACs may have any of them.
     #[serde(default)]
     protected: Vec<String>,
-    /// How long an alarm lasts without another of it. Default: 1h.
+    /// How long an alarm lasts after it was last triggered. Default: 1h.
     #[serde(default)]
     quiet: Option<Span>,
 }
@@ -51,12 +51,12 @@ pub(crate) struct AlertsSection {
 /// Where an alarm is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notify {
-    /// The URL it is posted to, which may hold a key.
+    /// The URL it is posted to, which may contain a key.
     pub url: Secret,
-    /// A login, from the URL's own.
+    /// The username and password from the URL.
     pub login: Option<(Secret, Secret)>,
     pub kind: NotifyKind,
-    /// As the report shows it, without what is secret: `apprises://apprise.example.com`.
+    /// As the report shows it, without secrets: `apprises://apprise.example.com`.
     pub told: String,
 }
 
@@ -68,7 +68,7 @@ pub enum NotifyKind {
     Webhook,
 }
 
-/// The alerts, read.
+/// The parsed alerts settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Alerts {
     pub notify: Vec<Notify>,
@@ -82,8 +82,7 @@ fn allowed(text: &str) -> Option<Allowed> {
     text.parse::<IpAddr>().ok().map(Allowed::Address)
 }
 
-/// A part of a URL's login as written: its `%XX` decoded, and nothing else, as `+` and `&` are
-/// themselves there.
+/// Decodes part of a URL's login: only `%XX` escapes, since `+` and `&` mean themselves there.
 fn decode(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -113,11 +112,11 @@ fn decode(text: &str) -> String {
 pub fn notify(url: &Secret) -> Result<Notify, String> {
     let written = url.expose().trim();
     let parsed = url::Url::parse(written)
-        .map_err(|error| format!("it is no URL ({error}): write one as apprises://apprise.example.com/KEY or https://example.com/hook"))?;
+        .map_err(|error| format!("it is not a URL ({error}): write one such as apprises://apprise.example.com/KEY or https://example.com/hook"))?;
     let host = parsed
         .host_str()
         .filter(|host| !host.is_empty())
-        .ok_or("it has no host: write one as apprises://apprise.example.com/KEY")?
+        .ok_or("it has no host: write one such as apprises://apprise.example.com/KEY")?
         .to_string();
     let login = (!parsed.username().is_empty()).then(|| {
         (
@@ -136,7 +135,7 @@ pub fn notify(url: &Secret) -> Result<Notify, String> {
                 .unwrap_or_default();
             let key = path
                 .pop()
-                .ok_or("it has no key: write the key of the Apprise server's configuration after the host, as apprises://apprise.example.com/KEY")?;
+                .ok_or("it has no key: write the Apprise server's configuration key after the host, such as apprises://apprise.example.com/KEY")?;
             let tags = parsed
                 .query_pairs()
                 .find(|(name, _)| name == "tags" || name == "tag")
@@ -167,7 +166,7 @@ pub fn notify(url: &Secret) -> Result<Notify, String> {
             })
         }
         other => Err(format!(
-            "{other}:// is not sent to: write apprise:// or apprises://, of an Apprise API server, which sends to any of its services, or https:// to post the alarm as JSON"
+            "{other}:// is not supported: write apprise:// or apprises:// for an Apprise API server, which sends to any of its services, or https:// to post the alarm as JSON"
         )),
     }
 }
@@ -187,7 +186,7 @@ impl AlertsSection {
                     Some(one) => all.push(one),
                     None => problems.push(Problem::at(
                         &format!("alerts.{key}[{i}]"),
-                        format!("{text:?} is no MAC and no address: write {what}"),
+                        format!("{text:?} is neither a MAC nor an address: write {what}"),
                     )),
                 }
             }
@@ -196,18 +195,18 @@ impl AlertsSection {
         guarding.routers = sources(
             self.routers,
             "routers",
-            "the router's MAC, as 02:11:22:33:44:55, or the address it advertises from, as fe80::1",
+            "the router's MAC, such as 02:11:22:33:44:55, or the address it advertises from, such as fe80::1",
         );
         guarding.dhcp_servers = sources(
             self.dhcp_servers,
             "dhcp_servers",
-            "the server's MAC, as 02:11:22:33:44:55, or its address, as 192.168.1.1",
+            "the server's MAC, such as 02:11:22:33:44:55, or its address, such as 192.168.1.1",
         );
         for (i, text) in self.protected.iter().enumerate() {
             let at = format!("alerts.protected[{i}]");
             let mut words = text.split_whitespace();
             let Some(ip) = words.next().and_then(|ip| ip.parse::<IpAddr>().ok()) else {
-                problems.push(Problem::at(&at, format!("{text:?} is no address: write one, and the MACs that may have it after it if you know them, as 192.168.1.1 00:00:5e:00:01:01")));
+                problems.push(Problem::at(&at, format!("{text:?} is not an address: write one, followed by the MACs that may have it if you know them, such as 192.168.1.1 00:00:5e:00:01:01")));
                 continue;
             };
             let mut macs = Vec::new();
@@ -216,7 +215,7 @@ impl AlertsSection {
                     Ok(mac) => macs.push(mac),
                     Err(_) => problems.push(Problem::at(
                         &at,
-                        format!("{word:?} is no MAC: write the MACs that may have {ip} as 02:11:22:33:44:55"),
+                        format!("{word:?} is not a MAC: write the MACs that may have {ip}, such as 02:11:22:33:44:55"),
                     )),
                 }
             }
@@ -226,7 +225,7 @@ impl AlertsSection {
             if quiet.0 < QUIET_LEAST {
                 problems.push(Problem::at(
                     "alerts.quiet",
-                    "it is shorter than 10 minutes: an alarm would end and begin again as it goes on, as an address that goes back and forth is said once in 10 minutes; write 10m or more",
+                    "it is shorter than 10 minutes: an ongoing alarm would end and start again, since an address that flips back and forth is reported once every 10 minutes. Write 10m or more",
                 ));
             } else {
                 guarding.quiet = quiet.0;

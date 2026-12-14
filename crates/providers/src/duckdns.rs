@@ -1,5 +1,5 @@
-//! Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no
-//! zone of one's own and no TTL.
+//! Duck DNS, through its update URL: one IPv4 and one IPv6 address per name, with no zone of your
+//! own and no TTL.
 
 use std::net::IpAddr;
 
@@ -13,13 +13,13 @@ use crate::{Error, Provider, Values, parse_address};
 const API: &str = "https://www.duckdns.org/update";
 const ZONE: &str = "duckdns.org";
 
-/// Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone
-/// of one's own and no TTL. It has no way to read a name's records: the addresses are checked
-/// against the answer of the update, and the TXT record is not read back.
+/// Duck DNS, through its update URL: one IPv4 and one IPv6 address per name, with no zone of your
+/// own and no TTL. Duck DNS can't read a name's records back, so the update's answer is checked
+/// instead, and the TXT record isn't checked.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The token of the account, as its page shows it.
+    /// The account's token, as shown on its page.
     pub token: Secret,
     /// Where the API is: another than Duck DNS's only in the tests.
     #[serde(skip)]
@@ -32,7 +32,7 @@ pub struct DuckDns {
     http: Http,
 }
 
-/// What Duck DNS has of a name after an update, as its answer tells.
+/// What Duck DNS has for a name after an update, according to its answer.
 #[derive(Debug, PartialEq, Eq)]
 struct Has {
     v4: Option<IpAddr>,
@@ -43,7 +43,7 @@ impl DuckDns {
     pub fn new(settings: Settings, http: Http) -> Result<Self, String> {
         let zone = ZONE
             .parse()
-            .map_err(|_| "the zone of Duck DNS is no name".to_string())?;
+            .map_err(|_| "the Duck DNS zone is not a valid name".to_string())?;
         Ok(Self {
             settings,
             zone,
@@ -51,8 +51,8 @@ impl DuckDns {
         })
     }
 
-    /// The subdomain of the account that a name is, or is under: Duck DNS has one level of
-    /// names, and answers the same for every name under one of them.
+    /// The account subdomain that a name is, or is under. Duck DNS has one level of names, and
+    /// answers the same for every name below one.
     fn subdomain(&self, name: &Fqdn) -> Result<String, Error> {
         name.relative_to(&self.zone)
             .and_then(|relative| relative.rsplit('.').next())
@@ -60,13 +60,13 @@ impl DuckDns {
             .map(str::to_string)
             .ok_or_else(|| {
                 Error::new(format!(
-                    "{name} is not a name of Duck DNS: write one as nas.duckdns.org"
+                    "{name} is not a Duck DNS name: write one such as nas.duckdns.org"
                 ))
             })
     }
 
-    /// Asks for an update, and returns what Duck DNS has after it. The token is in the URL,
-    /// which no error has.
+    /// Sends an update and returns what Duck DNS has afterwards. The token is in the URL, which no
+    /// error includes.
     async fn update(&self, subdomain: &str, more: &[(&str, String)]) -> Result<Has, Error> {
         let api = self.settings.api.as_deref().unwrap_or(API);
         let query = [
@@ -95,8 +95,8 @@ impl Provider for DuckDns {
         Ok(self.zone.clone())
     }
 
-    /// Duck DNS has no way to read a name's records but the answer of an update: the addresses
-    /// are checked against that answer, and a TXT record is not read back.
+    /// Duck DNS can't read a name's records except through an update's answer, so the addresses are
+    /// checked against that answer, and a TXT record isn't read back.
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let subdomain = self.subdomain(name)?;
         let writing = |e: Error| e.while_doing(format_args!("writing the records of {name}"));
@@ -110,7 +110,7 @@ impl Provider for DuckDns {
                     [text] => vec![("txt", (*text).clone())],
                     _ => {
                         return Err(Error::new(format!(
-                            "{name} is to have {} TXT records, and Duck DNS keeps one: only one challenge at a time can be answered there",
+                            "{name} needs {} TXT records, but Duck DNS keeps only one: only one challenge at a time can be answered there",
                             texts.len()
                         )));
                     }
@@ -120,11 +120,11 @@ impl Provider for DuckDns {
             }
             Values::Addresses(addresses) => addresses,
         };
-        // The first of each family: Duck DNS keeps no more.
+        // The first of each family: Duck DNS keeps only one.
         let v4 = addresses.iter().find(|ip| ip.is_ipv4()).copied();
         let v6 = addresses.iter().find(|ip| ip.is_ipv6()).copied();
-        // Without `txt`, Duck DNS takes a clear for an update of the addresses, and clears them
-        // alone: a challenge's TXT stays.
+        // Without `txt`, Duck DNS treats `clear` as an address update and clears only the
+        // addresses, so a challenge's TXT stays.
         let clear = [("clear", "true".to_string())];
         if v4.is_none() && v6.is_none() {
             self.update(&subdomain, &clear).await.map_err(writing)?;
@@ -135,14 +135,14 @@ impl Provider for DuckDns {
             .filter_map(|(key, ip)| Some((key, ip?.to_string())))
             .collect();
         let has = self.update(&subdomain, &wanted).await.map_err(writing)?;
-        // A family left out keeps what it had, and without any IPv4 address Duck DNS takes
-        // the one the request came from: both are cleared, and what is wanted set again.
+        // An omitted family keeps its old value, and with no IPv4 address Duck DNS uses the
+        // request's source address. So both are cleared first, and then the wanted ones are set.
         if has.v4 != v4 || has.v6 != v6 {
             self.update(&subdomain, &clear).await.map_err(writing)?;
             let has = self.update(&subdomain, &wanted).await.map_err(writing)?;
             if (v4.is_some() && has.v4 != v4) || (v6.is_some() && has.v6 != v6) {
                 return Err(Error::new(format!(
-                    "{name} is not what Duck DNS was told: it has {has:?}"
+                    "{name} doesn't have what Duck DNS was sent: it has {has:?}"
                 )));
             }
         }
@@ -197,8 +197,8 @@ mod tests {
             } else if request.query.contains_key("txt") {
                 server.txt = get("txt");
             } else {
-                // As Duck DNS: an address not given stays, and with none the IPv4 one is
-                // that of whoever asks.
+                // Like Duck DNS: an omitted address stays, and with none, the IPv4 address is the
+                // requester's.
                 if !get("ip").is_empty() {
                     server.v4 = get("ip");
                 } else if get("ipv6").is_empty() || server.v4.is_empty() {
@@ -245,15 +245,15 @@ mod tests {
             "the first of each"
         );
 
-        // The IPv4 address goes: what Duck DNS kept of it is cleared.
+        // The IPv4 address is removed: what Duck DNS kept is cleared.
         server.lock().unwrap().calls.clear();
         duck.set(&name, &addresses(&["2001:db8::1"])).await.unwrap();
         assert_eq!(
             server.lock().unwrap().calls,
             ["ipv6=2001:db8::1", "clear=true", "ipv6=2001:db8::1"]
         );
-        // What the fake puts in place of no IPv4 address is Duck DNS's doing, which the
-        // provider can't undo: it is not an error.
+        // What the fake puts in place of a missing IPv4 address is Duck DNS's doing, which the
+        // provider can't undo, so it isn't an error.
         duck.set(&name, &addresses(&[])).await.unwrap();
         assert_eq!(server.lock().unwrap().v6, "");
     }
@@ -283,7 +283,7 @@ mod tests {
             "once right, one request"
         );
         duck.set(&name, &addresses(&["2001:db8::2"])).await.unwrap();
-        // An empty address is the requester's to Duck DNS: none is sent.
+        // To Duck DNS an empty address means the requester's, so none is sent.
         for call in &server.lock().unwrap().calls {
             assert!(
                 !call.split(' ').any(|part| part == "ip=" || part == "ipv6="),
@@ -315,7 +315,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("Duck DNS keeps one")
+                .contains("Duck DNS keeps only one")
         );
     }
 
@@ -343,10 +343,10 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string()
-                .starts_with("nas.example.com is not a name of Duck DNS")
+                .starts_with("nas.example.com is not a Duck DNS name")
         );
 
-        // Unreachable: the error has neither the token nor the URL, which has it.
+        // Unreachable: the error has neither the token nor the URL, which contains it.
         let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = closed.local_addr().unwrap().to_string();
         drop(closed);

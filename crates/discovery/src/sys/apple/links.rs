@@ -1,6 +1,6 @@
-//! The interfaces and their addresses, asked of the system every few seconds, and told as
-//! the changes between one answer and the next.
-// The MACs are read from the system's own list, which is a chain of raw pointers.
+//! The interfaces and their addresses, polled from the system every few seconds, and reported as
+//! the differences between one poll and the next.
+// The MACs are read from the system's own list, a chain of raw pointers.
 #![allow(unsafe_code)]
 
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ use tokio::time::sleep;
 use crate::Mac;
 use crate::links::Change;
 
-/// How often the system is asked.
+/// How often the system is polled.
 const EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,25 +27,25 @@ struct Link {
     loopback: bool,
 }
 
-/// What the system says of an address.
+/// What the system says about an address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Address {
     prefix_len: u8,
-    /// It is not usable yet: the system still checks that no other host has it, or found
-    /// that one does.
+    /// It isn't usable yet: the system is still checking that no other host has it, or found that
+    /// one does.
     tentative: bool,
-    /// One of the privacy extensions, which the system replaces after a while.
+    /// A privacy extension address, which the system replaces after a while.
     temporary: bool,
 }
 
-/// The request for the flags of an IPv6 address, and those of them read here, as
-/// <netinet6/in6_var.h> numbers them.
+/// The ioctl request for an IPv6 address's flags, and the flags read here, as numbered in
+/// <netinet6/in6_var.h>.
 const SIOCGIFAFLAG_IN6: libc::c_ulong = 0xc120_6949;
 const IN6_IFF_TENTATIVE: u32 = 0x0002;
 const IN6_IFF_DUPLICATED: u32 = 0x0004;
 const IN6_IFF_TEMPORARY: u32 = 0x0080;
 
-/// The flags of an IPv6 address of an interface.
+/// The flags of an interface's IPv6 address.
 fn flags(
     socket: &socket2::Socket,
     name: &str,
@@ -53,8 +53,8 @@ fn flags(
     index: u32,
 ) -> io::Result<u32> {
     use std::os::fd::AsRawFd;
-    // The request, as the system takes it: the interface's name, then the address, where it
-    // writes the flags back.
+    // The request in the system's format: the interface name, then the address, where it writes the
+    // flags back.
     let mut request = [0u8; 288];
     let bytes = name.as_bytes();
     if bytes.len() >= 16 {
@@ -70,8 +70,7 @@ fn flags(
     if ip.is_unicast_link_local() {
         request[40..44].copy_from_slice(&index.to_ne_bytes());
     }
-    // SAFETY: the request is as long as the system reads and writes for it, and lives past
-    // the call.
+    // SAFETY: the request is as long as the system reads and writes for it, and outlives the call.
     let result = unsafe { libc::ioctl(socket.as_raw_fd(), SIOCGIFAFLAG_IN6, request.as_mut_ptr()) };
     if result != 0 {
         return Err(io::Error::last_os_error());
@@ -84,33 +83,33 @@ fn flags(
     ]))
 }
 
-/// The interfaces and the addresses, as the system has them now.
+/// The interfaces and addresses, as the system has them now.
 #[derive(Default, PartialEq, Eq)]
 struct State {
     links: BTreeMap<u32, Link>,
     addresses: BTreeMap<(u32, IpAddr), Address>,
 }
 
-/// The MAC in the address of a link, as the system writes one: after the interface's name,
-/// each with its length. The library reads it only when the name is of five letters or less,
-/// as `en0`: one of a longer name, as `bridge0`, is past what it looks at.
+/// The MAC in a link-layer address as the system writes it: after the interface name, each with its
+/// length. The library only reads it when the name is five characters or fewer, such as `en0`: for
+/// a longer name, such as `bridge0`, it is beyond where the library looks.
 fn mac_of(address: &[u8]) -> Option<Mac> {
     let (name, length) = (usize::from(*address.get(5)?), *address.get(6)?);
     let mac = <[u8; 6]>::try_from(address.get(8 + name..8 + name + 6)?).ok()?;
     (length == 6).then(|| Mac::new(mac))
 }
 
-/// The MAC of each interface that has one, by its name.
+/// The MAC of each interface that has one, by name.
 fn macs() -> io::Result<BTreeMap<String, Mac>> {
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
-    // SAFETY: the call writes the start of a list into `list`, which is freed below.
+    // SAFETY: the call writes the head of a list into `list`, which is freed below.
     if unsafe { libc::getifaddrs(&raw mut list) } != 0 {
         return Err(io::Error::last_os_error());
     }
     let mut found = BTreeMap::new();
     let mut next = list;
-    // SAFETY: each entry is valid until the list is freed, and its address, when it has one,
-    // is as many bytes long as its first byte says.
+    // SAFETY: each entry is valid until the list is freed, and its address, if any, is as many
+    // bytes long as its first byte says.
     unsafe {
         while let Some(entry) = next.as_ref() {
             next = entry.ifa_next;
@@ -139,7 +138,7 @@ fn macs() -> io::Result<BTreeMap<String, Mac>> {
 fn read() -> io::Result<State> {
     let mut state = State::default();
     let macs = macs()?;
-    // Any socket of IPv6 takes the question for an address's flags.
+    // Any IPv6 socket accepts the request for an address's flags.
     let asker = socket2::Socket::new(socket2::Domain::IPV6, socket2::Type::DGRAM, None).ok();
     for entry in getifaddrs()? {
         let Ok(index) = if_nametoindex(entry.interface_name.as_str()) else {
@@ -179,7 +178,7 @@ fn read() -> io::Result<State> {
             continue;
         };
         let full = if ip.is_ipv4() { 32 } else { 128 };
-        // An address whose flags the system doesn't tell is taken as usable.
+        // An address whose flags the system doesn't report is treated as usable.
         let flags = match (ip, &asker) {
             (IpAddr::V6(v6), Some(asker)) => {
                 flags(asker, &entry.interface_name, v6, index).unwrap_or(0)
@@ -198,7 +197,7 @@ fn read() -> io::Result<State> {
     Ok(state)
 }
 
-/// A link-local address without the interface's index, which this system keeps inside it.
+/// A link-local address without the interface index, which this system embeds in it.
 fn unscoped(ip: std::net::Ipv6Addr) -> std::net::Ipv6Addr {
     if !ip.is_unicast_link_local() {
         return ip;
@@ -250,9 +249,8 @@ fn changes(before: &State, now: &State) -> Vec<Change> {
     changes
 }
 
-/// Tells every link and address the system has, [`Change::Whole`] once it told them all, and
-/// then each change it is seen to have made, until the receiver is dropped. It returns with an
-/// error when the system can't be asked.
+/// Reports every link and address the system has, then [`Change::Whole`], then each change it
+/// observes, until the receiver is dropped. Returns an error when the system can't be queried.
 pub async fn watch_links(tell: mpsc::Sender<Change>) -> io::Result<()> {
     let mut before = State::default();
     let mut whole = false;
@@ -267,8 +265,8 @@ pub async fn watch_links(tell: mpsc::Sender<Change>) -> io::Result<()> {
             }
         }
         whole = true;
-        // An address the system still checks is usable within a second or two: it is
-        // asked again soon, to ask the hosts from it as soon as it can be.
+        // An address still being checked becomes usable within a second or two: it is polled again
+        // soon, so hosts can be queried from it as early as possible.
         let checking = now.addresses.values().any(|address| address.tentative);
         before = now;
         let wait = if checking {
@@ -372,7 +370,7 @@ mod tests {
             None,
             "an interface without one"
         );
-        // This machine's: each interface the library gives a MAC of has the same here.
+        // This machine's: each interface the library gives a MAC for has the same here.
         let ours = macs().unwrap();
         for entry in getifaddrs().unwrap() {
             let by_library = entry

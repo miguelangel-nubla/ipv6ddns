@@ -1,4 +1,4 @@
-//! Reading a configuration's text into its types, with every problem said where it is.
+//! Loads a configuration's text into its types, reporting each problem where it is.
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -16,12 +16,12 @@ use crate::names::{NameSpec, in_zone};
 use crate::secrets::{Sources, expand};
 use crate::{Config, Log, LogFormat, LogLevel, Plugin, Source, Task, Web, Zone};
 
-/// Something wrong in a configuration: where, and what, with what to write instead.
+/// A problem in a configuration: where it is, what is wrong, and what to write instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    /// The key it is at, as `tasks.nas.names.lan[0]`: empty, of the file as a whole.
+    /// The key it is at, such as `tasks.nas.names.lan[0]`; empty for the file as a whole.
     pub path: String,
-    /// The line of the file, when the reader tells it.
+    /// The file's line, when the parser reports it.
     pub line: Option<u64>,
     pub message: String,
 }
@@ -37,8 +37,7 @@ impl Problem {
 }
 
 impl Problem {
-    /// The problem a part says at a key of its own, as `key: what is wrong`: at that key
-    /// under this one.
+    /// Moves a problem reported as `key: what is wrong` to that key, under this one.
     fn with_inner(mut self, said: &str) -> Self {
         match said.split_once(": ") {
             Some((key, message)) if !key.contains(' ') => {
@@ -51,7 +50,7 @@ impl Problem {
     }
 }
 
-/// Where the problem is first, then what is wrong.
+/// Where the problem is, then what is wrong.
 impl fmt::Display for Problem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (self.path.is_empty(), self.line) {
@@ -62,71 +61,71 @@ impl fmt::Display for Problem {
     }
 }
 
-/// The keys of a configuration, each with what it is: the reference's words for it.
+/// The top-level keys, each with its description for the reference.
 pub(crate) const TOP: &[(&str, &str)] = &[
     ("log", "What the log says, and how it is written."),
     (
         "discovery",
-        "How the hosts of the network are found: on which interfaces, by which protocols, and for how long an address is kept.",
+        "How hosts are found on the network: on which interfaces, and how long an address is kept.",
     ),
     (
         "plugins",
-        "Routers that tell the hosts they know of, from their tables of neighbors and of DHCP leases: by a name of your choice.",
+        "Routers to read hosts from, out of their neighbor tables and DHCP leases. Each has a name of your choice.",
     ),
     (
         "sources",
-        "Addresses that come from elsewhere than a host, as the network's public IPv4: by a name of your choice, which tasks name.",
+        "Addresses that don't belong to a discovered host, such as the network's public IPv4. Each has a name of your choice, which tasks refer to.",
     ),
     (
         "zones",
-        "The DNS zones names are kept in: each at a provider, or answered by ipv6ddns's own resolvers. By a name of your choice, which tasks name.",
+        "The DNS zones the names are written to: each at a DNS provider, or answered by ipv6ddns's own resolvers. Each has a name of your choice, which tasks refer to.",
     ),
     (
         "listeners",
-        "Where the resolvers, the web server and Home Assistant's device listen: each a list of addresses, by a name of your choice.",
+        "Where the resolvers, the web server and Home Assistant's device listen. Each is a list of addresses, with a name of your choice.",
     ),
     (
         "resolvers",
-        "DNS servers for the clients of the network: each answers the zones of the provider resolver, and asks its upstream servers for every other name.",
+        "DNS servers for the network's clients. Each answers the zones whose provider is `resolver`, and asks its upstream servers for every other name.",
     ),
     (
         "blocklists",
-        "Lists of names that resolvers answer as blocked, of ads, trackers or malware: by a name of your choice, which a resolver's block names.",
+        "Lists of names to block, such as ads, trackers or malware. Each has a name of your choice, which a resolver's `block` refers to.",
     ),
     (
         "certificates",
-        "The certificates the encrypted listeners show: of files, or got from Let's Encrypt by ACME. By a name of your choice.",
+        "The certificates shown by encrypted listeners: from files, or obtained from Let's Encrypt over ACME. Each has a name of your choice.",
     ),
     (
         "tasks",
-        "Which hosts' addresses go to which names: by a name of your choice. A task without hosts takes those of its sources alone.",
+        "Which hosts' addresses go to which names. Each has a name of your choice. A task without hosts takes only its sources' addresses.",
     ),
     (
         "web",
-        "The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources.",
+        "The web server: the report, `/status.json`, `/metrics`, and `/nic/update` and `/push/<source>` for push sources.",
     ),
     (
         "homeassistant",
-        "Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems.",
+        "Makes ipv6ddns a device in Home Assistant's ESPHome integration, showing each name, its addresses and its problems.",
     ),
     (
         "alerts",
-        "The guard of the network, which the discovery runs: alarms of a rogue router advertisement, a rogue DHCP server, an address answered for from a MAC that isn't its own, as ARP and NDP spoofing do, and two hosts that claim one address. What it allows, and where its alarms are sent besides the log, the report and Home Assistant.",
+        "The network guard, run by discovery. It raises alarms for rogue router advertisements, rogue DHCP servers, ARP and NDP spoofing (an address answered from a MAC that isn't its own) and address conflicts. Here you set what it allows, and where alarms are sent besides the log, the report and Home Assistant.",
     ),
     (
         "state_dir",
-        "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as: it must be private, of mode 700, or empty, and hold no file root reads at the start, as the configuration.",
+        "The folder where ipv6ddns keeps the files it writes, such as certificates, keys, blocklist copies and push sources' addresses. Relative to the configuration's folder unless absolute. On Linux it is handed to the user ipv6ddns runs as, so it must be private (mode 700) or empty, and must not hold a file root reads at start, such as the configuration. Default: `state`, in the configuration's folder.",
     ),
 ];
 
-/// How often a plugin reads its router, when it doesn't say.
+/// How often a plugin reads its router, by default.
 const EVERY: Duration = Duration::from_secs(60);
 
 const DEBOUNCE: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(60);
 
-/// Reads a configuration. It returns every problem it finds, not the first alone, but for
-/// what can't be told past a first one: the YAML itself.
+/// Loads a configuration, returning every problem found rather than just the first, except
+/// for invalid YAML, past which nothing else can be checked.
 pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let mut tree = crate::yaml::tree(text).map_err(|error| {
         vec![Problem {
@@ -141,12 +140,12 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
 
     let mut top = match tree {
         Value::Object(map) => map,
-        // An empty file is a configuration with nothing in it: the discovery alone.
+        // An empty file is an empty configuration: discovery alone.
         Value::Null => Map::new(),
         _ => {
             return Err(vec![Problem::at(
                 "",
-                "the file is not a configuration: it has keys at its start, as zones: and tasks:",
+                "the file is not a configuration: it should start with keys such as zones: and tasks:",
             )]);
         }
     };
@@ -157,7 +156,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         problems.push(Problem::at(
             key,
             format!(
-                "there is no such key: the keys of a configuration are {}",
+                "there is no such key: the top-level keys are {}",
                 TOP.iter()
                     .map(|(key, _)| *key)
                     .collect::<Vec<_>>()
@@ -169,8 +168,8 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let log: LogSection = section(&mut top, "log", &mut problems).unwrap_or_default();
     let discovery: DiscoverySection =
         section(&mut top, "discovery", &mut problems).unwrap_or_default();
-    // A section whose settings are wrong still uses the listeners and the lists it names: they
-    // have no second problem for it.
+    // A section with invalid settings still counts as using the listeners and lists it names,
+    // so they don't get a second problem for it.
     let web_listeners = written_names(top.get("web"), "listeners");
     let device_listeners = written_names(top.get("homeassistant"), "listeners");
     let device_written = !matches!(top.get("homeassistant"), None | Some(Value::Null));
@@ -186,31 +185,31 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         _ => (Vec::new(), Vec::new()),
     };
     let web: Option<WebSection> = section(&mut top, "web", &mut problems);
-    // A filter that names a plugin whose settings are wrong has no second problem for it.
+    // A filter naming a plugin with invalid settings doesn't get a second problem for it.
     let written_plugins: Vec<String> = match top.get("plugins") {
         Some(Value::Object(map)) => map.keys().cloned().collect(),
         _ => Vec::new(),
     };
     let plugins = plugins(top.remove("plugins"), &mut problems);
-    // From the configuration's folder, when it doesn't start at the root: its folder state,
-    // without it, apart from the configuration, which the user ipv6ddns runs as must not
-    // be able to replace.
+    // Relative to the configuration's folder, or `state` there by default: a folder of its own,
+    // apart from the configuration, which the user ipv6ddns runs as must not be able to
+    // replace.
     let state_dir_written = top.contains_key("state_dir");
     let state_dir = match top.remove("state_dir") {
         None => sources.folder.join("state"),
         Some(Value::String(folder)) if !folder.trim().is_empty() => sources.folder.join(folder),
         Some(_) => {
-            problems.push(Problem::at("state_dir", "not a folder: write the path of the folder ipv6ddns keeps its files in, as /var/lib/ipv6ddns"));
+            problems.push(Problem::at("state_dir", "not a folder: write the path of the folder ipv6ddns keeps its files in, such as /var/lib/ipv6ddns"));
             sources.folder.clone()
         }
     };
-    // A task that names a source whose settings are wrong has no second problem for it.
+    // A task naming a source with invalid settings doesn't get a second problem for it.
     let written: Vec<String> = match top.get("sources") {
         Some(Value::Object(map)) => map.keys().cloned().collect(),
         _ => Vec::new(),
     };
     let given = given(top.remove("sources"), &mut problems);
-    // An allow that names a task whose settings are wrong has no second problem for it.
+    // An allow naming a task with invalid settings doesn't get a second problem for it.
     let written_tasks: Vec<String> = match top.get("tasks") {
         Some(Value::Object(map)) => map.keys().cloned().collect(),
         _ => Vec::new(),
@@ -224,11 +223,11 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         &written_tasks,
         &mut problems,
     );
-    // The tasks an allow names, which need no names of their own.
+    // The tasks named in an allow, which need no names of their own.
     let admitted: Vec<String> = crate::dns::admitted_tasks(listeners.values(), resolvers.values())
         .into_iter()
         .collect();
-    // A task an allow names wrong may be any of them: none has a second problem for it.
+    // If an allow names an unknown task, it may be any of them: none gets a second problem.
     let admitted = if admitted.iter().any(|task| !written_tasks.contains(task)) {
         written_tasks.clone()
     } else {
@@ -257,8 +256,8 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     );
     crate::dns::loops(&resolvers, &local_zones, &mut problems);
     {
-        // Each zone of a provider, with whether it writes TXT records; and each push source,
-        // with whether it has a password.
+        // Each provider zone, with whether it writes TXT records; and each push source, with
+        // whether it has a password.
         let http = providers::Http::new().ok();
         let of_providers: IndexMap<String, (Option<values::Fqdn>, bool)> = zones
             .iter()
@@ -285,7 +284,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
             &mut problems,
         );
     }
-    // Each zone a task may name, with the name of the zone where it is known already.
+    // Each zone a task may name, with the zone's domain where it is already known.
     let mut origins: IndexMap<String, Option<values::Fqdn>> = zones
         .iter()
         .map(|(name, zone)| (name.clone(), zone.settings.zone().cloned()))
@@ -316,11 +315,11 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     let web = web.and_then(|web| listen(web, &listeners, &mut problems));
     let device: Option<HomeAssistantSection> = section(&mut top, "homeassistant", &mut problems);
     let device = device.and_then(|device| homeassistant(device, &listeners, &mut problems));
-    // A source that reads an entity of Home Assistant's needs the device that asks for it.
+    // A source that reads a Home Assistant entity needs the device, which requests it.
     if !device_written {
         for (name, source) in &given {
             if matches!(source.settings, sources::Settings::HomeAssistant(_)) {
-                problems.push(Problem::at(&format!("sources.{name}"), "it reads an entity of Home Assistant's, and there is no device that asks for it: write the homeassistant: block, with its listeners and its key"));
+                problems.push(Problem::at(&format!("sources.{name}"), "it reads a Home Assistant entity, but there is no Home Assistant device to receive it: add the homeassistant: block, with its listeners and its key"));
             }
         }
     }
@@ -346,7 +345,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         &own_allow,
         &mut problems,
     );
-    // A zone's records are of the names no task publishes.
+    // A zone's records must be for names no task publishes.
     for (name, zone) in &local_zones {
         for (task_name, task) in &tasks {
             for spec in task
@@ -360,7 +359,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
                     continue;
                 };
                 if zone.records.contains_key(&crate::dns::name_of(&full)) {
-                    problems.push(Problem::at(&format!("zones.{name}.records"), format!("{full} is a name of the task {task_name}, which gives its addresses: records are of other names")));
+                    problems.push(Problem::at(&format!("zones.{name}.records"), format!("{full} is a name of the task {task_name}, which sets its addresses: records are for other names")));
                 }
             }
         }
@@ -383,7 +382,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         macs.sort_unstable();
         macs.dedup();
         if macs.is_empty() {
-            problems.push(Problem::at("discovery.solicit.ipv6", "no filter asks for a stable address to solicit: name a MAC and the kind eui64 in a task's filter, as - mac: 00:11:22:33:44:55 with address: type: [eui64], or leave it out"));
+            problems.push(Problem::at("discovery.solicit.ipv6", "no filter asks for a stable address to solicit: add a task filter with a MAC and the kind eui64, such as - mac: 00:11:22:33:44:55 with address: type: [eui64], or leave it out"));
         }
         discovery.solicit = macs;
     }
@@ -418,10 +417,10 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LogSection {
-    /// What is logged: `debug`, `info`, `warn` or `error`, each with those after it.
+    /// The least severe messages logged: `debug`, `info`, `warn` or `error`.
     #[serde(default)]
     level: LogLevel,
-    /// `text`, `json`, or `auto`: text on a terminal, and JSON otherwise.
+    /// `text`, `json`, or `auto`: text on a terminal, JSON otherwise.
     #[serde(default)]
     format: LogFormat,
 }
@@ -429,51 +428,50 @@ pub(crate) struct LogSection {
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DiscoverySection {
-    /// The interfaces the discovery runs on, each a name or a pattern of names, as `eth*` or
-    /// `wlan[0-9]`. Without it, all of them but the bridges and virtual cables of containers
-    /// and virtual machines, as `docker*`, `br-` and twelve hex digits, `veth*`, `cni*`,
-    /// `podman*` and `virbr*`: name one here to have it.
+    /// The interfaces discovery runs on, each a name or a pattern such as `eth*` or `wlan[0-9]`.
+    /// Default: all of them except container and virtual-machine bridges and links (`docker*`,
+    /// `br-` followed by twelve hex digits, `veth*`, `cni*`, `podman*` and `virbr*`); name one of
+    /// those here to include it.
     #[serde(default)]
     interfaces: Vec<String>,
-    /// The interfaces it doesn't run on, each a name or a pattern of names, as `docker*`.
+    /// The interfaces discovery skips, each a name or a pattern such as `docker*`.
     #[serde(default)]
     exclude_interfaces: Vec<String>,
     /// How long an address stays after it was last seen.
     #[serde(default)]
     lifetime: Option<Span>,
-    /// How often every host is asked for again: a third of the lifetime, without it.
+    /// How often every host is probed again. Default: a third of `lifetime`.
     #[serde(default)]
     rediscover: Option<Span>,
-    /// Whether this machine looks for the IPv4 hosts itself: asks every address of its networks
-    /// over ARP, hears ARP, and asks their names over IPv4. Off by default. The IPv4 addresses
-    /// told otherwise are kept either way: by the system's own neighbor table, a plugin's
-    /// neighbors and leases, and a DHCP server's updates.
+    /// Whether discovery looks for IPv4 hosts itself: an ARP sweep of its networks, listening to
+    /// ARP, and name queries over IPv4. IPv4 addresses learned elsewhere are kept either way: from
+    /// the system's neighbor table, plugins' neighbors and leases, and DHCP servers' updates. Off
+    /// by default.
     #[serde(default)]
     ipv4: bool,
-    /// The DNS servers asked for the name of an address: each an address, with a port or
-    /// without, as `192.168.1.1` or `[fd00::1]:5353`.
+    /// DNS servers asked for the name of an address (reverse DNS), each an address with an optional
+    /// port, such as `192.168.1.1` or `[fd00::1]:5353`.
     #[serde(default)]
     name_servers: Vec<String>,
-    /// Asking for addresses that no traffic shows.
+    /// Probing for addresses that no traffic reveals.
     #[serde(default)]
     solicit: SolicitSection,
-    /// Whether the hosts found are kept in `discovery.json` of `state_dir`, so that a restart
-    /// finds them again at once, each for what is left of its lifetime. Off by default: it
-    /// writes the file every five minutes, and at the stop.
+    /// Whether discovered hosts are saved in `discovery.json` in `state_dir`, so that after a
+    /// restart each is back at once for the rest of its lifetime. The file is written every five
+    /// minutes and at stop. Off by default.
     #[serde(default)]
     remember: bool,
 }
 
-/// Asking for addresses that no traffic shows.
+/// Probing for addresses that no traffic reveals.
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SolicitSection {
-    /// Whether each host's stable IPv6 address, the one made of its MAC, is asked for every
-    /// minute, in each network: of the hosts of each filter that names a MAC and asks for the
-    /// kind `eui64`. A host that sends from its privacy addresses alone never shows it, and no
-    /// router lists it. Off by default. (IPv4 has no switch: the discovery asks every address
-    /// of a local network of a /22 or smaller, and in a larger one the 256 around this
-    /// machine's own.)
+    /// Whether to probe, every minute and in each network, for the stable IPv6 address made from a
+    /// host's MAC (`eui64`), for hosts of filters that name a MAC and ask for `eui64`. A host that
+    /// only sends from privacy addresses never reveals that address, and routers don't list it. Off
+    /// by default. (IPv4 has no such switch: discovery probes every address of a local network up
+    /// to a /22, and in a larger one the 256 around this machine's own address.)
     #[serde(default)]
     ipv6: bool,
 }
@@ -486,7 +484,7 @@ impl DiscoverySection {
         };
         if let Some(lifetime) = self.lifetime {
             if lifetime.0 < Duration::from_secs(30) {
-                problems.push(Problem::at("discovery.lifetime", "less than 30 seconds is too short a time to ask a host again in before it expires: write 30s at the least, as lifetime: 1h"));
+                problems.push(Problem::at("discovery.lifetime", "less than 30 seconds leaves no time to ask a host again before it expires: write 30s or more, such as lifetime: 1h"));
             }
             settings.table.ipv6 = Some(lifetime.0);
             settings.table.ipv4 = Some(lifetime.0);
@@ -495,7 +493,7 @@ impl DiscoverySection {
         }
         if let Some(rediscover) = self.rediscover {
             if rediscover.0 < Duration::from_secs(1) {
-                problems.push(Problem::at("discovery.rediscover", "less than a second floods the network with questions: write a second at the least, as rediscover: 20m"));
+                problems.push(Problem::at("discovery.rediscover", "less than a second floods the network with queries: write a second or more, such as rediscover: 20m"));
             }
             settings.rediscover = rediscover.0;
         }
@@ -507,7 +505,7 @@ impl DiscoverySection {
                 Ok(address) => settings.name_servers.push(address),
                 Err(_) => problems.push(Problem::at(
                     &format!("discovery.name_servers[{at}]"),
-                    format!("{server} is not the address of a server: write an IP address, with a port or without, as 192.168.1.1 or [fd00::1]:5353"),
+                    format!("{server} is not a server address: write an IP address, with or without a port, such as 192.168.1.1 or [fd00::1]:5353"),
                 )),
             }
         }
@@ -519,7 +517,7 @@ impl DiscoverySection {
                 if let Err(wrong) = discovery::links::check(pattern) {
                     problems.push(Problem::at(
                         &format!("discovery.{key}[{at}]"),
-                        format!("{pattern} is not a name or a pattern of names: {wrong}"),
+                        format!("{pattern} is not a name or a name pattern: {wrong}"),
                     ));
                 }
             }
@@ -531,7 +529,7 @@ impl DiscoverySection {
         {
             problems.push(Problem::at(
                 "discovery.exclude_interfaces",
-                format!("{name} is in interfaces too: write it in one of the two"),
+                format!("{name} is in interfaces too: write it in only one of them"),
             ));
         }
         settings.interfaces = Selection {
@@ -545,26 +543,26 @@ impl DiscoverySection {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HomeAssistantSection {
-    /// The listeners Home Assistant connects to the device on, each one of `listeners`, whose
-    /// addresses are of the scheme `esphome://`, as `esphome://192.168.1.0/24`.
+    /// The listeners Home Assistant connects to the device on, each one of `listeners`, with
+    /// `esphome://` entries such as `esphome://192.168.1.0/24`.
     #[serde(default)]
     listeners: Vec<String>,
-    /// The device's name, of lower-case letters, digits and hyphens: the one Home Assistant
-    /// finds. Default: ipv6ddns.
+    /// The device's name, the one Home Assistant discovers: lower-case letters, digits and hyphens.
+    /// Default: `ipv6ddns`.
     #[serde(default)]
     name: Option<String>,
-    /// The name Home Assistant shows. Default: the name.
+    /// The name Home Assistant displays. Default: `name`.
     #[serde(default)]
     friendly_name: Option<String>,
-    /// The key the connection is encrypted with: 32 bytes in base64, as
-    /// `openssl rand -base64 32` makes them. Home Assistant asks for it when it adds the device.
+    /// The key that encrypts the connection: 32 bytes in base64, as made by `openssl rand -base64
+    /// 32`. Home Assistant asks for it when adding the device.
     #[serde(default)]
     key: Option<values::Secret>,
-    /// In place of `key`: Home Assistant gives the device its key when it adds it, and it is
-    /// kept in `state_dir`.
+    /// Instead of `key`: Home Assistant gives the device a key when adding it, and the key is kept
+    /// in `state_dir`.
     #[serde(default)]
     key_provisioning: bool,
-    /// Whether the device is announced by mDNS, for Home Assistant to find it by itself.
+    /// Whether the device announces itself over mDNS, so Home Assistant finds it automatically.
     /// Default: true.
     #[serde(default)]
     announce: Option<bool>,
@@ -576,19 +574,14 @@ fn homeassistant(
     problems: &mut Vec<Problem>,
 ) -> Option<crate::HomeAssistant> {
     if section.listeners.is_empty() {
-        problems.push(Problem::at("homeassistant.listeners", "it is missing: write the listeners where Home Assistant connects to the device, each one of listeners:, whose entries are as esphome://192.168.1.0/24, the network Home Assistant is on"));
+        problems.push(Problem::at("homeassistant.listeners", "it is missing: write the listeners where Home Assistant connects to the device, each one of listeners:, with entries such as esphome://192.168.1.0/24, the network Home Assistant is on"));
     }
     for (i, listener) in section.listeners.iter().enumerate() {
         if !listeners.contains_key(listener) {
-            let all: Vec<&str> = listeners.keys().map(String::as_str).collect();
-            let which = if all.is_empty() {
-                "there are no listeners: write one under listeners:".to_string()
-            } else {
-                format!("the listeners are {}", all.join(", "))
-            };
+            let all: Vec<&String> = listeners.keys().collect();
             problems.push(Problem::at(
                 &format!("homeassistant.listeners[{i}]"),
-                format!("there is no listener {listener}: {which}"),
+                no_such("listeners", "listener", listener, &all),
             ));
         }
     }
@@ -601,16 +594,16 @@ fn homeassistant(
         || name.starts_with('-')
         || name.ends_with('-')
     {
-        problems.push(Problem::at("homeassistant.name", format!("{name:?} is not a name of a device on the network: write small letters, digits and hyphens, 31 at the most, as ipv6ddns-guests")));
+        problems.push(Problem::at("homeassistant.name", format!("{name:?} is not a valid device name: write lowercase letters, digits and hyphens, at most 31, such as ipv6ddns-guests")));
     }
     // The key in one of two ways, and one alone.
     let key = match (&section.key, section.key_provisioning) {
         (Some(_), true) => {
-            problems.push(Problem::at("homeassistant.key", "it is there, and so is key_provisioning: write one of the two: your own key, or the one Home Assistant gives the device"));
+            problems.push(Problem::at("homeassistant.key", "it is set, and so is key_provisioning: keep one of them: your own key, or the one Home Assistant gives the device"));
             None
         }
         (None, false) => {
-            problems.push(Problem::at("homeassistant.key", "it is missing, and so is key_provisioning: the device needs its key in one of two ways. key: your own, made with openssl rand -base64 32, written here or read from a file or the environment, as ${file:homeassistant.key}. Or key_provisioning: true: Home Assistant gives the key when it adds the device, and it is kept in homeassistant.state of the state folder"));
+            problems.push(Problem::at("homeassistant.key", "it is missing, and so is key_provisioning: the device needs its key in one of two ways. key: your own, made with openssl rand -base64 32, written here or read from a file or the environment, such as ${file:homeassistant.key}. Or key_provisioning: true: Home Assistant gives the key when it adds the device, and it is kept in homeassistant.state of the state folder"));
             None
         }
         (None, true) => None,
@@ -623,7 +616,10 @@ fn homeassistant(
             {
                 Some(key) if key != [0u8; 32] => Some(key),
                 _ => {
-                    problems.push(Problem::at("homeassistant.key", "it is not the base64 of 32 bytes: write one made with openssl rand -base64 32"));
+                    problems.push(Problem::at(
+                        "homeassistant.key",
+                        "it is not 32 bytes in base64: write one made with openssl rand -base64 32",
+                    ));
                     None
                 }
             }
@@ -641,7 +637,7 @@ fn homeassistant(
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WebSection {
-    /// The listeners the web server answers on: their entries of `http://`.
+    /// The listeners the web server answers on: their `http://` and `https://` entries.
     #[serde(default)]
     listeners: Vec<String>,
 }
@@ -652,19 +648,14 @@ fn listen(
     problems: &mut Vec<Problem>,
 ) -> Option<Web> {
     if web.listeners.is_empty() {
-        problems.push(Problem::at("web.listeners", "it is empty: write the listeners where the web server answers, each one of listeners:, whose entries are as http://8053, or leave web: out for no web server"));
+        problems.push(Problem::at("web.listeners", "it is empty: write the listeners where the web server answers, each one of listeners:, with entries such as http://8053, or leave web: out for no web server"));
     }
     for (i, listener) in web.listeners.iter().enumerate() {
         if !listeners.contains_key(listener) {
-            let all: Vec<&str> = listeners.keys().map(String::as_str).collect();
-            let which = if all.is_empty() {
-                "there are no listeners: write one under listeners:".to_string()
-            } else {
-                format!("the listeners are {}", all.join(", "))
-            };
+            let all: Vec<&String> = listeners.keys().collect();
             problems.push(Problem::at(
                 &format!("web.listeners[{i}]"),
-                format!("there is no listener {listener}: {which}"),
+                no_such("listeners", "listener", listener, &all),
             ));
         }
     }
@@ -676,16 +667,15 @@ fn listen(
 /// What every zone at a provider takes, beside its provider's settings.
 #[derive(Deserialize, schemars::JsonSchema)]
 pub(crate) struct ZoneCommon {
-    /// How long a change waits for others, to send them to the provider together. Default: 10s.
+    /// How long to wait for more changes after one, to send them together. Default: 10s.
     #[serde(default)]
     debounce: Option<Span>,
-    /// How long after an update that failed it is tried again. Default: 1m.
+    /// How long to wait before retrying a failed update. Default: 1m.
     #[serde(default)]
     retry: Option<Span>,
-    /// Whether the names this instance wrote addresses for are kept in `state_dir`, so that a
-    /// start removes the records of those that nothing has any more, once the discovery's
-    /// lifetime has passed without a host having them again. Off by default. Not for a zone
-    /// whose names another instance of ipv6ddns keeps too: it would remove that one's records.
+    /// Whether to remember the names this instance wrote, so that at start it removes the records
+    /// of names no host has had for a discovery lifetime. Off by default. Don't use it on a zone
+    /// another ipv6ddns instance also writes: it would remove that instance's records.
     #[serde(default)]
     remove_orphans: bool,
 }
@@ -706,7 +696,7 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
     for (name, value) in map {
         let path = format!("plugins.{name}");
         let Value::Object(mut settings) = value else {
-            problems.push(Problem::at(&path, "not the settings of a plugin: write its type and what the type needs, as type: linux"));
+            problems.push(Problem::at(&path, "not a plugin's settings: write its type and the settings that type needs, such as type: linux"));
             continue;
         };
         let common = Value::Object(
@@ -732,10 +722,10 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
                 continue;
             }
         };
-        // `reported.by` takes a plugin's name, a type of plugin and kernel alike: a name that is
-        // one of the others would match more than the plugin it names.
+        // `reported.by` takes a plugin name, a plugin type or `kernel`: a plugin named like one of
+        // the others would match more than itself.
         if name == "kernel" || (plugins::TYPES.contains(&name.as_str()) && name != kind) {
-            problems.push(Problem::at(&path, format!("{name} is the name, in reported.by, of {}: name the plugin otherwise, as router", if name == "kernel" { "this machine's own neighbors".to_string() } else { format!("every plugin of type {name}") })));
+            problems.push(Problem::at(&path, format!("{name} is reserved in reported.by for {}: give the plugin another name, such as router", if name == "kernel" { "this machine's own neighbors".to_string() } else { format!("every plugin of type {name}") })));
             continue;
         }
         if settings.contains_key("own_addresses")
@@ -745,7 +735,7 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
             problems.push(Problem::at(
                 &format!("{path}.own_addresses"),
                 format!(
-                    "a plugin of type {kind} can't read its router's own addresses: it reads a controller, not its gateway. Those of type {} can",
+                    "a plugin of type {kind} can't read its router's own addresses: it reads a controller, not the gateway. Plugins of type {} can",
                     plugins::OWN_ADDRESSES.join(", ")
                 ),
             ));
@@ -767,7 +757,7 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
                 problems.push(Problem::at(
                     &format!("{path}.type"),
                     format!(
-                        "{kind:?} is no type of plugin: write one of {}",
+                        "{kind:?} is not a plugin type: write one of {}",
                         plugins::TYPES.join(", ")
                     ),
                 ));
@@ -783,7 +773,7 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
         }
         let every = common.every.map_or(EVERY, |span| span.0);
         if every < Duration::from_secs(5) {
-            problems.push(Problem::at(&format!("{path}.every"), "less than 5 seconds logs in to the router again and again without a pause: write 5s at the least, as every: 1m"));
+            problems.push(Problem::at(&format!("{path}.every"), "less than 5 seconds logs in to the router almost nonstop: write 5s or more, such as every: 1m"));
         }
         for virtual_mac in read.virtual_macs() {
             let other = plugins
@@ -795,7 +785,7 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
             if let Some(other) = other {
                 problems.push(Problem::at(
                     &format!("{path}.own_addresses.virtual_macs"),
-                    format!("{virtual_mac} is a virtual MAC of plugin {other} too: the addresses of two routers would be one host's. Give each its own"),
+                    format!("{virtual_mac} is a virtual MAC of plugin {other} too: the two routers' addresses would merge into one host. Give each its own"),
                 ));
             }
         }
@@ -810,7 +800,7 @@ fn plugins(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String
     plugins
 }
 
-/// The sources of addresses, of `sources:`.
+/// The sources of addresses, under `sources:`.
 fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, Source> {
     let mut sources = IndexMap::new();
     let Some(map) = named(value, "sources", "a source", problems) else {
@@ -818,14 +808,14 @@ fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
     };
     for (name, value) in map {
         let path = format!("sources.{name}");
-        // Its name is in the name of its file in the state folder: push-<name>.json, or
+        // Its name is part of its file name in the state folder: push-<name>.json, or
         // source-<name>.json with remember.
         if name.contains(['/', '\\', '\0']) {
-            problems.push(Problem::at(&path, "a source's name has no / or \\: it names its file in the state folder. Name it as wan or office_ipv6"));
+            problems.push(Problem::at(&path, "a source's name can't contain / or \\: it is also a file name in the state folder. Use a name such as wan or office_ipv6"));
             continue;
         }
         let Value::Object(mut settings) = value else {
-            problems.push(Problem::at(&path, "not the settings of a source: write its type and what the type needs, as type: dns"));
+            problems.push(Problem::at(&path, "not a source's settings: write its type and the settings that type needs, such as type: dns"));
             continue;
         };
         let kind = match settings.remove("type") {
@@ -854,12 +844,12 @@ fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
                 ));
                 continue;
             }
-            // A program of the configuration's ran with the program's rights and secrets: what
-            // it found is put at /push/<source> now, by what runs it.
+            // A command from the configuration ran with the program's rights and secrets.
+            // Instead, whatever runs it now sends its result to /push/<source>.
             None if kind == "command" => {
                 problems.push(Problem::at(
                     &format!("{path}.type"),
-                    "command sources are gone: ipv6ddns runs no program. Make the source type: push, and send what the script prints to its /push/<source>, from cron or a timer, as docs/migration.md says under \"Upgrading to 0.35\"",
+                    "command sources are gone: ipv6ddns runs no program. Make the source type: push, and send what the script prints to its /push/<source>, from cron or a timer: see docs/migration.md, under \"Upgrading to 0.35\"",
                 ));
                 continue;
             }
@@ -867,7 +857,7 @@ fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
                 problems.push(Problem::at(
                     &format!("{path}.type"),
                     format!(
-                        "{kind:?} is no type of source: write one of {}",
+                        "{kind:?} is not a source type: write one of {}",
                         sources::TYPES.join(", ")
                     ),
                 ));
@@ -878,8 +868,8 @@ fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
             problems.push(Problem::at(&path, "").with_inner(&error));
             continue;
         }
-        // The router sends the name as its hostname, where a comma is between several. The name
-        // is also in its file's, push-<name>.json: no folder of its own, and one file for each.
+        // The router sends the name as its hostname, where a comma separates several. The name
+        // is also in its file name, push-<name>.json: no folders, and one file per source.
         if read.kind() == "push" {
             if name.contains([',', '/', '\\'])
                 || name.trim() != name
@@ -887,15 +877,24 @@ fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
                 || name == "."
                 || name == ".."
             {
-                problems.push(Problem::at(&path, "the name of a push source is the hostname its router sends: it has no comma, no slash, no backslash and no space around it"));
+                problems.push(Problem::at(&path, "a push source's name is the hostname its router sends: it can't contain a comma, slash or backslash, or start or end with a space"));
                 continue;
             }
             if let Some((other, _)) = sources.iter().find(|(other, source): &(&String, &Source)| {
                 source.settings.kind() == "push" && other.to_lowercase() == name.to_lowercase()
             }) {
-                problems.push(Problem::at(&path, format!("the push sources {other} and {name} differ in case alone, and a folder that tells no case apart would keep them in one file: name them apart")));
+                problems.push(Problem::at(&path, format!("the push sources {other} and {name} differ only in case, and a case-insensitive file system would keep them in one file: give them distinct names")));
                 continue;
             }
+        }
+        // With remember, its file is source-<name>.json.
+        if read.remember()
+            && let Some((other, _)) = sources.iter().find(|(other, source): &(&String, &Source)| {
+                source.settings.remember() && other.to_lowercase() == name.to_lowercase()
+            })
+        {
+            problems.push(Problem::at(&path, format!("the sources {other} and {name} differ only in case, and with remember a case-insensitive file system would keep them in one file: give them distinct names")));
+            continue;
         }
         sources.insert(name, Source { settings: read });
     }
@@ -914,21 +913,21 @@ fn zones(
     for (name, value) in map {
         let path = format!("zones.{name}");
         let Value::Object(mut settings) = value else {
-            problems.push(Problem::at(&path, "not the settings of a zone: write its provider and what the provider needs, as provider: cloudflare"));
+            problems.push(Problem::at(&path, "not a zone's settings: write its provider and the settings that provider needs, such as provider: cloudflare"));
             continue;
         };
-        // A zone the resolvers answer is read with them.
+        // A zone the resolvers answer is loaded with the resolvers.
         if settings.get("provider").and_then(Value::as_str) == Some("resolver") {
             settings.remove("provider");
             local.push((name, settings));
             continue;
         }
-        // Records of its own are a resolver zone's: one at a provider gets a name of fixed
-        // addresses from a static source, which is said here, where it is looked for.
+        // Only resolver zones have records. A provider zone gets a name with fixed addresses
+        // from a static source, which the error says here, where it would be looked for.
         if settings.remove("records").is_some() {
-            problems.push(Problem::at(&format!("{path}.records"), "a zone at a provider has no records of its own, as a zone of the resolver has: a name with fixed addresses there is a task's, whose source is of type static, with the addresses"));
+            problems.push(Problem::at(&format!("{path}.records"), "only a resolver zone has records of its own: for a name with fixed addresses at a provider, use a task with a source of type static"));
         }
-        // What every zone has, taken out of what its provider reads.
+        // The keys every zone has, taken out before the provider reads its own.
         let common = Value::Object(
             settings
                 .iter()
@@ -968,7 +967,7 @@ fn zones(
                 problems.push(Problem::at(
                     &format!("{path}.provider"),
                     format!(
-                        "{named:?} is no provider: write one of {}, or resolver",
+                        "{named:?} is not a provider: write one of {}, or resolver",
                         providers::PROVIDERS.join(", ")
                     ),
                 ));
@@ -980,7 +979,7 @@ fn zones(
         };
         let retry = common.retry.map_or(RETRY, |span| span.0);
         if retry < Duration::from_secs(1) {
-            problems.push(Problem::at(&format!("{path}.retry"), "less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m"));
+            problems.push(Problem::at(&format!("{path}.retry"), "less than a second retries a failing provider almost nonstop: write a second or more, such as retry: 1m"));
         }
         zones.insert(
             name,
@@ -992,7 +991,7 @@ fn zones(
             },
         );
     }
-    // What the settings' types can't say, as a TTL the provider refuses: said by making it.
+    // What the types can't check, such as a TTL the provider refuses, shows when it is built.
     if let Ok(http) = providers::Http::new() {
         for (name, zone) in &zones {
             if let Err(message) = zone.settings.build(&http) {
@@ -1007,14 +1006,13 @@ fn zones(
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TaskSection {
-    /// The addresses the task takes: those any of these filters matches.
+    /// The filters: the task takes every address that any of them matches.
     #[serde(default)]
     hosts: Vec<Filter>,
-    /// The sources whose addresses it takes too.
+    /// Sources whose addresses the task also takes.
     #[serde(default)]
     sources: Vec<String>,
-    /// The names that get them, by zone. A task that an `allow` names may have none: it then
-    /// only says whose addresses those are.
+    /// The names that get the addresses, by zone. A task used only in an `allow` may have none.
     #[serde(default)]
     names: IndexMap<String, Vec<NameSpec>>,
 }
@@ -1023,11 +1021,11 @@ fn tasks(
     value: Option<Value>,
     zones: &IndexMap<String, Option<values::Fqdn>>,
     sources: &[String],
-    // Each source written, with its type where its settings are right.
+    // Each source written, with its type where its settings are valid.
     kinds: &[(String, Option<&'static str>)],
     // Each plugin written.
     plugins: &[String],
-    // The tasks an allow names.
+    // The tasks named in an allow.
     admitted: &[String],
     problems: &mut Vec<Problem>,
 ) -> IndexMap<String, Task> {
@@ -1041,19 +1039,13 @@ fn tasks(
             continue;
         };
         if task.hosts.is_empty() && task.sources.is_empty() {
-            problems.push(Problem::at(&format!("{path}.hosts"), "it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:"));
+            problems.push(Problem::at(&format!("{path}.hosts"), "it is empty, and so is sources, so the task takes no addresses: add a filter, such as - mac: 00:11:22:33:44:55, or a source from sources:"));
         }
         for (i, source) in task.sources.iter().enumerate() {
             if !sources.contains(source) {
-                let all: Vec<&str> = sources.iter().map(String::as_str).collect();
-                let which = if all.is_empty() {
-                    "there are no sources: write one under sources:".to_string()
-                } else {
-                    format!("the sources are {}", all.join(", "))
-                };
                 problems.push(Problem::at(
                     &format!("{path}.sources[{i}]"),
-                    format!("there is no source {source}: {which}"),
+                    no_such("sources", "source", source, sources),
                 ));
             }
         }
@@ -1069,14 +1061,9 @@ fn tasks(
                 if prefix.plugin.len() > 1 {
                     at.push_str(&format!("[{k}]"));
                 }
-                let which = if plugins.is_empty() {
-                    "there are no plugins: write one under plugins:".to_string()
-                } else {
-                    format!("the plugins are {}", plugins.join(", "))
-                };
                 problems.push(Problem::at(
                     &at,
-                    format!("there is no plugin {plugin}: {which}"),
+                    no_such("plugins", "plugin", plugin, plugins),
                 ));
             }
             let Some(source) = &prefix.source else {
@@ -1084,7 +1071,7 @@ fn tasks(
             };
             let at = format!("{path}.hosts[{i}].address.prefix.source");
             match kinds.iter().find(|(name, _)| name == source) {
-                None => problems.push(Problem::at(&at, format!("there is no source {source}: write the name of a push source of sources:"))),
+                None => problems.push(Problem::at(&at, format!("there is no source {source}: write the name of a push source from sources:"))),
                 Some((_, Some(kind))) if *kind != "push" => problems.push(Problem::at(&at, format!("the source {source} is of type {kind}, which has no prefix: only a push source has one, sent by its router"))),
                 Some(_) => {}
             }
@@ -1108,36 +1095,28 @@ fn tasks(
                 }
             }
         }
-        // A source has no host, which a template takes its name of.
+        // A source has no host for a template to take its name from.
         if !task.sources.is_empty()
             && !task.names.is_empty()
             && task.names.values().flatten().all(NameSpec::is_template)
         {
-            problems.push(Problem::at(&format!("{path}.sources"), "the task's names are all templates, which a host fills in, and a source has no host: so its addresses would go to no name. Write a name as it is, as - www"));
+            problems.push(Problem::at(&format!("{path}.sources"), "the task's names are all templates, which a host fills in, and a source has no host, so its addresses would go to no name: add a fixed name, such as - www"));
         }
         if task.names.is_empty() && !admitted.contains(&name) {
-            problems.push(Problem::at(&format!("{path}.names"), "it is empty, so the task writes no name, and no allow names it: write a zone of zones:, and under it the names, each after a dash, or name the task in an allow, as - task: nas"));
+            problems.push(Problem::at(&format!("{path}.names"), "it is empty, so the task writes no name, and no allow uses it: add a zone from zones: with its names under it, each after a dash, or name the task in an allow, such as - task: nas"));
         }
         for (zone, names) in &task.names {
             let path = format!("{path}.names.{zone}");
             let Some(known) = zones.get(zone) else {
-                let all: Vec<&str> = zones.keys().map(String::as_str).collect();
-                let which = if all.is_empty() {
-                    "there are no zones: write one under zones:".to_string()
-                } else {
-                    format!("the zones are {}", all.join(", "))
-                };
-                problems.push(Problem::at(
-                    &path,
-                    format!("there is no zone {zone}: {which}"),
-                ));
+                let all: Vec<&String> = zones.keys().collect();
+                problems.push(Problem::at(&path, no_such("zones", "zone", zone, &all)));
                 continue;
             };
             if names.is_empty() {
-                problems.push(Problem::at(&path, "it is empty: write the names the task has in this zone, as - nas, or - \"@\" for the zone itself"));
+                problems.push(Problem::at(&path, "it is empty: write the task's names in this zone, such as - nas, or - \"@\" for the zone itself"));
             }
             for (i, spec) in names.iter().enumerate() {
-                // A name written as it is is tried in its zone now, where the zone is known.
+                // A fixed name is checked in its zone now, if the zone's domain is known.
                 if let (false, Some(origin)) = (spec.is_template(), known.as_ref())
                     && let Err(message) = in_zone(spec.as_str(), origin)
                 {
@@ -1157,9 +1136,8 @@ fn tasks(
     tasks
 }
 
-/// What is wrong with a reporter that a filter's `reported.by` names: none, of a plugin by the
-/// name `plugins:` gives it, of a type of plugin, for every plugin of it, or of `kernel`, this
-/// machine's own.
+/// What is wrong with a reporter named in a filter's `reported.by`. `None` for a plugin's name
+/// under `plugins:`, a plugin type (every plugin of it), or `kernel`, this machine's own table.
 fn reporter(by: &str, plugins: &[String]) -> Option<String> {
     if by == "kernel" || plugins.iter().any(|name| name == by) || plugins::TYPES.contains(&by) {
         return None;
@@ -1167,17 +1145,17 @@ fn reporter(by: &str, plugins: &[String]) -> Option<String> {
     let types = plugins::TYPES.join(", ");
     Some(if plugins.is_empty() {
         format!(
-            "{by:?} is no plugin: write a type of plugin, one of {types}, for every plugin of it, or kernel for this machine's own"
+            "{by:?} is not a plugin: write a plugin type, one of {types}, for every plugin of it, or kernel for this machine's own"
         )
     } else {
         format!(
-            "{by:?} is no plugin: write a plugin's name, one of {}; a type of plugin, one of {types}, for every plugin of it; or kernel for this machine's own",
+            "{by:?} is not a plugin: write a plugin's name, one of {}; a plugin type, one of {types}, for every plugin of it; or kernel for this machine's own",
             plugins.join(", ")
         )
     })
 }
 
-/// The value of a key that is a map of names, as `zones:` is.
+/// The value of a key that maps names to settings, such as `zones:`.
 pub(crate) fn named(
     value: Option<Value>,
     key: &str,
@@ -1197,8 +1175,20 @@ pub(crate) fn named(
     }
 }
 
-/// The names a section's key gives, one or a list, as written, whether or not the rest of the
-/// section is right.
+/// What is said of a name that isn't one of `known`, those under the top-level `key`, such as
+/// "there is no zone lab: the zones are lan, wan".
+pub(crate) fn no_such(key: &str, one: &str, name: &str, known: &[impl AsRef<str>]) -> String {
+    let which = if known.is_empty() {
+        format!("there are no {key}: write one under {key}:")
+    } else {
+        let known: Vec<&str> = known.iter().map(AsRef::as_ref).collect();
+        format!("the {key} are {}", known.join(", "))
+    };
+    format!("there is no {one} {name}: {which}")
+}
+
+/// The names under a section's key, one or a list, as written, whether or not the rest of the
+/// section is valid.
 fn written_names(section: Option<&Value>, key: &str) -> Vec<String> {
     match section.and_then(|section| section.get(key)) {
         Some(Value::String(name)) => vec![name.clone()],
@@ -1210,7 +1200,7 @@ fn written_names(section: Option<&Value>, key: &str) -> Vec<String> {
     }
 }
 
-/// Takes a key out of the top of the file and reads it as its type.
+/// Removes a top-level key and reads it as its type.
 fn section<T: DeserializeOwned>(
     top: &mut Map<String, Value>,
     key: &str,
@@ -1222,7 +1212,7 @@ fn section<T: DeserializeOwned>(
     }
 }
 
-/// Reads a value as a type: what is wrong is a problem at its key, under `path`.
+/// Reads a value as a type, reporting errors at their key under `path`.
 pub(crate) fn typed<T: DeserializeOwned>(
     value: Value,
     path: &str,
@@ -1241,7 +1231,7 @@ pub(crate) fn typed<T: DeserializeOwned>(
     }
 }
 
-/// The problem that serde says in `message`, at the key `inner` under `path`.
+/// The problem serde reports in `message`, at the key `inner` under `path`.
 fn problem_at(path: &str, inner: &str, message: &str) -> Problem {
     let mut at = match inner {
         "." | "" => path.to_string(),
@@ -1252,8 +1242,8 @@ fn problem_at(path: &str, inner: &str, message: &str) -> Problem {
     Problem::at(&at, message)
 }
 
-/// serde's words for what is wrong, in this program's: with the key of what is unknown or
-/// missing added to where the problem is.
+/// Rewords serde's error in this program's terms, adding the unknown or missing key to the
+/// problem's path.
 fn reword(message: &str, path: &mut String) -> String {
     let quoted = |text: &str| text.split('`').nth(1).map(str::to_string);
     let listed = |text: &str| {
@@ -1269,12 +1259,12 @@ fn reword(message: &str, path: &mut String) -> String {
         if !path.ends_with(".prefix_source") {
             path.push_str(".prefix_source");
         }
-        return "prefix_source is now source under prefix: write prefix: and, under it, source: with the source's name. No address is in it until the router sends its prefix, and no IPv4 address".to_string();
+        return "prefix_source is now source under prefix: write prefix: and, under it, source: with the source's name. It matches no address until the router sends its prefix, and never an IPv4 address".to_string();
     }
     if message.starts_with("unknown field")
         && let Some(key) = quoted(message)
     {
-        // Where the reader followed the key itself, the path has it already.
+        // If the parser already followed the key, the path has it.
         if !path.ends_with(&format!(".{key}")) {
             path.push_str(&format!(".{key}"));
         }
@@ -1297,15 +1287,15 @@ fn reword(message: &str, path: &mut String) -> String {
     if let Some(rest) = message.strip_prefix("invalid type: ")
         && let Some((found, expected)) = rest.split_once(", expected ")
     {
-        // A section's own reader expects its Rust type, which says nothing to who wrote it.
+        // A section's reader expects its Rust type, which means nothing to the user.
         if expected.starts_with("struct ") {
             return format!(
                 "{found} is written where its keys are expected, each on a line of its own under it"
             );
         }
-        // `found` may be a password written as a number, as "integer `1234`". It is the file's
-        // own text, said to its owner at the start alone; a secret from `${...}` is text always,
-        // so it never comes here.
+        // `found` may be a password written as a number, such as "integer `1234`". It is the
+        // file's own text, shown only to its owner at start; a secret from `${...}` is always
+        // text, so it never ends up here.
         return format!("{found} is written where {expected} is expected");
     }
     message.to_string()
