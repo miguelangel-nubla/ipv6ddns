@@ -281,6 +281,7 @@ mod tests {
     fn link() -> Link {
         Link {
             index: 2,
+            temporary: Vec::new(),
             interface: Interface::new("eth0"),
             mac: mac(1),
             addresses: vec![("192.168.1.5".parse().unwrap(), 24)],

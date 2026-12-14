@@ -221,6 +221,21 @@ pub struct Encrypted {
     pub server_name: Option<String>,
 }
 
+/// The name a client of an encrypted entry is told to check its certificate for: the
+/// listener's own, if the certificate is for it, or else the first of the certificate that is
+/// no wildcard and no address. None, of a certificate of wildcards alone.
+pub fn designated_name(server_name: Option<&str>, certificate: &[String]) -> Option<String> {
+    server_name
+        .filter(|name| certificate.iter().any(|of| crate::certs::is_for(of, name)))
+        .map(str::to_string)
+        .or_else(|| {
+            certificate
+                .iter()
+                .find(|name| !name.starts_with("*.") && name.parse::<IpAddr>().is_err())
+                .cloned()
+        })
+}
+
 /// A name a task publishes in a resolver's zone, with the addresses it has now.
 pub type Published = (String, Vec<IpAddr>);
 
@@ -367,20 +382,7 @@ impl Runtime {
             let Some(shown) = entry.certificate.shown() else {
                 continue;
             };
-            // The listener's own name, or else the first of the certificate that is no
-            // wildcard: one of wildcards alone is not told.
-            let Some(name) = entry
-                .server_name
-                .clone()
-                .filter(|name| shown.names.iter().any(|of| crate::certs::is_for(of, name)))
-                .or_else(|| {
-                    shown
-                        .names
-                        .iter()
-                        .find(|name| !name.starts_with("*.") && name.parse::<IpAddr>().is_err())
-                        .cloned()
-                })
-            else {
+            let Some(name) = designated_name(entry.server_name.as_deref(), &shown.names) else {
                 continue;
             };
             // An address of a link would need its interface: it is never told. Of an entry

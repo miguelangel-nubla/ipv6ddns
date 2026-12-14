@@ -14,6 +14,7 @@ use std::time::Duration;
 use config::{At, Config, Scheme};
 use indexmap::IndexMap;
 use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -137,6 +138,8 @@ struct Plan {
     /// What its listener shows on its encrypted entries.
     certificate: Option<Arc<Cert>>,
     server_name: Option<String>,
+    /// Whether its listener's encrypted DNS is told in router advertisements, and where.
+    announce: Option<config::Announce>,
     /// The addresses of an entry that is a host name, as last found.
     host: Vec<IpAddr>,
     /// Why its host name was not found at its last lookup, told once: it keeps the addresses
@@ -459,6 +462,7 @@ pub async fn bind(
                     .server_name
                     .as_ref()
                     .map(|name| name.as_str().to_string()),
+                announce: listener.announce.clone(),
                 host,
                 lost: None,
             });
@@ -696,7 +700,13 @@ impl Bound {
     }
 
     /// Serves the sockets, and follows the machine's addresses, until `stop`.
-    pub fn run(self, tasks: &mut JoinSet<()>, state: State, stop: CancellationToken) {
+    pub fn run(
+        self,
+        tasks: &mut JoinSet<()>,
+        state: State,
+        announcements: watch::Sender<Arc<Vec<discovery::Announcement>>>,
+        stop: CancellationToken,
+    ) {
         tasks.spawn(crate::certs::watch(self.certificates.clone(), stop.clone()));
         tasks.spawn(async move {
             let Self { mut plans, open: opened, .. } = self;
@@ -807,6 +817,16 @@ impl Bound {
                             }
                             runtime.set_encrypted(entries);
                         }
+                        // What router advertisements tell of the encrypted entries served now:
+                        // a change alone is sent, as each is advertised again at once.
+                        let told = announced(&wanted, &serving);
+                        announcements.send_if_modified(|was| {
+                            let changed = **was != told;
+                            if changed {
+                                *was = Arc::new(told);
+                            }
+                            changed
+                        });
                     }
                 }
                 tokio::select! {
@@ -818,9 +838,171 @@ impl Bound {
     }
 }
 
+/// The port of DNS over TLS and of DNS over QUIC, and of DNS over HTTPS: a client takes these
+/// without being told.
+const DOT_PORT: u16 = 853;
+const DOH_PORT: u16 = 443;
+
+/// What router advertisements tell of each listener that announces, of its encrypted entries
+/// as they are served now: its name, the protocols at the usual ports as one resolver, and each
+/// at another port as one of its own, after.
+fn announced(
+    wanted: &BTreeMap<Key, Want<'_>>,
+    serving: &BTreeMap<Key, CancellationToken>,
+) -> Vec<discovery::Announcement> {
+    // Each listener, with its plans served, in the order of the configuration.
+    let mut listeners: Vec<(&Plan, Vec<(Scheme, std::net::SocketAddr)>)> = Vec::new();
+    for (key, want) in wanted {
+        if !want.scheme.encrypted() || !serving.contains_key(key) {
+            continue;
+        }
+        for plan in want
+            .plans
+            .iter()
+            .filter(|plan| plan.announce.is_some() && plan.resolver.is_some())
+        {
+            match listeners
+                .iter_mut()
+                .find(|(of, _)| of.listener == plan.listener)
+            {
+                Some((_, served)) => served.push((want.scheme, key.1)),
+                None => listeners.push((plan, vec![(want.scheme, key.1)])),
+            }
+        }
+    }
+    listeners
+        .into_iter()
+        .map(|(plan, served)| {
+            let announce = plan.announce.clone().unwrap_or_default();
+            let mut at = Vec::new();
+            for (_, address) in &served {
+                let place = match address.ip() {
+                    IpAddr::V6(ip) if ip.is_unspecified() => discovery::Place::Every,
+                    IpAddr::V6(ip) => discovery::Place::Address(ip),
+                    IpAddr::V4(_) => continue,
+                };
+                if !at.contains(&place) {
+                    at.push(place);
+                }
+            }
+            let shown = plan
+                .certificate
+                .as_ref()
+                .and_then(|certificate| certificate.shown());
+            let name = shown.and_then(|shown| {
+                crate::dns::designated_name(plan.server_name.as_deref(), &shown.names)
+            });
+            discovery::Announcement {
+                listener: plan.listener.clone(),
+                interfaces: announce.interfaces,
+                addresses: announce.addresses,
+                at,
+                instances: name
+                    .map(|name| instances(&name, &served))
+                    .unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+/// The resolvers told of a listener's encrypted entries: those at the usual ports as one, at
+/// priority 1, and each other port of a protocol as one of its own.
+fn instances(name: &str, served: &[(Scheme, std::net::SocketAddr)]) -> Vec<discovery::Instance> {
+    // As DNR has them: DNS over HTTPS, over TLS, over QUIC.
+    let order = [Scheme::Https, Scheme::Tls, Scheme::Quic];
+    let mut pairs: Vec<(Scheme, u16)> = Vec::new();
+    for (scheme, at) in served {
+        if !pairs.contains(&(*scheme, at.port())) {
+            pairs.push((*scheme, at.port()));
+        }
+    }
+    pairs.sort_by_key(|(scheme, port)| (order.iter().position(|of| of == scheme), *port));
+    let usual = |scheme: Scheme, port: u16| {
+        port == if scheme == Scheme::Https {
+            DOH_PORT
+        } else {
+            DOT_PORT
+        }
+    };
+    let alpn = |scheme: Scheme| match scheme {
+        Scheme::Https => "h2",
+        Scheme::Quic => "doq",
+        _ => "dot",
+    };
+    let path = |schemes: &[Scheme]| {
+        schemes
+            .contains(&Scheme::Https)
+            .then(|| "/dns-query{?dns}".to_string())
+    };
+    let mut instances = Vec::new();
+    let at_usual: Vec<Scheme> = pairs
+        .iter()
+        .filter(|(scheme, port)| usual(*scheme, *port))
+        .map(|(scheme, _)| *scheme)
+        .collect();
+    if !at_usual.is_empty() {
+        instances.push(discovery::Instance {
+            priority: 1,
+            name: name.to_string(),
+            alpn: at_usual
+                .iter()
+                .map(|scheme| alpn(*scheme).to_string())
+                .collect(),
+            port: None,
+            dohpath: path(&at_usual),
+        });
+    }
+    for (scheme, port) in pairs.iter().filter(|(scheme, port)| !usual(*scheme, *port)) {
+        instances.push(discovery::Instance {
+            priority: u16::try_from(instances.len() + 1).unwrap_or(u16::MAX),
+            name: name.to_string(),
+            alpn: vec![alpn(*scheme).to_string()],
+            port: Some(*port),
+            dohpath: path(&[*scheme]),
+        });
+    }
+    instances
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_usual_ports_are_one_resolver_and_each_other_port_its_own() {
+        let at = |text: &str| text.parse::<std::net::SocketAddr>().unwrap();
+        let served = [
+            (Scheme::Tls, at("[fd00::53]:853")),
+            (Scheme::Quic, at("[fd00::53]:853")),
+            (Scheme::Https, at("[fd00::53]:443")),
+            (Scheme::Tls, at("192.168.1.2:853")),
+            (Scheme::Https, at("[fd00::53]:8443")),
+        ];
+        let told: Vec<String> = instances("dns.lan.example.com", &served)
+            .iter()
+            .map(|i| {
+                format!(
+                    "{} {} {:?} {:?} {:?}",
+                    i.priority, i.name, i.alpn, i.port, i.dohpath
+                )
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                r#"1 dns.lan.example.com ["h2", "dot", "doq"] None Some("/dns-query{?dns}")"#,
+                r#"2 dns.lan.example.com ["h2"] Some(8443) Some("/dns-query{?dns}")"#,
+            ]
+        );
+        let other = instances(
+            "dns.lan.example.com",
+            &[(Scheme::Tls, at("[fd00::53]:8853"))],
+        );
+        assert_eq!(
+            (other[0].priority, other[0].port, other[0].dohpath.clone()),
+            (1, Some(8853), None)
+        );
+    }
 
     fn local(ip: &str, length: u8, scope: u32) -> Local {
         let ip: IpAddr = ip.parse().unwrap();
@@ -868,6 +1050,7 @@ mod tests {
             device_allow: None,
             certificate: None,
             server_name: None,
+            announce: None,
             host: Vec::new(),
             lost: None,
         }

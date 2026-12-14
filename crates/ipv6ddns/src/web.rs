@@ -517,6 +517,28 @@ pub fn status(state: &State) -> Value {
             json!({"listener": socket.listener, "resolver": socket.resolver, "at": socket.told(), "names": names, "default": socket.default})
         })
         .collect();
+    let announced: Vec<Value> = state
+        .advertising
+        .borrow()
+        .iter()
+        .map(|of| {
+            let told: Vec<Value> = of
+                .told
+                .iter()
+                .map(|dnr| json!({"priority": dnr.priority, "name": dnr.name, "addresses": dnr.addresses, "alpn": dnr.alpn, "port": dnr.port, "dohpath": dnr.dohpath}))
+                .collect();
+            let last = of.last.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+            json!({
+                "listener": of.listener,
+                "interface": of.interface,
+                "told": told,
+                "sent": of.sent,
+                "last_sent_seconds_ago": last.map(|at| seconds_now().saturating_sub(at.as_secs())),
+                "solicited": of.solicited,
+                "problem": of.problem,
+            })
+        })
+        .collect();
     let certificates: serde_json::Map<String, Value> = state
         .certificates
         .iter()
@@ -621,6 +643,7 @@ pub fn status(state: &State) -> Value {
         "resolvers": resolvers,
         "blocklists": blocklists,
         "listeners": listening,
+        "announced": announced,
         "homeassistant": state.device.as_ref().map(|server| json!({
             "name": server.device.name,
             "mac": server.device.mac,

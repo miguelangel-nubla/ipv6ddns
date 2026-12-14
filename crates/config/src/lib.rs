@@ -16,8 +16,8 @@ use std::time::Duration;
 use indexmap::IndexMap;
 
 pub use dns::{
-    ACME_ACCOUNT_KEY, Acme, At, Certificate, Clients, Entry, Listener, ListenerAllow, LocalZone,
-    Permission, Resolver, Scheme, Transport, UpdateKey, Updates, Upstream, UpstreamHost,
+    ACME_ACCOUNT_KEY, Acme, Announce, At, Certificate, Clients, Entry, Listener, ListenerAllow,
+    LocalZone, Permission, Resolver, Scheme, Transport, UpdateKey, Updates, Upstream, UpstreamHost,
 };
 pub use filter::Filter;
 pub use load::{Problem, load};

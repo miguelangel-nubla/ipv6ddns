@@ -200,6 +200,107 @@ pub fn solicited_node(target: Ipv6Addr) -> Ipv6Addr {
     ])
 }
 
+/// Whether the message is a router solicitation: a host that comes to the link asks its
+/// routers for their advertisements at once.
+pub fn is_router_solicitation(data: &[u8]) -> bool {
+    data.len() >= 8 && data[0] == ROUTER_SOLICITATION && data[1] == 0
+}
+
+const ROUTER_SOLICITATION: u8 = 133;
+const ROUTER_ADVERTISEMENT: u8 = 134;
+/// The option of the encrypted DNS resolvers of the network (DNR, RFC 9463, section 6).
+const OPTION_DNR: u8 = 144;
+/// The keys of a service's parameters (RFC 9460, section 14.3.2), in the order they go.
+const SVC_ALPN: u16 = 1;
+const SVC_PORT: u16 = 3;
+const SVC_DOHPATH: u16 = 7;
+
+/// An encrypted DNS resolver, as a router advertisement tells it (RFC 9463, section 6.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Dnr {
+    /// Lower first: a client that can't use one tries the next.
+    pub priority: u16,
+    /// The name its certificate is for, which the client checks.
+    pub name: String,
+    pub addresses: Vec<Ipv6Addr>,
+    /// Its protocols, as `dot`, `h2` and `doq`.
+    pub alpn: Vec<String>,
+    /// Its port, where it is not its protocols' own.
+    pub port: Option<u16>,
+    /// The URI template of DNS over HTTPS, with `h2`.
+    pub dohpath: Option<String>,
+}
+
+/// A name as a DNS message has it: each label after its length, and the root's empty one.
+fn wire_name(name: &str) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(name.len() + 2);
+    for label in name
+        .trim_end_matches('.')
+        .split('.')
+        .filter(|label| !label.is_empty())
+    {
+        let label = &label.as_bytes()[..label.len().min(63)];
+        bytes.push(label.len() as u8);
+        bytes.extend_from_slice(label);
+    }
+    bytes.push(0);
+    bytes
+}
+
+fn length_and(bytes: &mut Vec<u8>, value: &[u8]) {
+    bytes.extend_from_slice(&u16::try_from(value.len()).unwrap_or(u16::MAX).to_be_bytes());
+    bytes.extend_from_slice(value);
+}
+
+/// The option that tells one resolver, for `lifetime`: none, of one too long for an option,
+/// which can't be longer than 255 times 8 bytes.
+pub fn dnr_option(dnr: &Dnr, lifetime: Duration) -> Option<Vec<u8>> {
+    let mut params = Vec::new();
+    let mut alpn = Vec::new();
+    for protocol in &dnr.alpn {
+        alpn.push(u8::try_from(protocol.len()).ok()?);
+        alpn.extend_from_slice(protocol.as_bytes());
+    }
+    params.extend_from_slice(&SVC_ALPN.to_be_bytes());
+    length_and(&mut params, &alpn);
+    if let Some(port) = dnr.port {
+        params.extend_from_slice(&SVC_PORT.to_be_bytes());
+        length_and(&mut params, &port.to_be_bytes());
+    }
+    if let Some(path) = &dnr.dohpath {
+        params.extend_from_slice(&SVC_DOHPATH.to_be_bytes());
+        length_and(&mut params, path.as_bytes());
+    }
+    let addresses: Vec<u8> = dnr.addresses.iter().flat_map(Ipv6Addr::octets).collect();
+    let seconds = u32::try_from(lifetime.as_secs()).unwrap_or(u32::MAX);
+    let mut option = vec![OPTION_DNR, 0];
+    option.extend_from_slice(&dnr.priority.to_be_bytes());
+    option.extend_from_slice(&seconds.to_be_bytes());
+    length_and(&mut option, &wire_name(&dnr.name));
+    length_and(&mut option, &addresses);
+    length_and(&mut option, &params);
+    // Padded with zeros to a whole number of 8 bytes, which its length counts.
+    option.resize(option.len().div_ceil(8) * 8, 0);
+    option[1] = u8::try_from(option.len() / 8).ok()?;
+    Some(option)
+}
+
+/// A router advertisement of `options` alone, from the host of `source_mac`: of a router that
+/// is no default router, with a lifetime of zero, and that says nothing else of the link, no
+/// network, no hop limit, no flag of DHCPv6, which the link's routers say.
+pub fn router_advertisement(options: &[Vec<u8>], source_mac: Mac) -> Vec<u8> {
+    // Its type, its code, the checksum, the hop limit, the flags, the router's lifetime, and
+    // the two times: all zero but the type.
+    let mut packet = vec![0u8; 16];
+    packet[0] = ROUTER_ADVERTISEMENT;
+    for option in options {
+        packet.extend_from_slice(option);
+    }
+    packet.extend_from_slice(&[OPTION_SOURCE_LINK_LAYER, 1]);
+    packet.extend_from_slice(&source_mac.bytes());
+    packet
+}
+
 /// Every host of a link.
 pub const ALL_NODES: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 1);
 
@@ -209,6 +310,75 @@ pub const ALL_ROUTERS: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 2);
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn the_dnr_option_is_radvds_own_byte_for_byte() {
+        // What radvd 2.21 of radvd-project's main branch (2834c10) sent, caught on a LAN
+        // (2026-12-14): of `DNR dns.local.myol.es { AdvDNRPriority 1; AdvDNRAddr
+        // fd51:2124:d80d::75; AdvDNRSvcAlpn "h2,dot,doq"; AdvDNRSvcDohpath "/dns-query{?dns}";
+        // AdvDNRLifetime 300; }`.
+        let radvd = "900b0001 0000012c 00130364 6e73056c 6f63616c 046d796f 6c026573 000010fd \
+                     512124d8 0d000000 00000000 00007500 23000100 0b026832 03646f74 03646f71 \
+                     00070010 2f646e73 2d717565 72797b3f 646e737d 00000000";
+        let radvd: Vec<u8> = radvd
+            .split_whitespace()
+            .flat_map(|word| {
+                (0..word.len())
+                    .step_by(2)
+                    .map(move |i| u8::from_str_radix(&word[i..i + 2], 16).unwrap())
+            })
+            .collect();
+        let dnr = Dnr {
+            priority: 1,
+            name: "dns.local.myol.es".to_string(),
+            addresses: vec!["fd51:2124:d80d::75".parse().unwrap()],
+            alpn: vec!["h2".to_string(), "dot".to_string(), "doq".to_string()],
+            port: None,
+            dohpath: Some("/dns-query{?dns}".to_string()),
+        };
+        assert_eq!(dnr_option(&dnr, Duration::from_secs(300)).unwrap(), radvd);
+    }
+
+    #[test]
+    fn a_dnr_option_with_a_port_has_it_between_alpn_and_dohpath_and_is_padded() {
+        let dnr = Dnr {
+            priority: 2,
+            name: "dns.example.com.".to_string(),
+            addresses: vec!["fd00::53".parse().unwrap(), "fd00::54".parse().unwrap()],
+            alpn: vec!["dot".to_string()],
+            port: Some(8853),
+            dohpath: None,
+        };
+        let option = dnr_option(&dnr, Duration::ZERO).unwrap();
+        assert_eq!(option.len() % 8, 0);
+        assert_eq!(usize::from(option[1]) * 8, option.len());
+        assert_eq!(&option[2..8], &[0, 2, 0, 0, 0, 0]);
+        // The name, of the root's label once though written with its dot.
+        assert_eq!(&option[8..10], &[0, 17]);
+        assert_eq!(&option[10..27], b"\x03dns\x07example\x03com\x00");
+        assert_eq!(&option[27..29], &[0, 32]);
+        let params = 29 + 32;
+        // alpn, then the port, 8853, and no dohpath.
+        assert_eq!(&option[params..params + 2], &[0, 14]);
+        assert_eq!(
+            &option[params + 2..params + 16],
+            &[0, 1, 0, 4, 3, b'd', b'o', b't', 0, 3, 0, 2, 0x22, 0x95]
+        );
+        assert!(option[params + 16..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn an_advertisement_says_nothing_but_its_options_and_its_mac() {
+        let option = vec![OPTION_DNR, 1, 0, 0, 0, 0, 0, 0];
+        let packet = super::router_advertisement(std::slice::from_ref(&option), mac());
+        assert_eq!(packet[0], 134);
+        // No hop limit, no flag, no router's lifetime, no time.
+        assert!(packet[1..16].iter().all(|byte| *byte == 0));
+        assert_eq!(&packet[16..24], &option[..]);
+        assert_eq!(&packet[24..], &[1, 1, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+        assert!(is_router_solicitation(&router_solicitation(mac())));
+        assert!(!is_router_solicitation(&packet));
+    }
 
     const ECHO_REPLY: u8 = 129;
     const NEIGHBOR_ADVERTISEMENT: u8 = 136;

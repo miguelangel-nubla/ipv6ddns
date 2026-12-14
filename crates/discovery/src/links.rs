@@ -217,6 +217,8 @@ pub struct Link {
     pub mac: Mac,
     /// The addresses it has and can send from, each with the length of its prefix.
     pub addresses: Vec<(IpAddr, u8)>,
+    /// Those of them that are temporary, of IPv6's privacy extensions (RFC 8981): they change.
+    pub temporary: Vec<IpAddr>,
 }
 
 impl Link {
@@ -472,8 +474,15 @@ impl Links {
                     .filter(|(_, a)| !a.tentative)
                     .map(|(ip, a)| (*ip, a.prefix_len))
                     .collect();
+                let temporary = state
+                    .addresses
+                    .iter()
+                    .filter(|(_, a)| !a.tentative && a.temporary)
+                    .map(|(ip, _)| *ip)
+                    .collect();
                 Some(Link {
                     index: *index,
+                    temporary,
                     interface,
                     mac,
                     addresses,
@@ -896,6 +905,7 @@ mod tests {
     fn a_neighbor_is_of_the_networks_of_the_interface() {
         let link = Link {
             index: 2,
+            temporary: Vec::new(),
             interface: Interface::new("eth0"),
             mac: mac(1),
             addresses: vec![(ip("2001:db8:1::1"), 64), (ip("192.168.1.5"), 24)],
