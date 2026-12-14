@@ -40,6 +40,9 @@ PAGES: dict[str, str] = {
     "homeassistant/addon/DOCS.md": "home-assistant-app.md",
 }
 
+# Pages the site makes, of no file of the repository: home.md links to them by these names.
+SITE_ONLY = {"features.md"}
+
 # What of docs/ is not copied.
 SKIP_SUFFIXES = {".report"}
 
@@ -80,6 +83,8 @@ def rewrite_target(target: str, source_repo: str, page: str) -> str:
 
     if target_repo.startswith("../"):
         return target  # out of the repository: left as it is
+    if target_repo in SITE_ONLY:
+        return posixpath.relpath(target_repo, posixpath.dirname(page) or ".") + fragment
     target_page = page_of(target_repo.rstrip("/"))
     if target_page is not None and (ROOT / target_repo).is_file():
         return posixpath.relpath(target_page, posixpath.dirname(page) or ".") + fragment
@@ -114,11 +119,56 @@ def convert(text: str, source_repo: str, page: str) -> str:
     return "".join(parts)
 
 
-def stage_page(source_repo: str, page: str, source: Path | None = None) -> None:
+# Pages made of the code, by cargo xtask reference: their edit is in the code, not in the page.
+GENERATED = {"docs/reference/configuration.md", "docs/reference/providers.md"}
+
+
+def with_edit_url(text: str, source_repo: str | None) -> str:
+    """The page with edit_url in its front matter: the file it is made of, for the edit button."""
+    url = "none" if source_repo is None or source_repo in GENERATED else f"{REPO}/edit/{BRANCH}/{source_repo}"
+    if text.startswith("---\n"):
+        return f"---\nedit_url: {url}\n" + text[4:]
+    return f"---\nedit_url: {url}\n---\n\n" + text
+
+
+def stage_page(source_repo: str, page: str, source: Path | None = None, edit: str | None = "") -> None:
     source = source or ROOT / source_repo
     dest = OUT / page
     dest.parent.mkdir(parents=True, exist_ok=True)
-    dest.write_text(convert(source.read_text(encoding="utf-8"), source_repo, page), encoding="utf-8")
+    text = convert(source.read_text(encoding="utf-8"), source_repo, page)
+    dest.write_text(with_edit_url(text, source_repo if edit == "" else edit), encoding="utf-8")
+
+
+def stage_features() -> None:
+    """features.md: the README's Features, as they are, under a title of their own."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    m = re.search(r"^## Features\n(.*?)(?=^## )", readme, re.S | re.M)
+    if not m:
+        raise SystemExit("README.md has no ## Features: the site's features page is made of it")
+    text = (
+        "---\ndescription: Everything ipv6ddns does, each with a link to where it is told.\n---\n\n"
+        "# Features\n\nEverything ipv6ddns does, each with a link to where the documentation tells it.\n"
+        # The README's groups, bold lines, are the page's sections.
+        + re.sub(r"^\*\*([^*\n]+)\*\*$", r"## \1", m.group(1), flags=re.M)
+    )
+    # Its links are the README's: from the top of the repository.
+    dest = OUT / "features.md"
+    dest.write_text(with_edit_url(convert(text, "README.md", "features.md"), "README.md"), encoding="utf-8")
+
+
+def fill_compose(home: Path) -> None:
+    """The home page's Compose file: the one of docs/installation.md, so there is one to keep."""
+    installation = (ROOT / "docs/installation.md").read_text(encoding="utf-8")
+    m = re.search(r"^## With Docker Compose\n.*?^```yaml\n(.*?)^```", installation, re.S | re.M)
+    if not m:
+        raise SystemExit("docs/installation.md has no Compose file under ## With Docker Compose")
+    block = "```yaml\n" + m.group(1) + "```"
+    marker = re.compile(r"^( *)<!-- compose: .*?-->$", re.M)
+    text = home.read_text(encoding="utf-8")
+    if not marker.search(text):
+        raise SystemExit("site/home.md has no <!-- compose: --> marker")
+    text = marker.sub(lambda mm: "\n".join(mm.group(1) + line if line else "" for line in block.split("\n")), text)
+    home.write_text(text, encoding="utf-8")
 
 
 def main() -> int:
@@ -139,9 +189,11 @@ def main() -> int:
             shutil.copy2(file, OUT / page)
 
     stage_page("homeassistant/addon/DOCS.md", PAGES["homeassistant/addon/DOCS.md"])
+    stage_features()
     # The home page is written for the site, in the README's place: its links are
     # the repository's, as if it stood at the top of it.
-    stage_page("README.md", "index.md", SITE / "home.md")
+    stage_page("README.md", "index.md", SITE / "home.md", edit="site/home.md")
+    fill_compose(OUT / "index.md")
 
     shutil.copy2(SITE / "_headers", OUT / "_headers")
     # The icon as PNG, for what doesn't take SVG: made of docs/images/icon.svg.

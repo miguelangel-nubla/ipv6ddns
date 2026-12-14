@@ -106,46 +106,15 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
 </div>
 
+[All the features :octicons-arrow-right-24:](features.md){ .md-button }
+
 ## Install
 
 === "Docker"
 
     `compose.yaml`, on the host's network, so that discovery hears the LAN, with `./config/config.yaml` beside it:
 
-    ```yaml
-    services:
-      ipv6ddns:
-        image: ghcr.io/miguelangel-nubla/ipv6ddns:v0
-        network_mode: host
-        restart: unless-stopped
-        command:
-          - "--config"
-          - "/config/config.yaml"
-        volumes:
-          - ./config:/config
-        environment:
-          CLOUDFLARE_TOKEN: ${CLOUDFLARE_TOKEN}
-        # It starts as root, and gives root up at once: these are what it needs for that, and the
-        # two it keeps. NET_BIND_SERVICE is for a port under 1024, as a resolver's 53.
-        cap_drop:
-          - ALL
-        cap_add:
-          - NET_RAW
-          - NET_BIND_SERVICE
-          - SETUID
-          - SETGID
-          - SETPCAP
-          - CHOWN
-        security_opt:
-          - no-new-privileges:true
-        read_only: true
-        healthcheck:
-          test:
-            - "CMD"
-            - "/usr/local/bin/ipv6ddns"
-            - "--health"
-            - "http://127.0.0.1:8053/healthz"
-    ```
+    <!-- compose: the Compose file of docs/installation.md, put here by site/stage.py -->
 
     [With Docker Compose](docs/installation.md#with-docker-compose), and [what discovery needs](docs/installation.md#what-discovery-needs).
 
