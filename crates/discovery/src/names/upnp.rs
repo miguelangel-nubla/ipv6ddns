@@ -175,7 +175,8 @@ pub struct Fetch {
 
 /// The name a document gives, depending on the protocol it was fetched for.
 ///
-/// - **SSDP:** the friendly name of the root device, not of an embedded one.
+/// - **SSDP:** the friendly name of the root device, not of an embedded one. It is free text, so its
+///   dots are punctuation: see [`HostName::free_text`](crate::HostName::free_text).
 /// - **WS-Discovery:** the computer name, before its workgroup or domain. A printer has none there:
 ///   it calls itself by its model.
 pub fn name(protocol: Protocol, document: &str) -> Option<String> {
@@ -184,7 +185,7 @@ pub fn name(protocol: Protocol, document: &str) -> Option<String> {
         Protocol::Ssdp => texts
             .iter()
             .find(|(path, _)| path.as_slice() == ["root", "device", "friendlyName"])
-            .map(|(_, text)| text.clone()),
+            .map(|(_, text)| crate::HostName::free_text(text)),
         Protocol::Wsd => {
             let computer = text_at(&texts, &["Computer"])?;
             let name = computer.split(['/', '\\']).next()?.trim();
@@ -423,6 +424,19 @@ mod tests {
         );
         assert_eq!(named("<![CDATA[Den TV]]>").as_deref(), Some("Den TV"));
         assert_eq!(named("&quot;Den&quot; TV").as_deref(), Some("\"Den\" TV"));
+    }
+
+    #[test]
+    fn a_friendly_name_keeps_what_follows_its_dots() {
+        let document =
+            "<root><device><friendlyName>Philips hue (192.168.1.10)</friendlyName></device></root>";
+        let named = name(Protocol::Ssdp, document).unwrap();
+        assert_eq!(
+            crate::HostName::clean(&named)
+                .as_ref()
+                .map(crate::HostName::as_str),
+            Some("philips-hue-192-168-1-10")
+        );
     }
 
     #[test]
