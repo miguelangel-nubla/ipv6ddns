@@ -321,6 +321,26 @@ Each name says which tasks give it, and why its next update waits: `writing now`
 
 The report's configuration has nothing of it that is a secret. What fails has its last error on a line under it, in the report and in `--live` alike, as the provider, the service or the program said it. Limit who reads it with the listener's `allow`, as above.
 
+### Reading the report
+
+The web report, or `--live` in a terminal, shows each name, with its addresses, the tasks that give it, and the state of its updates, then what each task took, each host found, with its names, how each address was seen, and the network it is in with the router that network belongs to, and the built-in DNS server if you use it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/report-dark.svg">
+  <img src="images/report-light.svg" alt="The report: every name with its addresses, the names in green, then what happened lately, what each task took and left, the network of the link with the router that advertises it, the hosts found, each with its names and addresses, how each was seen, and the network it is in, then the built-in DNS server, serving, in green, with its queries and its cache, and the listeners.">
+</picture>
+
+How to read it:
+
+- **Colors:** a state is red when it fails, amber when it waits or has no address, and green when it works; every state is also written out in words. The other colors only tell the kinds of things apart: [host names](discovery.md#names) in green, [MACs](filtering.md#mac-and-mac_type) in orange, [addresses](filtering.md#address) in cyan, [interfaces](discovery.md#interfaces) in blue, [zones](reference/configuration.md#zones) in violet and [tasks](reference/configuration.md#tasks) in pink.
+- **Links:** in a browser, what names a thing leads to that thing's own lines: a host's name or MAC to the host, a task to what it took, an address to the host that has it.
+- **Folding and the filter:** in a browser, every section, zone, name, host and task folds to one line, and those of a large network start folded. The filter box shows only what has the text you type, as a name, a MAC or an address.
+- **The two times** beside a host's name or address are how long ago it was first seen, and how long it has left before it expires.
+- **Warnings**, at the top, are the parts of the configuration that do nothing. **Recent**, after the names, is what happened lately.
+- **Traffic**, near the end, is what discovery sent and received: see [what it sends](discovery.md#what-it-sends).
+
+The page refreshes every 5 seconds. The same state is at `/status.json` as JSON and at `/metrics` for Prometheus: see [what it serves](#what-it-serves).
+
 ## Several instances
 
 You can run any number of instances at once, each with its own configuration file, on one machine or on several machines of a network. Each instance has its own tasks, filters, zones, sources, lifetimes and discovery. It discovers, updates and serves exactly what it would if it ran alone.
