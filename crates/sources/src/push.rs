@@ -76,7 +76,7 @@ fn seconds_now() -> u64 {
 
 /// Writes a file whole, or not at all: beside it first, and then in its place. No one else
 /// reads it.
-fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let beside = file.with_extension("json.new");
     let mut options = std::fs::OpenOptions::new();

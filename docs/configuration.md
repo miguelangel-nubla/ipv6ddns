@@ -78,6 +78,7 @@ ipv6ddns writes a few files of its own, and reads them back at start, so that a 
 |---|---|
 | The addresses a [push source](sources.md#a-routers-updates) was sent last | `push-<source>.json` |
 | The hosts the discovery found, with [`discovery.remember`](discovery.md#after-a-start) | `discovery.json` |
+| The addresses an `http`, `dns` or `homeassistant` [source](sources.md#runs) told last, with its `remember` | `source-<source>.json` |
 | The names a zone wrote addresses for, with its [`remove_orphans`](hostnames.md#when-a-host-leaves) | `published-<zone>.json` |
 | The certificates of [ACME](resolver.md#a-certificate-from-lets-encrypt), their keys, the account's key, `acme-account.key`, and the directory each certificate was got from, `<certificate>.directory`, beside them | `tls/<certificate>/`, or its `certificate` and `key` |
 | The [blocklists](resolver.md#blocking), and what their servers said of them, each named after a hash of its `url` | `blocklists/<hash>.txt` and `blocklists/<hash>.json` |
