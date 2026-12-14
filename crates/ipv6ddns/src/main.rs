@@ -128,7 +128,7 @@ fn main() -> ExitCode {
 fn start(config: &Config, path: &Path, run_as: &RunAs) -> Result<Vec<String>, String> {
     // Nothing is done as root that a start which can't give it up would leave done.
     #[cfg(target_os = "linux")]
-    ipv6ddns::privilege::ready(run_as)?;
+    ipv6ddns::privilege::ready(config, path, run_as)?;
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut said = ipv6ddns::privilege::prepare_state(config, &folder_of(path))?;
     #[cfg(target_os = "linux")]

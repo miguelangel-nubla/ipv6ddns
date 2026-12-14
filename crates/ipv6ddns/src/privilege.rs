@@ -262,15 +262,17 @@ mod linux {
     /// file, which the state folder must not hold. It runs while the process has one thread:
     /// capabilities are a thread's own, and each thread started before would keep root's.
     pub fn give_up(config: &Config, config_path: &Path, run_as: &RunAs) -> Result<GivenUp, String> {
-        ready(run_as)?;
+        ready(config, config_path, run_as)?;
         apart(config, config_path)?;
         let (owned, left) = own(&config.state_dir, run_as)?;
         drop_to(config, run_as, owned, left)
     }
 
     /// Whether root can be given up: before anything is done as root, as the files of before
-    /// moved into the state folder.
-    pub fn ready(run_as: &RunAs) -> Result<(), String> {
+    /// moved into the state folder. What [`give_up`] would refuse later is refused here, with
+    /// nothing changed: the capabilities it needs, the user's groups, and a state folder that
+    /// is the system's or holds a file root reads, though it is not made yet.
+    pub fn ready(config: &Config, config_path: &Path, run_as: &RunAs) -> Result<(), String> {
         if !Uid::effective().is_root() {
             return Err(format!(
                 "ipv6ddns starts as root, and gives that up at once for the user it runs as, {}: start it as root, as its service, its image and Home Assistant's app do. It runs as uid {} now",
@@ -285,17 +287,20 @@ mod linux {
                 threads.map_or_else(|| "an unknown number".to_string(), |n| n.to_string())
             ));
         }
+        has(&needed(config))?;
+        groups(run_as)?;
+        // A state folder not made yet is where its nearest folder that is says: past it,
+        // nothing can link elsewhere.
+        if let Some(state) = resolved(&config.state_dir) {
+            apart_at(&state, config, config_path)?;
+        }
         Ok(())
     }
 
-    fn drop_to(
-        config: &Config,
-        run_as: &RunAs,
-        owned: usize,
-        left: Vec<String>,
-    ) -> Result<GivenUp, String> {
-        // Discovery's sockets, always: NDP's and ARP's. And the ports under the first one the
-        // kernel lets any user open, of a listener that has one.
+    /// The capabilities kept: discovery's sockets, always, NDP's and ARP's; and the ports under
+    /// the first one the kernel lets any user open, of a listener that has one. With that first
+    /// port, for what is said.
+    fn needed(config: &Config) -> (HashSet<Capability>, u32) {
         let mut needed = HashSet::from([Capability::CAP_NET_RAW]);
         let unprivileged = std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")
             .ok()
@@ -307,6 +312,94 @@ mod linux {
         {
             needed.insert(Capability::CAP_NET_BIND_SERVICE);
         }
+        (needed, unprivileged)
+    }
+
+    /// Those it keeps must be there to keep: a container started without them can't give
+    /// discovery its sockets, nor a listener its port.
+    fn has((needed, unprivileged): &(HashSet<Capability>, u32)) -> Result<(), String> {
+        let permitted = caps::read(None, CapSet::Permitted)
+            .map_err(|error| format!("root can't be given up: the permitted set: {error}"))?;
+        let mut missing: Vec<String> = needed
+            .difference(&permitted)
+            .map(ToString::to_string)
+            .collect();
+        if !missing.is_empty() {
+            missing.sort();
+            return Err(format!(
+                "it was started without {}, which it needs: discovery's sockets need CAP_NET_RAW, and a port under {unprivileged} CAP_NET_BIND_SERVICE. Give them to it, as cap_add in Docker",
+                missing.join(" and ")
+            ));
+        }
+        Ok(())
+    }
+
+    /// The groups the user keeps. A user given by name keeps the groups the system gives it,
+    /// as ssl-cert for the keys of certificates; one given by number, none but its own. Root's
+    /// group is refused.
+    fn groups(run_as: &RunAs) -> Result<Vec<Gid>, String> {
+        let failed =
+            |error: &dyn std::fmt::Display| format!("root can't be given up: its groups: {error}");
+        let groups = match &run_as.name {
+            Some(name) => {
+                let name = std::ffi::CString::new(name.as_str()).map_err(|error| failed(&error))?;
+                getgrouplist(&name, Gid::from_raw(run_as.gid)).map_err(|error| failed(&error))?
+            }
+            None => Vec::new(),
+        };
+        if groups.iter().any(|group| group.as_raw() == 0) {
+            return Err(format!(
+                "--user {}: the user is of root's group, which ipv6ddns gives up at its start: take it out of that group",
+                run_as.written
+            ));
+        }
+        Ok(groups)
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_folder_not_made_yet_is_where_its_nearest_one_that_is_says() {
+        let tmp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let link = tmp.join(format!("ipv6ddns-resolved-{}", std::process::id()));
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink("/etc", &link).unwrap();
+        assert_eq!(
+            resolved(&link.join("ipv6ddns/state")),
+            Some(Path::new("/etc/ipv6ddns/state").to_path_buf())
+        );
+        assert_eq!(resolved(&link.join("nowhere/../state")), None);
+        std::fs::remove_file(&link).unwrap();
+    }
+
+    /// The path in full of a folder that may not be made yet: its nearest folder that is,
+    /// in full, and the rest as it is written. None, of a rest that goes up, with `..`.
+    fn resolved(path: &Path) -> Option<std::path::PathBuf> {
+        let mut rest = Vec::new();
+        let mut at = path;
+        loop {
+            if let Ok(full) = std::fs::canonicalize(at) {
+                let mut full = full;
+                for name in rest.iter().rev() {
+                    full.push(name);
+                }
+                return Some(full);
+            }
+            match at.components().next_back()? {
+                std::path::Component::Normal(name) => rest.push(name.to_owned()),
+                _ => return None,
+            }
+            at = at.parent()?;
+        }
+    }
+
+    fn drop_to(
+        config: &Config,
+        run_as: &RunAs,
+        owned: usize,
+        left: Vec<String>,
+    ) -> Result<GivenUp, String> {
+        let wanted = needed(config);
+        let needed = &wanted.0;
 
         let failed = |what: &str, error: &dyn std::fmt::Display| {
             format!("root can't be given up: {what}: {error}")
@@ -329,49 +422,20 @@ mod linux {
             }
         }
         caps::clear(None, CapSet::Ambient).map_err(|error| failed("the ambient set", &error))?;
-        // Those it keeps must be there to keep: a container started without them can't give
-        // discovery its sockets, nor a listener its port.
-        let permitted = caps::read(None, CapSet::Permitted)
-            .map_err(|error| failed("the permitted set", &error))?;
-        let mut missing: Vec<String> = needed
-            .difference(&permitted)
-            .map(ToString::to_string)
-            .collect();
-        if !missing.is_empty() {
-            missing.sort();
-            return Err(format!(
-                "it was started without {}, which it needs: discovery's sockets need CAP_NET_RAW, and a port under {unprivileged} CAP_NET_BIND_SERVICE. Give them to it, as cap_add in Docker",
-                missing.join(" and ")
-            ));
-        }
+        has(&wanted)?;
         caps::clear(None, CapSet::Inheritable)
             .map_err(|error| failed("the inheritable set", &error))?;
         // Kept across the change of user, which would clear them all, and then left alone.
         nix::sys::prctl::set_keepcaps(true).map_err(|error| failed("keeping them", &error))?;
         let (uid, gid) = (Uid::from_raw(run_as.uid), Gid::from_raw(run_as.gid));
-        // A user given by name keeps the groups the system gives it, as ssl-cert for the keys
-        // of certificates; one given by number, none but its own.
-        let groups = match &run_as.name {
-            Some(name) => {
-                let name = std::ffi::CString::new(name.as_str())
-                    .map_err(|error| failed("its groups", &error))?;
-                getgrouplist(&name, gid).map_err(|error| failed("its groups", &error))?
-            }
-            None => Vec::new(),
-        };
-        if groups.iter().any(|group| group.as_raw() == 0) {
-            return Err(format!(
-                "--user {}: the user is of root's group, which ipv6ddns gives up at its start: take it out of that group",
-                run_as.written
-            ));
-        }
+        let groups = groups(run_as)?;
         setgroups(&groups).map_err(|error| failed("its groups", &error))?;
         setresgid(gid, gid, gid).map_err(|error| failed("its group", &error))?;
         setresuid(uid, uid, uid).map_err(|error| failed("its user", &error))?;
         nix::sys::prctl::set_keepcaps(false).map_err(|error| failed("keeping them", &error))?;
-        caps::set(None, CapSet::Permitted, &needed)
+        caps::set(None, CapSet::Permitted, needed)
             .map_err(|error| failed("the permitted set", &error))?;
-        caps::set(None, CapSet::Effective, &needed)
+        caps::set(None, CapSet::Effective, needed)
             .map_err(|error| failed("the effective set", &error))?;
         nix::sys::prctl::set_no_new_privs().map_err(|error| failed("no new privileges", &error))?;
 
@@ -430,6 +494,12 @@ mod linux {
     fn apart(config: &Config, config_path: &Path) -> Result<(), String> {
         let state = std::fs::canonicalize(&config.state_dir)
             .map_err(|error| format!("state_dir: {}: {error}", config.state_dir.display()))?;
+        apart_at(&state, config, config_path)
+    }
+
+    /// [`apart`], of the state folder in full.
+    fn apart_at(state: &Path, config: &Config, config_path: &Path) -> Result<(), String> {
+        let state = state.to_path_buf();
         if SYSTEM.iter().any(|system| state == Path::new(system)) {
             return Err(format!(
                 "state_dir: {} is a folder of the system, which would become the user's ipv6ddns runs as: give a folder of its own, as the default, state, beside the configuration",
