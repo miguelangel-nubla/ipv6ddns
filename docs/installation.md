@@ -38,7 +38,7 @@
 - **On a MikroTik router**, as a container: see [MikroTik](mikrotik.md#running-as-a-container-on-routeros).
 - **In Home Assistant**, as an app: see [its documentation](../homeassistant/addon/DOCS.md).
 
-Coming from 0.31: [upgrading to 0.32](migration.md).
+Updating from an earlier version: [upgrading](migration.md) says what to change.
 
 ## What it runs as
 
