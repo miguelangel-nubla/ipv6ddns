@@ -20,7 +20,7 @@ use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::{HomeAssistant, Outcome, Status, Waiting};
+use crate::{HomeAssistant, Outcome, Remembered, Status, Waiting};
 
 /// How long Home Assistant may be connected without sending the entity's state, before that
 /// is an error: it has no such entity, or the entity no such attribute.
@@ -78,17 +78,32 @@ pub struct Entity {
     told: Mutex<bool>,
     status: watch::Sender<Status>,
     changed: Arc<Notify>,
+    /// Where what it told is kept, with `remember`.
+    remembered: Option<Remembered>,
 }
 
 impl Entity {
+    /// The source, with what it told before the start, with `remembered`: it gives that until
+    /// Home Assistant sends the state again.
     pub fn new(
         name: &str,
         settings: &HomeAssistant,
         status: watch::Sender<Status>,
         changed: Arc<Notify>,
+        remembered: Option<Remembered>,
     ) -> Arc<Self> {
+        let before = remembered
+            .as_ref()
+            .map(Remembered::read)
+            .unwrap_or_default();
+        if !before.is_empty() {
+            changed.notify_one();
+        }
         // Until Home Assistant first connects, it waits for it.
-        status.send_modify(|status| status.waiting = Some(Waiting::home_assistant()));
+        status.send_modify(|status| {
+            status.waiting = Some(Waiting::home_assistant());
+            status.addresses = before;
+        });
         Arc::new(Self {
             name: name.to_string(),
             entity: settings.entity.clone(),
@@ -96,6 +111,7 @@ impl Entity {
             told: Mutex::new(false),
             status,
             changed,
+            remembered,
         })
     }
 
@@ -133,6 +149,9 @@ impl Entity {
             status.error.clone_from(&outcome.error);
         });
         if differs {
+            if let Some(remembered) = &self.remembered {
+                remembered.write(&self.status.borrow().addresses);
+            }
             self.changed.notify_one();
         }
     }
@@ -254,12 +273,17 @@ mod tests {
 
     impl Running {
         fn start() -> Self {
+            Self::start_with(None)
+        }
+
+        fn start_with(remembered: Option<Remembered>) -> Self {
             let settings = HomeAssistant {
                 entity: "sensor.router_wan_ip".into(),
                 attribute: None,
+                remember: remembered.is_some(),
             };
             let (tx, status) = watch::channel(Status::default());
-            let entity = Entity::new("wan", &settings, tx, Arc::new(Notify::new()));
+            let entity = Entity::new("wan", &settings, tx, Arc::new(Notify::new()), remembered);
             let (connected, receiver) = watch::channel(false);
             let stop = CancellationToken::new();
             let task = tokio::spawn(Arc::clone(&entity).run(receiver, stop.clone()));
@@ -389,5 +413,32 @@ mod tests {
         running.entity.tell("203.0.113.7");
         assert_eq!(running.status.borrow().error, None);
         running.end().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_it_told_before_the_start_stays_until_home_assistant_sends_the_state() {
+        let folder =
+            std::env::temp_dir().join(format!("ipv6ddns-ha-remember-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        Remembered::new("wan", &folder).write(&["203.0.113.5".parse().unwrap()].into());
+
+        let running = Running::start_with(Some(Remembered::new("wan", &folder)));
+        assert_eq!(
+            running.addresses(),
+            ["203.0.113.5"],
+            "at once, before Home Assistant connects"
+        );
+        assert!(running.status.borrow().waiting.is_some());
+
+        running.entity.tell("203.0.113.9");
+        assert_eq!(running.addresses(), ["203.0.113.9"]);
+        assert_eq!(
+            Remembered::new("wan", &folder).read(),
+            ["203.0.113.9".parse().unwrap()].into(),
+            "the new state is kept"
+        );
+        running.stop.cancel();
+        running.task.await.unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

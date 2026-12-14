@@ -166,7 +166,7 @@ async fn technitium(records: Records) -> String {
                                     .get(&get("domain"))
                                     .into_iter()
                                     .flatten()
-                                    .map(|ip| serde_json::json!({"type": "AAAA", "ttl": 300, "disabled": false, "rData": {"ipAddress": ip}}))
+                                    .map(|ip| serde_json::json!({"type": if ip.contains(':') { "AAAA" } else { "A" }, "ttl": 300, "disabled": false, "rData": {"ipAddress": ip}}))
                                     .collect();
                                 serde_json::json!({"status": "ok", "response": {"records": listed}})
                             }
@@ -400,6 +400,247 @@ web:
         .expect("it stops")
         .unwrap()
         .unwrap();
+}
+
+/// A service that tells whoever asks its public address, as text, while `up`, and fails with
+/// a 503 while it isn't.
+async fn whoami(up: Arc<std::sync::atomic::AtomicBool>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let up = Arc::clone(&up);
+            tokio::spawn(async move {
+                let service = service_fn(move |_: hyper::Request<Incoming>| {
+                    let up = up.load(std::sync::atomic::Ordering::SeqCst);
+                    async move {
+                        let mut response = hyper::Response::new(Full::new(Bytes::from(if up {
+                            "203.0.113.5\n"
+                        } else {
+                            "down\n"
+                        })));
+                        if !up {
+                            *response.status_mut() = hyper::StatusCode::SERVICE_UNAVAILABLE;
+                        }
+                        Ok::<_, Infallible>(response)
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+    format!("http://{address}/")
+}
+
+/// Whether the condition holds within `within`.
+async fn within(within: Duration, mut holds: impl AsyncFnMut() -> bool) -> bool {
+    timeout(within, async {
+        while !holds().await {
+            sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_keeps_what_was_found_and_removes_what_nothing_has() {
+    let lan = Lan::new();
+    let records: Records = Arc::default();
+    let server = technitium(Arc::clone(&records)).await;
+    let up = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let whoami = whoami(Arc::clone(&up)).await;
+    let folder = std::env::temp_dir().join(format!("ipv6ddns-restart-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let configuration = |old: bool| {
+        let old_task = if old {
+            "  old:\n    sources:\n      - gone\n    names:\n      lan:\n        - old\n"
+        } else {
+            ""
+        };
+        let old_source = if old {
+            "  gone:\n    type: static\n    addresses:\n      - 2001:db8:e2e::99\n"
+        } else {
+            ""
+        };
+        format!(
+            r#"
+discovery:
+  interfaces:
+    - {ours}
+  lifetime: 30s
+  remember: true
+state_dir: {state}
+sources:
+  wan:
+    type: http
+    urls:
+      - {whoami}
+    every: 2s
+    remember: true
+{old_source}zones:
+  lan:
+    provider: technitium
+    url: {server}
+    token: t
+    zone: lan
+    debounce: 1s
+    retry: 1s
+    remove_orphans: true
+listeners:
+  web:
+    listen:
+      - http://127.0.0.1:18056
+tasks:
+  nas:
+    hosts:
+      - mac: {THEIR_MAC}
+        address:
+          prefix: 2001:db8:e2e::/64
+    names:
+      lan:
+        - nas
+  wan:
+    sources:
+      - wan
+    names:
+      lan:
+        - wan
+{old_task}web:
+  listeners:
+    - web
+"#,
+            ours = lan.ours,
+            state = folder.display(),
+        )
+    };
+    let start = |text: String| {
+        let config = config::load(&text, &Sources::none())
+            .unwrap_or_else(|problems| panic!("{problems:#?}"));
+        let stop = CancellationToken::new();
+        (stop.clone(), tokio::spawn(ipv6ddns::app::run(config, stop)))
+    };
+    // Nothing, while the web server is not listening yet.
+    let status = || async {
+        if TcpStream::connect("127.0.0.1:18056").await.is_err() {
+            return String::new();
+        }
+        let answer = get("127.0.0.1:18056", "/status.json").await;
+        answer
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body.to_string())
+            .unwrap_or_default()
+    };
+
+    // The first run finds the host, asks the service, and writes the three names.
+    let (stop, program) = start(configuration(true));
+    until_records(&records, "nas.lan", &["2001:db8:e2e::2"]).await;
+    until_records(&records, "wan.lan", &["203.0.113.5"]).await;
+    until_records(&records, "old.lan", &["2001:db8:e2e::99"]).await;
+    stop.cancel();
+    timeout(Duration::from_secs(15), program)
+        .await
+        .expect("it stops")
+        .unwrap()
+        .unwrap();
+    for file in ["discovery.json", "published-lan.json", "source-wan.json"] {
+        assert!(folder.join(file).is_file(), "{file} is written");
+    }
+
+    // While it is stopped, the host goes quiet, with no IPv6 at all, so that nothing can find
+    // it again (its link stays up, as this machine's network does), the service fails, and
+    // the task of old is taken out of the configuration.
+    let quiet = Command::new("ip")
+        .args(["netns", "exec", &lan.namespace, "sh", "-c"])
+        .arg(format!(
+            "echo 1 > /proc/sys/net/ipv6/conf/{}/disable_ipv6",
+            lan.theirs
+        ))
+        .output()
+        .unwrap();
+    assert!(
+        quiet.status.success(),
+        "{}",
+        String::from_utf8_lossy(&quiet.stderr)
+    );
+    up.store(false, std::sync::atomic::Ordering::SeqCst);
+    let (stop, program) = start(configuration(false));
+
+    // The host is there at once, from the file: no one could have found it.
+    let back = within(Duration::from_secs(10), async || {
+        status().await.contains(THEIR_MAC)
+    })
+    .await;
+    assert!(
+        back,
+        "the host is not taken again from discovery.json within 10 seconds.\nThe file: {}\nThe status: {}",
+        std::fs::read_to_string(folder.join("discovery.json")).unwrap_or_default(),
+        status().await
+    );
+    // The service fails, and the source keeps what it told before the start.
+    let kept = within(Duration::from_secs(10), async || {
+        let now: serde_json::Value = serde_json::from_str(&status().await).unwrap_or_default();
+        let source = &now["sources"]["wan"];
+        source["error"].is_string() && source["addresses"] == serde_json::json!(["203.0.113.5"])
+    })
+    .await;
+    assert!(
+        kept,
+        "the source is not failing with its address within 10 seconds: {}",
+        status().await
+    );
+    assert_eq!(
+        records
+            .lock()
+            .unwrap()
+            .get("wan.lan")
+            .cloned()
+            .unwrap_or_default(),
+        ["203.0.113.5"],
+        "its name keeps its record"
+    );
+    // The name nothing has now waits for the discovery's lifetime, and goes then.
+    let waits = status().await;
+    assert!(waits.contains("\"orphan\""), "{waits}");
+    assert_eq!(
+        records
+            .lock()
+            .unwrap()
+            .get("old.lan")
+            .cloned()
+            .unwrap_or_default(),
+        ["2001:db8:e2e::99"],
+        "not before its wait is over"
+    );
+    let removed = within(Duration::from_secs(45), async || {
+        records
+            .lock()
+            .unwrap()
+            .get("old.lan")
+            .is_none_or(Vec::is_empty)
+    })
+    .await;
+    assert!(
+        removed,
+        "old.lan is not removed within 45 seconds: {}",
+        status().await
+    );
+    let kept = std::fs::read_to_string(folder.join("published-lan.json")).unwrap();
+    assert!(!kept.contains("old.lan"), "{kept}");
+
+    stop.cancel();
+    timeout(Duration::from_secs(15), program)
+        .await
+        .expect("it stops")
+        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// What a process is, by its status: its uid, its capabilities and whether it may gain more.

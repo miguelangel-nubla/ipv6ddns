@@ -20,6 +20,7 @@ The configuration file is YAML. Every text takes `${NAME}`, an environment varia
 | [`tasks`](#tasks) | by name | Which hosts' addresses go to which names: by a name of your choice. A task without hosts takes those of its sources alone. |
 | [`web`](#web) | object | The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources. |
 | [`homeassistant`](#homeassistant) | object | Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems. |
+| [`alerts`](#alerts) | object | The guard of the network, which the discovery runs: alarms of a rogue router advertisement, a rogue DHCP server, an address answered for from a MAC that isn't its own, as ARP and NDP spoofing do, and two hosts that claim one address. What it allows, and where its alarms are sent besides the log, the report and Home Assistant. |
 | `state_dir` | string | The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as: it must be private, of mode 700, or empty, and hold no file root reads at the start, as the configuration. |
 
 ## log
@@ -48,6 +49,7 @@ How the hosts of the network are found: on which interfaces, by which protocols,
 | `ipv4` | boolean | Whether this machine looks for the IPv4 hosts itself: asks every address of its networks over ARP, hears ARP, and asks their names over IPv4. Off by default. The IPv4 addresses told otherwise are kept either way: by the system's own neighbor table, a plugin's neighbors and leases, and a DHCP server's updates. |
 | `name_servers` | list of string | The DNS servers asked for the name of an address: each an address, with a port or without, as `192.168.1.1` or `[fd00::1]:5353`. |
 | `solicit` | object | Asking for addresses that no traffic shows. |
+| `remember` | boolean | Whether the hosts found are kept in `discovery.json` of `state_dir`, so that a restart finds them again at once, each for what is left of its lifetime. Off by default: it writes the file every five minutes, and at the stop. |
 
 ### solicit
 
@@ -175,6 +177,7 @@ The network's public address, as a service of the web tells it: asked over each 
 | `family` | list of number | The families asked about, each `4` or `6`: IPv4 alone, without it. |
 | `urls` | list of string | The URLs that answer with the address of whoever asks, as text, tried in turn: three public services, without it. |
 | `every` | duration | How often it is asked. Default: 5m. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ### type: dns
 
@@ -185,6 +188,7 @@ The network's public address, as a public resolver tells it: asked directly, ove
 | `type` | string | **Required:** `dns`. |
 | `family` | list of number | The families asked about, each `4` or `6`: IPv4 alone, without it. |
 | `every` | duration | How often it is asked. Default: 5m. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ### type: push
 
@@ -205,6 +209,7 @@ The addresses in the state of an entity of Home Assistant's, or of its attribute
 | `type` | string | **Required:** `homeassistant`. |
 | `entity` | string | **Required.** The entity, as `sensor.router_wan_ip`. |
 | `attribute` | string | Its attribute that has the addresses: its state, without it. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ## zones
 
@@ -218,6 +223,7 @@ Each zone's `provider` is one of [the providers](providers.md), with that provid
 |---|---|---|
 | `debounce` | duration | How long a change waits for others, to send them to the provider together. Default: 10s. |
 | `retry` | duration | How long after an update that failed it is tried again. Default: 1m. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 
 ## listeners
 
@@ -488,3 +494,18 @@ Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows eac
 | `key` | secret | The key the connection is encrypted with: 32 bytes in base64, as `openssl rand -base64 32` makes them. Home Assistant asks for it when it adds the device. |
 | `key_provisioning` | boolean | In place of `key`: Home Assistant gives the device its key when it adds it, and it is kept in `state_dir`. |
 | `announce` | boolean | Whether the device is announced by mDNS, for Home Assistant to find it by itself. Default: true. |
+
+## alerts
+
+`alerts`
+
+The guard of the network, which the discovery runs: alarms of a rogue router advertisement, a rogue DHCP server, an address answered for from a MAC that isn't its own, as ARP and NDP spoofing do, and two hosts that claim one address. What it allows, and where its alarms are sent besides the log, the report and Home Assistant.
+
+| Key | Takes | |
+|---|---|---|
+| `enabled` | boolean | Whether the guard runs. On by default, wherever the discovery runs. |
+| `notify` | list of secret | Where each alarm is sent, as it begins and as it ends, besides the log, the report, `/status.json`, the metrics and Home Assistant's device. Each a URL: `apprise://` or `apprises://`, of an Apprise API server, which sends it on to any of its services, as `apprises://apprise.example.com/KEY?tags=security`; or `https://` and `http://`, where it is posted as JSON. |
+| `routers` | list of string | The routers that may advertise themselves, each a MAC or the address they advertise from, as `fe80::1`. Without them, those heard in the guard's first 10 minutes, which it asks for at once. |
+| `dhcp_servers` | list of string | The DHCP servers that may answer, each a MAC or the server's address, as `192.168.1.1`. Without them, those heard in the guard's first 10 minutes. |
+| `protected` | list of string | The addresses no other MAC may answer for, besides each router's: each an address, and the MACs that may have it after it, as `192.168.1.1 00:00:5e:00:01:01`. Without MACs, the first it is seen at. A VRRP group's virtual MACs may have any of them. |
+| `quiet` | duration | How long an alarm lasts without another of it. Default: 1h. |

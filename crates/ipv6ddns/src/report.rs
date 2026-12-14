@@ -355,6 +355,10 @@ fn zones(state: &State, now: Instant) -> Line {
                 (false, Some(due), Some(Why::Retry), _) => {
                     format!("retry in {}, after an error", in_(due))
                 }
+                (false, Some(due), Some(Why::Orphan), _) => format!(
+                    "removed in {}, unless a host has it again: written before the start, and nothing has had it since",
+                    in_(due)
+                ),
                 (false, Some(due), _, _) => format!("next update in {}, after a change", in_(due)),
                 (false, None, _, Some(updated)) => format!(
                     "last update {} ago",
@@ -827,6 +831,100 @@ fn advertised(state: &State) -> Option<Line> {
         })
         .collect();
     Some(Line::section("Router advertisements of encrypted DNS").with(under))
+}
+
+/// Seconds since a time of the wall clock.
+fn ago(at: std::time::SystemTime) -> i64 {
+    let at = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |at| i64::try_from(at.as_secs()).unwrap_or(i64::MAX));
+    seconds_now().saturating_sub(at)
+}
+
+/// The guard: its alarms, the routers and DHCP servers it heard, and how the sending of its
+/// alarms goes.
+fn guard(state: &State) -> Option<Line> {
+    let guarded = std::sync::Arc::clone(&state.guarded.borrow());
+    if !guarded.enabled {
+        return None;
+    }
+    let mut under = Vec::new();
+    if guarded.learning {
+        under.push(
+            Line::new("learning the routers and DHCP servers there are, for its first 10 minutes")
+                .mood(Mood::Waits),
+        );
+    }
+    if guarded.alarms.is_empty() {
+        under.push(Line::new("no alarm in the last day").mood(Mood::Works));
+    }
+    for alarm in &guarded.alarms {
+        let mut line = Line::new(format!("{}: ", alarm.kind.title()))
+            .part(Role::Address, &alarm.subject)
+            .text(format!(": {}", alarm.text));
+        if let Some(on) = &alarm.on {
+            line = line.text(" on ").part(Role::Interface, on);
+        }
+        let times = match alarm.count {
+            1 => String::new(),
+            n => format!(", {n} times since {}s ago", ago(alarm.first)),
+        };
+        line = line.part(
+            Role::Quiet,
+            format!(" (the last {}s ago{times})", ago(alarm.last)),
+        );
+        under.push(if alarm.active {
+            line.mood(Mood::Fails)
+        } else {
+            line.text(": ended")
+        });
+    }
+    let heard = |what: &str, all: &[discovery::guard::Heard]| {
+        if all.is_empty() {
+            return None;
+        }
+        let each = all.iter().map(|heard| {
+            let mut line = Line::empty().part(Role::Address, heard.from.to_string());
+            if let Some(mac) = heard.mac {
+                line = line.text(" ").part(Role::Mac, mac.to_string());
+            }
+            line = line
+                .text(" on ")
+                .part(Role::Interface, &heard.on)
+                .part(Role::Quiet, format!(", {}s ago", ago(heard.last)));
+            if heard.allowed {
+                line.mood(Mood::Works)
+            } else {
+                line.text(": not allowed").mood(Mood::Fails)
+            }
+        });
+        Some(Line::new(what).with(each.collect()))
+    };
+    under.extend(heard("routers heard", &guarded.routers));
+    under.extend(heard("DHCP servers heard", &guarded.dhcp_servers));
+    for delivery in state.deliveries.now() {
+        let line = Line::new("sent to ").part(Role::Object, &delivery.told);
+        let failed = match delivery.failed {
+            0 => String::new(),
+            n => format!(", {n} given up"),
+        };
+        under.push(match &delivery.error {
+            Some(error) => line
+                .text(format!(
+                    ": {} sent{failed}, the last try failed: {error}",
+                    delivery.sent
+                ))
+                .mood(Mood::Fails),
+            None => line.text(format!(": {} sent{failed}", delivery.sent)).mood(
+                if delivery.failed == 0 {
+                    Mood::Works
+                } else {
+                    Mood::Waits
+                },
+            ),
+        });
+    }
+    Some(Line::section("Guard").with(under))
 }
 
 /// A socket as it is told: where, and of an encrypted one, the names it is reached by, each with
@@ -1861,6 +1959,7 @@ pub fn report(state: &State) -> Vec<Line> {
     sections.extend(resolvers(state));
     sections.extend(listeners(state));
     sections.extend(advertised(state));
+    sections.extend(guard(state));
     sections.extend(certificates(state));
     sections.extend(blocklists(state));
     sections.extend(device(state));

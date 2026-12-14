@@ -73,7 +73,7 @@ impl Http {
             .map_err(|error| format!("the HTTP client can't be made: {error}"))
     }
 
-    pub(crate) fn client(&self) -> &Client {
+    pub fn client(&self) -> &Client {
         &self.0
     }
 }

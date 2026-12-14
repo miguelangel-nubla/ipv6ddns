@@ -75,7 +75,22 @@ Names are cleaned before use. Each becomes one DNS label of lower-case letters, 
 
 When discovery lets a host go, at the end of its [lifetime](discovery.md#lifetimes), the host's names lose its addresses. A name left with no address has its records removed, and is then forgotten. A resolver stops answering the name straight away. From then on it asks its upstream servers for it, as for any name it doesn't have.
 
-ipv6ddns can't know about the names it created before it was last started. If a host left while ipv6ddns wasn't running, the host's records stay at the DNS provider, and nothing removes them. The records of hosts that are still there are corrected as the hosts are found. A resolver doesn't have this problem, since it keeps its names in memory. If a name must be exactly right at a provider across restarts, write it in a task.
+Without more, ipv6ddns can't know about the names it created before it was last started. If a host left while ipv6ddns wasn't running, the host's records stay at the DNS provider, and nothing removes them. The records of hosts that are still there are corrected as the hosts are found. A resolver doesn't have this problem, since it keeps its names in memory. Two settings change that:
+
+- **[`discovery.remember`](discovery.md#after-a-start)**: a host that left less than its lifetime before the start comes back from the file, and expires as it would have, and its records are removed then.
+- **`remove_orphans`**, in a zone: ipv6ddns keeps the names it wrote addresses for, in `published-<zone>.json` in the [state folder](configuration.md#state). At a start, a name in it that nothing has, as a host that left long ago or a task taken out of the configuration, has its records removed once the discovery's `lifetime` has passed, an hour by default, unless a host has it again by then. The wait lets the hosts that are there be found again first. The report shows each such name, and when it goes.
+
+<!-- part -->
+```yaml
+zones:
+  home:
+    provider: cloudflare
+    zone: example.com
+    token: ${CLOUDFLARE_TOKEN}
+    remove_orphans: true
+```
+
+`remove_orphans` is off by default. Don't turn it on in a zone whose names [another instance](installation.md#one-name-kept-by-two-instances) keeps too: each instance removes the names that it alone doesn't have, and the other doesn't write them again until their addresses change. It knows of the names written since it was turned on, and only of address records: a name it never wrote stays as it is.
 
 ## What it doesn't do
 
