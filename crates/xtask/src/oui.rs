@@ -3,10 +3,12 @@
 //!
 //! It reads the IEEE's public lists, which you download first:
 //!
-//!   curl -O https://standards-oui.ieee.org/oui/oui.csv
-//!   curl -O https://standards-oui.ieee.org/oui28/mam.csv
-//!   curl -O https://standards-oui.ieee.org/oui36/oui36.csv
-//!   cargo xtask oui oui.csv mam.csv oui36.csv
+//! ```sh
+//! curl -O https://standards-oui.ieee.org/oui/oui.csv
+//! curl -O https://standards-oui.ieee.org/oui28/mam.csv
+//! curl -O https://standards-oui.ieee.org/oui36/oui36.csv
+//! cargo xtask oui oui.csv mam.csv oui36.csv
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 

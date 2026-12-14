@@ -6,7 +6,7 @@ use discovery::{HostName, Mac};
 use serde::{Deserialize, Deserializer};
 use values::{Fqdn, ParseFqdnError};
 
-/// A task's name, as written: a literal name, or a template that makes a name for each host
+/// A task's name, as written: a fixed name, or a template that makes a name for each host
 /// the task takes.
 ///
 /// - `nas`, `*.nas` and `a.b` are relative to the zone: `nas.example.com` in `example.com`.

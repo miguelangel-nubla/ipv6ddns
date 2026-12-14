@@ -204,10 +204,12 @@ Add the flake to your system's flake, and enable the service:
 | Flag | |
 |---|---|
 | `--config FILE` | The configuration file. Default: `config.yaml` in the working directory, or else `/etc/ipv6ddns/config.yaml` |
+| `--user USER` | On Linux, the user to switch to after starting as root: a name, or `uid:gid`. Default: `65532:65532`. Never root: see [what it runs as](#what-it-runs-as) |
+| `--starter FILE` | If the file `--config` names doesn't exist yet, copy this one there first and start with it: a starting configuration, as the Home Assistant app uses |
 | `--check` | Read the configuration, report what is wrong with it, and exit without starting. Exits with code 78 when the configuration can't be used |
 | `--live` | Show the report in the terminal, updated as it changes, instead of the log. Needs a terminal. `q`, Esc or Ctrl-C quits |
 | `--explain HOST` | Explain why each task's filters take or leave each address of a host, and which names each address goes to. The host is given by its MAC, an address, or a name. It reads the current configuration and asks the running ipv6ddns for its hosts: see [why an address is taken or left](filtering.md#why-an-address-is-taken-or-left) |
-| `--health URL` | Ask a running ipv6ddns's web server, at an `http://` URL such as `http://127.0.0.1:8053/healthz`, whether it is healthy. Exits with 0 if it answers 200 within 5 seconds, otherwise 1. Meant as a container health check, for an image with no `curl`. See [`/healthz`](web-report.md#what-it-serves) |
+| `--health URL` | Ask a running ipv6ddns's web server, at an `http://` URL such as `http://127.0.0.1:8053/healthz`, whether it is healthy. Exits with 0 if it answers 200 within 5 seconds, otherwise 1. It reads no configuration. Meant as a container health check, for an image with no `curl`. See [`/healthz`](web-report.md#what-it-serves) |
 | `--version` | Print the version |
 | `--help` | Print the flags |
 

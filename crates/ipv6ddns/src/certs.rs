@@ -183,7 +183,7 @@ impl Cert {
             .clone()
     }
 
-    /// The names it covers, in [`in_order`] order; for one not obtained yet, the names it will
+    /// The names it covers, in `in_order` order; for one not obtained yet, the names it will
     /// cover.
     pub fn names(&self) -> Vec<String> {
         match self.shown() {

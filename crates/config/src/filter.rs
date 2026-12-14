@@ -90,8 +90,8 @@ impl<'de> Deserialize<'de> for PrefixFilter {
     }
 }
 
-/// The services a filter takes a host by: of one of its types, and of an instance whose name
-/// matches its pattern, if it has one.
+/// The services a filter selects hosts by: one of its types, and, if it has a pattern, an
+/// instance name that matches it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServiceFilter {
     pub types: Vec<ServiceType>,
@@ -102,12 +102,12 @@ pub struct ServiceFilter {
 #[derive(Clone, Debug, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ServiceWritten {
-    /// The service is of one of these types, as `_googlecast._tcp`.
+    /// The service is of one of these types, such as `_googlecast._tcp`.
     #[serde(rename = "type", deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<ServiceType>")]
     pub types: Vec<ServiceType>,
-    /// Its instance's name matches this, whatever its case: `*` stands for any characters, and
-    /// `?` for one, as `Living*`.
+    /// Its instance name matches this, in any case: `*` matches any characters and `?` one,
+    /// such as `Living*`.
     #[serde(default)]
     pub instance: Option<InstancePattern>,
 }
@@ -149,7 +149,7 @@ impl ServiceFilter {
     }
 }
 
-/// A type of DNS-SD service, as `_esphomelib._tcp`, in lower case.
+/// A DNS-SD service type, such as `_esphomelib._tcp`, in lower case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServiceType(pub String);
 
@@ -173,7 +173,7 @@ impl<'de> Deserialize<'de> for ServiceType {
     }
 }
 
-/// A pattern of an instance's name: `*` for any characters, `?` for one, whatever the case.
+/// A pattern for an instance name: `*` matches any characters and `?` one, in any case.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstancePattern(Vec<char>);
 
@@ -300,13 +300,13 @@ impl<'de> Deserialize<'de> for Family {
 /// A kind of MAC address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MacType {
-    /// Given by the maker of the hardware.
+    /// Assigned by the hardware's maker.
     Global,
-    /// Given by software: a random one, or a virtual machine's.
+    /// Assigned by software, such as a random MAC or a virtual machine's.
     Local,
-    /// Of one interface.
+    /// A single interface's.
     Unicast,
-    /// Of a group: a host doesn't have one, but a table can list one.
+    /// A group's: no host has one, but a table can list one.
     Multicast,
 }
 
@@ -328,7 +328,7 @@ impl MacType {
     }
 }
 
-/// A kind a MAC must be of, or must not.
+/// A kind the MAC must be, or must not be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MacTypeRule {
     pub kind: MacType,
@@ -358,24 +358,24 @@ impl<'de> Deserialize<'de> for MacTypeRule {
 /// A kind of address.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// One the whole internet reaches: not private, nor of one link.
+    /// Reachable from the whole internet: neither private nor link-local.
     Global,
-    /// An IPv4 address of a private network (RFC 1918): 10/8, 172.16/12 or 192.168/16. IPv6's
-    /// are `ula`.
+    /// An IPv4 address in a private network (RFC 1918): 10/8, 172.16/12 or 192.168/16. For
+    /// IPv6, see `ula`.
     Private,
     /// A unique local IPv6 address: fc00::/7.
     Ula,
-    /// An IPv4 address a provider shares among its customers: 100.64/10.
+    /// An IPv4 address shared by a provider among its customers (CGNAT): 100.64/10.
     Cgnat,
-    /// One that works on its own link alone: fe80::/10, or 169.254/16.
+    /// Usable only on its own link: fe80::/10, or 169.254/16.
     LinkLocal,
     /// An IPv6 address whose last half is made from the host's MAC.
     Eui64,
     /// An IPv6 address whose last half is not made from the host's MAC.
     Random,
-    /// A temporary address of the machine ipv6ddns runs on, which the system replaces.
+    /// A temporary (privacy) address of the machine ipv6ddns runs on, which the system rotates.
     Temporary,
-    /// An IPv6 address of a network its router advertises as no longer preferred.
+    /// An IPv6 address in a network its router advertises as no longer preferred.
     Deprecated,
 }
 
@@ -391,7 +391,7 @@ pub(crate) const KINDS: &[(&str, Kind)] = &[
     ("deprecated", Kind::Deprecated),
 ];
 
-/// A kind an address must be of, or must not.
+/// A kind the address must be, or must not be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KindRule {
     pub kind: Kind,
@@ -418,7 +418,7 @@ impl<'de> Deserialize<'de> for KindRule {
     }
 }
 
-/// A MAC, or the MACs that have the bits of one where a mask has a one.
+/// A MAC, or with a mask, every MAC that matches it in the bits the mask sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MacPattern {
     value: [u8; 6],
@@ -464,7 +464,7 @@ impl<'de> Deserialize<'de> for MacPattern {
     }
 }
 
-/// The addresses that have the bits of one where a mask has a one.
+/// The addresses that match a value in the bits a mask sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MaskedAddress {
     value: IpAddr,
