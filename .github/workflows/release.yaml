@@ -2,7 +2,7 @@ name: release
 
 # A release is the merge of the release pull request (release-pr.yaml): main then has a version in
 # Cargo.toml with no tag. Every target is built and packaged, by ci.yaml in mode build: the tests
-# ran on the release pull request, on the same files, as main requires its branch up to date.
+# ran on the release pull request, all of them, on the same files when nothing merged since.
 # Then the images are pushed, the files and images attested, and the release created with its
 # notes from CHANGELOG.md; that makes the tag, last, so a run that failed costs no version: re-run
 # it. Then the site is deployed, the flake's stable branch moved to the tag, and the next release
