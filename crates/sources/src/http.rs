@@ -50,7 +50,7 @@ fn shown(url: &str) -> String {
 impl Http {
     pub fn new(settings: &crate::Http) -> Result<Self, String> {
         // TLS is rustls with ring, installed once per process: whoever installs it first wins.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = routers::tls::provider().install_default();
         let mut families = Vec::new();
         for family in &settings.family {
             let (local, defaults): (IpAddr, _) = if *family == 6 {

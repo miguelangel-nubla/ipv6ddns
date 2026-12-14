@@ -120,7 +120,7 @@ fn read(files: &config::Certificate) -> Result<Shown, String> {
         parsed.validity().not_before.timestamp(),
         parsed.validity().not_after.timestamp(),
     );
-    let provider = rustls::crypto::ring::default_provider();
+    let provider = routers::tls::provider();
     // Checked as a pair: a key from another certificate is reported now, not at a handshake.
     let key = CertifiedKey::from_der(chain, key, &provider).map_err(|error| {
         format!(
