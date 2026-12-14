@@ -2755,3 +2755,20 @@ fn the_guard_runs_by_default_and_alerts_says_what_it_allows_and_where_its_alarms
         "alerts.notify",
     );
 }
+
+#[test]
+fn a_sources_name_names_a_file_and_has_no_slash() {
+    let found = problems(
+        r#"
+sources:
+  office/wan:
+    type: static
+    addresses:
+      - 203.0.113.5
+"#,
+    );
+    assert!(
+        found.iter().any(|p| p.contains("sources.office/wan") && p.contains("no / or")),
+        "{found:#?}"
+    );
+}
