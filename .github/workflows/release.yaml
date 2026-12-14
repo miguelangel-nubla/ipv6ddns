@@ -5,8 +5,9 @@ name: release
 # ran on the release pull request, on the same files, as main requires its branch up to date.
 # Then the images are pushed, the files and images attested, and the release created with its
 # notes from CHANGELOG.md; that makes the tag, last, so a run that failed costs no version: re-run
-# it. Then the site is deployed, the flake's stable branch moved to the tag, the add-on repository
-# told, and the next release pull request started.
+# it. Then the site is deployed, the flake's stable branch moved to the tag, and the next release
+# pull request started. The add-on repository, hassio-repository, publishes it to Home Assistant
+# on its own daily run, which needs no token here.
 #
 # By hand, on main, with a prerelease version such as 0.36.0-rc.1: main as it is, built as that
 # version, tagged v0.36.0-rc.1 and marked a prerelease. Its images get only their own tags, and
@@ -211,28 +212,6 @@ jobs:
     with:
       deploy: production
     secrets: inherit
-
-  # Tell the add-on repository that a version exists, once its images do: it publishes it to Home
-  # Assistant. Needs the secret DISPATCH_TOKEN, a token allowed to dispatch to that repository;
-  # without it, nothing is told, and that repository picks it up on its daily run.
-  addon-repository:
-    needs:
-      - version
-      - publish
-    if: needs.version.outputs.prerelease != 'true'
-    runs-on: ubuntu-latest
-    permissions: {}
-    env:
-      DISPATCH_TOKEN: ${{ secrets.DISPATCH_TOKEN }}
-    steps:
-      -
-        if: env.DISPATCH_TOKEN != ''
-        run: |
-          curl -fsS -X POST \
-            -H "Authorization: Bearer $DISPATCH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            https://api.github.com/repos/miguelangel-nubla/hassio-repository/dispatches \
-            -d '{"event_type":"update","client_payload":{"app":"ipv6ddns"}}'
 
   # The next release pull request, now that this release has its tag: release-pr.yaml waits for it.
   next:
