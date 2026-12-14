@@ -144,7 +144,7 @@ The configuration is checked as it loads, and every problem is told, not only th
 - a zone with a key its provider doesn't take, a plugin with a key of another plugin type, or a source with a key of another type of source, such as `addresses` in an `http` one;
 - a name of something that doesn't exist, as a task's zone or a resolver's listener.
 
-The [schema](reference/config.schema.json) is the same keys, for an editor: put `# yaml-language-server: $schema=https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/reference/config.schema.json` at the top of the file.
+The [schema](reference/config.schema.json) is the same keys, for an editor: put `# yaml-language-server: $schema=https://ipv6ddns.com/reference/config.schema.json` at the top of the file.
 
 In YAML, a key written twice in one block is an error too, instead of the last one silently winning. Typical cases are two tasks with the same name after a copy and paste, or two `zones:` blocks. A key that a merge (`<<:`) brought in, and the block then writes itself, is not written twice: the block's own wins.
 
