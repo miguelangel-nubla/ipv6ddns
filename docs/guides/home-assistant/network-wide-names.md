@@ -87,7 +87,7 @@ The resolver listens on port 53 at two addresses:
 - Home Assistant's address on the LAN, for the devices.
 - `172.30.32.1` on Home Assistant's internal network, for Home Assistant and the apps.
 
-The Supervisor's own DNS is at `172.30.32.3`, so the two don't get in each other's way. The configuration leaves `allow` out, so every client that reaches the two addresses is answered, as from a VPN or another network routed to the LAN; `allow` narrows it.
+The Supervisor's own DNS is at `172.30.32.3`, so the two don't get in each other's way. The configuration has no `allow`, so the resolver answers every client that reaches those two addresses, including one on a VPN or another network routed to the LAN. Add `allow` to narrow that.
 
 Restart the app. Its *Log* says `the resolver lan listens` for each of the two addresses, `192.168.1.2:53` and `172.30.32.1:53`.
 
@@ -108,7 +108,7 @@ Point it at the app, so that Home Assistant can look the names up too. There are
 
 Give only the app's address. With a second server, such as the router, some lookups go to that server instead, and the local names fail now and then.
 
-While the app is stopped, the local names don't resolve. If you set the machine's DNS server to the app, the machine can't look up any name either until the app is started again, and that includes the names it needs for updates. The second way leaves the machine's own lookups alone.
+While the app is stopped, the local names don't resolve. With the first way, the machine also can't look up any name until the app starts again, including the names it needs for updates. The second way leaves the machine's own lookups alone.
 
 You can then give an integration a name instead of an address:
 
