@@ -2,7 +2,13 @@
 
 The website is the documentation of `docs/`, built by [Zensical](https://zensical.org), with a home page of its own.
 
-`docs/` stays the one source, written for GitHub. `stage.py` copies it to `.build/docs` and turns what only GitHub understands into what the site does: links out of `docs/`, the `<picture>` of the light and the dark scheme, and the alerts, `> [!NOTE]`. It adds `home.md` as the home page, `docs/README.md` as `documentation.md`, and the Home Assistant app's `DOCS.md` as `home-assistant-app.md`.
+`docs/` stays the one source, written for GitHub. `stage.py` copies it to `.build/docs` and turns what only GitHub understands into what the site does: links out of `docs/`, the `<picture>` of the light and the dark scheme, and the alerts, `> [!NOTE]`. It adds:
+
+- `home.md` as the home page, with the Compose file of `docs/installation.md` where its `<!-- compose: -->` marker is;
+- the README's Features as `features.md`, their groups as its sections;
+- `docs/README.md` as `documentation.md`, and the Home Assistant app's `DOCS.md` as `home-assistant-app.md`;
+- an `edit_url` on every page, the file it is made of, for its edit button; none on the reference, which is made of the code;
+- the icon, `docs/images/icon.svg`, as PNGs of 32 and 180 pixels, with `rsvg-convert`.
 
 | File | What it is |
 |---|---|
@@ -10,6 +16,7 @@ The website is the documentation of `docs/`, built by [Zensical](https://zensica
 | `home.md` | The home page. Its links are written as the README's, from the top of the repository. |
 | `stage.py` | Copies the pages to `.build/docs`. |
 | `assets/site.css` | The home page's style. |
+| `overrides/` | The theme's templates changed: the icon's PNGs in the head, and the edit button by the page's `edit_url`. |
 | `requirements.txt` | Zensical's version. |
 | `wrangler.jsonc` | The Worker that serves the site, and its domain. |
 | `_headers` | The headers of its answers. |

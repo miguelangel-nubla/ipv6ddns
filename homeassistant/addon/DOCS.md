@@ -7,6 +7,8 @@ a new public IPv4 for the network. It finds the hosts on the network. It then
 keeps their names at your DNS provider or your router, or answers them itself
 as the LAN's DNS server.
 
+All of its documentation is at [ipv6ddns.com](https://ipv6ddns.com).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/images/architecture-dark.svg">
   <img src="https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/images/architecture-light.svg" alt="ipv6ddns, a single instance anywhere on the LAN, finds the devices on your network, such as a server, a camera, a laptop or a printer, with no software on them, and keeps a DNS name pointing at each: at your DNS provider, in your router, or in its own DNS server. When a device's address changes, its name follows: server.mydomain.com has its AAAA record move from 2001:db8:1::a to 2001:db8:2::a, and its A record from 203.0.113.7 to 203.0.113.9; and a name on the LAN too: printer.mydomain.com keeps its AAAA record, of the ULA address fd12:3456:789a::20, and has its A record move from 192.168.1.20 to 192.168.1.35.">
