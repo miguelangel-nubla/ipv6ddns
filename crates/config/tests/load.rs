@@ -2432,13 +2432,13 @@ fn a_web_server_without_listeners_is_refused() {
 fn the_defaults_the_reference_states_are_the_loader_s() {
     let schema = config::schema::schema().to_string();
     for stated in [
-        "How long a change waits for others, to send them to the provider together. Default: 10s.",
-        "How long after an update that failed it is tried again. Default: 1m.",
-        "How long a client keeps a blocked answer, from a second to a day. Default: 1m.",
+        "How long to wait for more changes after one, to send them together. Default: 10s.",
+        "How long to wait before retrying a failed update. Default: 1m.",
+        "How long a client may cache a blocked answer, from 1s to 1d. Default: 1m.",
         "The TTL of its records. Default: 1m.",
-        "How often it is downloaded again, an hour at the least. Default: 24h.",
-        "How many answers it keeps, the stale with the rest: 0 for none. Default: 10000.",
-        "How long an answer is kept after it ends, up to 7d: 0 for not at all. Default: 1d.",
+        "How often the list is downloaded again, at least 1h. Default: 24h.",
+        "How many answers to keep, stale ones included; 0 for none. Default: 10000.",
+        "How long an answer is kept after its TTL ends, up to 7d; 0 for not at all. Default: 1d.",
     ] {
         assert!(
             schema.contains(stated),

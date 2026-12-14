@@ -15,25 +15,24 @@ use values::Prefix;
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
-    /// The host's MAC is one of these: each a MAC, or a MAC and a mask, as
-    /// `00:11:22:00:00:00/ff:ff:ff:00:00:00` for every MAC of a maker.
+    /// The host's MAC is one of these: a MAC, or a MAC and a mask such as
+    /// `00:11:22:00:00:00/ff:ff:ff:00:00:00` for every MAC of one maker.
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<MacPattern>")]
     pub mac: Vec<MacPattern>,
-    /// The host's MAC is of every one of these kinds, and of none of those written with a `!`
-    /// before.
+    /// The host's MAC is of every kind listed, and of none written with `!`.
     #[serde(default)]
     pub mac_type: Vec<MacTypeRule>,
-    /// Whether the address is of the machine ipv6ddns runs on: true for those alone, false for
-    /// all but those.
+    /// Whether the address belongs to the machine ipv6ddns runs on: `true` takes only those,
+    /// `false` everything else.
     #[serde(default, rename = "self")]
     pub own: Option<bool>,
-    /// What the address is.
+    /// Rules about the address itself.
     #[serde(default)]
     pub address: AddressFilter,
-    /// The host offers a DNS-SD service of one of these types, as it announces over mDNS: a
-    /// type, as `_esphomelib._tcp`, a list of them, or `type` and an `instance` whose name the
-    /// service's matches.
+    /// The host announces a DNS-SD service of one of these types over mDNS: a type such as
+    /// `_esphomelib._tcp`, a list of types, or `type` with an `instance` pattern the service's
+    /// instance name must match.
     #[serde(default)]
     pub service: Option<ServiceFilter>,
 }
@@ -223,29 +222,30 @@ impl<'de> Deserialize<'de> for InstancePattern {
     }
 }
 
-/// What a filter says of the address.
+/// Rules about the address.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AddressFilter {
-    /// Its family is one of these: 4, 6, or both. Both, without it.
+    /// The address family: 4, 6, or both. Default: both.
     #[serde(default)]
     pub family: Vec<Family>,
-    /// It is of every one of these kinds, and of none of those written with a `!` before.
+    /// The address is of every kind listed, and of none written with `!`.
     #[serde(default, rename = "type")]
     pub kinds: Vec<KindRule>,
-    /// It is in this network: one written as it is, as `2001:db8::/32`, or `address`, `source`
-    /// and `plugin`, for the network a router has now.
+    /// The address is in this network: written out, such as `2001:db8::/32`, or `address`, `source`
+    /// and `plugin` for the network a router has now.
     #[serde(default)]
     pub prefix: Option<PrefixFilter>,
-    /// Its bits are those of every one of these, where the mask has a one: as
-    /// `::1/::ffff:ffff:ffff:ffff`, for the addresses that end in `::1` in any network. For one
-    /// mask or another, write a filter for each.
+    /// The address matches every one of these where the mask has a 1 bit:
+    /// `::1/::ffff:ffff:ffff:ffff` matches addresses ending in `::1` in any network. To match any
+    /// of several masks, write a filter for each.
     #[serde(default)]
     pub mask: Vec<MaskedAddress>,
-    /// It was seen in each of these ways. For one way or another, write a filter for each.
+    /// The address was seen in every one of these ways. To match any of several, write a filter for
+    /// each.
     #[serde(default)]
     pub seen: Vec<SeenBy>,
-    /// It was seen in none of these ways.
+    /// The address was seen in none of these ways.
     #[serde(default)]
     pub not_seen: Vec<SeenBy>,
 }
@@ -507,35 +507,35 @@ impl<'de> Deserialize<'de> for MaskedAddress {
     }
 }
 
-/// A way an address was seen: by a protocol of the discovery, or reported from a table.
+/// A way the address was seen: by a discovery protocol, or reported from a table.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SeenBy {
-    /// By this protocol, as `ndp`.
+    /// Seen by this protocol, such as `ndp`.
     #[serde(default)]
     pub protocol: Option<ProtocolName>,
-    /// In this way: `announced`, `answered` or `heard`.
+    /// Seen this way: `announced`, `answered` or `heard`.
     #[serde(default)]
     pub way: Option<WayName>,
-    /// On one of these interfaces.
+    /// Seen on one of these interfaces.
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<String>")]
     pub on: Vec<String>,
-    /// Reported by something else than a protocol.
+    /// Reported from a table rather than seen by a protocol.
     #[serde(default)]
     pub reported: Option<Reported>,
 }
 
-/// A table an address was reported from, by a plugin's router or by this machine's kernel.
+/// The table the address was reported from: a plugin's router, or this machine's kernel.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reported {
-    /// By one of these: a plugin's name, a type of plugin, as `mikrotik`, for every plugin of
-    /// it, or `kernel`.
+    /// Reported by one of these: a plugin's name, a plugin type such as `mikrotik` (every plugin of
+    /// that type), or `kernel`.
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<String>")]
     pub by: Vec<String>,
-    /// From one of these tables: `neighbors`, `leases`, or `addresses`, the router's own.
+    /// From one of these tables: `neighbors`, `leases`, or `addresses` (the router's own).
     #[serde(default, deserialize_with = "one_or_many")]
     #[schemars(schema_with = "crate::schema::one_or_many::<TableName>")]
     pub from: Vec<TableName>,

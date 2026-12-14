@@ -23,23 +23,22 @@ const DEFAULT_TTL: u64 = 300;
 /// The TTL of a challenge's TXT records, which are read once and removed.
 const TEXT_TTL: u64 = 60;
 
-/// Amazon Route 53, by its API, with the keys of a user: each request signed as AWS signs. The zone
-/// is told by its identifier, and its name is asked of Route 53.
+/// Amazon Route 53, through its API, with a user's access keys; each request is signed with AWS
+/// Signature Version 4. The zone is given by its ID, and its name is read from Route 53.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// The access key of a user that may read the zone and change its records.
     pub access_key_id: String,
-    /// Its secret.
+    /// The access key's secret.
     pub secret_access_key: Secret,
-    /// The identifier of the hosted zone, as `Z0123456789ABCDEFGHIJ`: its name is asked of
-    /// Route 53.
+    /// The hosted zone's ID, such as `Z0123456789ABCDEFGHIJ`. Its name is read from Route 53.
     pub hosted_zone_id: String,
-    /// The TTL of the records: five minutes without it.
+    /// The TTL of the records. Default: five minutes.
     #[serde(default)]
     pub ttl: Option<Span>,
-    /// The region of the account, as `cn-north-1`: needed only for China and GovCloud, which
-    /// are apart from the rest of AWS. Route 53 is one service for every other region.
+    /// The account's region, such as `cn-north-1`. Needed only for China and GovCloud, which are
+    /// separate from the rest of AWS: Route 53 is one service for every other region.
     #[serde(default)]
     pub region: Option<String>,
     /// Where the API is: another than Route 53's only in the tests.

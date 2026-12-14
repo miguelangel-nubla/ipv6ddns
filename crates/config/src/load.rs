@@ -67,55 +67,55 @@ pub(crate) const TOP: &[(&str, &str)] = &[
     ("log", "What the log says, and how it is written."),
     (
         "discovery",
-        "How the hosts of the network are found: on which interfaces, by which protocols, and for how long an address is kept.",
+        "How hosts are found on the network: on which interfaces, and how long an address is kept.",
     ),
     (
         "plugins",
-        "Routers that tell the hosts they know of, from their tables of neighbors and of DHCP leases: by a name of your choice.",
+        "Routers to read hosts from, out of their neighbor tables and DHCP leases. Each has a name of your choice.",
     ),
     (
         "sources",
-        "Addresses that come from elsewhere than a host, as the network's public IPv4: by a name of your choice, which tasks name.",
+        "Addresses that don't belong to a discovered host, such as the network's public IPv4. Each has a name of your choice, which tasks refer to.",
     ),
     (
         "zones",
-        "The DNS zones names are kept in: each at a provider, or answered by ipv6ddns's own resolvers. By a name of your choice, which tasks name.",
+        "The DNS zones the names are written to: each at a DNS provider, or answered by ipv6ddns's own resolvers. Each has a name of your choice, which tasks refer to.",
     ),
     (
         "listeners",
-        "Where the resolvers, the web server and Home Assistant's device listen: each a list of addresses, by a name of your choice.",
+        "Where the resolvers, the web server and Home Assistant's device listen. Each is a list of addresses, with a name of your choice.",
     ),
     (
         "resolvers",
-        "DNS servers for the clients of the network: each answers the zones of the provider resolver, and asks its upstream servers for every other name.",
+        "DNS servers for the network's clients. Each answers the zones whose provider is `resolver`, and asks its upstream servers for every other name.",
     ),
     (
         "blocklists",
-        "Lists of names that resolvers answer as blocked, of ads, trackers or malware: by a name of your choice, which a resolver's block names.",
+        "Lists of names to block, such as ads, trackers or malware. Each has a name of your choice, which a resolver's `block` refers to.",
     ),
     (
         "certificates",
-        "The certificates the encrypted listeners show: of files, or got from Let's Encrypt by ACME. By a name of your choice.",
+        "The certificates shown by encrypted listeners: from files, or obtained from Let's Encrypt over ACME. Each has a name of your choice.",
     ),
     (
         "tasks",
-        "Which hosts' addresses go to which names: by a name of your choice. A task without hosts takes those of its sources alone.",
+        "Which hosts' addresses go to which names. Each has a name of your choice. A task without hosts takes only its sources' addresses.",
     ),
     (
         "web",
-        "The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources.",
+        "The web server: the report, `/status.json`, `/metrics`, and `/nic/update` and `/push/<source>` for push sources.",
     ),
     (
         "homeassistant",
-        "Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems.",
+        "Makes ipv6ddns a device in Home Assistant's ESPHome integration, showing each name, its addresses and its problems.",
     ),
     (
         "alerts",
-        "The guard of the network, which the discovery runs: alarms of a rogue router advertisement, a rogue DHCP server, an address answered for from a MAC that isn't its own, as ARP and NDP spoofing do, and two hosts that claim one address. What it allows, and where its alarms are sent besides the log, the report and Home Assistant.",
+        "The network guard, run by discovery. It raises alarms for rogue router advertisements, rogue DHCP servers, ARP and NDP spoofing (an address answered from a MAC that isn't its own) and address conflicts. Here you set what it allows, and where alarms are sent besides the log, the report and Home Assistant.",
     ),
     (
         "state_dir",
-        "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as: it must be private, of mode 700, or empty, and hold no file root reads at the start, as the configuration.",
+        "The folder where ipv6ddns keeps the files it writes, such as certificates, keys, blocklist copies and push sources' addresses. Relative to the configuration's folder unless absolute. On Linux it is handed to the user ipv6ddns runs as, so it must be private (mode 700) or empty, and must not hold a file root reads at start, such as the configuration. Default: `state`, in the configuration's folder.",
     ),
 ];
 
@@ -418,10 +418,10 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LogSection {
-    /// What is logged: `debug`, `info`, `warn` or `error`, each with those after it.
+    /// The least severe messages logged: `debug`, `info`, `warn` or `error`.
     #[serde(default)]
     level: LogLevel,
-    /// `text`, `json`, or `auto`: text on a terminal, and JSON otherwise.
+    /// `text`, `json`, or `auto`: text on a terminal, JSON otherwise.
     #[serde(default)]
     format: LogFormat,
 }
@@ -429,51 +429,50 @@ pub(crate) struct LogSection {
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DiscoverySection {
-    /// The interfaces the discovery runs on, each a name or a pattern of names, as `eth*` or
-    /// `wlan[0-9]`. Without it, all of them but the bridges and virtual cables of containers
-    /// and virtual machines, as `docker*`, `br-` and twelve hex digits, `veth*`, `cni*`,
-    /// `podman*` and `virbr*`: name one here to have it.
+    /// The interfaces discovery runs on, each a name or a pattern such as `eth*` or `wlan[0-9]`.
+    /// Default: all of them except container and virtual-machine bridges and links (`docker*`,
+    /// `br-` followed by twelve hex digits, `veth*`, `cni*`, `podman*` and `virbr*`); name one of
+    /// those here to include it.
     #[serde(default)]
     interfaces: Vec<String>,
-    /// The interfaces it doesn't run on, each a name or a pattern of names, as `docker*`.
+    /// The interfaces discovery skips, each a name or a pattern such as `docker*`.
     #[serde(default)]
     exclude_interfaces: Vec<String>,
     /// How long an address stays after it was last seen.
     #[serde(default)]
     lifetime: Option<Span>,
-    /// How often every host is asked for again: a third of the lifetime, without it.
+    /// How often every host is probed again. Default: a third of `lifetime`.
     #[serde(default)]
     rediscover: Option<Span>,
-    /// Whether this machine looks for the IPv4 hosts itself: asks every address of its networks
-    /// over ARP, hears ARP, and asks their names over IPv4. Off by default. The IPv4 addresses
-    /// told otherwise are kept either way: by the system's own neighbor table, a plugin's
-    /// neighbors and leases, and a DHCP server's updates.
+    /// Whether discovery looks for IPv4 hosts itself: an ARP sweep of its networks, listening to
+    /// ARP, and name queries over IPv4. IPv4 addresses learned elsewhere are kept either way: from
+    /// the system's neighbor table, plugins' neighbors and leases, and DHCP servers' updates. Off
+    /// by default.
     #[serde(default)]
     ipv4: bool,
-    /// The DNS servers asked for the name of an address: each an address, with a port or
-    /// without, as `192.168.1.1` or `[fd00::1]:5353`.
+    /// DNS servers asked for the name of an address (reverse DNS), each an address with an optional
+    /// port, such as `192.168.1.1` or `[fd00::1]:5353`.
     #[serde(default)]
     name_servers: Vec<String>,
-    /// Asking for addresses that no traffic shows.
+    /// Probing for addresses that no traffic reveals.
     #[serde(default)]
     solicit: SolicitSection,
-    /// Whether the hosts found are kept in `discovery.json` of `state_dir`, so that a restart
-    /// finds them again at once, each for what is left of its lifetime. Off by default: it
-    /// writes the file every five minutes, and at the stop.
+    /// Whether discovered hosts are saved in `discovery.json` in `state_dir`, so that after a
+    /// restart each is back at once for the rest of its lifetime. The file is written every five
+    /// minutes and at stop. Off by default.
     #[serde(default)]
     remember: bool,
 }
 
-/// Asking for addresses that no traffic shows.
+/// Probing for addresses that no traffic reveals.
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SolicitSection {
-    /// Whether each host's stable IPv6 address, the one made of its MAC, is asked for every
-    /// minute, in each network: of the hosts of each filter that names a MAC and asks for the
-    /// kind `eui64`. A host that sends from its privacy addresses alone never shows it, and no
-    /// router lists it. Off by default. (IPv4 has no switch: the discovery asks every address
-    /// of a local network of a /22 or smaller, and in a larger one the 256 around this
-    /// machine's own.)
+    /// Whether to probe, every minute and in each network, for the stable IPv6 address made from a
+    /// host's MAC (`eui64`), for hosts of filters that name a MAC and ask for `eui64`. A host that
+    /// only sends from privacy addresses never reveals that address, and routers don't list it. Off
+    /// by default. (IPv4 has no such switch: discovery probes every address of a local network up
+    /// to a /22, and in a larger one the 256 around this machine's own address.)
     #[serde(default)]
     ipv6: bool,
 }
@@ -545,26 +544,26 @@ impl DiscoverySection {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HomeAssistantSection {
-    /// The listeners Home Assistant connects to the device on, each one of `listeners`, whose
-    /// addresses are of the scheme `esphome://`, as `esphome://192.168.1.0/24`.
+    /// The listeners Home Assistant connects to the device on, each one of `listeners`, with
+    /// `esphome://` entries such as `esphome://192.168.1.0/24`.
     #[serde(default)]
     listeners: Vec<String>,
-    /// The device's name, of lower-case letters, digits and hyphens: the one Home Assistant
-    /// finds. Default: ipv6ddns.
+    /// The device's name, the one Home Assistant discovers: lower-case letters, digits and hyphens.
+    /// Default: `ipv6ddns`.
     #[serde(default)]
     name: Option<String>,
-    /// The name Home Assistant shows. Default: the name.
+    /// The name Home Assistant displays. Default: `name`.
     #[serde(default)]
     friendly_name: Option<String>,
-    /// The key the connection is encrypted with: 32 bytes in base64, as
-    /// `openssl rand -base64 32` makes them. Home Assistant asks for it when it adds the device.
+    /// The key that encrypts the connection: 32 bytes in base64, as made by `openssl rand -base64
+    /// 32`. Home Assistant asks for it when adding the device.
     #[serde(default)]
     key: Option<values::Secret>,
-    /// In place of `key`: Home Assistant gives the device its key when it adds it, and it is
-    /// kept in `state_dir`.
+    /// Instead of `key`: Home Assistant gives the device a key when adding it, and the key is kept
+    /// in `state_dir`.
     #[serde(default)]
     key_provisioning: bool,
-    /// Whether the device is announced by mDNS, for Home Assistant to find it by itself.
+    /// Whether the device announces itself over mDNS, so Home Assistant finds it automatically.
     /// Default: true.
     #[serde(default)]
     announce: Option<bool>,
@@ -641,7 +640,7 @@ fn homeassistant(
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WebSection {
-    /// The listeners the web server answers on: their entries of `http://`.
+    /// The listeners the web server answers on: their `http://` and `https://` entries.
     #[serde(default)]
     listeners: Vec<String>,
 }
@@ -676,16 +675,15 @@ fn listen(
 /// What every zone at a provider takes, beside its provider's settings.
 #[derive(Deserialize, schemars::JsonSchema)]
 pub(crate) struct ZoneCommon {
-    /// How long a change waits for others, to send them to the provider together. Default: 10s.
+    /// How long to wait for more changes after one, to send them together. Default: 10s.
     #[serde(default)]
     debounce: Option<Span>,
-    /// How long after an update that failed it is tried again. Default: 1m.
+    /// How long to wait before retrying a failed update. Default: 1m.
     #[serde(default)]
     retry: Option<Span>,
-    /// Whether the names this instance wrote addresses for are kept in `state_dir`, so that a
-    /// start removes the records of those that nothing has any more, once the discovery's
-    /// lifetime has passed without a host having them again. Off by default. Not for a zone
-    /// whose names another instance of ipv6ddns keeps too: it would remove that one's records.
+    /// Whether to remember the names this instance wrote, so that at start it removes the records
+    /// of names no host has had for a discovery lifetime. Off by default. Don't use it on a zone
+    /// another ipv6ddns instance also writes: it would remove that instance's records.
     #[serde(default)]
     remove_orphans: bool,
 }
@@ -1007,14 +1005,13 @@ fn zones(
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TaskSection {
-    /// The addresses the task takes: those any of these filters matches.
+    /// The filters: the task takes every address that any of them matches.
     #[serde(default)]
     hosts: Vec<Filter>,
-    /// The sources whose addresses it takes too.
+    /// Sources whose addresses the task also takes.
     #[serde(default)]
     sources: Vec<String>,
-    /// The names that get them, by zone. A task that an `allow` names may have none: it then
-    /// only says whose addresses those are.
+    /// The names that get the addresses, by zone. A task used only in an `allow` may have none.
     #[serde(default)]
     names: IndexMap<String, Vec<NameSpec>>,
 }

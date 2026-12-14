@@ -55,11 +55,11 @@ nav = [
   ] },
   { "Platforms" = [
     "mikrotik.md",
-    "nixos.md",
+    "unifi.md",
     "openwrt.md",
     "opnsense.md",
     "pfsense.md",
-    "unifi.md",
+    "nixos.md",
   ] },
   { "Home Assistant" = [
     { "The app" = "home-assistant-app.md" },

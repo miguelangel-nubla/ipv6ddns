@@ -22,23 +22,23 @@ const LEAST_TTL: u64 = 60;
 /// The TTL of a challenge's TXT records, which are read once and removed.
 const TEXT_TTL: u64 = 60;
 
-/// OVH, by its API: each request signed with the keys of an application and of its user.
+/// OVH, through its API. Each request is signed with the keys of an application and of its user.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Which OVH: `ovh-eu`, `ovh-ca` or `ovh-us`, or the URL of an API. `ovh-eu` without it.
+    /// Which OVH: `ovh-eu`, `ovh-ca`, `ovh-us`, or the URL of an API. Default: `ovh-eu`.
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// The key of the application made for ipv6ddns.
+    /// The key of the application created for ipv6ddns.
     pub application_key: String,
-    /// Its secret.
+    /// The application's secret.
     pub application_secret: Secret,
-    /// The key that lets the application act for the account: it must allow GET, POST, PUT
-    /// and DELETE on `/domain/zone/<zone>/*`.
+    /// The key that lets the application act for the account. It must allow GET, POST, PUT and
+    /// DELETE on `/domain/zone/<zone>/*`.
     pub consumer_key: Secret,
-    /// The zone the names are of, as `example.com`.
+    /// The zone the names are in, such as `example.com`.
     pub zone: Fqdn,
-    /// The TTL of the records: a minute at the least, and an hour without it.
+    /// The TTL of the records, at least a minute. Default: an hour.
     #[serde(default)]
     pub ttl: Option<Span>,
 }

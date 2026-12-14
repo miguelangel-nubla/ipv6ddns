@@ -19,31 +19,31 @@ const QUIET_LEAST: Duration = Duration::from_secs(10 * 60);
 #[derive(Default, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AlertsSection {
-    /// Whether the guard runs. On by default, wherever the discovery runs.
+    /// Whether the guard runs. Default: true, wherever discovery runs.
     #[serde(default)]
     enabled: Option<bool>,
-    /// Where each alarm is sent, as it begins and as it ends, besides the log, the report,
-    /// `/status.json`, the metrics and Home Assistant's device. Each a URL: `apprise://` or
-    /// `apprises://`, of an Apprise API server, which sends it on to any of its services, as
-    /// `apprises://apprise.example.com/KEY?tags=security`; or `https://` and `http://`, where
-    /// it is posted as JSON.
+    /// Where each alarm is sent when it starts and ends, besides the log, the report,
+    /// `/status.json`, the metrics and Home Assistant's device. Each is a URL: `apprise://` or
+    /// `apprises://` for an Apprise API server, which forwards to any of its services, such as
+    /// `apprises://apprise.example.com/KEY?tags=security`; or `https://` or `http://`, where the
+    /// alarm is posted as JSON.
     #[serde(default)]
     notify: Vec<Secret>,
-    /// The routers that may advertise themselves, each a MAC or the address they advertise
-    /// from, as `fe80::1`. Without them, those heard in the guard's first 10 minutes, which it
-    /// asks for at once.
+    /// Routers allowed to send router advertisements, each a MAC or the address they advertise
+    /// from, such as `fe80::1`. Default: those heard in the guard's first 10 minutes, which it
+    /// solicits at start.
     #[serde(default)]
     routers: Vec<String>,
-    /// The DHCP servers that may answer, each a MAC or the server's address, as `192.168.1.1`.
-    /// Without them, those heard in the guard's first 10 minutes.
+    /// DHCP servers allowed to answer, each a MAC or the server's address, such as `192.168.1.1`.
+    /// Default: those heard in the guard's first 10 minutes.
     #[serde(default)]
     dhcp_servers: Vec<String>,
-    /// The addresses no other MAC may answer for, besides each router's: each an address, and
-    /// the MACs that may have it after it, as `192.168.1.1 00:00:5e:00:01:01`. Without MACs,
-    /// the first it is seen at. A VRRP group's virtual MACs may have any of them.
+    /// Addresses no other MAC may answer for, in addition to each router's. Each is an address,
+    /// optionally followed by the MACs allowed to have it, such as `192.168.1.1 00:00:5e:00:01:01`.
+    /// Without MACs, the first MAC seen with it. VRRP virtual MACs may have any of them.
     #[serde(default)]
     protected: Vec<String>,
-    /// How long an alarm lasts without another of it. Default: 1h.
+    /// How long an alarm lasts after it was last triggered. Default: 1h.
     #[serde(default)]
     quiet: Option<Span>,
 }

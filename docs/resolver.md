@@ -146,7 +146,7 @@ The resolver goes through these steps in order; the first that applies gives the
 
 - **Which zone:** a name belongs to the deepest zone that contains it. `printer.lab.lan.example.com` belongs to `lab.lan.example.com` rather than `lan.example.com`, while `printer.lan.example.com` belongs to `lan.example.com`.
 - **No data:** the answer is "no data" when the name has nothing of the type asked, or when it is a task's name that has no address yet, or no longer has one. "No data" is `NOERROR` with an empty answer and an SOA for the zone, which the resolver makes. The SOA tells the client to remember the answer for 10 seconds, so a host that shows up gets its name a moment later.
-- **Wildcards:** a wildcard such as `*.dev` answers any name under `dev` that has no records of its own and no names under it, provided no name in between has records. It answers `a.dev` and `a.b.dev`, but not `a.b.dev` when `b.dev`, or a name under `b.dev`, has records. The answer carries the name the client asked.
+- **Wildcards:** `*.dev` answers names under `dev` that don't exist, with the name the client asked: `a.dev`, and `a.b.dev` too. A name that exists stops it: once `b.dev` or anything under it has records, `*.dev` no longer answers `a.b.dev`.
 - **A name the zone doesn't have** doesn't get `NXDOMAIN`. It gets whatever the upstream servers answer, because a zone can be part of a domain that exists elsewhere, such as `lan.example.com` inside a public `example.com`.
 
 ### Forwarded queries
@@ -277,7 +277,7 @@ The report has a `Forward:` line for each domain, with its servers and how many 
 
 The resolver keeps the upstream servers' answers, up to `cache.size` of them, `10000` by default. When a name is asked again while its answer is still valid, the resolver answers from the cache without asking upstream. With `size: 0`, it keeps nothing and asks every time.
 
-Each resolver has its own cache. It is in memory, and empty at start. Only upstream answers are cached: local names (a task's name, a record or a reverse name) come from memory and follow discovery at once. For a local CNAME to an outside name, the CNAME is always current, and its target's answer comes from the cache like any forwarded answer.
+Each resolver has its own cache, in memory and empty at start. Only upstream answers are cached: local names, records and reverse names are always answered as they are now. A local CNAME to an outside name is always current; only its target's answer comes from the cache.
 
 How long an answer is kept:
 
@@ -289,16 +289,12 @@ How long an answer is kept:
   - a "no data" answer without an SOA, which gives no time to keep it for;
   - an answer whose time is 0.
 
-What a client gets from the cache:
+Details:
 
-- The answer has the client's id, the name as the client spelled it, and the resolver's EDNS when the client's query has EDNS, like any answer.
-- Its TTLs are reduced by the seconds the answer has been kept, so clients don't keep it longer than the upstream server said.
-- An answer is dropped when its time is up, so a TTL served is always at least 1.
-- An answer too big for the client's UDP size is truncated, like any answer.
-
-The same name and type asked with the DO or CD bit, or without the RD bit, is a different answer, and is kept separately. When the cache is full, a [stale answer](#stale-answers) is dropped first, the one whose TTL ended longest ago. If there are none, the answer that was asked for longest ago is dropped to make room.
-
-The cache adds no validation. Upstream answers are trusted as they arrive, as they were before the cache existed.
+- **TTLs count down:** a cached answer's TTLs are reduced by the time it has been kept, so a client never keeps it longer than the upstream server said, and a TTL served is always at least 1.
+- **DO, CD and RD:** the same name and type asked with the DO or CD bit, or without the RD bit, is cached separately.
+- **When the cache is full,** the [stale answer](#stale-answers) whose TTL ended longest ago is dropped first, and otherwise the answer asked for longest ago.
+- **No validation:** upstream answers are trusted as they arrive.
 
 ### Prefetch
 
@@ -309,7 +305,7 @@ Without prefetch, the first client to ask for a name after its TTL ends waits fo
 - At most 64 names are refreshed at once, per resolver, so a burst of queries can't flood upstream. Beyond that, a name is answered from the cache without a refresh, and the next client that asks for it in its last tenth tries again.
 - If upstream fails, the cached answer stays until its TTL ends.
 
-Prefetch respects TTLs: no client gets an answer older than its owner allows. It only asks upstream a little earlier, so names in use are asked slightly more often.
+Prefetch respects TTLs: no client gets an answer older than its owner allows. Names in use are just asked a little earlier, and so slightly more often.
 
 ### Stale answers
 

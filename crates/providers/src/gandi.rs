@@ -17,15 +17,15 @@ const DEFAULT_TTL: u64 = 10800;
 /// The least TTL Gandi takes, which a challenge's TXT records get.
 const LEAST_TTL: u64 = 300;
 
-/// Gandi's LiveDNS, by its API: version 5, with a personal access token.
+/// Gandi LiveDNS, through its API (version 5), with a personal access token.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
     /// A personal access token that can manage the domain's technical configuration.
     pub token: Secret,
-    /// The domain the names are of, as `example.com`: it must use Gandi's LiveDNS.
+    /// The domain the names are in, such as `example.com`. It must use Gandi LiveDNS.
     pub zone: Fqdn,
-    /// The TTL of the records: five minutes at the least, and three hours without it.
+    /// The TTL of the records, at least five minutes. Default: three hours.
     #[serde(default)]
     pub ttl: Option<Span>,
     /// Where the API is: another than Gandi's only in the tests.

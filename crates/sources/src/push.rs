@@ -18,19 +18,19 @@ use values::{Prefix, Secret, Span};
 
 use crate::Status;
 
-/// The addresses a router sends, as it would to a DynDNS service, to the web server's
-/// `/nic/update`, a script puts at `/push/<source>`, or a dynamic update of a resolver sends:
-/// the name it sends is the source's.
+/// Addresses sent in: by a router as to a DynDNS service, at the web server's `/nic/update`; by a
+/// script, at `/push/<source>`; or by a resolver's dynamic update. The name sent is the source's
+/// name.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// What the router sends as its password, or a script as its token: the name it sends is
-    /// the source's. Without it, the source takes the updates of a key alone, and none at the
-    /// web server.
+    /// The password a router sends, or the token a script sends; the user name is the source's
+    /// name. Without it, the source accepts only dynamic updates with a key, and nothing at the web
+    /// server.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// How long an address stays without being sent again: until the next update, without it,
-    /// as some routers send only when the address changes.
+    /// How long an address stays without being sent again. Default: until the next update, since
+    /// some routers send only when the address changes.
     #[serde(default)]
     pub lifetime: Option<Span>,
 }

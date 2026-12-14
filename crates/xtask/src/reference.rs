@@ -396,7 +396,7 @@ pub fn providers() -> String {
     let mut out = String::new();
     out.push_str("# DNS providers\n\n");
     out.push_str(MADE);
-    out.push_str("\n\nA zone's `provider` is one of these, and its other keys are the provider's, with `debounce` and `retry`, which [every zone](configuration.md#zones) takes. A key that is not here is an error. Adding a provider: see [CONTRIBUTING](../../CONTRIBUTING.md). After each update, the name's records are read back from the provider: records other than those written are a failed update, which the zone's `retry` runs again.\n\n");
+    out.push_str("\n\nA zone's `provider` is one of these. Its other keys are the provider's keys below, plus `debounce` and `retry`, which [every zone](configuration.md#zones) takes. Any other key is an error. After each update, ipv6ddns reads the name's records back from the provider: if they differ from what it wrote, the update counts as failed and is retried after the zone's `retry`. To add a provider, see [CONTRIBUTING](../../CONTRIBUTING.md).\n\n");
     let kinds = schema.root["properties"]["zones"]["additionalProperties"]["oneOf"]
         .as_array()
         .cloned()

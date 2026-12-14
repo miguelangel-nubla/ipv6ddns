@@ -20,16 +20,16 @@ const TEXT_TTL: u64 = 60;
 /// How many times a change is asked whether it is done, a second apart.
 const WAITS: u32 = 60;
 
-/// Hetzner, by the DNS part of its Cloud API, with a project's token.
+/// Hetzner, through the DNS part of its Cloud API, with a project token.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// A token of the project that has the zone, that can read and write.
+    /// A read-write token of the project that has the zone.
     pub token: Secret,
-    /// The zone the names are of, as `example.com`.
+    /// The zone the names are in, such as `example.com`.
     pub zone: Fqdn,
-    /// The TTL of the records. Without it they get the zone's own, and the TTL of a record
-    /// that is there is left as it is.
+    /// The TTL of the records. Default: new records get the zone's TTL, and existing records keep
+    /// theirs.
     #[serde(default)]
     pub ttl: Option<Span>,
     /// Where the API is: another than Hetzner's only in the tests.
