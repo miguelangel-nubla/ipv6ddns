@@ -93,8 +93,14 @@ const BEFORE: &[(&str, &str)] = &[
     ("push-", ".json"),
     ("names-", ".json"),
     ("challenges-", ".json"),
-    ("homeassistant.state", ""),
-    ("blocklists", ""),
+];
+
+/// And the names of those files that are no pattern: another file that begins as one of them,
+/// as blocklists.txt, is the user's.
+const BEFORE_NAMED: &[&str] = &[
+    "homeassistant.state",
+    "homeassistant.state.lock",
+    "blocklists",
 ];
 
 /// Makes the state folder ready: moves into it what an ipv6ddns of before 0.35 kept beside the
@@ -108,9 +114,13 @@ pub fn prepare_state(config: &Config, folder: &Path) -> Result<Vec<String>, Stri
         if let Ok(entries) = std::fs::read_dir(folder) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if BEFORE.iter().any(|(start, end)| {
-                    name.starts_with(start) && name.ends_with(end) && name.len() >= start.len()
-                }) {
+                if BEFORE_NAMED.contains(&name.as_str())
+                    || BEFORE.iter().any(|(start, end)| {
+                        name.starts_with(start)
+                            && name.ends_with(end)
+                            && name.len() > start.len() + end.len()
+                    })
+                {
                     moving.push(entry.path());
                 }
             }
@@ -185,13 +195,22 @@ fn make_folder(folder: &Path) -> Result<(), String> {
     if folder.is_dir() {
         return Ok(());
     }
+    let failed =
+        |error: std::io::Error| format!("state_dir: {} can't be made: {error}", folder.display());
+    // Those above it as the system makes folders: closed to others, the user ipv6ddns runs as
+    // could not reach the state folder in them.
+    if let Some(above) = folder.parent() {
+        std::fs::create_dir_all(above).map_err(failed)?;
+    }
     let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder
-        .create(folder)
-        .map_err(|error| format!("state_dir: {} can't be made: {error}", folder.display()))
+    match builder.create(folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && folder.is_dir() => {
+            Ok(())
+        }
+        made => made.map_err(failed),
+    }
 }
 
 /// The ports a listener of the configuration opens.
@@ -672,6 +691,8 @@ mod tests {
             "mine/key.pem",
             "cloudflare_token",
             "push-notes.txt",
+            "blocklists.txt",
+            "homeassistant.state.bak",
         ] {
             std::fs::write(folder.join(file), "x").unwrap();
         }
@@ -737,7 +758,13 @@ zones:
             assert!(!folder.join(moved).exists(), "{moved} left");
         }
         // The configuration's own files, and a certificate given, are not ipv6ddns's to move.
-        for stays in ["mine/cert.pem", "cloudflare_token", "push-notes.txt"] {
+        for stays in [
+            "mine/cert.pem",
+            "cloudflare_token",
+            "push-notes.txt",
+            "blocklists.txt",
+            "homeassistant.state.bak",
+        ] {
             assert!(folder.join(stays).exists(), "{stays} moved");
         }
         #[cfg(unix)]
