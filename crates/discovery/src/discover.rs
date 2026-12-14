@@ -462,6 +462,7 @@ mod system {
     use crate::run::{Hosts, Reports};
 
     /// Nothing of this system tells the table yet: it has what is reported to it.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         _: &Settings,
         _: &Reports,

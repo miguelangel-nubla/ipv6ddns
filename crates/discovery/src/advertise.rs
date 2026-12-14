@@ -4,8 +4,9 @@
 //! own beside the link's routers, which say nothing of them.
 //!
 //! What it sends is a router advertisement of the DNR options alone: with a router lifetime
-//! of zero, it is no default router, and with no network, no hop limit and no flag, it changes
-//! nothing else of what the hosts have of the link's routers.
+//! of zero, it is no default router, and with no network and no hop limit, it changes nothing
+//! else of what the hosts have of the link's routers. Its flags of DHCPv6 are the link's
+//! routers' own, which a host takes of the last advertisement it heard.
 //!
 //! It is sent as RFC 4861 has a router send them: three at first, 16 seconds apart, then once
 //! every one to three minutes, and to a host that asks for the routers' advertisements, as one
@@ -13,6 +14,12 @@
 //! A resolver told is used for ten minutes after the last advertisement, and one no longer
 //! told, as when ipv6ddns stops, is sent once more with a lifetime of zero, so the hosts drop
 //! it at once.
+
+// Sent by the NDP worker of Linux and macOS alone: elsewhere, its types are the report's.
+#![cfg_attr(
+    not(any(target_os = "linux", target_vendor = "apple")),
+    allow(dead_code)
+)]
 
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher, Hasher};
