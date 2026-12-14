@@ -10,24 +10,15 @@ updates:
     commit-message:
       prefix: fix
       include: scope
+    # One pull request a week for every minor and patch update, one CI run and one review. A
+    # major update comes on its own, as it may need a change of the code.
     groups:
-      aws:
+      cargo:
         patterns:
-          - aws-*
-      hickory:
-        patterns:
-          - hickory-*
-      # Each of these names the others' versions.
-      tls:
-        patterns:
-          - rustls*
-          - tokio-rustls
-          - quinn*
-          - instant-acme
-      netlink:
-        patterns:
-          - netlink-*
-          - rtnetlink
+          - '*'
+        update-types:
+          - minor
+          - patch
   - package-ecosystem: github-actions
     directory: /
     schedule:
