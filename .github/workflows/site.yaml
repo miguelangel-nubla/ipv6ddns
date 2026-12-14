@@ -1,10 +1,16 @@
 name: site
 
+# The website, ipv6ddns.com, is the documentation of the latest release: release.yaml deploys it
+# with each release. main and pull requests get a preview, at main-ipv6ddns-site and
+# pr-<number>-ipv6ddns-site.<account>.workers.dev; a pull request from a fork is built alone, as
+# it has no secrets. By hand it deploys the latest release again, or the ref given: main, for a
+# fix of the docs that cannot wait for the next release, though main may document what is not
+# released yet.
+
 on:
   push:
     branches:
       - main
-      - dev
     paths:
       - docs/**
       - site/**
@@ -17,19 +23,63 @@ on:
       - homeassistant/addon/DOCS.md
       - .github/workflows/site.yaml
   workflow_dispatch:
+    inputs:
+      ref:
+        description: The tag or branch to deploy (empty for the latest release)
+        type: string
+        default: ''
+  workflow_call:
+    inputs:
+      deploy:
+        description: production, from a release
+        type: string
+        default: production
 
 permissions:
   contents: read
 
 concurrency:
-  group: site-${{ github.ref }}
-  cancel-in-progress: true
+  group: site-${{ inputs.deploy || github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   site:
     runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      -
+        # What to build, and where it goes.
+        name: Plan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          DEPLOY: ${{ inputs.deploy }}
+          REF: ${{ inputs.ref }}
+          PR: ${{ github.event.pull_request.number }}
+          FORK: ${{ github.event.pull_request.head.repo.fork }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          ref=$GITHUB_SHA target=
+          if [ "$DEPLOY" = production ]; then
+            target=production
+          elif [ "$EVENT" = workflow_dispatch ]; then
+            ref=${REF:-$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)}
+            target=production
+          elif [ "$EVENT" = pull_request ]; then
+            ref=$HEAD
+            [ "$FORK" = true ] || target=pr-$PR
+          else
+            target=main
+          fi
+          echo "ref=$ref" >>"$GITHUB_OUTPUT"
+          echo "target=$target" >>"$GITHUB_OUTPUT"
+          echo "Building $ref${target:+, for $target}."
+      -
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.plan.outputs.ref }}
+          persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Build
         run: |
@@ -38,14 +88,12 @@ jobs:
           uv pip install --python site/.build/venv/bin/python -r site/requirements.txt
           python3 site/stage.py
           cd site && .build/venv/bin/zensical build --strict --clean
-      # main is the site, at ipv6ddns.com; dev is a preview of the next release's documentation,
-      # at dev-ipv6ddns-site.<account>.workers.dev. A pull request is built, and not deployed.
       - name: Deploy
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+        if: steps.plan.outputs.target != ''
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: 4.173.1
           workingDirectory: site
-          command: ${{ github.ref == 'refs/heads/main' && 'deploy' || 'versions upload --preview-alias dev' }}
+          command: ${{ steps.plan.outputs.target == 'production' && 'deploy' || format('versions upload --preview-alias {0}', steps.plan.outputs.target) }}
