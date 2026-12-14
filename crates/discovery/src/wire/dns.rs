@@ -1,7 +1,7 @@
-//! DNS messages, of RFC 1035, as far as the discovery reads and writes them: a question for
-//! one name, and the address and pointer records of an answer. mDNS, LLMNR and reverse DNS
-//! speak in this shape. hickory-proto reads and writes them: what is here says what the
-//! discovery takes of a message, and how many of its records at most.
+//! DNS messages (RFC 1035), as far as the discovery reads and writes them: a question for one name,
+//! and the address and PTR records of an answer. mDNS, LLMNR and reverse DNS all use this format.
+//! hickory-proto reads and writes them; this module decides what the discovery takes from a
+//! message, and how many records at most.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -14,10 +14,10 @@ pub const TYPE_PTR: u16 = 12;
 pub const TYPE_AAAA: u16 = 28;
 pub const CLASS_IN: u16 = 1;
 
-/// The flag that asks a server to find the answer elsewhere when it doesn't have it.
+/// The recursion-desired flag: asks a server to look up an answer it doesn't have.
 pub const RECURSION_DESIRED: u16 = 0x0100;
 
-/// A message, read.
+/// A parsed message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Message {
     pub id: u16,
@@ -25,9 +25,9 @@ pub struct Message {
     pub opcode: u8,
     pub rcode: u8,
     pub questions: Vec<Question>,
-    /// The records of the answer, and those added to it: not those of the authority.
+    /// The answer and additional records, not the authority ones.
     pub records: Vec<Record>,
-    /// How many records the answer section says it has.
+    /// How many records the answer section claims.
     pub answers: u16,
 }
 
@@ -40,13 +40,13 @@ pub struct Question {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
-    /// In lower case, without the dot at its end.
+    /// In lower case, without the trailing dot.
     pub name: String,
-    /// Its first label as it was said: in its own case, of UTF-8, as a service's instance is
-    /// named, as `Living Room`. A character that is a dot or a control is read as `?`.
+    /// Its first label as received: in its own case, as UTF-8, such as a service instance name like
+    /// `Living Room`. A dot or control character becomes `?`.
     pub label: String,
     pub kind: u16,
-    /// Without the bit mDNS sets in it, which says the record replaces what was cached.
+    /// Without mDNS's cache-flush bit, which says the record replaces cached ones.
     pub class: u16,
     pub ttl: u32,
     pub data: Data,
@@ -57,27 +57,27 @@ pub enum Data {
     A(Ipv4Addr),
     Aaaa(Ipv6Addr),
     Ptr(String),
-    /// Of a name that is another's alias: that other name.
+    /// For an alias: the target name.
     Cname(String),
-    /// A service's: the name of the host that offers it, in lower case, without the dot at its
-    /// end, and its port.
+    /// A service's: the name of the host offering it, in lower case, without the trailing dot, and
+    /// its port.
     Srv {
         target: String,
         port: u16,
     },
-    /// A service's text: its strings, each as it was said, as `key=value`.
+    /// A service's text: its strings as received, such as `key=value`.
     Txt(Vec<Vec<u8>>),
-    /// Of any other type.
+    /// Any other type.
     Other,
 }
 
 impl Message {
-    /// Reads a message, and at most `most` of its records. Nothing is taken from one that is
-    /// wrong anywhere: a message cut short, a name that loops.
+    /// Parses a message, and at most `most` of its records. Nothing is taken from one that is
+    /// malformed anywhere: truncated, or with a name that loops.
     ///
-    /// It is read record by record, and not as hickory reads a message: that refuses the whole
-    /// of one with a record of no data, which responders send as a service's text of no string
-    /// (RFC 6763 6.1), and which is read here as that.
+    /// It is parsed record by record, not the way hickory parses a message: hickory rejects a whole
+    /// message with an empty-data record, which responders send as a service's empty text (RFC 6763
+    /// 6.1), and which is accepted here as such.
     pub fn parse(packet: &[u8], most: usize) -> Option<Self> {
         let mut decoder = BinDecoder::new(packet);
         let Header { metadata, counts } = Header::read(&mut decoder).ok()?;
@@ -138,9 +138,8 @@ impl Message {
     }
 }
 
-/// A name as text: its labels joined by dots, in lower case. A byte of a label that is a dot,
-/// or neither printable ASCII nor a space, is read as `?`, so that a label is never taken for
-/// two.
+/// A name as text: its labels joined by dots, in lower case. A label byte that is a dot, or neither
+/// printable ASCII nor a space, becomes `?`, so one label can never be read as two.
 fn text(name: &Name) -> String {
     let mut text = String::new();
     for label in name.iter() {
@@ -158,7 +157,7 @@ fn text(name: &Name) -> String {
     text
 }
 
-/// The first label of a name as it was said: of UTF-8, in its own case.
+/// The first label of a name as received: UTF-8, in its own case.
 fn label(name: &Name) -> String {
     name.iter()
         .next()
@@ -171,8 +170,8 @@ fn label(name: &Name) -> String {
         .unwrap_or_default()
 }
 
-/// A question for one name, as a message: none for a name that can't be written, as one with
-/// a label of more than 63 bytes.
+/// A question for one name, as a message: none for a name that can't be encoded, such as one with a
+/// label longer than 63 bytes.
 pub fn query(id: u16, name: &str, kind: u16, flags: u16) -> Option<Vec<u8>> {
     let mut name = Name::from_ascii(name).ok()?;
     name.set_fqdn(true);
@@ -182,7 +181,7 @@ pub fn query(id: u16, name: &str, kind: u16, flags: u16) -> Option<Vec<u8>> {
     message.to_vec().ok()
 }
 
-/// The name whose pointer record tells the name of an address: `5.1.168.192.in-addr.arpa`.
+/// The name whose PTR record gives an address's name: `5.1.168.192.in-addr.arpa`.
 pub fn reverse_name(ip: IpAddr) -> String {
     match ip {
         IpAddr::V4(v4) => {
@@ -200,13 +199,13 @@ pub fn reverse_name(ip: IpAddr) -> String {
     }
 }
 
-/// The address a reverse name is of: none for any other name, a service's among them.
+/// The address a reverse name refers to: none for any other name, including a service's.
 pub fn reverse_address(name: &str) -> Option<IpAddr> {
     if let Some(rest) = name.strip_suffix(".in-addr.arpa") {
         let parts: Vec<u8> = rest
             .split('.')
             .map(|part| {
-                // As a number is written: `01` is no part of an address.
+                // In canonical number form: `01` is not part of an address.
                 (part.len() <= 3 && (part == "0" || !part.starts_with('0')))
                     .then(|| part.parse().ok())
                     .flatten()
@@ -234,7 +233,7 @@ pub fn reverse_address(name: &str) -> Option<IpAddr> {
 
 #[cfg(test)]
 pub(crate) mod testing {
-    //! Messages for the tests, written as a server would.
+    //! Messages for the tests, as a server would write them.
 
     use super::*;
 
@@ -458,7 +457,7 @@ mod tests {
         looping.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 1, 2, 3, 4]);
         assert_eq!(Message::parse(&looping, 8), None);
 
-        // An address of three bytes.
+        // A three-byte address.
         let mut short = good.clone();
         let at = short.len() - 5;
         short[at] = 3;
@@ -468,7 +467,7 @@ mod tests {
 
     #[test]
     fn a_record_of_no_data_is_read_with_the_others() {
-        // A service's text of no string, which responders send (RFC 6763 6.1), and an address.
+        // A service's empty text, which responders send (RFC 6763 6.1), and an address.
         let packet = response(
             0,
             &[

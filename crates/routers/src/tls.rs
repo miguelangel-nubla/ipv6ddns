@@ -1,5 +1,5 @@
-//! TLS to a router: with a certificate the system trusts, or with the one certificate whose
-//! fingerprint is pinned, as a router's own, which nobody signed.
+//! TLS to a router: with a certificate the system trusts, or with a single pinned certificate, such
+//! as a router's own self-signed one.
 
 use std::sync::Arc;
 
@@ -10,11 +10,11 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
 use rustls_platform_verifier::BuilderVerifierExt;
 
-/// The SHA-256 of a certificate.
+/// The SHA-256 hash of a certificate.
 pub type Fingerprint = [u8; 32];
 
-/// Reads a fingerprint as `openssl x509 -fingerprint -sha256` prints it: 64 hex digits, with
-/// colons between the bytes or without.
+/// Parses a fingerprint as `openssl x509 -fingerprint -sha256` prints it: 64 hex digits, with or
+/// without colons between the bytes.
 pub fn fingerprint(text: &str) -> Result<Fingerprint, String> {
     let digits: Vec<u8> = text
         .trim()
@@ -47,8 +47,7 @@ pub fn of(certificate: &[u8]) -> Fingerprint {
     bytes
 }
 
-/// Takes the certificate of the pinned fingerprint, whatever its names and its dates, and no
-/// other.
+/// Accepts the certificate with the pinned fingerprint, whatever its names and dates, and no other.
 #[derive(Debug)]
 struct Pinned {
     fingerprint: Fingerprint,
@@ -102,12 +101,12 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
-/// How a client checks a server, as the system trusts certificates: the same for every client,
-/// made once.
+/// How a client verifies a server using the certificates the system trusts. Built once and shared
+/// by every client.
 ///
-/// A system that trusts none, as a router or a container without its bundle of certificates,
-/// is said once in the log, and the program runs all the same: a server of HTTPS is then
-/// believed by none, and each request to one fails, but nothing else does.
+/// A system that trusts no certificates, such as a router or a container without a CA bundle, is
+/// logged once and the program keeps running. Every HTTPS request then fails, but nothing else
+/// does.
 pub fn trusted() -> Arc<ClientConfig> {
     static TRUSTED: std::sync::OnceLock<Arc<ClientConfig>> = std::sync::OnceLock::new();
     Arc::clone(TRUSTED.get_or_init(|| match client(None) {
@@ -120,23 +119,24 @@ pub fn trusted() -> Arc<ClientConfig> {
                 .map(|builder| builder.with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth());
             match config {
                 Ok(config) => Arc::new(config),
-                // The provider's own versions are always there: a config is always made.
+                // The provider's own protocol versions are always available, so building a config
+                // can't fail.
                 Err(_) => Arc::new(ClientConfig::builder().with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth()),
             }
         }
     }))
 }
 
-/// The same, for a client of HTTP: with the protocols it offers, HTTP/2 first.
+/// The same, for an HTTP client: offering HTTP/2 first.
 pub fn for_http() -> ClientConfig {
     let mut config = (*trusted()).clone();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     config
 }
 
-/// How a client checks the server it speaks with, for a connection made again and again: by the
-/// pinned fingerprint, or else as the system trusts certificates, with the config made once and
-/// shared, as reading the system's certificates for each connection churns the heap.
+/// How a client verifies a server it connects to repeatedly: by the pinned fingerprint, or else by
+/// the system's trusted certificates. The config is built once and shared, because reading the
+/// system's certificates for each connection churns the heap.
 pub fn verifying(pinned: Option<Fingerprint>) -> Result<Arc<ClientConfig>, String> {
     match pinned {
         Some(_) => client(pinned),
@@ -144,8 +144,8 @@ pub fn verifying(pinned: Option<Fingerprint>) -> Result<Arc<ClientConfig>, Strin
     }
 }
 
-/// How a client checks the server it speaks with: by the pinned fingerprint, or else as the
-/// system trusts certificates.
+/// How a client verifies a server: by the pinned fingerprint, or else by the system's trusted
+/// certificates.
 pub fn client(pinned: Option<Fingerprint>) -> Result<Arc<ClientConfig>, String> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
@@ -164,7 +164,7 @@ pub fn client(pinned: Option<Fingerprint>) -> Result<Arc<ClientConfig>, String> 
             .map_err(|error| format!("the certificates the system trusts can't be read: {error}"))?
             .with_no_client_auth(),
     };
-    // A session taken up again is not checked again: each one is checked.
+    // A resumed session isn't checked again, so every session is checked in full.
     config.resumption = Resumption::disabled();
     Ok(Arc::new(config))
 }

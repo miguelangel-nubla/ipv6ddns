@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use hickory_proto::serialize::txt::Parser;
 
-/// Reads the records of a zone, or with no zone those of a resolver, whose names are written
-/// in full. What is wrong is said with the line it is in.
+/// Reads a zone's records, or with no zone a resolver's, whose names are written in full. Each
+/// error names the line it is in.
 ///
-/// - A name is of the zone: relative to it, or in full within it.
-/// - A record without a TTL has `ttl`.
-/// - An SOA is the resolver's to make, and a name with a CNAME has nothing else.
+/// - A name belongs to the zone: relative to it, or in full within it.
+/// - A record without a TTL gets `ttl`.
+/// - The SOA is the resolver's to make, and a name with a CNAME has nothing else.
 pub fn parse(
     lines: &[String],
     zone: Option<&Name>,
@@ -26,7 +26,7 @@ pub fn parse(
                     .into(),
             ));
         }
-        // A directive of a zone file, as one that reads another file, is no record.
+        // A zone-file directive, such as one that includes another file, is not a record.
         if text.starts_with('$') {
             return Err(wrong(
                 "a line that starts with $ is a directive of a zone file, and no record".into(),
@@ -42,8 +42,8 @@ pub fn parse(
         let parsed = Parser::new(format!("$TTL {ttl}\n{text}\n"), None, Some(origin.clone()))
             .parse()
             .map_err(|error| wrong(format!("it is not a record: {error}. Write a name, a type and its data, as printer A 192.168.1.20")))?;
-        // With no zone, a name written relative would be taken as of the root: read again
-        // with another origin, the record would differ.
+        // With no zone, a relative name would be taken as under the root: read again with another
+        // origin, the record would differ.
         if zone.is_none() {
             let elsewhere = Name::from_ascii("relative.invalid.").ok();
             let again = Parser::new(format!("$TTL {ttl}\n{text}\n"), None, elsewhere).parse();

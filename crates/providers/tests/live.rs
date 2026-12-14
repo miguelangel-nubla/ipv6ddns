@@ -1,7 +1,6 @@
-//! Each provider against its real server, which `tools/live-providers.sh` starts in a
-//! container: the provider writes, and the server's own DNS is asked what it answers. A
-//! provider whose settings are not in the environment has no server, and its test does
-//! nothing.
+//! Each provider against its real server, which `tools/live-providers.sh` starts in a container:
+//! the provider writes, and the server's own DNS is queried for what it answers. A provider whose
+//! settings aren't in the environment has no server, and its test does nothing.
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
@@ -16,8 +15,8 @@ use tokio::net::UdpSocket;
 use tokio::time::{Instant, sleep, timeout};
 use values::Fqdn;
 
-/// The settings of a provider, of `IPV6DDNS_LIVE_<NAME>`, and where its server answers DNS,
-/// of `IPV6DDNS_LIVE_<NAME>_DNS`.
+/// A provider's settings, from `IPV6DDNS_LIVE_<NAME>`, and where its server answers DNS, from
+/// `IPV6DDNS_LIVE_<NAME>_DNS`.
 fn server(variable: &str) -> Option<(Value, SocketAddr)> {
     let variable = format!("IPV6DDNS_LIVE_{}", variable.to_uppercase());
     let Ok(text) = std::env::var(&variable) else {
@@ -33,7 +32,7 @@ fn server(variable: &str) -> Option<(Value, SocketAddr)> {
     Some((serde_json::from_str(&text).unwrap(), dns))
 }
 
-/// The addresses the server answers for a name, over both types.
+/// The addresses the server answers for a name, over both record types.
 async fn answers(dns: SocketAddr, name: &Fqdn) -> BTreeSet<IpAddr> {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let mut found = BTreeSet::new();
@@ -64,8 +63,8 @@ async fn answers(dns: SocketAddr, name: &Fqdn) -> BTreeSet<IpAddr> {
     found
 }
 
-/// Waits until the server answers exactly these addresses for the name: a server may take a
-/// moment to serve what it was told.
+/// Waits until the server answers exactly these addresses for the name, since a server may take a
+/// moment to serve what it was sent.
 async fn until_answers(dns: SocketAddr, name: &Fqdn, wanted: &[&str]) {
     let wanted: BTreeSet<IpAddr> = wanted.iter().map(|a| a.parse().unwrap()).collect();
     let end = Instant::now() + Duration::from_secs(15);
@@ -86,14 +85,14 @@ fn addresses(list: &[&str]) -> Values {
     Values::Addresses(list.iter().map(|a| a.parse().unwrap()).collect())
 }
 
-/// What every provider does: it makes a name's records exactly the addresses, and leaves
-/// what is another's.
+/// What every provider must do: make a name's records exactly the addresses, and leave everyone
+/// else's records alone.
 async fn keeps_a_name(provider: &str) {
     keeps_a_name_of(provider, provider).await;
 }
 
-/// The same, of the server whose settings are in the variable of another name than the
-/// provider's: a second way of reaching one.
+/// The same, for a server whose settings are in a variable not named after the provider: a second
+/// way of reaching one.
 async fn keeps_a_name_of(provider: &str, variable: &str) {
     let Some((settings, dns)) = server(variable) else {
         return;
@@ -105,7 +104,7 @@ async fn keeps_a_name_of(provider: &str, variable: &str) {
     let zone = server.zone().await.unwrap();
     let name = zone.child("live").unwrap();
     let other = zone.child("other").unwrap();
-    // What the script put there, which is none of an update's.
+    // Records the setup script created, which aren't the update's.
     until_answers(dns, &other, &["2001:db8::f"]).await;
 
     server
@@ -124,7 +123,7 @@ async fn keeps_a_name_of(provider: &str, variable: &str) {
         .unwrap();
     until_answers(dns, &name, &["2001:db8:1::1", "2001:db8:1::2", "192.0.2.1"]).await;
 
-    // The same again changes nothing, and no IPv4 address removes that one alone.
+    // The same update again changes nothing, and having no IPv4 address removes only that one.
     server
         .set(
             &name,
@@ -166,7 +165,7 @@ async fn mikrotik_over_tls() {
 #[tokio::test]
 async fn openwrt() {
     keeps_a_name("openwrt").await;
-    // The router is the same host by each of its keys, of whichever kind.
+    // The router is the same host whichever of its keys it shows.
     let (Some((settings, _)), Ok(keys)) = (
         server("openwrt"),
         std::env::var("IPV6DDNS_LIVE_OPENWRT_HOST_KEYS"),

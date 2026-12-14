@@ -1,4 +1,4 @@
-//! The kernel's links, addresses and neighbors, as it tells them: once whole, and then every
+//! The kernel's links, addresses and neighbors, as it reports them: a full dump once, then every
 //! change, over one netlink subscription.
 
 use std::io;
@@ -19,16 +19,15 @@ use tokio::sync::mpsc;
 use crate::Mac;
 use crate::links::Change;
 
-/// The kernel counts a neighbor's times in these parts of a second.
+/// The kernel counts a neighbor's times in these fractions of a second.
 const TICKS: u32 = 100;
 
-/// Tells every link, address and neighbor the kernel has, [`Change::Whole`] once it told them
-/// all, and then each change, until the
-/// receiver is dropped. It returns with an error when the kernel can't be asked, or stops
-/// telling.
+/// Reports every link, address and neighbor the kernel has, then [`Change::Whole`], then each
+/// change, until the receiver is dropped. Returns an error when the kernel can't be queried, or
+/// stops reporting.
 pub async fn watch_links(changes: mpsc::Sender<Change>) -> io::Result<()> {
-    // Subscribed before it asks, so that nothing changes unseen between the two. What both tell
-    // is told twice, which changes nothing.
+    // Subscribed before dumping, so that nothing changes unseen in between. Whatever both report is
+    // reported twice, which changes nothing.
     let groups = [
         MulticastGroup::Link,
         MulticastGroup::Ipv4Ifaddr,
@@ -75,9 +74,8 @@ pub async fn watch_links(changes: mpsc::Sender<Change>) -> io::Result<()> {
     ))
 }
 
-/// The change a message of the subscription tells. An error when the kernel dropped some for
-/// want of room, so that everything is read again from nothing: what was dropped is not told
-/// again.
+/// The change a subscription message reports. An error when the kernel dropped some for lack of
+/// buffer space, so everything is re-read from scratch: what was dropped is not sent again.
 fn told(payload: NetlinkPayload<RouteNetlinkMessage>) -> io::Result<Option<Change>> {
     let message = match payload {
         NetlinkPayload::InnerMessage(message) => message,
@@ -89,7 +87,7 @@ fn told(payload: NetlinkPayload<RouteNetlinkMessage>) -> io::Result<Option<Chang
         _ => return Ok(None),
     };
     Ok(match message {
-        // A bridge tells its ports' coming and going in its own family: the device stays.
+        // A bridge reports its ports joining and leaving in its own family: the device stays.
         RouteNetlinkMessage::NewLink(link) | RouteNetlinkMessage::DelLink(link)
             if link.header.interface_family != AddressFamily::Unspec =>
         {
@@ -138,13 +136,13 @@ fn link_change(link: &LinkMessage) -> Change {
         index: link.header.index,
         name,
         mac,
-        // Up, and with a carrier: an interface with nothing plugged in has no neighbors.
+        // Up, and with carrier: an interface with nothing plugged in has no neighbors.
         up: flags.contains(LinkFlags::Up) && flags.contains(LinkFlags::Running),
         loopback: flags.contains(LinkFlags::Loopback),
     }
 }
 
-/// The address the interface has: of a link between two points, its own end.
+/// The interface's address: on a point-to-point link, its own end.
 fn address_ip(address: &AddressMessage) -> Option<IpAddr> {
     let mut local = None;
     let mut other = None;
@@ -160,7 +158,7 @@ fn address_ip(address: &AddressMessage) -> Option<IpAddr> {
 
 fn address_change(address: &AddressMessage) -> Option<Change> {
     let ip = address_ip(address)?;
-    // The flags that don't fit the header's byte come as an attribute, with those that do.
+    // Flags that don't fit the header's byte come as an attribute, along with those that do.
     let flags = address
         .attributes
         .iter()
@@ -173,16 +171,16 @@ fn address_change(address: &AddressMessage) -> Option<Change> {
         index: address.header.index,
         ip,
         prefix_len: address.header.prefix_len,
-        // One whose check for a duplicate failed is never the interface's to use.
+        // One that failed duplicate address detection is never usable by the interface.
         tentative: flags.intersects(AddressFlags::Tentative | AddressFlags::Dadfailed),
-        // Of an IPv6 address, the bit that says secondary of an IPv4 one says temporary.
+        // For an IPv6 address, the bit that means secondary for IPv4 means temporary.
         temporary: ip.is_ipv6() && flags.contains(AddressFlags::Secondary),
     })
 }
 
 fn neighbor_change(neighbor: &NeighbourMessage) -> Option<Change> {
-    // Those the kernel reached: not one it is still asking for, nor one that failed, nor a
-    // group's, which has no host.
+    // Those the kernel has reached: not one it is still resolving, nor one that failed, nor a
+    // multicast one, which has no host.
     let current = matches!(
         neighbor.header.state,
         NeighbourState::Reachable
@@ -212,7 +210,7 @@ fn neighbor_change(neighbor: &NeighbourMessage) -> Option<Change> {
             _ => {}
         }
     }
-    // When the kernel last had word of the host: a table lists an entry long after.
+    // When the kernel last heard from the host: a table keeps listing an entry long afterwards.
     let age = match (fixed, confirmed) {
         (true, _) | (false, None) => Duration::ZERO,
         (false, Some(ticks)) => Duration::from_millis(u64::from(ticks) * 1000 / u64::from(TICKS)),

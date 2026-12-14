@@ -1,15 +1,14 @@
-//! What the table had, kept in a file, so that a start finds again what the one before it had
-//! found: the addresses of each host, each way it was seen and when it last was, and the names,
-//! with what said each and until when.
+//! Saves the table to a file, so that the next start finds what this one found: each host's
+//! addresses, each way each was seen and when last, and the names, with their sources and expiry.
 //!
-//! The file has the times by the clock of the wall, so what is left of each lifetime is told
-//! again at the start, after however long the stop lasted: what would have expired meanwhile
-//! is not taken, and what is taken expires when it would have, unless it is seen again. An
-//! address that hasn't been seen for most of its lifetime is asked for, as any other.
+//! The file stores wall-clock times, so the remaining lifetimes are recomputed at start, however
+//! long ipv6ddns was stopped: what would have expired meanwhile is dropped, and what is restored
+//! expires when it would have, unless seen again. An address not seen for most of its lifetime is
+//! probed like any other.
 //!
-//! An address of an IPv6 network waits until the table knows that network, from a router's
-//! advertisement, a plugin or this machine's own addresses: a network that changed while
-//! ipv6ddns was stopped is never known again, and its old addresses expire unseen.
+//! An address in an IPv6 network waits until the table knows that network, from a router
+//! advertisement, a plugin or this machine's own addresses: a network that changed while ipv6ddns
+//! was stopped never comes back, and its old addresses expire unseen.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -25,21 +24,21 @@ use crate::model::{
 use crate::table::Table;
 use crate::{HostName, Mac};
 
-/// The version of the file's shape: a file of another is passed over.
+/// The file format version: a file with another version is ignored.
 const VERSION: u32 = 1;
 
-/// The largest file read: the table's most addresses, each with a few records, and its most
-/// names, fit in it many times over.
+/// The largest file read: the table's maximum addresses, each with a few records, and its maximum
+/// names, fit many times over.
 const LARGEST: u64 = 256 << 20;
 
-/// What the table had, by the clock of this run.
+/// What the table had, on this run's clock.
 #[derive(Default, Debug)]
 pub(crate) struct Memory {
     pub addresses: Vec<Seen>,
     pub names: Vec<Named>,
 }
 
-/// One way an address was seen, and when it last was.
+/// One way an address was seen, and when last.
 #[derive(Clone, Debug)]
 pub(crate) struct Seen {
     pub mac: Mac,
@@ -60,9 +59,9 @@ pub(crate) struct Named {
 #[derive(Serialize, Deserialize)]
 struct File {
     version: u32,
-    /// When it was written: milliseconds since 1970, by the clock of the wall. A start whose
-    /// clock is behind it, as one before the time is synchronized, reads the file as written
-    /// now: what is in it lasts what was left of it, and no longer.
+    /// When it was written: milliseconds since 1970, wall clock. A start whose clock is behind
+    /// that, such as before time sync, treats the file as written now: its contents last what they
+    /// had left, and no longer.
     #[serde(default)]
     written: u64,
     #[serde(default)]
@@ -76,7 +75,7 @@ struct FileSeen {
     mac: String,
     ip: IpAddr,
     origin: FileOrigin,
-    /// Milliseconds since 1970, by the clock of the wall.
+    /// Milliseconds since 1970, wall clock.
     last_seen: u64,
 }
 
@@ -88,7 +87,7 @@ struct FileNamed {
     address: Option<IpAddr>,
     name: String,
     origin: FileNameOrigin,
-    /// Milliseconds since 1970, by the clock of the wall.
+    /// Milliseconds since 1970, wall clock.
     expires: u64,
 }
 
@@ -154,7 +153,7 @@ fn listing(name: &str) -> Option<Listing> {
 }
 
 impl FileOrigin {
-    /// None, of this machine's own: the system tells them again at once.
+    /// None for this machine's own: the system reports them again at once.
     fn of(origin: &Origin) -> Option<Self> {
         Some(match origin {
             Origin::Protocol { protocol, way, on } => Self::Protocol {
@@ -224,7 +223,7 @@ impl FileNameOrigin {
     }
 }
 
-/// The clock of the wall now, in milliseconds since 1970.
+/// The current wall-clock time, in milliseconds since 1970.
 pub(crate) fn wall_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -237,7 +236,7 @@ fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// The instant `at` by the clock of the wall, `now` being `wall` there.
+/// The wall-clock time of instant `at`, given that `now` is `wall`.
 fn to_wall(at: Instant, now: Instant, wall: u64) -> u64 {
     if at <= now {
         wall.saturating_sub(millis(now - at))
@@ -246,8 +245,8 @@ fn to_wall(at: Instant, now: Instant, wall: u64) -> u64 {
     }
 }
 
-/// The time `at` of the clock of the wall as an instant, `now` being `wall` there: none, of one
-/// so long before that the clock of this run can't say it.
+/// Wall-clock time `at` as an instant, given that `now` is `wall`: none if so long ago that this
+/// run's clock can't represent it.
 fn from_wall(at: u64, now: Instant, wall: u64) -> Option<Instant> {
     if at <= wall {
         now.checked_sub(Duration::from_millis(wall - at))
@@ -257,7 +256,7 @@ fn from_wall(at: u64, now: Instant, wall: u64) -> Option<Instant> {
 }
 
 impl Memory {
-    /// The file's text: `now` is `wall` by the clock of the wall.
+    /// The file's text, given that `now` is wall-clock `wall`.
     pub(crate) fn to_text(&self, now: Instant, wall: u64) -> String {
         let file = File {
             version: VERSION,
@@ -292,12 +291,12 @@ impl Memory {
                 })
                 .collect(),
         };
-        // Nothing in it can fail to be written.
+        // Nothing in it can fail to serialize.
         serde_json::to_string(&file).unwrap_or_default()
     }
 
-    /// What a file's text has, by the clock of this run: `now` is `wall` by the clock of the
-    /// wall. What can't be read, as a protocol of a later version, is passed over, and counted.
+    /// A file's contents, on this run's clock, given that `now` is wall-clock `wall`. Entries that
+    /// can't be read, such as a protocol from a later version, are skipped and counted.
     pub(crate) fn from_text(text: &str, now: Instant, wall: u64) -> Result<(Self, usize), String> {
         let file: File = serde_json::from_str(text).map_err(|error| error.to_string())?;
         if file.version != VERSION {
@@ -306,8 +305,8 @@ impl Memory {
                 file.version
             ));
         }
-        // The file can't have been written after the start: a clock behind the newest time
-        // it has is taken as at that time.
+        // The file can't have been written after the start: a clock behind its newest time is taken
+        // to be at that time.
         let newest = file
             .addresses
             .iter()
@@ -353,7 +352,7 @@ impl Memory {
     }
 }
 
-/// Reads the file: none, when there is none.
+/// Reads the file: none if there is none.
 pub(crate) fn read(file: &Path) -> Result<Option<String>, String> {
     use std::io::Read;
     let opened = match std::fs::File::open(file) {
@@ -373,7 +372,7 @@ pub(crate) fn read(file: &Path) -> Result<Option<String>, String> {
     Ok(Some(text))
 }
 
-/// Writes the file whole, or not at all: beside it first, and then in its place. No one else
+/// Writes the file atomically: to a temporary file beside it, then renamed into place. Nobody else
 /// reads it.
 pub(crate) fn write(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
@@ -387,22 +386,22 @@ pub(crate) fn write(file: &Path, text: &str) -> std::io::Result<()> {
         written.sync_all()
     });
     let result = written.and_then(|()| std::fs::rename(&beside, file));
-    // What failed leaves nothing beside.
+    // A failure leaves no temporary file behind.
     if result.is_err() {
         let _ = std::fs::remove_file(&beside);
     }
     result
 }
 
-/// What a start takes again: the names at once, and the addresses as their networks are known.
+/// What a start restores: the names at once, and the addresses as their networks become known.
 #[derive(Default)]
 pub(crate) struct Restore {
     waiting: Vec<Seen>,
 }
 
 impl Restore {
-    /// Gives the table the names that have not expired, and the addresses that need no network
-    /// to be known; the others wait for [`Restore::release`].
+    /// Gives the table the unexpired names, and the addresses that need no known network; the rest
+    /// wait for [`Restore::release`].
     pub(crate) fn start(memory: Memory, table: &mut Table, now: Instant) -> (Self, Effects) {
         let mut effects = Effects::default();
         for named in memory.names {
@@ -433,8 +432,8 @@ impl Restore {
         (restore, effects)
     }
 
-    /// Gives the table the addresses whose network it knows now, and drops those that expired
-    /// while they waited.
+    /// Gives the table the addresses whose network it now knows, and drops those that expired while
+    /// waiting.
     pub(crate) fn release(&mut self, table: &mut Table, now: Instant) -> Effects {
         let mut effects = Effects::default();
         if self.waiting.is_empty() {
@@ -474,8 +473,8 @@ impl Restore {
         self.waiting.is_empty()
     }
 
-    /// What a write of the file keeps: the table's, and the addresses that still wait for their
-    /// network, or a stop before the network is known would lose them.
+    /// What a file write keeps: the table's contents, plus addresses still waiting for their
+    /// network, which a stop before the network is known would otherwise lose.
     pub(crate) fn kept(&self, table: &Table) -> Memory {
         let mut memory = table.memory();
         memory.addresses.extend(self.waiting.iter().cloned());
@@ -555,7 +554,7 @@ mod tests {
             .collect()
     }
 
-    /// The table's memory through the file and back, `later` after it was written.
+    /// The table saved to the file and restored, `later` after writing.
     fn again(table: &Table, now: Instant, later: Duration) -> Memory {
         let wall = 1_800_000_000_000;
         let text = table.memory().to_text(now, wall);
@@ -614,7 +613,7 @@ mod tests {
         let (mut restore, _) = Restore::start(memory, &mut after, then);
         assert!(after.snapshot().hosts.is_empty(), "no network is known yet");
 
-        // The network of the first is advertised; the second's changed while it was stopped.
+        // The first one's network is advertised; the second's changed while stopped.
         advertise(&mut after, "2001:db8:1::/64", then);
         restore.release(&mut after, then);
         let snapshot = after.snapshot();
@@ -622,7 +621,7 @@ mod tests {
         assert!(!snapshot.hosts.contains_key(&mac(3)));
         assert!(!restore.is_empty());
 
-        // Never advertised again, it is dropped once its lifetime is over.
+        // Never advertised again, it is dropped when its lifetime is over.
         restore.release(&mut after, now + HOUR);
         assert!(restore.is_empty());
     }
@@ -652,7 +651,7 @@ mod tests {
         let wall = 1_800_000_000_000;
         let text = before.memory().to_text(now, wall);
 
-        // A start a minute later, whose clock is still at 1970: as if written at the start.
+        // A start a minute later, whose clock still says 1970: as if written at the start.
         let then = now + Duration::from_secs(60);
         let (memory, _) = Memory::from_text(&text, then, 1000).unwrap();
         assert_eq!(memory.addresses[0].last_seen, then);

@@ -1,4 +1,4 @@
-//! DigitalOcean, by its API: version 2, with a personal access token.
+//! DigitalOcean, through its API (version 2), with a personal access token.
 
 use std::collections::BTreeSet;
 
@@ -14,11 +14,11 @@ use crate::{Error, Provider, Values};
 
 const API: &str = "https://api.digitalocean.com/v2";
 const DEFAULT_TTL: u64 = 3600;
-/// The least TTL DigitalOcean takes.
+/// The lowest TTL DigitalOcean accepts.
 const LEAST_TTL: u64 = 30;
 /// The TTL of a challenge's TXT records, which are read once and removed.
 const TEXT_TTL: u64 = 60;
-/// How many records a page of a list has, the most DigitalOcean gives.
+/// Records per page of a list: the most DigitalOcean returns.
 const PAGE: u32 = 200;
 
 /// DigitalOcean, through its API (version 2), with a personal access token.
@@ -199,7 +199,7 @@ mod tests {
 
     const TOKEN: &str = "dop_v1_secret";
 
-    /// The records of a domain, as DigitalOcean keeps them, and what was asked of it.
+    /// A domain's records as DigitalOcean keeps them, and the requests made to it.
     #[derive(Default)]
     struct Server {
         next: u64,
@@ -239,7 +239,7 @@ mod tests {
                         })
                         .map(|r| json!({"id": r.0, "type": r.1, "name": r.2, "data": r.3, "ttl": r.4}))
                         .collect();
-                    // Two at a time: a list of more has pages.
+                    // Two per page, so a longer list has several pages.
                     let records: Vec<_> =
                         all.iter().skip((page - 1) * 2).take(2).cloned().collect();
                     let more = all.len() > page * 2;
@@ -331,7 +331,7 @@ mod tests {
             ["nas A 203.0.113.5 300", "nas AAAA 2001:db8::1 300"]
         );
 
-        // The prefix changed: the new address is there before the old one goes.
+        // The prefix changed: the new address is added before the old one is removed.
         server.lock().unwrap().calls.clear();
         ocean
             .set(&name(), &addresses(&["2001:db8:1::1", "203.0.113.5"]))
@@ -342,7 +342,7 @@ mod tests {
             ["POST 2001:db8:1::1", "DELETE 2001:db8::1"]
         );
 
-        // Nothing to do asks nothing but what there is.
+        // Nothing to do sends nothing but the read.
         server.lock().unwrap().calls.clear();
         ocean
             .set(&name(), &addresses(&["2001:db8:1::1", "203.0.113.5"]))
@@ -350,7 +350,7 @@ mod tests {
             .unwrap();
         assert!(server.lock().unwrap().calls.is_empty());
 
-        // The zone itself is written as DigitalOcean names it, and none removes them all.
+        // The zone apex is written as DigitalOcean names it, and an empty set removes all records.
         ocean
             .set(
                 &"example.com".parse().unwrap(),
@@ -441,7 +441,7 @@ mod tests {
             other.to_string(),
             "nas.other.org is not of the zone example.com"
         );
-        // A domain that is not of the token's account.
+        // A domain not in the token's account.
         let mut settings: Settings =
             serde_json::from_value(json!({"token": TOKEN, "zone": "other.org"})).unwrap();
         settings.api = Some(fake.url());

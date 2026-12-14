@@ -1,6 +1,6 @@
-//! Solicitation: the stable IPv6 address of a host, the one made of its MAC, asked for by
-//! name in each network of each link. A host that sends from its privacy addresses alone never
-//! shows its stable one, and no router lists it: asked for it, it answers.
+//! Solicitation: a host's stable IPv6 address, the one derived from its MAC, asked for explicitly
+//! in each network of each link. A host that sends only from its privacy addresses never reveals
+//! its stable one, and no router lists it; but asked for it, it answers.
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv6Addr};
@@ -9,12 +9,11 @@ use crate::links::Link;
 use crate::mac::Mac;
 use crate::model::Interface;
 
-/// How often the addresses are asked for.
+/// How often the addresses are solicited.
 pub const EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Each address to ask for: the MAC's stable address in each /64 that a link has an address
-/// of, other than of the link alone, with the interface to ask on. The link's own addresses
-/// are not asked for.
+/// Each address to solicit: the MAC's stable address in each non-link-local /64 a link has an
+/// address in, with the interface to ask on. The link's own addresses are skipped.
 pub fn targets(links: &[Link], macs: &[Mac]) -> Vec<(Mac, Ipv6Addr, Interface)> {
     let mut targets = Vec::new();
     for link in links {
@@ -64,9 +63,9 @@ pub(crate) mod running {
     use crate::mac::Mac;
     use crate::model::Request;
 
-    /// Asks for the addresses every minute, all of them, and when the links change, those
-    /// alone that the change made: of a new link, a new /64, until `stop`. The questions go
-    /// to `pacer`, which spaces them with those of the table.
+    /// Solicits all the addresses every minute, and, when the links change, only those the change
+    /// introduced (a new link, a new /64), until `stop`. The questions go through `pacer`, which
+    /// spaces them out along with the table's.
     pub(crate) async fn run(
         macs: Vec<Mac>,
         mut links: watch::Receiver<Arc<Vec<Link>>>,
@@ -75,7 +74,7 @@ pub(crate) mod running {
     ) {
         let mut again = interval(EVERY);
         again.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        // The addresses asked for of the links as they were last.
+        // The addresses solicited for the links as they last were.
         let mut asked: HashSet<(Mac, std::net::Ipv6Addr, crate::model::Interface)> = HashSet::new();
         loop {
             let all = tokio::select! {
@@ -86,10 +85,10 @@ pub(crate) mod running {
             let current = Arc::clone(&links.borrow_and_update());
             let now: HashSet<_> = targets(&current, &macs).into_iter().collect();
             for (_, ip, on) in now.iter().filter(|target| all || !asked.contains(*target)) {
-                // To the group the address listens to, as for any address whose MAC is not
-                // known: sent to the address itself, the kernel would have to find its MAC
-                // first, and may lose the question meanwhile. One that has no room now is
-                // asked for at the next minute.
+                // To the address's solicited-node group, as for any address whose MAC is unknown:
+                // sent to the address itself, the kernel would first have to resolve its MAC, and
+                // might lose the question meanwhile. One with no room now is asked at the next
+                // minute.
                 let _ = pacer.try_send(Request::Resolve {
                     ip: (*ip).into(),
                     on: on.clone(),
@@ -135,17 +134,17 @@ pub(crate) mod running {
             tokio::time::sleep(Duration::from_millis(10)).await;
             assert_eq!(drain(&mut rx), ["2001:db8:1:0:211:22ff:fe33:4455"]);
 
-            // A new address of the same /64, as a privacy address: nothing new to ask.
+            // A new address in the same /64, such as a privacy address: nothing new to solicit.
             links_tx.send_replace(link(&["2001:db8:1::1", "2001:db8:1::abcd"]));
             tokio::time::sleep(Duration::from_millis(10)).await;
             assert!(drain(&mut rx).is_empty());
 
-            // A new /64: its address alone.
+            // A new /64: only its address.
             links_tx.send_replace(link(&["2001:db8:1::1", "2001:db8:2::1"]));
             tokio::time::sleep(Duration::from_millis(10)).await;
             assert_eq!(drain(&mut rx), ["2001:db8:2:0:211:22ff:fe33:4455"]);
 
-            // The minute asks for all.
+            // The minute solicits all.
             tokio::time::sleep(super::EVERY).await;
             assert_eq!(
                 drain(&mut rx),

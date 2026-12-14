@@ -1,7 +1,7 @@
-//! The configurations that ship, each read as the program reads it: the packages', the
-//! example of the archives, and the starting one of Home Assistant's app.
+//! Loads every configuration we ship, as the program would: the packages' one, the release
+//! archives' example, and the Home Assistant app's starting configuration.
 
-// Helpers of tests, outside a test function, where clippy.toml already allows it.
+// Test helpers may unwrap too: clippy.toml allows it only inside test functions.
 #![allow(clippy::unwrap_used)]
 
 use config::{Sources, load};

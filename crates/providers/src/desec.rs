@@ -1,4 +1,4 @@
-//! deSEC, by its API: version 1, with a token.
+//! deSEC, through its API (version 1), with a token.
 
 use std::collections::BTreeSet;
 
@@ -15,8 +15,8 @@ use crate::records::{canonical, kinds, quoted, relative, unquoted, verify};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://desec.io/api/v1";
-/// The TTL of a challenge's TXT records, which are read once and removed, when the domain
-/// takes one that short.
+/// The TTL of a challenge's TXT records, which are read once and removed, if the domain allows a
+/// TTL that short.
 const TEXT_TTL: u64 = 60;
 
 /// deSEC, through its API (version 1), with a token.
@@ -39,8 +39,8 @@ pub struct Settings {
 pub struct Desec {
     settings: Settings,
     http: Http,
-    /// The least TTL the domain took when it was last said to be over `ttl`, so that it is
-    /// said once.
+    /// The domain's minimum TTL when `ttl` was last found to be below it, so the warning is logged
+    /// once.
     warned: Mutex<Option<u64>>,
 }
 
@@ -92,7 +92,7 @@ impl Desec {
         }
         let mut said = answer.field(&["detail"]);
         if said.is_empty() {
-            // What is wrong in a record is said as JSON of another shape.
+            // Errors in a record come back as JSON of another shape.
             said = String::from_utf8_lossy(&answer.body).into_owned();
         }
         let hint = match answer.status.as_u16() {
@@ -103,7 +103,7 @@ impl Desec {
         Err(answer.refused(&format!("{said}{hint}")))
     }
 
-    /// The least TTL the domain takes: asked at each update, as deSEC may lower it.
+    /// The domain's minimum TTL, fetched on each update since deSEC may lower it.
     async fn least_ttl(&self) -> Result<u64, Error> {
         let zone = &self.settings.zone;
         let domain: Value = self
@@ -123,7 +123,7 @@ impl Desec {
         Ok(least)
     }
 
-    /// The sets of records of the name, of every type.
+    /// The name's record sets, of every type.
     async fn rrsets(&self, sub: &str) -> Result<Vec<Rrset>, Error> {
         self.call(
             Method::GET,
@@ -157,7 +157,7 @@ impl Provider for Desec {
             .rrsets(&sub)
             .await
             .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?;
-        // Every type that differs, in one request: deSEC takes all of it, or none.
+        // Every type that differs goes in one request: deSEC applies all of it, or none.
         let mut changes = Vec::new();
         for (kind, wanted) in kinds(values) {
             let current = has
@@ -191,7 +191,7 @@ impl Provider for Desec {
         self.call(Method::PATCH, "/rrsets/", &[], Some(Value::Array(changes)))
             .await
             .map_err(|e| e.while_doing(format_args!("writing the records of {name}")))?;
-        // Read back: deSEC's API lists what it wrote at once.
+        // Read back: deSEC's API lists what it wrote right away.
         let after = self.rrsets(&sub).await.map_err(|e| {
             e.while_doing(format_args!(
                 "reading the records of {name} after the update"
@@ -261,7 +261,7 @@ mod tests {
                     let sets: Vec<Value> = server
                         .sets
                         .iter()
-                        // As an API that gives more than the name asked would.
+                        // Like an API that returns more than the name asked for.
                         .map(|((sub, kind), (ttl, records))| json!({"subname": sub, "type": kind, "ttl": ttl, "records": records}))
                         .collect();
                     Reply::json(200, json!(sets))
@@ -324,7 +324,7 @@ mod tests {
     async fn it_writes_what_differs_in_one_request() {
         let server = Arc::new(StdMutex::new(Server::default()));
         let fake = serve(&server);
-        // A TTL under the domain's least is raised to it.
+        // A TTL below the domain's minimum is raised to it.
         let desec = provider(&fake, "good", Some("5m"));
         let name: Fqdn = "nas.example.dedyn.io".parse().unwrap();
         server.lock().unwrap().sets.insert(
@@ -345,7 +345,7 @@ mod tests {
         );
         assert_eq!(server.lock().unwrap().writes, 1);
 
-        // Nothing to do writes nothing, and no IPv4 address removes its records alone.
+        // Nothing to do writes nothing, and removing all IPv4 addresses removes only those records.
         desec
             .set(&name, &addresses(&["2001:db8::1", "203.0.113.5"]))
             .await
@@ -357,7 +357,7 @@ mod tests {
             .unwrap();
         assert_eq!(stored(&server).len(), 2);
 
-        // The zone itself, with a text in quotes.
+        // The zone apex, with a quoted text.
         let zone: Fqdn = "example.dedyn.io".parse().unwrap();
         desec
             .set(&zone, &Values::Text(["to\"ken".to_string()].into()))
@@ -408,7 +408,7 @@ mod tests {
             "a refused write changes nothing"
         );
 
-        // A domain that is not of the token's account.
+        // A domain not in the token's account.
         let mut settings: Settings =
             serde_json::from_value(json!({"token": "good", "zone": "another.dedyn.io"})).unwrap();
         settings.api = Some(fake.url());

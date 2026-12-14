@@ -1,16 +1,16 @@
-//! The reference pages, made of the configuration's schema: docs/reference/configuration.md and
-//! docs/reference/providers.md. Their words are the types' doc comments, and the keys' of
-//! the top in the loader's list of them.
+//! The reference pages generated from the configuration's schema:
+//! docs/reference/configuration.md and docs/reference/providers.md. Their text is the types'
+//! doc comments, and for top-level keys, the loader's list of them.
 
 use serde_json::{Map, Value};
 
 const MADE: &str = "<!-- Made of the code by `cargo xtask reference`: edit the configuration's types and their comments, not this page. -->";
 
-/// The schema, and its definitions, which its references point to.
+/// The schema, and the definitions its `$ref`s point to.
 struct Schema {
     root: Value,
-    /// The definitions with a section already, and its heading: another key of the same is
-    /// said to be as that one.
+    /// The definitions that already have a section, with its heading: another key of the same
+    /// type refers to that section.
     shown: std::cell::RefCell<Vec<(String, String)>>,
 }
 
@@ -22,7 +22,7 @@ impl Schema {
         }
     }
 
-    /// The schema a reference points to, or the schema itself.
+    /// The schema a `$ref` points to, or the schema itself.
     fn resolve<'a>(&'a self, schema: &'a Value) -> &'a Value {
         match schema
             .get("$ref")
@@ -34,7 +34,7 @@ impl Schema {
         }
     }
 
-    /// The name of the definition a schema points to.
+    /// The name of the definition a schema's `$ref` points to.
     fn named(schema: &Value) -> Option<&str> {
         schema
             .get("$ref")
@@ -42,7 +42,7 @@ impl Schema {
             .and_then(|reference| reference.strip_prefix("#/$defs/"))
     }
 
-    /// What a key takes, in a few words.
+    /// A short description of what a key takes.
     fn takes(&self, schema: &Value) -> String {
         if let Some(name) = Self::named(schema) {
             let words = match name {
@@ -81,7 +81,7 @@ impl Schema {
                 .join(", ");
         }
         if let Some(Value::Array(each)) = schema.get("oneOf") {
-            // Kinds of a word, as `text`, or of a key, as `challenges:` and what it has.
+            // Variants named by a word, such as `text`, or by a key, such as `challenges:`.
             let mut words = Vec::new();
             for one in each {
                 if let Some(text) = one.get("const").and_then(Value::as_str) {
@@ -109,7 +109,7 @@ impl Schema {
             }
         }
         if let Some(Value::Array(each)) = schema.get("anyOf") {
-            // An option, as serde writes one: the type, or nothing.
+            // An option, as serde writes it: the type, or null.
             let some: Vec<&Value> = each
                 .iter()
                 .filter(|one| one.get("type").and_then(Value::as_str) != Some("null"))
@@ -151,8 +151,7 @@ impl Schema {
         }
     }
 
-    /// The table of an object's keys, and the objects under it, each in a section of its own
-    /// under `level`.
+    /// The table of an object's keys, then each nested object in its own section under `level`.
     fn object(&self, out: &mut String, path: &str, object: &Value, level: usize) {
         let empty = Map::new();
         let properties = object
@@ -218,8 +217,7 @@ impl Schema {
         }
     }
 
-    /// The object a key has under it, and whether it is a list of them: none, of a key of a
-    /// value.
+    /// The object under a key, and whether the key holds a list of them; `None` for a plain value.
     fn inner<'a>(&'a self, schema: &'a Value) -> Option<(&'a Value, bool, Option<&'a str>)> {
         let schema = match schema.get("anyOf").and_then(Value::as_array) {
             Some(each) => each
@@ -254,8 +252,8 @@ impl Schema {
         None
     }
 
-    /// A section of an object: its heading, its description, and its keys; or, of an object
-    /// that is one of several kinds, a section for each.
+    /// An object's section: its heading, description and keys; or, for an object with several
+    /// variants, a section for each.
     fn section(&self, out: &mut String, path: &str, title: &str, object: &Value, level: usize) {
         let hashes = "#".repeat(level.min(4));
         if let Some(Value::Array(kinds)) = object.get("oneOf") {
@@ -263,7 +261,7 @@ impl Schema {
                 let Some(properties) = kind.get("properties").and_then(Value::as_object) else {
                     continue;
                 };
-                // A kind of one key, as a permission, is that key and what it has.
+                // A variant chosen by one key, such as a permission, is that key and its contents.
                 if properties.len() == 1 {
                     let (key, inner) = properties.iter().next().unwrap_or_else(|| unreachable!());
                     out.push_str(&format!("\n{hashes} {title}: {key}\n\n`{path}.{key}`\n\n"));
@@ -288,7 +286,7 @@ impl Schema {
     }
 }
 
-/// The anchor of a heading, as GitHub makes it.
+/// A heading's anchor, as GitHub makes it.
 fn anchor(heading: &str) -> String {
     heading
         .to_lowercase()
@@ -298,7 +296,7 @@ fn anchor(heading: &str) -> String {
         .collect()
 }
 
-/// A description, as one paragraph: the doc comments' lines joined.
+/// A description as one paragraph: the doc comment's lines joined.
 fn description(schema: &Value) -> Option<String> {
     let text = schema.get("description")?.as_str()?;
     Some(
@@ -309,7 +307,7 @@ fn description(schema: &Value) -> Option<String> {
     )
 }
 
-/// A text as a cell of a table: on one line, without a bar that ends the cell.
+/// A text as a table cell: on one line, with no `|` that would end the cell.
 fn cell(text: String) -> String {
     text.replace("\n\n", " ").replace('|', "\\|")
 }
@@ -417,7 +415,7 @@ pub fn providers() -> String {
         if let Some(text) = description(kind) {
             out.push_str(&format!("{text}\n\n"));
         }
-        // The keys every zone has are on the configuration's page: here, the provider's own.
+        // The keys every zone has are on the configuration page; here, only the provider's own.
         let mut own = kind.clone();
         if let Some(properties) = own.get_mut("properties").and_then(Value::as_object_mut) {
             properties.shift_remove("debounce");

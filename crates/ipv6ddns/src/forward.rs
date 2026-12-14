@@ -1,8 +1,8 @@
-//! Asking the upstream servers: each in its turn, with two seconds, until one answers. A
-//! server is asked over plain DNS, over TLS or over HTTPS, as it is written.
+//! Querying the upstream servers: each in turn, with two seconds each, until one answers. A server
+//! is queried over plain DNS, TLS or HTTPS, as written.
 
 use std::net::{IpAddr, SocketAddr};
-// A count of 64 bits where the processor has none, as ARMv5.
+// A 64-bit counter where the processor has no 64-bit atomics, such as ARMv5.
 use portable_atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,25 +17,26 @@ use tracing::{debug, warn};
 
 /// How long each server has to answer.
 const EACH: Duration = Duration::from_secs(2);
-/// How long the addresses found of a host name are kept, at the least and at the most.
+/// The shortest and longest time the addresses found for a host name are kept.
 const KEPT_LEAST: Duration = Duration::from_secs(60);
 const KEPT_MOST: Duration = Duration::from_secs(3600);
-/// How long until the bootstrap servers are asked again, of a name they did not tell.
+/// How long until the bootstrap servers are asked again about a name they didn't resolve.
 const ASK_AGAIN: Duration = Duration::from_secs(10);
 
-/// The addresses found of a server given by host name.
+/// The addresses found for a server given by host name.
 #[derive(Default)]
 struct Found {
     addresses: Vec<IpAddr>,
-    /// When they are asked for again.
+    /// When they are looked up again.
     until: Option<Instant>,
-    /// Whether the last look-up failed: a failure is warned of once, until one tells again.
+    /// Whether the last lookup failed: a failure is warned about once, until a lookup succeeds
+    /// again.
     failing: bool,
-    /// Whether a question is looking them up now: the others go on with what was found.
+    /// Whether a query is looking them up now: the others carry on with what was found.
     looking: bool,
 }
 
-/// Lets the next question look the addresses up, when the one that looked ends or is cancelled.
+/// Lets the next query do the lookup when the one doing it finishes or is cancelled.
 struct Looking<'a>(&'a Mutex<Found>);
 
 impl Drop for Looking<'_> {
@@ -47,10 +48,10 @@ impl Drop for Looking<'_> {
     }
 }
 
-/// How long a connection kept open to a server may wait for the next question.
+/// How long a connection kept open to a server may wait for the next query.
 const KEPT_OPEN: Duration = Duration::from_secs(30);
-/// What an encrypted question's length is a multiple of, as RFC 8467 recommends: its size
-/// says less of the name asked.
+/// The block size an encrypted query is padded to, as RFC 8467 recommends, so its size reveals less
+/// about the name.
 const PADDED_TO: usize = 128;
 
 type TlsStream = tokio_rustls::client::TlsStream<TcpStream>;
@@ -59,10 +60,10 @@ struct Server {
     upstream: Upstream,
     found: Mutex<Found>,
     failures: AtomicU64,
-    /// The connections over TLS that wait for a next question, each with when it was last
-    /// used: one carries one question at a time.
+    /// Idle TLS connections waiting for a next query, each with when it was last used: each carries
+    /// one query at a time.
     idle: Mutex<Vec<(TlsStream, Instant)>>,
-    /// The client of HTTPS, made for the addresses it connects to.
+    /// The HTTPS client, built for the addresses it connects to.
     https: Mutex<Option<(Vec<SocketAddr>, reqwest::Client)>>,
 }
 
@@ -70,19 +71,19 @@ struct Server {
 pub struct Forwarder {
     servers: Vec<Server>,
     bootstrap: Vec<SocketAddr>,
-    /// How the encrypted servers are checked: as the system trusts certificates, for the host
-    /// as it is written.
+    /// How encrypted servers are verified: against the system's trusted certificates, for the host
+    /// as written.
     tls: Option<Arc<rustls::ClientConfig>>,
 }
 
-/// A question as an encrypted server is sent it: with padding, when it has EDNS to carry it.
+/// A query as sent to an encrypted server: padded, when it has EDNS to carry the padding.
 fn padded(question: &Message) -> Result<Vec<u8>, String> {
     use hickory_proto::rr::rdata::opt::EdnsOption;
     let plain = question.to_vec().map_err(|error| error.to_string())?;
     if question.edns.is_none() {
         return Ok(plain);
     }
-    // The option takes four bytes of its own.
+    // The option itself takes four bytes.
     let padding = (PADDED_TO - (plain.len() + 4) % PADDED_TO) % PADDED_TO;
     let mut padded = question.clone();
     if let Some(edns) = &mut padded.edns {
@@ -92,7 +93,7 @@ fn padded(question: &Message) -> Result<Vec<u8>, String> {
     padded.to_vec().map_err(|error| error.to_string())
 }
 
-/// One question and its answer over a connection, each with its length before it.
+/// One query and its answer over a connection, each prefixed with its length.
 async fn exchange<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     stream: &mut S,
     bytes: &[u8],
@@ -109,7 +110,7 @@ async fn exchange<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     Ok(whole)
 }
 
-/// A number no one can guess, for a question's identifier.
+/// An unguessable number, for a query's id.
 fn new_id() -> u16 {
     use std::hash::{BuildHasher, Hasher};
     std::collections::hash_map::RandomState::new()
@@ -117,7 +118,7 @@ fn new_id() -> u16 {
         .finish() as u16
 }
 
-/// Whether an answer is to this question: of its identifier, and of its name and type.
+/// Whether an answer belongs to this query: by its id, name and type.
 fn answers(answer: &Message, question: &Message) -> bool {
     use hickory_proto::op::MessageType;
     answer.metadata.id == question.metadata.id
@@ -126,13 +127,13 @@ fn answers(answer: &Message, question: &Message) -> bool {
             (Some(theirs), Some(ours)) => {
                 theirs.name() == ours.name() && theirs.query_type() == ours.query_type()
             }
-            // A failure may come without the question.
+            // A failure may come without the question section.
             (None, _) => answer.answers.is_empty(),
             _ => false,
         }
 }
 
-/// Asks one server at one address: over UDP, and again over TCP when the answer doesn't fit.
+/// Queries one server at one address: over UDP, then again over TCP if the answer doesn't fit.
 async fn ask_at(server: SocketAddr, question: &Message) -> Result<Message, String> {
     let bytes = question.to_vec().map_err(|error| error.to_string())?;
     let local: SocketAddr = if server.is_ipv6() {
@@ -140,8 +141,8 @@ async fn ask_at(server: SocketAddr, question: &Message) -> Result<Message, Strin
     } else {
         (std::net::Ipv4Addr::UNSPECIFIED, 0).into()
     };
-    // A socket of its own, at a port of the system's choosing, connected: an answer of
-    // another address is not read.
+    // A dedicated socket on a system-chosen port, connected, so answers from other addresses are
+    // not read.
     let socket = UdpSocket::bind(local)
         .await
         .map_err(|error| error.to_string())?;
@@ -159,7 +160,7 @@ async fn ask_at(server: SocketAddr, question: &Message) -> Result<Message, Strin
             .recv(&mut buffer)
             .await
             .map_err(|error| error.to_string())?;
-        // What is no answer to this question is not read: the wait goes on.
+        // Anything that isn't an answer to this query is ignored, and the wait goes on.
         match Message::from_vec(&buffer[..length]) {
             Ok(answer) if answers(&answer, question) => break answer,
             _ => {}
@@ -195,8 +196,8 @@ async fn ask_at(server: SocketAddr, question: &Message) -> Result<Message, Strin
     }
 }
 
-/// Asks a server, within its time. An answer with an extended code, as of a version of EDNS
-/// it doesn't know, is about this resolver's own question and not the client's: it is none.
+/// Queries a server within its time limit. An answer with an extended code, such as for an unknown
+/// EDNS version, is about this resolver's own query, not the client's, so it counts as no answer.
 pub(crate) async fn ask(server: SocketAddr, question: &Message) -> Result<Message, String> {
     match timeout(EACH, ask_at(server, question)).await {
         Ok(Ok(answer)) if u16::from(answer.metadata.response_code) > 15 => {
@@ -225,14 +226,14 @@ impl Forwarder {
         }
     }
 
-    /// The same, with another way to check the encrypted servers: for the tests, whose
-    /// servers have certificates no one else trusts.
+    /// The same, with a different way to verify encrypted servers: for tests, whose servers have
+    /// certificates nobody else trusts.
     pub fn checked_by(mut self, tls: Arc<rustls::ClientConfig>) -> Self {
         self.tls = Some(tls);
         self
     }
 
-    /// The name a server's certificate must be for: the host as it is written.
+    /// The name a server's certificate must cover: the host as written.
     fn name_of(server: &Server) -> Result<rustls::pki_types::ServerName<'static>, String> {
         match &server.upstream.host {
             UpstreamHost::Address(ip) => Ok(rustls::pki_types::ServerName::IpAddress((*ip).into())),
@@ -241,8 +242,8 @@ impl Forwarder {
         }
     }
 
-    /// Asks a server over TLS: on a connection kept from before, or a new one. One the server
-    /// closed meanwhile is told by the question failing on it, which is asked again on a new.
+    /// Queries a server over TLS, on a kept connection or a new one. If the server closed a kept
+    /// one meanwhile, the query fails on it, and is sent again on a new connection.
     async fn over_tls(
         &self,
         server: &Server,
@@ -255,21 +256,21 @@ impl Forwarder {
             Ok(_) => Err("it answered another question".to_string()),
             Err(error) => Err(format!("what it answered is no message: {error}")),
         };
-        // The kept ones are at most as many as were asked at once at the most, and those older
-        // than KEPT_OPEN go at the next question of the server.
+        // At most as many connections are kept as there were concurrent queries at the peak, and
+        // those older than KEPT_OPEN are dropped at the server's next query.
         let kept = {
             let mut idle = server.idle.lock().unwrap_or_else(PoisonError::into_inner);
             let now = Instant::now();
             idle.retain(|(_, used)| now.duration_since(*used) < KEPT_OPEN);
             idle.pop()
         };
-        // A kept one gone silent, as past a firewall that forgot it, has its time, and the new
-        // one has a time of its own.
+        // A kept connection that went silent, such as behind a firewall that forgot it, gets its
+        // own time limit, and the new one gets its own.
         if let Some((mut stream, _)) = kept
             && let Ok(Ok(whole)) = timeout(EACH, exchange(&mut stream, &bytes)).await
         {
-            // Kept again only when what it read was this question's answer: one out of step
-            // would give every next question the answer of the one before.
+            // Kept again only if what it read was this query's answer: one out of step would give
+            // every later query the previous one's answer.
             let answer = read(whole)?;
             server
                 .idle
@@ -312,8 +313,8 @@ impl Forwarder {
         Ok(answer)
     }
 
-    /// Asks a server over HTTPS, of RFC 8484: a POST of the message, to the addresses found
-    /// alone, with no proxy and no redirect.
+    /// Queries a server over HTTPS, per RFC 8484: a POST of the message, only to the addresses
+    /// found, with no proxy and no redirects.
     async fn over_https(
         &self,
         server: &Server,
@@ -334,7 +335,7 @@ impl Forwarder {
                     let tls = self.tls.as_ref().ok_or(
                         "TLS can't be set up: the certificates the system trusts can't be read",
                     )?;
-                    // HTTP/2 where the server has it, which some have alone.
+                    // HTTP/2 where the server supports it; some support only that.
                     let mut over_http = (**tls).clone();
                     over_http.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
                     let mut builder = reqwest::Client::builder()
@@ -353,7 +354,7 @@ impl Forwarder {
                 }
             }
         };
-        // The identifier of a question over HTTPS is zero: the same question is the same bytes.
+        // A query's id over HTTPS is zero, so the same query is the same bytes.
         let mut zero = question.clone();
         zero.metadata.id = 0;
         let url = format!("https://{host}:{}{path}", server.upstream.port);
@@ -378,7 +379,7 @@ impl Forwarder {
         if response.status() != reqwest::StatusCode::OK {
             return Err(format!("it answered HTTP {}", response.status().as_u16()));
         }
-        // A message is 65535 bytes at the most: a body past that is not read cut short.
+        // A message is at most 65535 bytes: a longer body is not read truncated.
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(plain)? {
             body.extend_from_slice(&chunk);
@@ -386,8 +387,8 @@ impl Forwarder {
                 return Err("it answered more than a message".to_string());
             }
         }
-        // Over HTTPS the id is 0, and the answer must still be of the question: its name and
-        // type, as over the other transports.
+        // Over HTTPS the id is 0, but the answer must still match the query's name and type, as on
+        // the other transports.
         match Message::from_vec(&body) {
             Ok(answer) if answers(&answer, &zero) => Ok(answer),
             Ok(_) => Err("it answered another question".to_string()),
@@ -395,8 +396,9 @@ impl Forwarder {
         }
     }
 
-    /// Asks a server at one of its addresses, as it is written, within its time. An answer
-    /// with an extended code is about this resolver's own question: it is none.
+    /// Queries a server at one of its addresses, over its written transport, within its time limit.
+    /// An answer with an extended code is about this resolver's own query, so it counts as no
+    /// answer.
     async fn ask_server(
         &self,
         server: &Server,
@@ -411,7 +413,7 @@ impl Forwarder {
                 Transport::Https(path) => self.over_https(server, all, path, question).await,
             }
         };
-        // Over TLS a kept connection and a new one each have their time.
+        // Over TLS, a kept connection and a new one each get their own time limit.
         let within = match server.upstream.transport {
             Transport::Tls => EACH * 2,
             _ => EACH,
@@ -425,8 +427,8 @@ impl Forwarder {
         }
     }
 
-    /// The addresses of a host name, asked of the bootstrap servers: IPv4 and IPv6, with how
-    /// long the answers say to keep them.
+    /// A host name's addresses, from the bootstrap servers: IPv4 and IPv6, with how long the
+    /// answers say to keep them.
     async fn look_up(&self, host: &str) -> (Vec<IpAddr>, Duration) {
         use hickory_proto::op::{MessageType, OpCode, Query, ResponseCode};
         use hickory_proto::rr::{Name, RData, RecordType};
@@ -470,7 +472,7 @@ impl Forwarder {
         (addresses, kept)
     }
 
-    /// Where a server is, now: the address written, or those found of its host name.
+    /// Where a server is now: the written address, or those found for its host name.
     async fn addresses(&self, server: &Server) -> Vec<SocketAddr> {
         let host = match &server.upstream.host {
             UpstreamHost::Address(ip) => return vec![SocketAddr::new(*ip, server.upstream.port)],
@@ -478,8 +480,8 @@ impl Forwarder {
         };
         let due = {
             let mut found = server.found.lock().unwrap_or_else(PoisonError::into_inner);
-            // One question looks them up at a time. While it does, the others go on with what
-            // was found, and wait with it only when nothing was found yet.
+            // One query does the lookup at a time. Meanwhile the others carry on with what was
+            // found, and wait for it only when nothing has been found yet.
             let due = found.until.is_none_or(|until| until <= Instant::now())
                 && (!found.looking || found.addresses.is_empty());
             if due {
@@ -487,8 +489,8 @@ impl Forwarder {
             }
             due
         };
-        // `until` is set only once the look-up returns: one cancelled with its question leaves
-        // the addresses due, and the next question looks them up.
+        // `until` is set only once the lookup returns: a lookup cancelled with its query leaves the
+        // addresses due, and the next query looks them up.
         if due {
             let _looking = Looking(&server.found);
             let (addresses, kept) = self.look_up(host).await;
@@ -502,7 +504,7 @@ impl Forwarder {
                 found.addresses = addresses;
                 found.failing = false;
             }
-            // From the end of the look-up: one longer than ASK_AGAIN is not made again at once.
+            // From the end of the lookup, so one longer than ASK_AGAIN isn't repeated at once.
             found.until = Some(Instant::now() + kept);
         }
         let found = server.found.lock().unwrap_or_else(PoisonError::into_inner);
@@ -513,14 +515,14 @@ impl Forwarder {
             .collect()
     }
 
-    /// Asks the servers a question, in their order: the first answer, whatever its code. None,
-    /// when no server answers.
+    /// Queries the servers in order, and returns the first answer, whatever its code. None when no
+    /// server answers.
     pub async fn ask(&self, question: &Message) -> Option<Message> {
         let mut question = question.clone();
         for server in &self.servers {
-            // One whose addresses were never found is passed over, as one that is down.
+            // A server whose addresses were never found is skipped, like one that is down.
             let all = self.addresses(server).await;
-            // A failure is of a question no address of the server answered, not of each address.
+            // A failure counts per query that no address of the server answered, not per address.
             let mut tried = false;
             for address in &all {
                 tried = true;
@@ -532,7 +534,7 @@ impl Forwarder {
                         debug!(upstream = %server.upstream.written, %address, "an upstream server did not answer: {error}");
                     }
                 }
-                // Over HTTPS the client tries every address itself: once is all of them.
+                // Over HTTPS the client tries every address itself, so one attempt covers them all.
                 if matches!(server.upstream.transport, Transport::Https(_)) {
                     break;
                 }
@@ -544,8 +546,8 @@ impl Forwarder {
         None
     }
 
-    /// Each server as it is shown, with how many questions it did not answer and the
-    /// addresses found of one given by host name.
+    /// Each server as displayed, with how many queries it didn't answer, and the addresses found
+    /// for one given by host name.
     pub fn status(&self) -> Vec<(String, u64, Vec<IpAddr>)> {
         let upstream: Vec<Upstream> = self.servers.iter().map(|s| s.upstream.clone()).collect();
         self.servers
@@ -572,8 +574,8 @@ pub(crate) mod testing {
 
     use super::*;
 
-    /// A UDP socket and a TCP one of the same port. The system gives a port that is free for UDP,
-    /// and another test may have it for TCP: then another is asked for.
+    /// A UDP socket and a TCP socket on the same port. The system picks a port free for UDP, which
+    /// another test may hold for TCP; then another is requested.
     pub async fn udp_and_tcp() -> (UdpSocket, TcpListener, SocketAddr) {
         for _ in 0..100 {
             let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -587,9 +589,9 @@ pub(crate) mod testing {
         panic!("no port is free for both UDP and TCP");
     }
 
-    /// A server that answers every A question with that address, and a TXT one with a text of
-    /// each of those lengths: over UDP cut short when they don't fit 512 bytes, and whole over
-    /// TCP. `code` is what it answers with.
+    /// A server that answers every A query with that address, and a TXT query with a text of each
+    /// of those lengths: truncated over UDP when they don't fit in 512 bytes, and whole over TCP.
+    /// `code` is the response code it uses.
     pub async fn serve(address: &'static str, texts: usize, code: ResponseCode) -> SocketAddr {
         let (udp, tcp, at) = udp_and_tcp().await;
         let answer = move |bytes: &[u8], limit: Option<usize>| -> Vec<u8> {
@@ -599,7 +601,7 @@ pub(crate) mod testing {
                 Message::new(question.metadata.id, MessageType::Response, OpCode::Query);
             answer.metadata.response_code = code;
             answer.add_query(asked.clone());
-            // A code past 15 has its high bits in EDNS.
+            // A code above 15 has its high bits in EDNS.
             if u16::from(code) > 15 {
                 answer.set_edns(hickory_proto::op::Edns::new());
             }
@@ -718,7 +720,7 @@ mod tests {
             .collect();
         assert_eq!(failures, [1, 0, 0]);
 
-        // A code that is about the resolver's own question is no answer: the next is asked.
+        // A code about the resolver's own query is no answer: the next server is asked.
         let versioned = serve("203.0.113.1", 0, ResponseCode::BADVERS).await;
         let forwarder = Forwarder::new(&[upstream(versioned), upstream(second)], &[]);
         let answer = forwarder
@@ -748,7 +750,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_server_given_by_name_is_looked_up_by_the_bootstrap_servers_alone() {
-        // The bootstrap server tells where the upstream is: at this machine.
+        // The bootstrap server says where the upstream is: on this machine.
         let bootstrap = serve("127.0.0.1", 0, ResponseCode::NoError).await;
         let server = serve("203.0.113.7", 0, ResponseCode::NoError).await;
         let by_name = Upstream {
@@ -768,7 +770,7 @@ mod tests {
             ["127.0.0.1".parse::<IpAddr>().unwrap()]
         );
 
-        // One whose addresses are not found is passed over.
+        // One whose addresses aren't found is skipped.
         let nowhere = serve("127.0.0.1", 0, ResponseCode::ServFail).await;
         let forwarder = Forwarder::new(&[by_name, upstream(server)], &[nowhere]);
         assert!(
@@ -780,8 +782,8 @@ mod tests {
         assert!(forwarder.status()[0].2.is_empty());
     }
 
-    /// A resolver served over TLS and over HTTPS, with a certificate for those names, which
-    /// answers `who.test. TXT upstream`: where it is, and how a client believes it.
+    /// A resolver served over TLS and HTTPS, with a certificate for those names, which answers
+    /// `who.test. TXT upstream`. Returns where it is, and how a client can trust it.
     async fn encrypted(
         of: &str,
         names: &[&str],
@@ -864,7 +866,7 @@ mod tests {
             "one connection, used again"
         );
 
-        // The server closes it meanwhile: the question is asked again on a new one.
+        // The server closes it meanwhile: the query is sent again on a new connection.
         stop.cancel();
         tokio::time::sleep(Duration::from_millis(100)).await;
         let (again, _, believed, _stop) = encrypted("up-tls-again", &["127.0.0.1"]).await;
@@ -895,7 +897,7 @@ mod tests {
     #[tokio::test]
     async fn a_certificate_that_is_not_for_the_host_as_written_is_not_believed() {
         let (tls, https, believed, _stop) = encrypted("up-name", &["dns.example.net"]).await;
-        // By its address, which the certificate is not for.
+        // By its address, which the certificate doesn't cover.
         let by_address = written(
             "tls://127.0.0.1",
             UpstreamHost::Address(tls.ip()),
@@ -911,7 +913,7 @@ mod tests {
         );
         assert_eq!(forwarder.status()[0].1, 1);
 
-        // By its name, which the bootstrap server tells the address of: over TLS and HTTPS.
+        // By its name, whose address the bootstrap server gives: over TLS and HTTPS.
         let bootstrap = serve("127.0.0.1", 0, ResponseCode::NoError).await;
         let name = UpstreamHost::Name("dns.example.net".into());
         for server in [
@@ -948,7 +950,7 @@ mod tests {
                 "and again"
             );
         }
-        // Another path is not where it answers.
+        // It doesn't answer at another path.
         let wrong = written(
             "https://dns.example.net/other",
             name,
@@ -988,8 +990,8 @@ mod tests {
     #[tokio::test]
     async fn a_server_that_echoes_the_question_or_answers_another_is_no_answer() {
         use hickory_proto::op::MessageType;
-        // It sends the question back as it came, then an answer of another id, then one of
-        // another question: none is the answer.
+        // It echoes the query back unchanged, then sends an answer with another id, then one for
+        // another question: none of them is the answer.
         let echo = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let at = echo.local_addr().unwrap();
         tokio::spawn(async move {
@@ -1024,8 +1026,8 @@ mod tests {
         );
     }
 
-    /// A bootstrap server that counts the questions of each type, and tells 127.0.0.1 for A
-    /// with that TTL, or fails while `failing` is set.
+    /// A bootstrap server that counts the queries of each type, and answers A with 127.0.0.1 and
+    /// that TTL, or fails while `failing` is set.
     async fn counted(
         ttl: u32,
     ) -> (
@@ -1070,7 +1072,7 @@ mod tests {
     async fn the_addresses_of_a_server_by_name_are_kept_and_what_was_found_outlives_a_failure() {
         let server = serve("203.0.113.7", 0, ResponseCode::NoError).await;
         let (bootstrap, counts, failing) = counted(5).await;
-        // One that is down is passed over for the next.
+        // A server that is down is skipped for the next.
         let down = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let by_name = Upstream {
             host: UpstreamHost::Name("dns.example.net".into()),
@@ -1110,8 +1112,8 @@ mod tests {
             until()
         );
 
-        // Past then, the bootstrap servers fail: what was found is still used, and asked
-        // again a little later.
+        // After that, the bootstrap servers fail: what was found is still used, and looked up again
+        // a little later.
         failing.store(true, Ordering::Relaxed);
         forwarder.servers[0].found.lock().unwrap().until = Some(Instant::now());
         let answer = forwarder
@@ -1149,7 +1151,7 @@ mod tests {
             .with_writer(move || writer.clone())
             .with_ansi(false)
             .finish();
-        // The test's runtime has one thread: what the forwarder logs is logged on it.
+        // The test runtime has one thread, so the forwarder's logs are emitted on it.
         let _logging = tracing::subscriber::set_default(subscriber);
         let warnings = || {
             String::from_utf8(buffer.0.lock().unwrap().clone())
@@ -1188,7 +1190,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_look_up_longer_than_the_wait_to_ask_again_is_not_made_again_at_once() {
-        // Three silent bootstrap servers: a look-up is 2 x 3 x EACH, longer than ASK_AGAIN.
+        // Three silent bootstrap servers: a lookup takes 2 x 3 x EACH, longer than ASK_AGAIN.
         let mut silent = Vec::new();
         for _ in 0..3 {
             silent.push(UdpSocket::bind("127.0.0.1:0").await.unwrap());
@@ -1250,15 +1252,15 @@ mod tests {
                 .await
         });
         tokio::time::sleep(Duration::from_millis(200)).await;
-        // The look-up is held by a server that never answers, for 2 x EACH: a status that waited
-        // for it would come back after it, and the question would be finished. No time is
-        // measured, so a slow machine does not fail it.
+        // The lookup is held by a server that never answers, for 2 x EACH: a status call that
+        // waited for it would return after it, with the query finished. No time is measured, so a
+        // slow machine doesn't fail it.
         let status = forwarder.status();
         assert!(status[0].2.is_empty() && !asked.is_finished());
         asked.abort();
     }
 
-    /// The answer to a question with that code: of one of A, the address 192.0.2.1.
+    /// The answer to a query with that code; for an A query, the address 192.0.2.1.
     fn answered(question: &Message, code: ResponseCode) -> Message {
         use hickory_proto::op::{MessageType, OpCode};
         use hickory_proto::rr::{RData, Record, rdata::A};
@@ -1275,7 +1277,7 @@ mod tests {
         answer
     }
 
-    /// A certificate for 127.0.0.1, as a server shows it, and a client that believes it.
+    /// A certificate for 127.0.0.1, as a server presents it, and a client that trusts it.
     fn certificate(of: &str) -> (Arc<rustls::sign::CertifiedKey>, Arc<rustls::ClientConfig>) {
         use crate::certs::testing::{folder, write};
         let folder = folder(of);
@@ -1294,16 +1296,16 @@ mod tests {
         (key, Arc::new(believed))
     }
 
-    /// How many connections a server took, and how many questions it read.
+    /// How many connections a server accepted, and how many queries it read.
     #[derive(Clone, Default)]
     struct Counted {
         connections: Arc<std::sync::atomic::AtomicUsize>,
         questions: Arc<std::sync::atomic::AtomicUsize>,
     }
 
-    /// A server of DNS over TLS at 127.0.0.1, which answers the question it reads on a
-    /// connection when `answers(connection, question)`, each counted from 0, and is silent
-    /// otherwise: a client that believes it, and what it counted.
+    /// A DNS over TLS server at 127.0.0.1, which answers the query it reads on a connection when
+    /// `answers(connection, question)` (each counted from 0), and is silent otherwise. Returns a
+    /// client that trusts it, and its counts.
     async fn dot_server(
         of: &str,
         answers: impl Fn(usize, usize) -> bool + Send + Sync + 'static,
@@ -1351,8 +1353,8 @@ mod tests {
         (at, believed, counted)
     }
 
-    /// A server of DNS over HTTPS at 127.0.0.1, of HTTP/2, whose every response is made by
-    /// `respond` of the question it was posted: a client that believes it, and what it counted.
+    /// An HTTP/2 DNS over HTTPS server at 127.0.0.1, where `respond` builds each response from the
+    /// posted query. Returns a client that trusts it, and its counts.
     async fn doh_server(
         of: &str,
         respond: impl Fn(Message) -> hyper::Response<http_body_util::Full<hyper::body::Bytes>>
@@ -1492,7 +1494,7 @@ mod tests {
             )
         })
         .await;
-        // A client that believes another certificate.
+        // A client that trusts a different certificate.
         let (_, other) = certificate("other-authority");
         for server in [
             at_address(tls, Transport::Tls),
@@ -1521,7 +1523,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_kept_connection_of_tls_gone_silent_is_asked_again_on_a_new_one_in_time() {
-        // The first connection answers its first question, and is silent after.
+        // The first connection answers its first query, and is silent afterwards.
         let (server, believed, counted) =
             dot_server("dot-kept-silent", |connection, n| connection > 0 || n == 0).await;
         let forwarder =

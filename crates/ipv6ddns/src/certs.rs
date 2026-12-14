@@ -1,5 +1,5 @@
-//! The certificates the encrypted entries show: read from their files at the start, and read
-//! again when a renewal writes new ones.
+//! The certificates the encrypted entries show: read from their files at start, and reread when a
+//! renewal writes new ones.
 
 use std::net::IpAddr;
 use std::path::Path;
@@ -12,46 +12,46 @@ use rustls::sign::CertifiedKey;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-/// How often the files are looked at for a renewal.
+/// How often the files are checked for a renewal.
 const AGAIN: Duration = Duration::from_secs(5);
 
-/// A certificate as it is shown: with its key, the names it is for, and its end.
+/// A certificate as shown: with its key, the names it covers, and when it expires.
 pub struct Shown {
     pub key: Arc<CertifiedKey>,
-    /// The names it is for, in lower case: of DNS, and addresses as they are written.
+    /// The names it covers, in lower case: DNS names, and addresses as written.
     pub names: Vec<String>,
-    /// The seconds it starts and ends, of the clock of the wall.
+    /// When it starts and ends, in wall-clock seconds.
     pub not_before: i64,
     pub not_after: i64,
 }
 
-/// A certificate of `certificates`.
+/// A certificate from `certificates`.
 pub struct Cert {
     pub name: String,
     files: config::Certificate,
-    /// None, of one that ipv6ddns gets by itself and has not got yet: its encrypted entries
-    /// refuse their connections meanwhile.
+    /// None for a certificate ipv6ddns obtains itself and hasn't obtained yet; its encrypted
+    /// entries refuse connections meanwhile.
     shown: RwLock<Option<Arc<Shown>>>,
-    /// The names it will be for, of one that is not there yet: as they are written.
+    /// The names it will cover, for one not obtained yet, as written.
     declared: Vec<String>,
-    /// How getting it goes, of one that ipv6ddns gets by itself.
+    /// The progress of obtaining it, for one ipv6ddns obtains itself.
     pub getting: Mutex<Getting>,
-    /// When its files were last changed, as they were read.
+    /// When its files were last modified, as of the last read.
     stamps: Mutex<[Option<SystemTime>; 2]>,
-    /// Why files written since don't read: the certificate before is shown meanwhile.
+    /// Why files written since then don't load; the previous certificate is shown meanwhile.
     pub error: Mutex<Option<String>>,
 }
 
-/// How getting a certificate goes.
+/// The progress of obtaining a certificate.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Getting {
-    /// Why the last attempt failed: none, when it did not.
+    /// Why the last attempt failed; none when it didn't.
     pub error: Option<String>,
-    /// The second, of the clock of the wall, of the next attempt.
+    /// The wall-clock second of the next attempt.
     pub next_attempt: Option<u64>,
 }
 
-/// Whether a name of a certificate is for a name asked: itself, or a wildcard of one label.
+/// Whether a certificate's name covers a requested name: the same name, or a one-label wildcard.
 pub fn is_for(of_certificate: &str, asked: &str) -> bool {
     let asked = asked.trim_end_matches('.').to_ascii_lowercase();
     match of_certificate.strip_prefix("*.") {
@@ -63,8 +63,8 @@ pub fn is_for(of_certificate: &str, asked: &str) -> bool {
 }
 
 fn read(files: &config::Certificate) -> Result<Shown, String> {
-    // Read again at each renewal, after root is given up: a file root alone reads would be
-    // said as a certificate that isn't one.
+    // Reread at each renewal, after root is given up: a file only root can read would be reported
+    // as an invalid certificate.
     for file in [&files.certificate, &files.key] {
         if let Err(error) = std::fs::File::open(file)
             && error.kind() == std::io::ErrorKind::PermissionDenied
@@ -125,7 +125,7 @@ fn read(files: &config::Certificate) -> Result<Shown, String> {
         parsed.validity().not_after.timestamp(),
     );
     let provider = rustls::crypto::ring::default_provider();
-    // The two as a pair: a key of another certificate is said now, and not at a handshake.
+    // Checked as a pair: a key from another certificate is reported now, not at a handshake.
     let key = CertifiedKey::from_der(chain, key, &provider).map_err(|error| {
         format!(
             "{} and {} are not a pair: {error}",
@@ -151,8 +151,8 @@ fn stamps(files: &config::Certificate) -> [Option<SystemTime>; 2] {
 }
 
 impl Cert {
-    /// Reads a certificate: one whose files don't read as a pair stops the start, unless
-    /// ipv6ddns gets it by itself, which it then does.
+    /// Reads a certificate. Files that don't load as a pair stop the start, unless ipv6ddns obtains
+    /// the certificate itself, which it then does.
     pub fn new(name: &str, files: &config::Certificate) -> Result<Arc<Self>, String> {
         let stamps = stamps(files);
         let shown = match (read(files), &files.acme) {
@@ -175,7 +175,7 @@ impl Cert {
         }))
     }
 
-    /// The certificate as it is shown now: none, of one that is not got yet.
+    /// The certificate currently shown; none for one not obtained yet.
     pub fn shown(&self) -> Option<Arc<Shown>> {
         self.shown
             .read()
@@ -183,8 +183,8 @@ impl Cert {
             .clone()
     }
 
-    /// The names it is for, in the order of [`in_order`]: of one that is not got yet, those it
-    /// will be for.
+    /// The names it covers, in [`in_order`] order; for one not obtained yet, the names it will
+    /// cover.
     pub fn names(&self) -> Vec<String> {
         match self.shown() {
             Some(shown) => shown.names.clone(),
@@ -200,21 +200,21 @@ impl Cert {
         }
     }
 
-    /// Whether ipv6ddns gets it by itself.
+    /// Whether ipv6ddns obtains it itself.
     pub fn is_got(&self) -> bool {
         self.files.acme.is_some()
     }
 
-    /// Reads the files again when they changed. Ones that don't read keep the certificate
-    /// that is shown, and the log says why, once.
+    /// Rereads the files when they changed. Files that don't load leave the shown certificate in
+    /// place, and the log says why, once.
     pub fn renew(&self) {
-        // Held from the look at the times to the store of what was read: one that looks while
-        // another reads waits for it, and finds the new certificate shown when it returns, as
-        // acme::run wants of the files it just wrote.
+        // Held from checking the times to storing what was read: a check during another's read
+        // waits for it, and then finds the new certificate shown, which acme::run relies on for the
+        // files it just wrote.
         let mut error = self.error.lock().unwrap_or_else(PoisonError::into_inner);
         let now = stamps(&self.files);
-        // While its files don't read they are read at every look: a change of their owner or
-        // mode, which leaves the times as they were, is seen too.
+        // While its files don't load, they are read at every check, so a change of owner or mode,
+        // which leaves the times unchanged, is seen too.
         {
             let mut before = self.stamps.lock().unwrap_or_else(PoisonError::into_inner);
             if *before == now && error.is_none() {
@@ -228,7 +228,7 @@ impl Cert {
                 *self.shown.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(shown));
                 *error = None;
             }
-            // One that is not got yet has no files that read: nothing is wrong.
+            // One not obtained yet has no loadable files: nothing is wrong.
             Err(_) if self.shown().is_none() => {}
             Err(why) => {
                 if error.as_ref() != Some(&why) {
@@ -240,7 +240,7 @@ impl Cert {
     }
 }
 
-/// Looks at the files of the certificates every few seconds, until `stop`.
+/// Checks the certificates' files every few seconds, until `stop`.
 pub async fn watch(certificates: Vec<Arc<Cert>>, stop: CancellationToken) {
     loop {
         tokio::select! {
@@ -257,7 +257,7 @@ pub async fn watch(certificates: Vec<Arc<Cert>>, stop: CancellationToken) {
 pub(crate) mod testing {
     use std::path::PathBuf;
 
-    /// Writes a certificate that signs itself, for those names, and returns its files.
+    /// Writes a self-signed certificate for those names, and returns its files.
     pub fn write(folder: &std::path::Path, file: &str, names: &[&str]) -> config::Certificate {
         let made = rcgen::generate_simple_self_signed(
             names.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -283,8 +283,8 @@ pub(crate) mod testing {
     }
 }
 
-/// A certificate's names in the order they are shown: its DNS names as a zone has them, in the
-/// order of [`values::name_order`], then its addresses.
+/// A certificate's names in display order: its DNS names in zone order, [`values::name_order`],
+/// then its addresses.
 fn in_order(names: &mut [String]) {
     names.sort_by(
         |a, b| match (a.parse::<IpAddr>().ok(), b.parse::<IpAddr>().ok()) {
@@ -335,7 +335,7 @@ mod tests {
         );
         assert!(shown.not_after > 1_800_000_000);
 
-        // Files that don't read keep the one that is shown.
+        // Files that don't load keep the shown certificate.
         let later = SystemTime::now() + Duration::from_secs(10);
         std::fs::write(&files.certificate, "not a certificate").unwrap();
         std::fs::File::options()
@@ -368,7 +368,7 @@ mod tests {
         assert_eq!(certificate.shown().unwrap().names, ["other.example.com"]);
         assert!(certificate.error.lock().unwrap().is_none());
 
-        // What is no pair stops the start.
+        // Files that aren't a pair stop the start.
         let other = write(&folder, "other", &["x.example.com"]);
         let mixed = config::Certificate {
             certificate: files.certificate.clone(),
@@ -426,7 +426,7 @@ mod tests {
         String::from_utf8(bytes).unwrap()
     }
 
-    /// Marks a file as changed that many seconds from now.
+    /// Sets a file's modification time to that many seconds from now.
     fn touch(file: &Path, seconds: u64) {
         std::fs::File::options()
             .write(true)
@@ -452,7 +452,7 @@ mod tests {
         };
         let certificate = Cert::new("home", &files).unwrap();
         assert!(certificate.shown().is_none());
-        // In the order of a zone: the wildcard of lan.example.com before its other names.
+        // In zone order: the wildcard of lan.example.com before its other names.
         assert_eq!(
             certificate.names(),
             ["*.lan.example.com", "dns.lan.example.com"]
@@ -471,8 +471,8 @@ mod tests {
         let certificate = Cert::new("home", &files).unwrap();
         let new = write(&folder.join("new"), "home", &["new.example.com"]);
 
-        // The key alone: no pair, the old one is shown, and that is said once however often
-        // it is looked at.
+        // Only the key: not a pair, so the old certificate is shown, and that is logged once
+        // however often it is checked.
         std::fs::copy(&new.key, &files.key).unwrap();
         let said = logged(|| {
             for second in 1..4 {
@@ -492,7 +492,7 @@ mod tests {
         assert_eq!(certificate.shown().unwrap().names, ["new.example.com"]);
         assert!(certificate.error.lock().unwrap().is_none());
 
-        // A certificate cut off keeps the one before.
+        // A truncated certificate keeps the previous one.
         let pem = std::fs::read_to_string(&files.certificate).unwrap();
         std::fs::write(&files.certificate, &pem[..pem.len() / 2]).unwrap();
         touch(&files.certificate, 6);
@@ -521,7 +521,7 @@ mod tests {
                 for _ in 0..2 {
                     scope.spawn(|| {
                         together.wait();
-                        // As acme::run does: it reads the files it just wrote and takes them.
+                        // Like acme::run: it reads the files it just wrote and uses them.
                         certificate.renew();
                         assert_eq!(certificate.shown().unwrap().names, wanted, "round {round}");
                     });

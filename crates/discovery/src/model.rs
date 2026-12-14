@@ -1,5 +1,4 @@
-//! What the discovery says of the network: how an address was seen, and what the table of hosts
-//! shows of it.
+//! The discovery's data model: how an address was seen, and what the host table shows about it.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -11,7 +10,7 @@ use tokio::time::Instant;
 
 use crate::{HostName, Mac};
 
-/// A network interface of this machine, by its name, as `eth0`.
+/// A network interface of this machine, by name, such as `eth0`.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Interface(Arc<str>);
 
@@ -37,7 +36,7 @@ impl fmt::Debug for Interface {
     }
 }
 
-/// A protocol the discovery sees hosts by.
+/// A protocol the discovery finds hosts with.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum Protocol {
     Ndp,
@@ -50,7 +49,7 @@ pub enum Protocol {
     Lldp,
     Ssdp,
     Wsd,
-    /// Reverse DNS: a name asked of a DNS server, by the address.
+    /// Reverse DNS: the name of an address, asked of a DNS server.
     Dns,
 }
 
@@ -78,17 +77,17 @@ impl fmt::Display for Protocol {
     }
 }
 
-/// How a protocol saw an address: by what the host itself did.
+/// How a protocol saw an address, by what the host itself did.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum Way {
-    /// The host said the address is its own: unasked, as the advertisement of an address it
-    /// takes, or about itself, as the address records of its name over mDNS.
+    /// The host claimed the address unasked: by advertising an address it takes, or in the address
+    /// records of its own name over mDNS.
     Announced,
-    /// The host replied to a probe of the discovery's, from or for the address: a ping, a
+    /// The host answered one of the discovery's probes, from or for the address: a ping, a
     /// solicitation, an ARP request, a search.
     Answered,
-    /// The host used the address, unprompted by the discovery: a solicitation or an ARP request
-    /// it sent from it.
+    /// The host used the address without being asked: it sent a solicitation or an ARP request from
+    /// it.
     Heard,
 }
 
@@ -108,13 +107,12 @@ impl fmt::Display for Way {
     }
 }
 
-/// Something other than a protocol that tells of hosts: this machine's kernel, or a plugin that
-/// asks a router.
+/// A source of hosts other than a protocol: this machine's kernel, or a plugin that reads a router.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct Reporter {
-    /// Its name: the plugin's, as the configuration names it.
+    /// Its name: the plugin's name in the configuration.
     pub name: Arc<str>,
-    /// Its type: `kernel`, or the plugin's, as `mikrotik`.
+    /// Its type: `kernel`, or the plugin's type, such as `mikrotik`.
     pub kind: Arc<str>,
 }
 
@@ -135,17 +133,17 @@ impl Reporter {
     }
 }
 
-/// The table of a reporter that a report is of.
+/// Which of a reporter's tables a report comes from.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum Listing {
     /// A neighbor or ARP table: the addresses in use on a link, and their MACs.
     Neighbors,
-    /// DHCP leases: the addresses a server gave, and to which MACs. A lease lists an address
-    /// whether its host is there or not, so it finds nobody: it says more of an address that
-    /// something else found, and keeps it no longer.
+    /// DHCP leases: the addresses a server gave out, and to which MACs. A lease lists an address
+    /// whether or not its host is present, so it finds nobody: it only adds to an address something
+    /// else found, and doesn't keep it any longer.
     Leases,
-    /// The router's own addresses, each at the MAC of its interface: it knows them for certain,
-    /// so one it no longer lists goes at once ([`Event::Unlisted`]).
+    /// The router's own addresses, each at its interface's MAC. The router knows these for certain,
+    /// so one it stops listing goes at once ([`Event::Unlisted`]).
     Addresses,
 }
 
@@ -159,28 +157,28 @@ impl Listing {
     }
 }
 
-/// One way an address was seen. An address has a record for each, each with its own times.
+/// One way an address was seen. An address has one record per way, each with its own times.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum Origin {
-    /// By a protocol of the discovery, on an interface.
+    /// By one of the discovery's protocols, on an interface.
     Protocol {
         protocol: Protocol,
         way: Way,
         on: Interface,
     },
-    /// Reported from a table: on the interface the table is of, if it is of one, as the kernel's
-    /// neighbors are.
+    /// Reported from a table, on the table's interface if it has one, as with the kernel's
+    /// neighbors.
     Reported {
         by: Reporter,
         from: Listing,
         on: Option<Interface>,
     },
-    /// An address of this machine's own, on the interface that has it.
+    /// One of this machine's own addresses, on the interface that has it.
     Own { on: Interface },
 }
 
 impl Origin {
-    /// The interface it was seen on, if on one.
+    /// The interface it was seen on, if any.
     pub fn on(&self) -> Option<&Interface> {
         match self {
             Self::Protocol { on, .. } | Self::Own { on } => Some(on),
@@ -188,7 +186,7 @@ impl Origin {
         }
     }
 
-    /// Whether a record of it keeps its address in the table: all but a lease.
+    /// Whether this record keeps its address in the table: every kind except a lease.
     pub fn keeps(&self) -> bool {
         !matches!(
             self,
@@ -199,7 +197,7 @@ impl Origin {
         )
     }
 
-    /// Where it shows its address to be at one MAC alone.
+    /// The scope within which it shows its address at a single MAC.
     pub(crate) fn scope(&self) -> Option<Scope> {
         match self {
             Self::Own { .. }
@@ -207,8 +205,8 @@ impl Origin {
                 from: Listing::Leases,
                 ..
             } => None,
-            // A router has an address at one interface: its list, not its neighbors', which may
-            // show the same address elsewhere while it moves.
+            // A router's address is at one interface: use its own list, not its neighbors', which
+            // may show the same address elsewhere while it moves.
             Self::Reported {
                 by,
                 from: Listing::Addresses,
@@ -222,7 +220,7 @@ impl Origin {
     }
 }
 
-/// As the log and the report say it: `ndp:answered on eth0`, or `reported by router from
+/// As the log and the report write it: `ndp:answered on eth0`, or `reported by router from
 /// neighbors`.
 impl fmt::Display for Origin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -240,8 +238,8 @@ impl fmt::Display for Origin {
     }
 }
 
-/// Where an address is at one MAC at a time: the link of a local interface, or the neighbor
-/// table of one reporter, which has one MAC for each address. Elsewhere, as in DHCP leases, an
+/// A scope in which an address is at one MAC at a time: the link of a local interface, or one
+/// reporter's neighbor table, which has one MAC per address. Elsewhere, such as in DHCP leases, an
 /// address can be at two MACs, and nothing moves.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Scope {
@@ -261,16 +259,16 @@ impl fmt::Display for Scope {
     }
 }
 
-/// What said a host's name.
+/// What reported a host's name.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum NameOrigin {
-    /// A protocol of the discovery: on an interface, or on none, as reverse DNS.
+    /// One of the discovery's protocols: on an interface, or on none, such as reverse DNS.
     Protocol {
         protocol: Protocol,
         on: Option<Interface>,
     },
-    /// A report: from a table, as the leases of a router, or from none, as a DHCP server that
-    /// tells ipv6ddns its clients' names.
+    /// A report: from a table, such as a router's leases, or from none, such as a DHCP server that
+    /// sends ipv6ddns its clients' names.
     Reported { by: Reporter, from: Option<Listing> },
 }
 
@@ -291,7 +289,7 @@ impl fmt::Display for NameOrigin {
     }
 }
 
-/// What the discovery tells the table.
+/// What the discovery sends the table.
 #[derive(Clone, Debug)]
 pub enum Event {
     /// A host has an address.
@@ -302,39 +300,39 @@ pub enum Event {
         ip: IpAddr,
         on: Interface,
         temporary: bool,
-        /// How many of its bits are its network's, as the interface has it.
+        /// The prefix length the interface gives it.
         prefix_len: u8,
     },
     /// The interface no longer has the address.
     OwnGone { ip: IpAddr, on: Interface },
-    /// A router no longer lists the address as its own, at that MAC: what it told of it goes
-    /// at once, and the address with it unless another router lists it there still.
+    /// A router no longer lists the address at that MAC as its own: what it reported about it goes
+    /// at once, and so does the address, unless another router still lists it there.
     Unlisted { mac: Mac, ip: IpAddr, by: Reporter },
-    /// A protocol saw something of an address without telling whose it is.
+    /// A protocol saw something of an address without saying whose it is.
     Hint(Hint),
-    /// Something said a host's name.
+    /// Something reported a host's name.
     Name(Claim),
-    /// Something no longer says a name, of any host: it goes at once, as a DHCP server's name of
-    /// a lease released. What else says it keeps it.
+    /// Something no longer reports a name, for any host, such as a DHCP server's name for a
+    /// released lease. It goes at once; other sources that report it keep it.
     Unnamed { name: String, origin: NameOrigin },
-    /// A host said, over mDNS, that it offers a DNS-SD service, or that it no longer does.
+    /// A host announced over mDNS that it offers a DNS-SD service, or that it no longer does.
     Service(Offer),
-    /// A router said which networks its link has.
+    /// A router announced which networks its link has.
     Advertised(Advertisement),
-    /// A router lists these networks as those of its own interfaces, and no others: what it
-    /// listed before and no longer does goes at once.
+    /// A router lists these networks as those of its own interfaces, and no others: any it listed
+    /// before and no longer does goes at once.
     Networks { by: Reporter, networks: Vec<Listed> },
-    /// A DHCP server answered on a link: the guard's, which the table doesn't keep.
+    /// A DHCP server answered on a link. For the guard only; the table doesn't keep it.
     DhcpServer(crate::guard::ServerHeard),
-    /// Another MAC said an address of this machine's is its own, over ARP: the guard's, as the
-    /// table keeps no host of this machine's addresses.
+    /// Another MAC claimed one of this machine's addresses over ARP. For the guard only, as the
+    /// table keeps no host for this machine's addresses.
     OwnClaimed(Sighting),
-    /// The MACs of every interface of this machine, whether the discovery runs on it or not, as
-    /// they changed: the guard's.
+    /// The MACs of every interface of this machine, whether or not the discovery runs on it,
+    /// whenever they change. For the guard.
     LocalMacs(std::collections::BTreeSet<Mac>),
 }
 
-/// An IPv6 network, as `2001:db8:1::/64`: the first bits of the addresses in it.
+/// An IPv6 network, such as `2001:db8:1::/64`: the leading bits of the addresses in it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Network {
     address: Ipv6Addr,
@@ -342,8 +340,8 @@ pub struct Network {
 }
 
 impl Network {
-    /// The network of `length` bits that `address` is in: none, with more bits than an
-    /// address has.
+    /// The network of `length` bits that `address` is in, or none if `length` is longer than an
+    /// address.
     pub fn new(address: Ipv6Addr, length: u8) -> Option<Self> {
         let mask = u128::MAX.checked_shl(128 - u32::from(length)).unwrap_or(0);
         (length <= 128).then(|| Self {
@@ -365,9 +363,9 @@ impl Network {
         Self::new(ip, self.length).is_some_and(|of| of.address == self.address)
     }
 
-    /// The network a host's address tells of, with the length its interface gives it: none,
-    /// of an IPv4 address, of one of its link alone, and of an address alone, of all its
-    /// bits, as DHCPv6 gives, which tells of no network.
+    /// The network a host's address implies, with the prefix length from its interface. None for an
+    /// IPv4 address, a link-local address, or a full-length address such as DHCPv6 gives, which
+    /// implies no network.
     pub fn of_address(ip: IpAddr, length: u8) -> Option<Self> {
         match ip.to_canonical() {
             IpAddr::V6(ip)
@@ -395,91 +393,91 @@ impl fmt::Debug for Network {
     }
 }
 
-/// What a router advertisement said, heard on `on`.
+/// A router advertisement, heard on `on`.
 #[derive(Clone, Debug)]
 pub struct Advertisement {
     pub on: Interface,
-    /// The router's address of the link, which it sent it from.
+    /// The router's link-local address, which it sent the advertisement from.
     pub from: Ipv6Addr,
-    /// The router's MAC, when it tells.
+    /// The router's MAC, if the advertisement includes it.
     pub mac: Option<Mac>,
-    /// Whether it routes to anywhere, for the hosts of the link: not one that only tells the
-    /// networks of the link.
+    /// Whether it is a default router for the link's hosts, rather than one that only announces the
+    /// link's networks.
     pub router: bool,
     /// The hosts get their addresses over DHCPv6.
     pub managed: bool,
     pub prefixes: Vec<Advertised>,
 }
 
-/// A network of a link, as a router advertisement says it.
+/// A network of a link, as a router advertisement describes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Advertised {
     pub network: Network,
-    /// Its addresses are all on the link.
+    /// All its addresses are on the link.
     pub on_link: bool,
-    /// A host makes its own address in it (SLAAC).
+    /// Hosts make their own addresses in it (SLAAC).
     pub autonomous: bool,
-    /// How long it stays: none, of one that never ends. Zero takes it back at once.
+    /// How long it is valid: none if forever. Zero withdraws it at once.
     pub valid: Option<Duration>,
-    /// How long new connections use its addresses. Zero, of a network on its way out.
+    /// How long new connections use its addresses. Zero for a network on its way out.
     pub preferred: Option<Duration>,
 }
 
-/// A network a router has on an interface of its own, as its plugin read it.
+/// A network a router has on one of its own interfaces, as its plugin read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub network: Network,
-    /// The router's interface, by its name there.
+    /// The router's interface, by its name on the router.
     pub interface: Arc<str>,
-    /// The MAC of that interface, which the router is a host at: none, of one without.
+    /// The interface's MAC, which the router is a host at; none if it has no MAC.
     pub mac: Option<Mac>,
-    /// Whether the router advertises it to the link, when it tells.
+    /// Whether the router advertises it to the link, if known.
     pub advertised: Option<bool>,
 }
 
-/// A network, with each that told of it.
+/// A network, with each source that reported it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Prefix {
     pub network: Network,
-    /// In the order each first did.
+    /// In the order they first reported it.
     pub told: Vec<Told>,
 }
 
-/// One that told of a network, and when.
+/// One source that reported a network, and when.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
     pub by: Teller,
     pub first_seen: Instant,
     pub last_seen: Instant,
-    /// When it no longer counts unless it is told again. None, of this machine's own.
+    /// When it stops counting unless reported again. None for this machine's own.
     pub expires: Option<Instant>,
 }
 
 /// How a network is known.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Teller {
-    /// A router advertised it, on an interface of this machine.
+    /// A router advertised it, on one of this machine's interfaces.
     Advertised {
         on: Interface,
-        /// The router's address of the link.
+        /// The router's link-local address.
         from: Ipv6Addr,
-        /// The router's MAC, when its advertisement tells.
+        /// The router's MAC, if its advertisement includes it.
         mac: Option<Mac>,
         on_link: bool,
         autonomous: bool,
         managed: bool,
-        /// Whether it routes to anywhere, for the hosts of the link.
+        /// Whether it is a default router for the link's hosts.
         router: bool,
-        /// Until when new connections use its addresses: none, for ever. Past it, the network
+        /// Until when new connections use its addresses: none if forever. After that, the network
         /// is on its way out.
         preferred: Option<Instant>,
-        /// Until when the router says its addresses hold, as it said last: none, for ever; and
-        /// the time it said so, of a network it takes back, which is then no longer preferred. The
-        /// network is kept no longer than `ADVERTISED_MOST` after it was last heard, whatever
-        /// this says.
+        /// Until when its addresses are valid, as the router said last: none if forever. For a
+        /// network the router withdraws, which is then no longer preferred, also the time it said
+        /// so. The network is kept no longer than `ADVERTISED_MOST` after it was last heard,
+        /// whatever this says.
         valid: Option<Instant>,
     },
-    /// A router has it on an interface of its own, as its plugin read.
+    /// A router has it on one of its own interfaces, as its plugin read.
     Reported {
         by: Reporter,
         interface: Arc<str>,
@@ -491,7 +489,7 @@ pub enum Teller {
 }
 
 impl Teller {
-    /// The interface of this machine it was told on, if on one.
+    /// The interface of this machine it was reported on, if any.
     pub fn on(&self) -> Option<&Interface> {
         match self {
             Self::Advertised { on, .. } | Self::Own { on } => Some(on),
@@ -500,7 +498,7 @@ impl Teller {
     }
 }
 
-/// As the log says it: `advertised by fe80::1 on eth0`, `reported by router on its lan`.
+/// As the log writes it: `advertised by fe80::1 on eth0`, `reported by router on its lan`.
 impl fmt::Display for Teller {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -513,31 +511,31 @@ impl fmt::Display for Teller {
     }
 }
 
-/// A DNS-SD service a host said it offers, from the address `from` on `on`: the host that has
-/// that address offers it.
+/// A DNS-SD service a host announced, from the address `from` on `on`: the host with that address
+/// offers it.
 #[derive(Clone, Debug)]
 pub struct Offer {
     pub on: Interface,
     pub from: IpAddr,
     pub service: Announced,
-    /// How long it stays, as its records tell: the table keeps it at least a round of the
-    /// discovery's browse. None, of an answer to a question of ours, whose lifetimes are cut
-    /// short: the discovery's lifetime of names. Zero says goodbye: it goes at once.
+    /// How long it lasts, from its records; the table keeps it at least one round of the
+    /// discovery's browse. None for an answer to our own question, whose lifetimes are cut short:
+    /// it gets the discovery's name lifetime. Zero is a goodbye: it goes at once.
     pub lifetime: Option<Duration>,
 }
 
-/// What a host says of a service of its own.
+/// What a host announces about one of its services.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Announced {
     /// Its type, in lower case, without the domain: `_googlecast._tcp`.
     pub kind: String,
-    /// Its instance's name, as it was said: `Living Room`.
+    /// Its instance name, as announced: `Living Room`.
     pub instance: String,
     pub port: u16,
-    /// The name of the host that offers it, in lower case, as `7cd95c57e190.local`: empty,
-    /// when the message didn't say.
+    /// The name of the host that offers it, in lower case, such as `7cd95c57e190.local`. Empty if
+    /// the message didn't say.
     pub target: String,
-    /// Its text's keys and values, as many as are kept: a key alone has no value.
+    /// Its TXT keys and values, up to the limit kept. A key alone has no value.
     pub txt: Vec<(String, Option<String>)>,
 }
 
@@ -547,7 +545,7 @@ pub struct Sighting {
     pub mac: Mac,
     pub ip: IpAddr,
     pub origin: Origin,
-    /// How long ago, of what a table lists with its age: zero, of what was just seen.
+    /// How long ago, for an entry a table lists with its age. Zero for one seen just now.
     pub age: Duration,
 }
 
@@ -563,57 +561,57 @@ impl Sighting {
     }
 }
 
-/// What a protocol saw of an address whose MAC the message doesn't prove: the record it is once
-/// the table knows the MAC, as when the solicitation it leads to is answered.
+/// What a protocol saw of an address whose MAC the message doesn't prove: it becomes a record once
+/// the table knows the MAC, for example when the solicitation it triggers is answered.
 #[derive(Clone, Debug)]
 pub struct Hint {
     pub on: Interface,
     pub ip: IpAddr,
     pub protocol: Protocol,
     pub way: Way,
-    /// The MAC the message says the address is at, as a DHCP request's client: the hint is of
-    /// that MAC alone. None, of a message that says nothing of it.
+    /// The MAC the message says the address is at, such as a DHCP request's client: the hint
+    /// applies to that MAC only. None if the message says nothing about it.
     pub mac: Option<Mac>,
 }
 
-/// A name said of a host.
+/// A name claimed for a host.
 #[derive(Clone, Debug)]
 pub struct Claim {
-    /// The name as it was said: the table cleans it.
+    /// The name as received; the table cleans it up.
     pub name: String,
     pub origin: NameOrigin,
     pub whose: Whose,
-    /// How long the name stays after it was said, as the message tells, as the lifetime of a
-    /// DNS record: the discovery's lifetime of names, without one. Zero says goodbye: the name
-    /// is no longer the host's, and goes from that host alone, at once, as what that origin
-    /// said of it. What else said it keeps it.
+    /// How long the name lasts after it was said, from the message, such as a DNS record's TTL;
+    /// without one, the discovery's name lifetime. Zero is a goodbye: the name is no longer the
+    /// host's, and is removed at once from that host and that origin only. Other origins that said
+    /// it keep it.
     pub lifetime: Option<Duration>,
 }
 
-/// Whose name a claim is.
+/// Who a claimed name belongs to.
 #[derive(Clone, Debug)]
 pub enum Whose {
     /// The host of that MAC.
     Mac(Mac),
-    /// The host that sent a message from `from`, on `on`, which says the name is that of the
-    /// address `about`: the sender's, when the table has both addresses at one MAC. A record a
-    /// host sends of another's address, as a proxy does, names nobody.
+    /// The host that sent a message from `from` on `on`, saying the name is that of the address
+    /// `about`: the sender, when the table has both addresses at one MAC. A record a host sends
+    /// about another's address, as a proxy does, names nobody.
     Sender {
         on: Interface,
         from: IpAddr,
         about: IpAddr,
-        /// The MAC the message came from, when the protocol tells: another than the one that has
+        /// The MAC the message came from, if the protocol tells. A MAC other than the one that has
         /// `from` names nobody.
         via: Option<Mac>,
     },
-    /// The host that has the address, when one alone does: what a DNS server says of an
-    /// address, which no message of the host itself proves.
+    /// The host that has the address, when exactly one does: what a DNS server says about an
+    /// address, which no message from the host itself proves.
     Address(IpAddr),
 }
 
-/// Whose names the table keeps: those of a MAC, or of an address, as a DNS server tells them.
-/// A name is kept by itself, for its lifetime, whether a host is there or not: a host has the
-/// names of its MAC, and of each address that it alone has, whenever it comes.
+/// Whose names the table keeps: a MAC's, or an address's, as a DNS server reports them. A name is
+/// kept on its own for its lifetime, whether or not a host is present: a host has the names of its
+/// MAC, and of each address that only it has, whenever it shows up.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum Holder {
     Mac(Mac),
@@ -629,7 +627,7 @@ impl fmt::Display for Holder {
     }
 }
 
-/// The lifetimes of what the table keeps. A family, or the names, without one is left out.
+/// The lifetimes of what the table keeps. A family, or the names, without a lifetime is left out.
 #[derive(Clone, Copy, Debug)]
 pub struct Config {
     /// How long an IPv6 address stays after it was last seen.
@@ -640,7 +638,7 @@ pub struct Config {
 }
 
 impl Default for Config {
-    /// The addresses of both families and the names for an hour.
+    /// Both families' addresses, and the names, for an hour.
     fn default() -> Self {
         let hour = Duration::from_secs(3600);
         Self {
@@ -651,19 +649,19 @@ impl Default for Config {
     }
 }
 
-/// The hosts, at one moment. It never changes: the table publishes another.
+/// The hosts at one moment. It never changes: the table publishes a new one.
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
-    /// A number that grows when a host, an address, a record or a name comes or goes. Two
-    /// snapshots of one number differ only in their times.
+    /// A number that grows when a host, an address, a record or a name comes or goes. Two snapshots
+    /// with the same number differ only in their times.
     pub generation: u64,
     pub hosts: BTreeMap<Mac, Arc<Host>>,
-    /// The IPv6 networks, with who told of each: the routers that advertise it or have it.
+    /// The IPv6 networks, with who reported each: the routers that advertise or have it.
     pub prefixes: Arc<BTreeMap<Network, Prefix>>,
 }
 
 impl Snapshot {
-    /// The network an address is in, of those known: the one of the most bits.
+    /// The network an address is in, among those known: the longest match.
     pub fn prefix_of(&self, ip: IpAddr) -> Option<&Prefix> {
         let IpAddr::V6(ip) = ip.to_canonical() else {
             return None;
@@ -674,9 +672,9 @@ impl Snapshot {
             .max_by_key(|prefix| prefix.network.length())
     }
 
-    /// The networks the router that a plugin reads advertises: those the plugin reads of the
-    /// router's interfaces, but for one it says the router doesn't advertise, and those heard
-    /// advertised from a MAC of an interface the plugin read a network of.
+    /// The networks advertised by the router a plugin reads: those the plugin read from the
+    /// router's interfaces, except one it says the router doesn't advertise, plus those heard
+    /// advertised from the MAC of an interface the plugin read a network from.
     pub fn networks_of(&self, plugin: &str) -> Vec<Network> {
         let reads =
             |told: &Told| matches!(&told.by, Teller::Reported { by, .. } if &*by.name == plugin);
@@ -704,9 +702,9 @@ impl Snapshot {
             .collect()
     }
 
-    /// The MAC of the router that told of a network: the one it said, or else that of the one
-    /// host that has the address it was advertised from, on that interface. None, of this
-    /// machine's own, and of a router that never told its MAC.
+    /// The MAC of the router that reported a network: the one it gave, or else that of the single
+    /// host with the address it advertised from, on that interface. None for this machine's own,
+    /// and for a router that never gave its MAC.
     pub fn router(&self, told: &Told) -> Option<Mac> {
         match &told.by {
             Teller::Advertised { mac: Some(mac), .. } | Teller::Reported { mac: Some(mac), .. } => {
@@ -727,7 +725,7 @@ impl Snapshot {
         }
     }
 
-    /// The host that has the address, if one alone does.
+    /// The host that has the address, if exactly one does.
     pub fn host_of(&self, ip: IpAddr) -> Option<&Host> {
         let mut found = self
             .hosts
@@ -744,8 +742,8 @@ impl Snapshot {
     }
 }
 
-/// A host: a MAC, with the addresses it was seen with, the names it was given and the services
-/// it offers.
+/// A host: a MAC, with the addresses it was seen with, the names it was given and the services it
+/// offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Host {
     pub mac: Mac,
@@ -755,7 +753,7 @@ pub struct Host {
     pub services: Vec<Service>,
 }
 
-/// A DNS-SD service a host offers, as it said over mDNS.
+/// A DNS-SD service a host offers, as announced over mDNS.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Service {
     pub service: Announced,
@@ -763,7 +761,7 @@ pub struct Service {
     pub on: Vec<Interface>,
     pub first_seen: Instant,
     pub last_seen: Instant,
-    /// When it goes unless it is said again.
+    /// When it goes unless announced again.
     pub expires: Instant,
 }
 
@@ -771,21 +769,21 @@ pub struct Service {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Address {
     pub ip: IpAddr,
-    /// Every way it was seen, in the order each first was.
+    /// Every way it was seen, in the order each was first seen.
     pub records: Vec<Record>,
-    /// When it leaves the table unless it is seen again. None, of an address of this machine,
-    /// which stays for as long as its interface has it.
+    /// When it leaves the table unless seen again. None for an address of this machine, which stays
+    /// as long as its interface has it.
     pub expires: Option<Instant>,
     /// Whether it is this machine's own.
     pub own: bool,
-    /// Whether it is a temporary address of this machine: one of the privacy extensions, which
-    /// the system replaces after a while.
+    /// Whether it is a temporary address of this machine: a privacy extension address, which the
+    /// system replaces after a while.
     pub temporary: bool,
-    /// Whether its network is on its way out: a router advertises the network as no longer
-    /// preferred, and none as preferred still. New connections no longer use such an address.
+    /// Whether its network is on its way out: a router advertises it as no longer preferred, and
+    /// none still as preferred. New connections no longer use such an address.
     pub deprecated: bool,
-    /// How many times the host was asked whether it still has the address, of the probes
-    /// before it expires: none until most of its lifetime passed with nothing seen of it.
+    /// How many of the probes before it expires have asked the host whether it still has the
+    /// address. None until most of its lifetime has passed without it being seen.
     pub probes: usize,
 }
 
@@ -793,9 +791,9 @@ pub struct Address {
 pub const PROBES: usize = 3;
 
 impl Address {
-    /// How it was found, in a few words, each once and in the order each first was: the
-    /// protocol (`ndp`, `arp`, `ping`, `mdns`...), `dhcp` of a lease, `router` of a plugin's
-    /// neighbor table, `kernel` of this machine's, and `own` of this machine's own address.
+    /// How it was found, in a few words, each once, in the order each was first seen: the protocol
+    /// (`ndp`, `arp`, `ping`, `mdns`...), `dhcp` for a lease, `router` for a plugin's neighbor
+    /// table, `kernel` for this machine's, and `own` for this machine's own address.
     pub fn found_by(&self) -> Vec<&'static str> {
         let mut found = Vec::new();
         for record in &self.records {
@@ -842,7 +840,7 @@ pub struct Record {
     pub origin: Origin,
     pub first_seen: Instant,
     pub last_seen: Instant,
-    /// When it no longer counts. None, of this machine's own.
+    /// When it stops counting. None for this machine's own.
     pub expires: Option<Instant>,
 }
 
@@ -850,14 +848,14 @@ pub struct Record {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Name {
     pub name: HostName,
-    /// Each that said it, in the order they first did.
+    /// Each source that said it, in the order they first did.
     pub said: Vec<Said>,
     pub first_seen: Instant,
-    /// When the last of them no longer says it.
+    /// When the last of them stops saying it.
     pub expires: Instant,
 }
 
-/// One that said a name, and when.
+/// One source that said a name, and when.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Said {
     pub origin: NameOrigin,
@@ -866,18 +864,18 @@ pub struct Said {
     pub expires: Instant,
 }
 
-/// What the table asks of the discovery.
+/// What the table asks the discovery to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// Ask the host whether it still has the address: nothing has seen it for most of its
-    /// lifetime, and it leaves the table unless it answers.
+    /// Ask the host whether it still has the address: nothing has seen it for most of its lifetime,
+    /// and it leaves the table unless the host answers.
     Probe {
         mac: Mac,
         ip: IpAddr,
         on: Vec<Interface>,
     },
-    /// Find the MAC of the address on the interface: a protocol saw something of it, which
-    /// waits for the MAC.
+    /// Find the address's MAC on the interface: a protocol saw something of it, which waits for the
+    /// MAC.
     Resolve { ip: IpAddr, on: Interface },
 }
 
@@ -903,7 +901,7 @@ pub enum Notice {
         from: Mac,
         to: Mac,
         scope: Scope,
-        /// It went back to where it came from, soon after: two devices with one address?
+        /// It went back to where it came from soon after: two devices with one address?
         back_and_forth: bool,
     },
     Named {
@@ -915,30 +913,30 @@ pub enum Notice {
         of: Holder,
         name: HostName,
     },
-    /// What said the name no longer does, and nothing else does.
+    /// The source of the name no longer says it, and no other does.
     NameWithdrawn {
         of: Holder,
         name: HostName,
         origin: NameOrigin,
     },
-    /// The table had too many names: the one said longest ago went.
+    /// The table had too many names: the oldest one went.
     NameDropped {
         of: Holder,
         name: HostName,
     },
-    /// A router told of a network for the first time, itself or by its plugin.
+    /// A router reported a network for the first time, itself or through its plugin.
     Prefix {
         network: Network,
         by: Teller,
     },
-    /// It no longer tells of it: its time ended, it took it back, or it lists it no more.
+    /// It no longer reports it: its time ran out, it withdrew it, or it no longer lists it.
     PrefixGone {
         network: Network,
         by: Teller,
     },
 }
 
-/// What applying an event, or the passing of time, did.
+/// What applying an event, or the passing of time, changed.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Effects {
     /// A host, an address, a record or a name came or went.

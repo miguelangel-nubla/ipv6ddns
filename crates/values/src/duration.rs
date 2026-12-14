@@ -1,4 +1,4 @@
-//! A length of time, as a configuration writes it.
+//! A length of time, as written in a configuration.
 
 use std::fmt;
 use std::time::Duration;
@@ -19,8 +19,8 @@ impl From<Span> for Duration {
 
 const WRITE: &str = "write a time as 90s, 5m, 1h30m or 2d, or as a number of seconds";
 
-/// Reads a length of time: numbers each with a unit, `ms`, `s`, `m`, `h` or `d`, one after the
-/// other; or a number alone, of seconds.
+/// Reads a length of time: one or more numbers, each with a unit (`ms`, `s`, `m`, `h` or `d`),
+/// or a bare number of seconds.
 pub fn parse_duration(text: &str) -> Result<Duration, String> {
     let text = text.trim();
     if text.is_empty() {
@@ -74,8 +74,8 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
     Ok(total)
 }
 
-/// The longest time taken, ten years: more than any setting needs, and far from what a clock
-/// adds without overflow.
+/// The longest time accepted, ten years: more than any setting needs, and far below what a
+/// clock can add without overflowing.
 const LONGEST: Duration = Duration::from_secs(10 * 365 * 86400);
 
 fn of_seconds(seconds: u64) -> Option<Duration> {
@@ -170,7 +170,7 @@ mod tests {
             assert!(error.contains("90s, 5m, 1h30m or 2d"), "{text:?}: {error}");
         }
         assert!(parse_duration("5min").unwrap_err().contains("\"min\""));
-        // Ten years at the most: a clock can't have a time of 2^63 seconds added to it.
+        // Ten years at most: a clock can't add 2^63 seconds.
         assert_eq!(parse_duration("3650d").unwrap(), LONGEST);
         assert!(serde_json::from_str::<Span>("18446744073709551615").is_err());
         assert!(serde_json::from_str::<Span>("1e14").is_err());
@@ -192,7 +192,7 @@ mod tests {
         );
         assert!(serde_json::from_str::<Span>("-1").is_err());
         assert!(serde_json::from_str::<Span>("1.5").is_err());
-        // Too large for a time, or below zero: refused, not wrapped.
+        // Too large, or negative: refused, not wrapped.
         for number in ["1e300", "1e15", "-1e12", "18446744073709551616"] {
             assert!(serde_json::from_str::<Span>(number).is_err(), "{number}");
         }

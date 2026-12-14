@@ -1,9 +1,9 @@
-//! The table of hosts: what was seen, until when it stays, and whose each address is. And the
-//! names said of the MACs and of the addresses, each kept for its own lifetime, whether a host
-//! is there or not.
+//! The host table: what was seen, how long it stays, and which host each address belongs to. Also
+//! the names reported for MACs and addresses, each kept for its own lifetime, whether or not a host
+//! is present.
 //!
 //! It is a state machine with no I/O and no clock of its own: every call is given the time. One
-//! task owns it, see [`crate::run`], and nothing else touches it.
+//! task owns it (see [`crate::run`]), and nothing else touches it.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
@@ -21,52 +21,52 @@ use crate::model::{
 use crate::prefixes::Prefixes;
 use crate::{HostName, Mac};
 
-/// How long a hint waits for its address's MAC. The solicitation it leads to is answered in a
-/// second, and what never is goes.
+/// How long a hint waits for its address's MAC. The solicitation it triggers is answered within a
+/// second; a hint that never is goes.
 const HINT_WAIT: Duration = Duration::from_secs(10);
-/// How many addresses have hints waiting at once, and how many wait for one address: messages
-/// made up, each of another address or another MAC, fill no more than that.
+/// How many addresses can have hints waiting at once, and how many hints one address can have, so
+/// that made-up messages, each for another address or MAC, fill no more than that.
 const HINTS_MOST: usize = 1024;
 const HINTS_EACH: usize = 32;
 
-/// How long a name said from an address waits for the address's MAC: the address may be on its
-/// way to the table.
+/// How long a name reported from an address waits for the address's MAC, which may be on its way to
+/// the table.
 const CLAIM_WAIT: Duration = Duration::from_secs(30);
-/// How many claims, and how many offers, wait for a MAC at most: past that, the oldest goes.
-/// Those older than CLAIM_WAIT go when the queue is tried again.
+/// The most claims, and the most offers, waiting for a MAC: past that, the oldest goes. Those older
+/// than CLAIM_WAIT go when the queue is retried.
 const CLAIMS_MOST: usize = 256;
 
-/// How many names the table keeps at most. Names said over the network can be made up by the
-/// thousand: past that, the one said longest ago goes.
+/// The most names the table keeps. Names reported over the network can be made up by the thousand:
+/// past this, the oldest goes.
 const NAMES_MOST: usize = 65_536;
 
-/// How many addresses the table keeps at most, and how many of them one host has. Any host of a
-/// link can make up neighbor advertisements or ARP messages by the thousand, each of another
-/// address or another MAC: past these, a new address is not taken, rather than one that is
-/// there going, so that made-up ones can't push the real hosts out. An address already there
-/// is seen again, and this machine's own are always taken.
+/// The most addresses the table keeps, and the most one host has. Any host on a link can fake
+/// neighbor advertisements or ARP messages by the thousand, each for another address or MAC. Past
+/// these limits a new address is refused, rather than an existing one dropped, so fake ones can't
+/// push real hosts out. An address already present is still refreshed, and this machine's own are
+/// always taken.
 const ADDRESSES_MOST: usize = 65_536;
 const ADDRESSES_EACH: usize = 1024;
 
-/// The least a name is kept for when its claim tells how long: a DNS server can say zero, that
-/// its answer is not to be kept, which would lose the name before it is asked again.
+/// The shortest time a name is kept when its claim gives a lifetime. A DNS server can say zero
+/// (don't cache), which would lose the name before it is asked again.
 const SHORTEST_NAME: Duration = Duration::from_secs(60);
 
-/// The least a service is kept for: longer than a round of the discovery's browse, which says
-/// it again, so that a service whose records live two minutes doesn't come and go each round.
+/// The shortest time a service is kept: longer than a round of the discovery's browse, which renews
+/// it, so that a service whose records live two minutes doesn't come and go each round.
 const SHORTEST_SERVICE: Duration = Duration::from_secs(25 * 60);
-/// How long a service is kept when its records don't tell, without a lifetime of names.
+/// How long a service is kept when its records give no lifetime and there is no name lifetime.
 const SERVICE_DEFAULT: Duration = Duration::from_secs(3600);
-/// How many services a host keeps at most: past that, the one that ends first goes. They live
-/// in the host's state, so they go with the host.
+/// The most services a host keeps: past that, the one that ends first goes. They live in the host's
+/// state, so they go with the host.
 const SERVICES_EACH: usize = 64;
 
-/// How soon after a move one back counts as the address going back and forth, and how often
-/// the log is told of it: once in that time, of each address.
+/// How soon after a move a move back counts as the address flapping, and how often the log is told:
+/// once per that time, per address.
 const FLAPPING: Duration = Duration::from_secs(600);
 
-/// When an address is asked for before it expires: after these parts of its lifetime with
-/// nothing seen of it.
+/// When an address is probed before it expires: after these fractions of its lifetime pass without
+/// it being seen.
 const PROBES: [(u32, u32); crate::model::PROBES] = [(2, 3), (3, 4), (4, 5)];
 
 pub struct Table {
@@ -74,27 +74,27 @@ pub struct Table {
     hosts: BTreeMap<Mac, HostState>,
     /// The hosts that have each address: almost always one.
     by_ip: HashMap<IpAddr, Vec<Mac>>,
-    /// What is to be looked at, and when. An entry may be out of date: what it names is looked
-    /// at again when it comes up, and tells its own time.
+    /// What to check, and when. An entry may be stale: what it names is checked again when it comes
+    /// up, and carries its own time.
     deadlines: BinaryHeap<Reverse<(Instant, Deadline)>>,
-    /// How many entries the queue had when it was last made again of what is live.
+    /// How many entries the queue had when it was last rebuilt from what is live.
     deadlines_live: usize,
     hints: HashMap<(Interface, IpAddr), Vec<Waiting>>,
-    /// The names said from an address whose MAC the table doesn't have yet.
+    /// Names reported from an address whose MAC the table doesn't have yet.
     claims: VecDeque<(Instant, Claim)>,
-    /// The services said from an address whose MAC the table doesn't have yet.
+    /// Services reported from an address whose MAC the table doesn't have yet.
     offers: VecDeque<(Instant, Offer)>,
-    /// The names, of each MAC and each address, whether a host has it or not.
+    /// The names of each MAC and each address, whether or not a host has them.
     names: HashMap<Holder, Names>,
-    /// Every name, by when it was last said: the first is the one to go when there are too
+    /// Every name, by when it was last reported: the first is the one to drop when there are too
     /// many.
     said: BTreeSet<(Instant, Holder, HostName)>,
     moves: HashMap<(Scope, IpAddr), Move>,
-    /// The networks, and who told of each.
+    /// The networks, and who reported each.
     prefixes: Prefixes,
-    /// The time of the entry of the queue that looks at the networks next.
+    /// The time of the queue entry that checks the networks next.
     prefixes_queued: Option<Instant>,
-    /// Each network with whether it is on its way out, as the hosts' addresses are shown.
+    /// Each network, with whether it is on its way out, as shown on the hosts' addresses.
     standing: Vec<(Network, bool)>,
     generation: u64,
 }
@@ -110,25 +110,25 @@ enum Deadline {
 #[derive(Default)]
 struct HostState {
     addresses: BTreeMap<IpAddr, AddressState>,
-    /// Its services, by type and instance in lower case: they go with the host.
+    /// Its services, by type and instance in lower case. They go with the host.
     services: BTreeMap<(String, String), Service>,
-    /// The time of the entry of the queue that looks at the services next.
+    /// The time of the queue entry that checks the services next.
     services_queued: Option<Instant>,
-    /// The host as the last snapshot showed it, while nothing of it changed since.
+    /// The host as the last snapshot showed it, while nothing about it has changed since.
     view: Option<Arc<Host>>,
 }
 
 #[derive(Default)]
 struct Names {
     names: BTreeMap<HostName, NameState>,
-    /// The time of the entry of the queue that looks at the names next.
+    /// The time of the queue entry that checks the names next.
     queued: Option<Instant>,
 }
 
 struct AddressState {
     records: Vec<Record>,
     temporary: bool,
-    /// The probes asked of the record that keeps the address, told by when that record ends,
+    /// The probes sent for the record that keeps the address, identified by when that record ends,
     /// and how many.
     probed: (Option<Instant>, usize),
     queued: Option<Instant>,
@@ -137,10 +137,10 @@ struct AddressState {
 struct NameState {
     said: Vec<Said>,
     first_seen: Instant,
-    /// When it was last said, by any: its place in [`Table::said`].
+    /// When it was last reported, by any source: its key in [`Table::said`].
     last: Instant,
-    /// The addresses each origin said it is the name of, as mDNS says a name of each address
-    /// in a record of its own: a goodbye of one of them takes that address alone.
+    /// The addresses each origin said it names. mDNS names each address in a separate record, so a
+    /// goodbye for one of them removes only that address.
     of: BTreeSet<(NameOrigin, IpAddr)>,
 }
 
@@ -149,8 +149,8 @@ struct Waiting {
     way: Way,
     mac: Option<Mac>,
     at: Instant,
-    /// When its MAC was last asked for: a question or its answer can be lost, and hints that
-    /// keep coming keep the list from ever being new again.
+    /// When its MAC was last asked for: a question or its answer can be lost, and hints that keep
+    /// coming would otherwise keep the list from ever being fresh.
     asked: Instant,
 }
 
@@ -168,8 +168,8 @@ impl AddressState {
             .any(|r| matches!(r.origin, Origin::Own { .. }))
     }
 
-    /// When the address leaves the table: when the last record that keeps it ends. None, of one
-    /// of this machine's.
+    /// When the address leaves the table: when the last record that keeps it ends. None for one of
+    /// this machine's.
     fn expires(&self) -> Option<Instant> {
         if self.own() {
             return None;
@@ -186,7 +186,7 @@ impl AddressState {
         self.records.iter().any(|r| r.origin.keeps())
     }
 
-    /// The record that keeps the address longest, of one that expires.
+    /// The record that keeps the address longest, for one that expires.
     fn keeper(&self) -> Option<&Record> {
         if self.own() {
             return None;
@@ -197,7 +197,7 @@ impl AddressState {
             .max_by_key(|r| r.expires)
     }
 
-    /// How many probes were asked of the record that keeps the address now.
+    /// How many probes were sent for the record that keeps the address now.
     fn asked(&self) -> usize {
         match self.keeper() {
             Some(keeper) if self.probed.0 == keeper.expires => self.probed.1,
@@ -205,7 +205,7 @@ impl AddressState {
         }
     }
 
-    /// When the next probe is due, of those not asked yet.
+    /// When the next unsent probe is due.
     fn next_probe(&self) -> Option<Instant> {
         let keeper = self.keeper()?;
         let expires = keeper.expires?;
@@ -219,7 +219,7 @@ impl AddressState {
         Some(keeper.last_seen + lifetime * part / of)
     }
 
-    /// When the address is to be looked at next: a record of it ends, or a probe is due.
+    /// When to check the address next: when one of its records ends, or a probe is due.
     fn deadline(&self) -> Option<Instant> {
         let ends = self.records.iter().filter_map(|r| r.expires).min();
         match (ends, self.next_probe()) {
@@ -239,8 +239,8 @@ impl AddressState {
     }
 }
 
-/// The longest a lifetime is taken as: one meant as "never" is added to the clock, and one
-/// long enough would overflow it.
+/// The longest lifetime accepted. One meant as "never" is added to the clock, and a long enough one
+/// would overflow it.
 const LONGEST_LIFETIME: Duration = Duration::from_secs(100 * 365 * 24 * 3600);
 
 impl Table {
@@ -270,7 +270,7 @@ impl Table {
         }
     }
 
-    /// Takes in what the discovery saw, at `now`.
+    /// Applies what the discovery saw, at `now`.
     pub fn apply(&mut self, event: Event, now: Instant) -> Effects {
         let mut effects = Effects::default();
         match event {
@@ -327,11 +327,11 @@ impl Table {
         self.deadlines.peek().map(|Reverse((at, _))| *at)
     }
 
-    /// Does what is due at `now`: drops what ended, and asks for the addresses about to.
+    /// Does what is due at `now`: drops what has ended, and probes the addresses about to.
     pub fn expire(&mut self, now: Instant) -> Effects {
         let mut effects = Effects::default();
-        // This ends: each due function keeps only what ends after `now`, and counts every probe
-        // already due, so whatever it queues again is later than `now`.
+        // This terminates: each due function keeps only what ends after `now`, and counts every
+        // probe already due, so whatever it queues again is later than `now`.
         while let Some(Reverse((at, _))) = self.deadlines.peek() {
             if *at > now {
                 break;
@@ -358,11 +358,11 @@ impl Table {
         effects
     }
 
-    /// Queues what is to be looked at, at `at`. An address that goes between two MACs is made
-    /// again each time, and names come and go, each leaving an entry that waits for its time:
-    /// when there are far more than when the queue was last made, it is made again of what is
-    /// live, which a deadline's time in its state tells. That is after as many pushes as there
-    /// were entries, so each costs little.
+    /// Queues a check at `at`. An address that moves between two MACs is requeued each time, and
+    /// names come and go, each leaving an entry that waits for its time. When there are far more
+    /// entries than when the queue was last built, it is rebuilt from what is live, as told by the
+    /// deadline stored in each state. That happens after as many pushes as there were entries, so
+    /// each push costs little.
     fn queue(&mut self, at: Instant, deadline: Deadline) {
         self.deadlines.push(Reverse((at, deadline)));
         if self.deadlines.len() <= 2 * self.deadlines_live + 1024 {
@@ -421,9 +421,9 @@ impl Table {
         }
     }
 
-    /// What the table has that a start after this one can take again: each way each address was
-    /// seen, with when it last was, and each name with what said it and until when. This
-    /// machine's own addresses are left out: the system tells them again at once.
+    /// What the table has that the next start can take back: each way each address was seen, with
+    /// when it last was, and each name with its source and expiry. This machine's own addresses are
+    /// left out: the system reports them again at once.
     pub(crate) fn memory(&self) -> crate::remember::Memory {
         let mut memory = crate::remember::Memory::default();
         for (mac, host) in &self.hosts {
@@ -431,8 +431,8 @@ impl Table {
                 if address.own() {
                     continue;
                 }
-                // The records that keep the address first: a lease's says more of an address
-                // that is there already.
+                // The records that keep the address first: a lease only adds to an address already
+                // present.
                 let mut records: Vec<&Record> = address.records.iter().collect();
                 records.sort_by_key(|record| !record.origin.keeps());
                 for record in records {
@@ -460,14 +460,14 @@ impl Table {
         memory
     }
 
-    /// How long an address of that family stays after it was last seen: none, of a family the
-    /// table leaves out.
+    /// How long an address of that family stays after it was last seen: none for a family the table
+    /// leaves out.
     pub(crate) fn lifetime_of(&self, ip: IpAddr) -> Option<Duration> {
         self.lifetime(canonical(ip))
     }
 
-    /// Whether the table knows a network the address is in: one a router advertises or a plugin
-    /// reads, or one of this machine's own.
+    /// Whether the table knows a network the address is in: one a router advertises, a plugin
+    /// reads, or this machine has.
     pub(crate) fn knows_network_of(&self, ip: IpAddr) -> bool {
         let IpAddr::V6(ip) = canonical(ip) else {
             return false;
@@ -477,9 +477,9 @@ impl Table {
             .any(|(network, _)| network.contains(ip))
     }
 
-    /// Queues the time the networks next change by themselves, when it is sooner than the one
-    /// queued; and when a network came, went, or is now on its way out, or no longer is, every
-    /// host is shown again: its addresses say whether their network is on its way out.
+    /// Queues the next time the networks change on their own, if sooner than the one queued. When a
+    /// network came, went, or started or stopped being on its way out, every host is shown again,
+    /// since its addresses show whether their network is on its way out.
     fn prefixes_touched(&mut self, now: Instant, effects: &mut Effects) {
         if let Some(next) = self.prefixes.next(now)
             && self.prefixes_queued.is_none_or(|queued| next < queued)
@@ -497,7 +497,7 @@ impl Table {
         }
     }
 
-    /// Whether the network the address is in, the longest that holds it, is on its way out.
+    /// Whether the longest network containing the address is on its way out.
     fn deprecated(&self, ip: IpAddr) -> bool {
         let IpAddr::V6(ip) = canonical(ip) else {
             return false;
@@ -509,8 +509,8 @@ impl Table {
             .is_some_and(|(_, out)| *out)
     }
 
-    /// A router advertisement: its sender is a host of the link, at the MAC it tells, or one
-    /// whose MAC is asked for, as of a solicitation; and its networks are the link's.
+    /// A router advertisement: its sender is a host on the link, at the MAC it gives, or one whose
+    /// MAC is to be asked for, as for a solicitation; and its networks are the link's.
     fn advertised(&mut self, advertisement: Advertisement, now: Instant, effects: &mut Effects) {
         if self.config.ipv6.is_none() {
             return;
@@ -542,7 +542,7 @@ impl Table {
         self.prefixes_touched(now, effects);
     }
 
-    /// The lifetime of an address of the family of `ip`, if the table takes the family.
+    /// The lifetime of an address of `ip`'s family, if the table takes that family.
     fn lifetime(&self, ip: IpAddr) -> Option<Duration> {
         match ip {
             IpAddr::V6(_) => self.config.ipv6,
@@ -568,16 +568,16 @@ impl Table {
         {
             return;
         }
-        // Only the kernel's neighbor table gives an age, bounded by the uptime, so `now` minus
-        // it is there; the others say zero.
+        // Only the kernel's neighbor table gives an age, bounded by the uptime, so `now` minus it
+        // is valid; the others give zero.
         let at = now.checked_sub(age).unwrap_or(now);
         let expires = at + lifetime;
         if expires <= now {
-            // Seen too long ago to be there.
+            // Seen too long ago to still be there.
             return;
         }
         if !origin.keeps() {
-            // A lease says more of an address that is there, and finds none.
+            // A lease only adds to an address already present, and finds none.
             if let Some(address) = self
                 .hosts
                 .get_mut(&mac)
@@ -593,7 +593,7 @@ impl Table {
             && !age.is_zero()
             && self.outdated(mac, ip, scope, at, now)
         {
-            // Another MAC showed the address there since: a neighbor table read later than it
+            // Another MAC has shown the address there since: a neighbor table read after it
             // changed, whose entry still has the MAC the address left.
             return;
         }
@@ -621,8 +621,8 @@ impl Table {
         }
     }
 
-    /// Whether the host may have the address: it has it already, or neither the table nor the
-    /// host is full.
+    /// Whether the host may have the address: it already has it, or neither the table nor the host
+    /// is full.
     fn room(&self, mac: Mac, ip: IpAddr) -> bool {
         let host = self.hosts.get(&mac);
         if host.is_some_and(|host| host.addresses.contains_key(&ip)) {
@@ -632,8 +632,8 @@ impl Table {
             && host.is_none_or(|host| host.addresses.len() < ADDRESSES_EACH)
     }
 
-    /// Adds the record to the address of the host, making either if it isn't there, and tells
-    /// whether the address is new.
+    /// Adds the record to the host's address, creating either if missing, and returns whether the
+    /// address is new.
     fn put(
         &mut self,
         mac: Mac,
@@ -661,14 +661,15 @@ impl Table {
         }
         effects.changed |= record(address, origin, at, expires);
         if new {
-            // The names of the address are its host's, or no longer of one that had it alone.
+            // The address's names belong to its host, or no longer belong to a host that had it
+            // alone.
             self.reshow(Holder::Address(ip));
         }
         self.touched(mac, ip);
         new
     }
 
-    /// After an address changed: its host is shown again, and the queue has its next time.
+    /// After an address changed: its host is shown again, and the queue gets its next time.
     fn touched(&mut self, mac: Mac, ip: IpAddr) {
         let Some(host) = self.hosts.get_mut(&mac) else {
             return;
@@ -740,8 +741,8 @@ impl Table {
             self.touched(mac, ip);
             return;
         }
-        // The machine knows it gone, which no neighbor's address ever is: whatever else saw it,
-        // saw it while it was there.
+        // The machine knows the address is gone, which is never certain for a neighbor's address:
+        // whatever else saw it, saw it while it was there.
         self.remove(mac, ip, effects);
         effects.notices.push(Notice::Removed { mac, ip });
     }
@@ -773,19 +774,19 @@ impl Table {
         }
         effects.changed = true;
         if address.own() || address.records.iter().any(listed) {
-            // This machine, or another router, has it there still: as a virtual MAC of VRRP
-            // that the next master took.
+            // This machine, or another router, still has it there: such as a VRRP virtual MAC taken
+            // over by the next master.
             self.touched(mac, ip);
             return;
         }
-        // The router knows it gone, as this machine knows its own: whatever else saw it, saw
-        // it while it was there.
+        // The router knows it is gone, as this machine knows its own: whatever else saw it, saw it
+        // while it was there.
         self.remove(mac, ip, effects);
         effects.notices.push(Notice::Removed { mac, ip });
     }
 
-    /// Takes the address out of its host, and the host once it has none. Their names stay, for
-    /// the host that has them next.
+    /// Removes the address from its host, and the host once it has no addresses left. Their names
+    /// stay, for whichever host has them next.
     fn remove(&mut self, mac: Mac, ip: IpAddr, effects: &mut Effects) {
         let Some(host) = self.hosts.get_mut(&mac) else {
             return;
@@ -805,7 +806,7 @@ impl Table {
                 self.by_ip.remove(&ip);
             }
         }
-        // A host left with the address alone has its names.
+        // A host left with only this address has its names.
         self.reshow(Holder::Address(ip));
     }
 
@@ -825,7 +826,7 @@ impl Table {
             return;
         };
         if address.queued != Some(at) {
-            // An entry of before the address was last queued: the later one looks at it.
+            // An entry from before the address was last queued: the later entry handles it.
             return;
         }
         address.queued = None;
@@ -842,7 +843,7 @@ impl Table {
             return;
         }
         if address.next_probe().is_some_and(|due| due <= now) {
-            // One probe, also when the times of several passed: of a machine that slept.
+            // One probe, even when several probe times have passed, as on a machine that slept.
             let ends = address.keeper().and_then(|r| r.expires);
             let mut asked = if address.probed.0 == ends {
                 address.probed.1
@@ -863,8 +864,8 @@ impl Table {
         self.touched(mac, ip);
     }
 
-    /// Whether a MAC other than `mac` was seen with the address in the scope later than `at`: a
-    /// sighting of `mac` then is of an address that moved since.
+    /// Whether a MAC other than `mac` was seen with the address in the scope after `at`: if so, a
+    /// sighting of `mac` at `at` is of an address that has since moved.
     fn outdated(&self, mac: Mac, ip: IpAddr, scope: &Scope, at: Instant, now: Instant) -> bool {
         self.others(mac, ip).any(|address| {
             !address.own()
@@ -876,7 +877,7 @@ impl Table {
         })
     }
 
-    /// The address as the hosts other than `mac` have it.
+    /// The address as hosts other than `mac` have it.
     fn others(&self, mac: Mac, ip: IpAddr) -> impl Iterator<Item = &AddressState> {
         self.by_ip
             .get(&ip)
@@ -886,13 +887,13 @@ impl Table {
             .filter_map(move |other| self.hosts.get(other)?.addresses.get(&ip))
     }
 
-    /// Takes the address, in the scope, off every other MAC that was last seen with it there
-    /// before `at`: `mac` showed it since, and an address is at one MAC of a link, and of a
-    /// neighbor table, at a time. So the host it left loses it at once, not a lifetime later,
-    /// and its names no longer give the address of another: as when a device takes the place of
-    /// another, a container is made again with a new MAC, or a virtual address goes to the other
-    /// machine of a pair. A host that showed it as late keeps it too: it is nobody's, until one
-    /// of them shows it again.
+    /// Removes the address, in the scope, from every other MAC last seen with it there before `at`:
+    /// `mac` has shown it since, and an address is at one MAC at a time on a link or in a neighbor
+    /// table. So the host it left loses it at once, not a lifetime later, and that host's names no
+    /// longer point at another device's address: for example when a device replaces another, a
+    /// container is recreated with a new MAC, or a virtual address moves to the other machine of a
+    /// pair. A host that showed it just as recently keeps it too: it belongs to nobody until one of
+    /// them shows it again.
     fn move_off(
         &mut self,
         mac: Mac,
@@ -918,7 +919,7 @@ impl Table {
                 continue;
             };
             if address.own() {
-                // This machine's own never moves: it knows what it has.
+                // This machine's own addresses never move: it knows what it has.
                 continue;
             }
             let before = address.records.len();
@@ -945,10 +946,10 @@ impl Table {
         }
     }
 
-    /// Keeps the move, and tells whether the log is to warn of it: the address went back to
-    /// where it came from, soon after the move before, and the log wasn't told of it lately.
+    /// Records the move, and returns whether the log should warn: the address went back to where it
+    /// came from soon after the previous move, and the log wasn't told about it recently.
     fn note_move(&mut self, key: (Scope, IpAddr), from: Mac, to: Mac, at: Instant) -> bool {
-        // The moves kept are those of the last FLAPPING, so there are no more of them than the
+        // Only moves within the last FLAPPING are kept, so there are never more of them than the
         // table has addresses.
         let recent = |then: Instant| at.saturating_duration_since(then) <= FLAPPING;
         self.moves
@@ -969,8 +970,8 @@ impl Table {
         back
     }
 
-    /// The MAC that has the address, as seen on the interface if any host was seen with it
-    /// there, and none when two could be it.
+    /// The MAC that has the address, as seen on the interface if any host was seen with it there;
+    /// none when two could have it.
     fn mac_at(&self, ip: IpAddr, on: &Interface) -> Option<Mac> {
         let mut local = Vec::new();
         let mut any = Vec::new();
@@ -1011,8 +1012,8 @@ impl Table {
         let key = (hint.on.clone(), ip);
         let fresh = |w: &Waiting| now.saturating_duration_since(w.at) <= HINT_WAIT;
         let mut list = self.hints.remove(&key).unwrap_or_default();
-        // Those that waited too long go first: of an address whose MAC never comes, nothing
-        // else takes them out.
+        // Expired hints go first: for an address whose MAC never arrives, nothing else removes
+        // them.
         list.retain(fresh);
         let first = list.is_empty();
         let ask_again = list
@@ -1055,8 +1056,8 @@ impl Table {
         }
     }
 
-    /// The hints of the address on the interface that are of `mac`, and still wait: they are
-    /// records of it now. Those of another MAC wait on.
+    /// The address's hints on the interface that are for `mac` and still waiting: they become
+    /// records now. Those for another MAC keep waiting.
     fn take_hints(&mut self, on: &Interface, ip: IpAddr, mac: Mac, now: Instant) -> Vec<Waiting> {
         let key = (on.clone(), ip);
         let Some(list) = self.hints.remove(&key) else {
@@ -1084,8 +1085,8 @@ impl Table {
         }
     }
 
-    /// Takes the name from every MAC and address that origin gave it to, and from its claims
-    /// that wait. What else said it keeps it.
+    /// Removes the name from every MAC and address the origin gave it to, and from its waiting
+    /// claims. Other sources that said it keep it.
     fn unname(&mut self, name: &str, origin: &NameOrigin, effects: &mut Effects) {
         let Some(name) = HostName::clean(name) else {
             return;
@@ -1109,8 +1110,8 @@ impl Table {
         }
     }
 
-    /// Takes what the origin said of the name from the holder alone: the name goes once nothing
-    /// else says it.
+    /// Removes what the origin said about the name from this holder only: the name goes once
+    /// nothing else says it.
     fn withdraw(
         &mut self,
         holder: Holder,
@@ -1151,10 +1152,10 @@ impl Table {
         });
     }
 
-    /// Takes the address from those the origin said the name is of: the name goes from the
-    /// holder once the origin says it of none of the addresses the host still has. A host that
-    /// drops one of its addresses, as a phone its temporary one, says goodbye to that address's
-    /// record alone, and keeps its name on the others.
+    /// Removes the address from those the origin said the name refers to: the name leaves the
+    /// holder once the origin claims it for none of the host's remaining addresses. A host that
+    /// drops one of its addresses, as a phone drops a temporary one, says goodbye to that address's
+    /// record only, and keeps its name on the others.
     fn goodbye(
         &mut self,
         holder: Holder,
@@ -1187,7 +1188,7 @@ impl Table {
         self.withdraw(holder, name, origin, effects);
     }
 
-    /// Tries the claims that wait again: an address came, which may tell whose they are.
+    /// Retries the waiting claims: an address arrived, which may tell whose they are.
     fn settle_claims(&mut self, now: Instant, effects: &mut Effects) {
         let offers = std::mem::take(&mut self.offers);
         for (at, offer) in offers {
@@ -1209,8 +1210,8 @@ impl Table {
         }
     }
 
-    /// Keeps the name for the MAC or the address the claim is of. It gives the claim back when
-    /// the table can't tell yet whose it is: of a sender whose MAC it doesn't have.
+    /// Keeps the name for the MAC or address the claim is for. Returns the claim when the table
+    /// can't tell yet whose it is: for a sender whose MAC it doesn't have.
     fn settle(&mut self, claim: Claim, now: Instant, effects: &mut Effects) -> Option<Claim> {
         let about = match &claim.whose {
             Whose::Sender { about, .. } => Some(canonical(*about)),
@@ -1234,7 +1235,7 @@ impl Table {
                     return Some(claim);
                 };
                 if via.is_some_and(|via| via != sender) {
-                    // Said from another MAC than the one that has the address: it names nobody.
+                    // Sent from a MAC other than the one that has the address: it names nobody.
                     return None;
                 }
                 if about != from {
@@ -1242,7 +1243,7 @@ impl Table {
                         return Some(claim);
                     };
                     if owner != sender {
-                        // Another host's record: it names nobody.
+                        // A record about another host: it names nobody.
                         return None;
                     }
                 }
@@ -1256,7 +1257,7 @@ impl Table {
                 Holder::Address(ip)
             }
         };
-        // No name: nothing to keep, nor to wait for.
+        // No name: nothing to keep or wait for.
         let name = HostName::clean(&claim.name)?;
         match claim.lifetime {
             Some(Duration::ZERO) => match about {
@@ -1268,12 +1269,12 @@ impl Table {
         None
     }
 
-    /// Keeps the service for the host that has the address it was said from, or takes it back
-    /// from it. It gives the offer back when the table can't tell yet whose it is.
+    /// Keeps the service for the host with the address it was announced from, or removes it on a
+    /// goodbye. Returns the offer when the table can't tell yet whose it is.
     fn offer(&mut self, offer: Offer, now: Instant, effects: &mut Effects) -> Option<Offer> {
         let from = canonical(offer.from);
         let Some(mac) = self.mac_at(from, &offer.on) else {
-            // A goodbye of a host the table doesn't have takes nothing.
+            // A goodbye from a host the table doesn't have removes nothing.
             return (offer.lifetime != Some(Duration::ZERO)).then_some(offer);
         };
         let host = self.hosts.get_mut(&mac)?;
@@ -1283,8 +1284,8 @@ impl Table {
         );
         let lifetime = match offer.lifetime {
             Some(Duration::ZERO) => {
-                // A pointer's goodbye has the instance only as a name's text has it, with `?`
-                // for each byte that isn't ASCII: it takes the service whose name folds to it.
+                // A pointer's goodbye carries the instance only as DNS name text, with `?` for each
+                // non-ASCII byte: it removes the service whose name folds to it.
                 let folded = fold(&key.1);
                 let before = host.services.len();
                 host.services
@@ -1298,8 +1299,8 @@ impl Table {
             Some(lifetime) => lifetime.max(SHORTEST_SERVICE),
             None => self.config.names.unwrap_or(SERVICE_DEFAULT),
         };
-        // A lifetime said over the network is a TTL of u32 seconds, some 136 years at most, which
-        // the clock's i64 seconds hold. Kept so long, a service still goes with its host.
+        // A lifetime from the network is a u32 TTL in seconds, at most about 136 years, which the
+        // clock's i64 seconds can hold. Even kept that long, a service still goes with its host.
         let expires = now + lifetime;
         match host.services.get_mut(&key) {
             Some(service) => {
@@ -1371,7 +1372,7 @@ impl Table {
         }
     }
 
-    /// Whether a host shows the names of the holder now.
+    /// Whether a host currently shows the holder's names.
     fn shows(&self, holder: Holder) -> bool {
         match holder {
             Holder::Mac(mac) => self.hosts.contains_key(&mac),
@@ -1379,8 +1380,8 @@ impl Table {
         }
     }
 
-    /// After the names of the holder changed, or whether a host has them: the hosts that may
-    /// show them are shown again.
+    /// After the holder's names changed, or whether a host has them: the hosts that may show them
+    /// are shown again.
     fn reshow(&mut self, holder: Holder) {
         match holder {
             Holder::Mac(mac) => {
@@ -1416,8 +1417,8 @@ impl Table {
         let Some(default) = self.config.names else {
             return;
         };
-        // A lifetime said over the network is a TTL or a lease's u32 seconds, some 136 years at
-        // most, which the clock's i64 seconds hold; the configured one is bounded in `new`.
+        // A lifetime from the network is a TTL or a lease's u32 seconds, at most about 136 years,
+        // which the clock's i64 seconds can hold; the configured one is bounded in `new`.
         let expires = now + lifetime.map_or(default, |lifetime| lifetime.max(SHORTEST_NAME));
         let shown = self.shows(holder);
         let names = self.names.entry(holder).or_default();
@@ -1439,8 +1440,9 @@ impl Table {
             state.of.insert((origin.clone(), about));
         }
         if let Holder::Mac(mac) = holder {
-            // The addresses the host no longer has go as the name is said again: else a host
-            // that goes through temporary addresses and keeps its name would keep all of them.
+            // Addresses the host no longer has are dropped when the name is said again; otherwise a
+            // host that cycles through temporary addresses while keeping its name would keep them
+            // all.
             let host = self.hosts.get(&mac);
             state
                 .of
@@ -1469,8 +1471,8 @@ impl Table {
         self.crowded(effects);
     }
 
-    /// Drops the names said longest ago while there are too many. Every change to `names`
-    /// changes `said` with it: the old (last, holder, name) key goes before the new one comes.
+    /// Drops the oldest names while there are too many. Every change to `names` updates `said` too:
+    /// the old (last, holder, name) key is removed before the new one is added.
     fn crowded(&mut self, effects: &mut Effects) {
         while self.said.len() > NAMES_MOST {
             let Some((_, holder, name)) = self.said.pop_first() else {
@@ -1539,7 +1541,7 @@ impl Table {
                 .push(Notice::NameExpired { of: holder, name });
         }
         if names.names.is_empty() {
-            // Nothing is left to look at: the entry goes, and its deadline with it.
+            // Nothing is left to check: the entry goes, and its deadline with it.
             effects.changed |= changed && shown;
             self.reshow(holder);
             self.names.remove(&holder);
@@ -1552,8 +1554,8 @@ impl Table {
         self.names_touched(holder);
     }
 
-    /// The host as a snapshot shows it: its addresses, and the names of its MAC and of each
-    /// address it alone has.
+    /// The host as a snapshot shows it: its addresses, and the names of its MAC and of each address
+    /// only it has.
     fn view(&self, mac: Mac, state: &HostState) -> Host {
         let mut names: BTreeMap<HostName, Name> = BTreeMap::new();
         let holders = std::iter::once(Holder::Mac(mac)).chain(
@@ -1581,7 +1583,7 @@ impl Table {
                 shown.expires = shown.expires.max(expires);
                 for said in &state.said {
                     match shown.said.iter_mut().find(|s| s.origin == said.origin) {
-                        // Said of the MAC and of an address both: the latest is shown.
+                        // Said for both the MAC and an address: the latest is shown.
                         Some(other) if other.expires < said.expires => *other = said.clone(),
                         Some(_) => {}
                         None => shown.said.push(said.clone()),
@@ -1615,9 +1617,9 @@ impl Table {
     }
 }
 
-/// Adds the record to the address, or sees the one there again, and tells whether it is new. A
-/// record seen before is seen again at `at` if that is later, and ends when the latest sighting
-/// says: an older one never shortens it.
+/// Adds the record to the address, or refreshes the existing one, and returns whether it is new. An
+/// existing record is refreshed to `at` if that is later, and ends when the latest sighting says:
+/// an older sighting never shortens it.
 fn record(
     address: &mut AddressState,
     origin: Origin,
@@ -1644,12 +1646,12 @@ fn record(
     }
 }
 
-/// The address as the table keeps it: an IPv4 one written as IPv6 is the IPv4 one.
+/// The address as the table keeps it: an IPv4-mapped IPv6 address becomes the IPv4 one.
 fn canonical(ip: IpAddr) -> IpAddr {
     ip.to_canonical()
 }
 
-/// Whether a host can have the address: not the unspecified one, nor a group's, nor loopback.
+/// Whether a host can have the address: not the unspecified address, a multicast one, or loopback.
 fn host_address(ip: IpAddr) -> bool {
     !(ip.is_unspecified() || ip.is_multicast() || ip.is_loopback())
 }
@@ -1658,8 +1660,8 @@ fn host_address(ip: IpAddr) -> bool {
 #[path = "table_tests.rs"]
 mod tests;
 
-/// An instance's name as a DNS name's text has it: in lower case, with `?` for each byte that is
-/// a dot or neither printable ASCII nor a space.
+/// An instance name as DNS name text: in lower case, with `?` for each byte that is a dot, or
+/// neither printable ASCII nor a space.
 fn fold(instance: &str) -> String {
     instance
         .bytes()

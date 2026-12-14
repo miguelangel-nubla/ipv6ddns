@@ -1,30 +1,30 @@
-//! What the BSDs and macOS print of their neighbor tables, by `arp -an` and `ndp -an`: read
-//! here for this machine's own, and for those of a router a plugin asks.
+//! Parses the neighbor tables the BSDs and macOS print with `arp -an` and `ndp -an`: for this
+//! machine's own, and for a router a plugin reads.
 
 use std::net::IpAddr;
 
 use crate::Mac;
 
-/// An entry of a table: an address, its MAC, and the interface it is on.
+/// A table entry: an address, its MAC, and its interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub ip: IpAddr,
     pub mac: Mac,
     pub on: String,
-    /// Whether the system confirmed it lately, as far as the table tells: one it only keeps
-    /// is the MAC an address had, and no proof that its host is there.
+    /// Whether the system confirmed it recently, as far as the table says: an entry it merely keeps
+    /// is the MAC an address had, not proof that its host is there.
     pub confirmed: bool,
 }
 
-/// The address a table lists, without the interface it may name after a `%`.
+/// The address a table lists, without the interface it may give after a `%`.
 pub fn address(text: &str) -> Option<IpAddr> {
     let ip: IpAddr = text.split('%').next()?.parse().ok()?;
     let ip = ip.to_canonical();
     (!ip.is_unspecified() && !ip.is_multicast() && !ip.is_loopback()).then_some(ip)
 }
 
-/// A MAC as a table lists it: with one digit where a byte starts with a zero, as the BSDs
-/// write it. None, of the MAC of a group, which is no host's.
+/// A MAC as a table lists it: with a single digit for a byte with a leading zero, as the BSDs write
+/// it. None for a multicast MAC, which no host has.
 pub fn mac(text: &str) -> Option<Mac> {
     let mut bytes = [0u8; 6];
     let mut parts = text.split([':', '-']);
@@ -39,8 +39,8 @@ pub fn mac(text: &str) -> Option<Mac> {
     (parts.next().is_none() && !mac.is_multicast() && !mac.is_zero()).then_some(mac)
 }
 
-/// The entries of `ndp -an`: `address MAC interface expiry state flags`. One whose state is
-/// reachable, delay or probe was confirmed lately.
+/// The entries of `ndp -an`: `address MAC interface expiry state flags`. One in state reachable,
+/// delay or probe was confirmed recently.
 pub fn ndp(text: &str) -> Vec<Entry> {
     text.lines()
         .filter_map(|line| {
@@ -58,7 +58,7 @@ pub fn ndp(text: &str) -> Vec<Entry> {
         .collect()
 }
 
-/// The entries of `arp -an`: `? (address) at MAC on interface ...`, of IPv4.
+/// The IPv4 entries of `arp -an`: `? (address) at MAC on interface ...`.
 pub fn arp(text: &str) -> Vec<Entry> {
     text.lines()
         .filter_map(|line| {

@@ -1,5 +1,5 @@
-//! The JSON schema of the values a configuration writes as text: each is a string, of the form
-//! its own reader takes, and a time a number of seconds too.
+//! The JSON schema of the values written as text: each is a string in the form its parser
+//! accepts, and a duration may also be a number of seconds.
 
 use std::borrow::Cow;
 

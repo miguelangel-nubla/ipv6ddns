@@ -1,6 +1,6 @@
-//! The JSON schema of the configuration, made of its types: each section's is derived from the
-//! type serde reads it with, and its descriptions are the types' doc comments. The pages of the
-//! reference are made of it, by `cargo xtask reference`.
+//! The JSON schema of the configuration, built from its types: each section's schema is derived
+//! from the type serde reads it into, with the types' doc comments as descriptions. The reference
+//! pages are generated from it by `cargo xtask reference`.
 
 use std::borrow::Cow;
 
@@ -12,7 +12,7 @@ use crate::filter::{
 };
 use crate::names::NameSpec;
 
-/// A key that takes one value, or a list of them: one needs no dash.
+/// A key that takes one value or a list: a single value needs no dash.
 pub(crate) fn one_or_many<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
     let one = generator.subschema_for::<T>();
     json_schema!({
@@ -257,7 +257,7 @@ pub fn schema() -> serde_json::Value {
     })
 }
 
-/// A map of names of your choice, each one of these.
+/// A map from names of your choice to values of this type.
 fn by_name(each: Schema) -> Schema {
     json_schema!({
         "type": "object",
@@ -265,8 +265,8 @@ fn by_name(each: Schema) -> Schema {
     })
 }
 
-/// One type of a part picked by a key, as a zone by its `provider`: the key, with that type's
-/// name, the keys every type takes, and the type's own settings, in one object.
+/// One variant of a part chosen by a key, such as a zone by its `provider`: the key with the
+/// variant's name, the keys every variant takes, and the variant's own settings, in one object.
 fn merged(
     generator: &SchemaGenerator,
     key: &str,
@@ -304,7 +304,7 @@ fn merged(
     object
 }
 
-/// The schema a reference points to, of the generator's definitions, or the schema itself.
+/// The schema a `$ref` points to in the generator's definitions, or the schema itself.
 fn resolved<'a>(generator: &'a SchemaGenerator, schema: &'a Schema) -> &'a serde_json::Value {
     let value = schema.as_value();
     match value

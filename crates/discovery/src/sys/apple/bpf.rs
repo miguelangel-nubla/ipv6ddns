@@ -1,7 +1,7 @@
-//! The frames of one protocol of Ethernet, by the packet filter devices of the system: one
-//! device for each interface, which only root may open. A frame is read and written whole
-//! there, with its Ethernet header.
-// The devices are set up by calls that only take raw pointers.
+//! Ethernet frames of one protocol, through the system's packet filter devices: one device per
+//! interface, which only root can open. Frames are read and written whole there, with their
+//! Ethernet header.
+// The devices are configured by calls that take only raw pointers.
 #![allow(unsafe_code)]
 
 use std::collections::HashMap;
@@ -26,15 +26,15 @@ use crate::links::Link;
 pub struct Frame {
     /// What follows the Ethernet header.
     pub data: Vec<u8>,
-    /// The index of the interface it came by.
+    /// The index of the interface it arrived on.
     pub index: u32,
     /// The MAC it came from.
     pub from: Mac,
-    /// It was sent to this machine alone: not to every host, or to a group.
+    /// It was sent to this machine only: not broadcast or multicast.
     pub to_us: bool,
 }
 
-/// An instruction of a filter, as the kernel takes it.
+/// A filter instruction, in the kernel's format.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Instruction {
@@ -44,14 +44,14 @@ struct Instruction {
     k: u32,
 }
 
-/// A filter, as the kernel takes it.
+/// A filter, in the kernel's format.
 #[repr(C)]
 struct Program {
     length: u32,
     instructions: *const Instruction,
 }
 
-// The requests of a device, as <net/bpf.h> numbers them.
+// Device ioctl requests, as numbered in <net/bpf.h>.
 const BIOCGBLEN: libc::c_ulong = 0x4004_4266;
 const BIOCSETF: libc::c_ulong = 0x8010_4267;
 const BIOCSETIF: libc::c_ulong = 0x8020_426c;
@@ -59,16 +59,16 @@ const BIOCIMMEDIATE: libc::c_ulong = 0x8004_4270;
 const BIOCSHDRCMPLT: libc::c_ulong = 0x8004_4275;
 const BIOCSSEESENT: libc::c_ulong = 0x8004_4277;
 
-// The requests that tell an interface to take, or no longer take, the frames of a group.
+// The requests that make an interface join or leave a multicast group.
 const SIOCADDMULTI: libc::c_ulong = 0x8020_6931;
 const SIOCDELMULTI: libc::c_ulong = 0x8020_6932;
 
 const ETHERNET_HEADER: u32 = 14;
 
-/// The filter of a device, of one that sees a frame from what follows its Ethernet header:
-/// the frames of the protocol alone, with every place the filter reads moved past the header.
+/// A device's filter, for one that sees frames from after the Ethernet header: only the protocol's
+/// frames, with every offset the filter reads shifted past the header.
 fn whole_frame(protocol: u16, program: &[(u16, u8, u8, u32)]) -> Vec<Instruction> {
-    // The frame's protocol: one of another is dropped by the third instruction.
+    // The frame's protocol: any other is dropped by the third instruction.
     let mut all = vec![
         Instruction {
             code: 0x28,
@@ -98,8 +98,8 @@ fn whole_frame(protocol: u16, program: &[(u16, u8, u8, u32)]) -> Vec<Instruction
         });
     }
     all.extend(program.iter().map(|&(code, jt, jf, k)| {
-        // What loads from the frame, at a place, at one after a register, or a header's
-        // length: not what loads a number.
+        // Instructions that load from the frame, at an offset, at an offset from a register, or a
+        // header length: not those that load a constant.
         let loads = matches!(code & 0x07, 0 | 1) && matches!(code & 0xe0, 0x20 | 0x40 | 0xa0);
         Instruction {
             code,
@@ -112,8 +112,8 @@ fn whole_frame(protocol: u16, program: &[(u16, u8, u8, u32)]) -> Vec<Instruction
 }
 
 fn request<T>(device: &File, request: libc::c_ulong, value: &mut T) -> io::Result<()> {
-    // SAFETY: each request is made with a value of the type the kernel reads or writes for
-    // it, which lives past the call.
+    // SAFETY: each request is made with a value of the type the kernel reads or writes for it,
+    // which outlives the call.
     let result = unsafe { libc::ioctl(device.as_raw_fd(), request, std::ptr::from_mut(value)) };
     if result == 0 {
         Ok(())
@@ -122,11 +122,11 @@ fn request<T>(device: &File, request: libc::c_ulong, value: &mut T) -> io::Resul
     }
 }
 
-/// Tells an interface to take the frames of a group's MAC, or to take them no longer.
+/// Makes an interface accept a multicast MAC's frames, or stop accepting them.
 fn multicast(request: libc::c_ulong, name: &str, group: Mac) -> io::Result<()> {
     let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None)?;
-    // The request, as the system takes it: the interface's name, then an address of no
-    // family, which is the MAC itself.
+    // The request in the system's format: the interface name, then an address of no family, which
+    // is the MAC itself.
     let mut interface = [0u8; 32];
     let bytes = name.as_bytes();
     if bytes.len() >= 16 {
@@ -139,7 +139,7 @@ fn multicast(request: libc::c_ulong, name: &str, group: Mac) -> io::Result<()> {
     interface[16] = 16;
     interface[17] = libc::AF_UNSPEC as u8;
     interface[18..24].copy_from_slice(&group.bytes());
-    // SAFETY: the request is as long as the system reads for it, and lives past the call.
+    // SAFETY: the request is as long as the system reads for it, and outlives the call.
     let result = unsafe { libc::ioctl(socket.as_raw_fd(), request, interface.as_mut_ptr()) };
     if result == 0 {
         Ok(())
@@ -148,7 +148,7 @@ fn multicast(request: libc::c_ulong, name: &str, group: Mac) -> io::Result<()> {
     }
 }
 
-/// Opens a device that no program has: the first of them that is free.
+/// Opens the first free device.
 fn free_device() -> io::Result<File> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the system has no packet filter");
     for number in 0..256 {
@@ -171,16 +171,16 @@ struct Device {
     name: String,
     file: AsyncFd<File>,
     mac: Mac,
-    /// How many bytes the kernel gives at once: a read must ask for as many.
+    /// How many bytes the kernel delivers at once: a read must ask for that many.
     buffer: usize,
     reader: AbortHandle,
-    /// Whether its reader stopped on an error, as when its interface went away: it is then
-    /// attached again at the next follow, though the interface keeps its index and MAC.
+    /// Whether its reader stopped on an error, for example because its interface went away: it is
+    /// then reattached at the next follow, even if the interface keeps its index and MAC.
     dead: AtomicBool,
 }
 
 fn attach(name: &str, filter: &[Instruction]) -> io::Result<(AsyncFd<File>, usize)> {
-    // Each step with its name, as the system says no more of a refusal than a number.
+    // Each step with its name, since the system says no more about a refusal than an error number.
     let step = |what: &'static str| {
         move |error: io::Error| io::Error::new(error.kind(), format!("{what}: {error}"))
     };
@@ -198,9 +198,9 @@ fn attach(name: &str, filter: &[Instruction]) -> io::Result<(AsyncFd<File>, usiz
     request(&device, BIOCGBLEN, &mut buffer).map_err(step("asking the buffer's length"))?;
     request(&device, BIOCSETIF, &mut interface).map_err(step("choosing the interface"))?;
     let mut on: libc::c_uint = 1;
-    // Each frame as it comes, and not when the buffer is full.
+    // Each frame as it arrives, not when the buffer fills.
     request(&device, BIOCIMMEDIATE, &mut on).map_err(step("asking each frame at once"))?;
-    // The frames sent are written whole, with the MAC they leave from.
+    // Frames sent are written whole, with the source MAC.
     request(&device, BIOCSHDRCMPLT, &mut on).map_err(step("writing whole headers"))?;
     let mut off: libc::c_uint = 0;
     // Not what this machine sent itself.
@@ -210,16 +210,15 @@ fn attach(name: &str, filter: &[Instruction]) -> io::Result<(AsyncFd<File>, usiz
         instructions: filter.as_ptr(),
     };
     request(&device, BIOCSETF, &mut program).map_err(step("setting the filter"))?;
-    // Watched for what there is to read alone: a device is never waited on to write.
-    // SAFETY: the file is open, and stays so, with the same descriptor, for as long as
-    // what watches it has it.
+    // Watched only for reads: a device is never waited on for writing. SAFETY: the file is open,
+    // and stays open with the same descriptor, as long as the watcher holds it.
     let watched = unsafe { AsyncFd::register_with_interest(device, Interest::READABLE) }
         .map_err(|error| step("watching the device")(io::Error::from(error)))?;
     Ok((watched, buffer as usize))
 }
 
-/// The frames of what a device gave at once: each after a header that tells its length, and
-/// where the next starts.
+/// The frames in one read from a device: each after a header giving its length and where the next
+/// starts.
 fn frames(mut buffer: &[u8], index: u32, own: Mac) -> Vec<Frame> {
     let mut found = Vec::new();
     while let Some(header) = buffer.first_chunk::<18>() {
@@ -254,36 +253,36 @@ fn frames(mut buffer: &[u8], index: u32, own: Mac) -> Vec<Frame> {
                 });
             }
         }
-        // Only the kernel writes these headers, and its header length is never below 18, so
-        // each record moves on; every slice above is taken with get, so none panics.
+        // Only the kernel writes these headers, and its header length is never below 18, so each
+        // record advances; every slice above uses get, so none panics.
         let next = (header_length + captured).div_ceil(4) * 4;
         buffer = buffer.get(next..).unwrap_or_default();
     }
     found
 }
 
-/// The frames of one protocol of Ethernet, on the interfaces it is told to follow.
+/// Ethernet frames of one protocol, on the interfaces it is told to follow.
 pub struct PacketSocket {
     protocol: u16,
     filter: Vec<Instruction>,
     devices: Mutex<HashMap<u32, Arc<Device>>>,
-    /// The groups it had interfaces take the frames of, to give each up at its end.
+    /// The multicast groups it made interfaces join, to leave each at the end.
     groups: Mutex<Vec<(String, Mac)>>,
     heard: mpsc::Sender<Frame>,
     frames: tokio::sync::Mutex<mpsc::Receiver<Frame>>,
 }
 
 impl PacketSocket {
-    /// Makes ready for the frames of one protocol of Ethernet. It fails when this program may
-    /// not open a device: only root may.
+    /// Prepares to receive the frames of one Ethernet protocol. Fails when this program can't open
+    /// a device: only root can.
     pub fn open(protocol: u16) -> io::Result<Self> {
         Self::open_filtered(protocol, &[])
     }
 
-    /// The same, of those frames a filter lets by: a classic BPF program, written for a
-    /// frame as it is after its Ethernet header.
+    /// The same, for the frames a filter passes: a classic BPF program, written for a frame as it
+    /// is after its Ethernet header.
     pub fn open_filtered(protocol: u16, program: &[(u16, u8, u8, u32)]) -> io::Result<Self> {
-        // Whether a device can be had, told now and not at the first interface.
+        // Whether a device can be opened, checked now rather than at the first interface.
         drop(free_device()?);
         let (heard, frames) = mpsc::channel(256);
         Ok(Self {
@@ -296,14 +295,14 @@ impl PacketSocket {
         })
     }
 
-    /// Takes the frames of these interfaces from now on, and of no other. It returns the
-    /// interfaces it can't take them of, each with why.
+    /// Receives the frames of these interfaces from now on, and of no others. Returns the
+    /// interfaces it can't, each with the reason.
     pub fn follow(&self, links: &[Link]) -> Vec<(String, io::Error)> {
         let mut failed = Vec::new();
         let Ok(mut devices) = self.devices.lock() else {
             return failed;
         };
-        // The interfaces whose reader died: the groups they took are taken again.
+        // Interfaces whose reader died: their groups are joined again.
         let mut revived = Vec::new();
         devices.retain(|index, device| {
             let dead = device.dead.load(Ordering::Relaxed);
@@ -331,7 +330,7 @@ impl PacketSocket {
                 }
             };
             let (index, mac, heard) = (link.index, link.mac, self.heard.clone());
-            // The reader is given the device once it is in the map: it starts by waiting.
+            // The reader gets the device once it is in the map: it starts by waiting.
             let (ready, wait) = tokio::sync::oneshot::channel::<Arc<Device>>();
             let reader = tokio::spawn(async move {
                 let Ok(device) = wait.await else { return };
@@ -379,8 +378,8 @@ impl PacketSocket {
         failed
     }
 
-    /// Takes the frames sent to the group's MAC on the interface of that index too: the
-    /// interface is told to let them in, until this socket ends.
+    /// Also receives frames sent to the group's MAC on the interface with that index: the interface
+    /// accepts them until this socket ends.
     pub fn join(&self, group: Mac, index: u32) -> io::Result<()> {
         let name = self
             .devices
@@ -395,7 +394,7 @@ impl PacketSocket {
         Ok(())
     }
 
-    /// Waits for the next frame of another host.
+    /// Waits for the next frame from another host.
     pub async fn receive(&self) -> io::Result<Frame> {
         match self.frames.lock().await.recv().await {
             Some(frame) => Ok(frame),
@@ -403,7 +402,7 @@ impl PacketSocket {
         }
     }
 
-    /// Sends a frame to the MAC `to`, by the interface of that index.
+    /// Sends a frame to the MAC `to`, through the interface with that index.
     pub async fn send(&self, data: &[u8], index: u32, to: Mac) -> io::Result<()> {
         let device = self
             .devices
@@ -416,7 +415,7 @@ impl PacketSocket {
         frame.extend_from_slice(&device.mac.bytes());
         frame.extend_from_slice(&self.protocol.to_be_bytes());
         frame.extend_from_slice(data);
-        // A device takes a frame at once, or says it can't: there is no waiting for it.
+        // A device accepts a frame at once, or refuses: there is no waiting.
         nix::unistd::write(device.file.get_ref().as_fd(), &frame)
             .map(|_| ())
             .map_err(io::Error::from)
@@ -425,7 +424,7 @@ impl PacketSocket {
 
 impl Drop for PacketSocket {
     fn drop(&mut self) {
-        // What an interface was told to let in stays so until it is told otherwise.
+        // An interface keeps accepting a group until told otherwise.
         if let Ok(groups) = self.groups.lock() {
             for (name, group) in groups.iter() {
                 let _ = multicast(SIOCDELMULTI, name, *group);

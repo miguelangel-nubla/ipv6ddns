@@ -1,5 +1,5 @@
-//! The report: everything the program knows, as one tree, which is drawn as text, as a page
-//! and in the terminal. The three draw the same tree, so they can't differ.
+//! The report: everything the program knows, as one tree, drawn as text, as a web page and in the
+//! terminal. All three draw the same tree, so they can't disagree.
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -10,10 +10,10 @@ use values::natural;
 use crate::app::State;
 use crate::reconcile::Why;
 
-/// How what a line says is doing.
+/// The state of what a line describes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mood {
-    /// It says nothing of how anything is doing.
+    /// It says nothing about state.
     Plain,
     Works,
     /// It waits, or has no address.
@@ -21,54 +21,54 @@ pub enum Mood {
     Fails,
 }
 
-/// What a part of a line is, which its color shows, each kind of thing in its own: the rest
-/// of the line is plain, or in its mood's when it waits or fails.
+/// What a part of a line is, shown by its color, one per kind of thing. The rest of the line is
+/// plain, or in its mood's color when it waits or fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// The title of a section.
+    /// A section title.
     Heading,
-    /// A zone, or the domain of one.
+    /// A zone, or its domain.
     Zone,
     /// A task.
     Task,
-    /// A host: a name in DNS, or one a host is found by.
+    /// A host: a name in DNS, or a name a host is found by.
     Host,
     /// A host's MAC.
     Mac,
-    /// An interface, or where discovery's packets go, as the DNS servers.
+    /// An interface, or a destination of discovery's packets, such as the DNS servers.
     Interface,
-    /// Another part of the configuration: a listener, a resolver, a source, a plugin, a
-    /// blocklist, a certificate, the device of Home Assistant.
+    /// Another part of the configuration: a listener, a resolver, a source, a plugin, a blocklist,
+    /// a certificate, Home Assistant's device.
     Object,
-    /// An address, or where something listens.
+    /// An address, or a place something listens on.
     Address,
     /// A detail: a time, how something was seen, a label.
     Quiet,
-    /// How something is doing, in its line's mood: `serving`.
+    /// A status, in its line's mood: `serving`.
     Status,
 }
 
-/// How a part of a line is drawn: in the color of a role, or of the line's mood.
+/// How a part of a line is drawn: in a role's color, or the line's mood.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Paint {
     Mood(Mood),
     Role(Role),
 }
 
-/// A line of the report, with those under it.
+/// A report line, with the lines under it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Line {
     pub text: String,
     pub mood: Mood,
     pub under: Vec<Line>,
-    /// The parts of the text that have a role, by their bytes: in order, and apart. Only the
-    /// builder writes them, as it adds each part: no text is searched for what it is.
+    /// The byte ranges of the text that have a role, in order and non-overlapping. Only the builder
+    /// writes them, as it adds each part: no text is searched to find what it is.
     marks: Vec<(std::ops::Range<usize>, Role)>,
-    /// Whether a screen narrower than it shows it on several lines, rather than cut: an
-    /// error, which is read whole.
+    /// Whether a narrower screen wraps it onto several lines instead of cutting it: an error, which
+    /// is read in full.
     pub wraps: bool,
-    /// The class the page gives this line and those under it, that a toggle of the page hides:
-    /// `link-local` of a link-local address.
+    /// The page class given to this line and those under it, which a page toggle hides:
+    /// `link-local` for a link-local address.
     pub hides: Option<&'static str>,
 }
 
@@ -84,28 +84,28 @@ impl Line {
         }
     }
 
-    /// The line of a section: its title, then what it says of all of it.
+    /// A section's line: its title, then a summary of the whole section.
     pub fn section(title: &str) -> Self {
         Self::empty().part(Role::Heading, format!("{title}:"))
     }
 
-    /// A line of no text yet, which its parts make.
+    /// An empty line, which its parts fill.
     pub fn empty() -> Self {
         Self::new("")
     }
 
-    /// A line that is all a detail.
+    /// A line that is entirely a detail.
     pub(crate) fn quiet(text: impl Into<String>) -> Self {
         Self::empty().part(Role::Quiet, text.into())
     }
 
-    /// Adds plain text: of no role, in the line's mood when it waits or fails.
+    /// Adds plain text, with no role, in the line's mood when it waits or fails.
     pub fn text(mut self, text: impl AsRef<str>) -> Self {
         self.text.push_str(text.as_ref());
         self
     }
 
-    /// Adds a part of a role: what it is gives its color.
+    /// Adds a part with a role, which sets its color.
     pub fn part(mut self, role: Role, text: impl AsRef<str>) -> Self {
         let start = self.text.len();
         self.text.push_str(text.as_ref());
@@ -115,7 +115,7 @@ impl Line {
         self
     }
 
-    /// Adds the parts of a list, each of the role, with `between` between them.
+    /// Adds a list's items, each with the role, separated by `between`.
     pub fn list<T: AsRef<str>>(
         self,
         role: Role,
@@ -125,8 +125,8 @@ impl Line {
         self.list_in(role, items, between, None)
     }
 
-    /// Adds a list as [`Line::list`], with what is between its parts of a role too: a detail,
-    /// in a list among details.
+    /// Adds a list like [`Line::list`], with the separators in the role too: a detail list among
+    /// details.
     pub fn list_in<T: AsRef<str>>(
         mut self,
         role: Role,
@@ -146,7 +146,7 @@ impl Line {
         self
     }
 
-    /// Adds the text and parts of another line, as they are: what is said of a thing, made once.
+    /// Adds another line's text and parts as they are: a description built once.
     pub fn then(mut self, other: Line) -> Self {
         let at = self.text.len();
         self.text.push_str(&other.text);
@@ -159,7 +159,7 @@ impl Line {
         self
     }
 
-    /// Adds spaces up to the column `at`, if it is not past it: what lines up times in columns.
+    /// Pads with spaces up to column `at`, if not already past it: lines times up in columns.
     pub fn pad(self, at: usize) -> Self {
         let wide = self.text.chars().count();
         self.text(" ".repeat(at.saturating_sub(wide)))
@@ -175,14 +175,14 @@ impl Line {
         self
     }
 
-    /// Adds a list, each item on a line of its own under this one, even when it is the only one:
-    /// `--live` cuts a line at the screen's width.
+    /// Adds a list with each item on its own line under this one, even when there is only one:
+    /// `--live` cuts lines at the screen width.
     pub fn each(mut self, items: Vec<Line>) -> Self {
         self.under.extend(items);
         self
     }
 
-    /// Adds a list as [`Line::each`], each item all of the role.
+    /// Adds a list like [`Line::each`], each item entirely in the role.
     pub fn each_of<T: AsRef<str>>(self, role: Role, items: impl IntoIterator<Item = T>) -> Self {
         self.each(
             items
@@ -192,9 +192,9 @@ impl Line {
         )
     }
 
-    /// The line's text, without the spaces at its end, in parts, each with how it is drawn. A
-    /// part with a role is in its role's color, a status in the line's mood; the rest is in the
-    /// mood of a line that waits or fails, which it says, and plain in one that works.
+    /// The line's text, without trailing spaces, in parts, each with how it is drawn. A part with a
+    /// role is in its role's color, and a status in the line's mood; the rest is in the mood's
+    /// color on a line that waits or fails, and plain on one that works.
     pub fn pieces(&self) -> Vec<(Paint, &str)> {
         let text = self.text.trim_end();
         let mood = Paint::Mood(self.mood);
@@ -256,7 +256,7 @@ pub(crate) fn zone_warning(key: &str, warning: &crate::reconcile::Warning) -> Li
     }
 }
 
-/// Plain text, as a line: what has no part of a role.
+/// Plain text as a line, with no role parts.
 impl From<String> for Line {
     fn from(text: String) -> Self {
         Self::new(text)
@@ -269,15 +269,15 @@ impl From<&str> for Line {
     }
 }
 
-/// Why something failed, on a line of its own under it: in one line, as long as it is, which
-/// `--live` wraps at the screen's width.
+/// Why something failed, on its own line under it: one line however long, which `--live` wraps at
+/// the screen width.
 fn why(error: &str) -> Line {
     let mut line = Line::quiet(crate::events::one_line(error));
     line.wraps = true;
     line
 }
 
-/// A time as a person reads it: its two largest parts, as 3h59m or 2m51s.
+/// A duration for humans: its two largest units, such as 3h59m or 2m51s.
 pub fn lasting(time: Duration) -> String {
     let seconds = time.as_secs();
     let (days, hours, minutes, rest) = (
@@ -294,10 +294,10 @@ pub fn lasting(time: Duration) -> String {
     }
 }
 
-/// A second of the clock of the wall, as a date: 2026-12-01T16:10:28Z.
+/// A wall-clock second as a date: 2026-12-01T16:10:28Z.
 pub fn date(seconds: i64) -> String {
     let (days, of_day) = (seconds.div_euclid(86400), seconds.rem_euclid(86400));
-    // The days since 1970 as a year, a month and a day, by the calendar's own cycles.
+    // Days since 1970 as year, month and day, using the calendar's cycles.
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let day_of_era = z.rem_euclid(146_097);
@@ -380,7 +380,7 @@ fn zones(state: &State, now: Instant) -> Line {
                 };
                 (": ".to_string(), mood)
             };
-            // In its parentheses, the tasks that give it, then when.
+            // In its parentheses: the tasks that give it, then when.
             let line = Line::empty()
                 .part(Role::Host, name.name.as_str())
                 .text(said)
@@ -405,7 +405,7 @@ fn zones(state: &State, now: Instant) -> Line {
                 .collect();
             names.push(line.mood(mood).with(addresses));
         }
-        // Why its name is not known, before its names.
+        // Why its name is unknown, before its names.
         if status.zone.is_none()
             && let Some(error) = &status.error
         {
@@ -413,7 +413,7 @@ fn zones(state: &State, now: Instant) -> Line {
         }
         under.push(head.mood(mood).with(names));
     }
-    // The zones the resolvers answer have no update: what they have is what is answered.
+    // Resolver zones have no updates: what they hold is what is answered.
     for (name, runtime) in &state.resolvers {
         for zone in runtime.zones(std::time::Instant::now()) {
             let mut names = Vec::new();
@@ -506,7 +506,7 @@ fn resolvers(state: &State) -> Option<Line> {
             });
             lines.push(Line::new("Zones:").each(zones.collect()));
         }
-        // Each server, with how often it failed: one that failed waits.
+        // Each server, with its failure count: one that failed is shown as waiting.
         let servers = |line: Line, list: &[serde_json::Value]| -> Line {
             let servers = list.iter().map(|server| {
                 let failed = server["failures"].as_u64().unwrap_or(0) > 0;
@@ -632,7 +632,7 @@ fn certificates(state: &State) -> Option<Line> {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone();
             let Some(shown) = certificate.shown() else {
-                // One that ipv6ddns gets by itself, and has not got yet.
+                // One ipv6ddns obtains itself, and hasn't obtained yet.
                 let said = if getting.error.is_some() {
                     format!(
                         ": getting it failed, and is tried again in {}",
@@ -659,7 +659,7 @@ fn certificates(state: &State) -> Option<Line> {
                     .each_of(Role::Host, certificate.names());
             };
             let left = shown.not_after - now;
-            // Amber two weeks before it ends, and red once it has.
+            // Amber from two weeks before it expires, and red once it has.
             let mood = if left <= 0 {
                 Mood::Fails
             } else if left < 14 * 86400 {
@@ -699,7 +699,7 @@ fn certificates(state: &State) -> Option<Line> {
                     .with(vec![why(error)]),
                 );
             }
-            // What failed first, then the names.
+            // The failure first, then the names.
             line.each_of(Role::Host, &shown.names)
         })
         .collect();
@@ -711,7 +711,7 @@ fn listeners(state: &State) -> Option<Line> {
     if sockets.is_empty() {
         return None;
     }
-    // Each listener's, in the order it was first met: DNS, then the encrypted, IPv4 first.
+    // Each listener's sockets, in order of first appearance: DNS, then encrypted, IPv4 first.
     let rank = |scheme: &str| {
         ["dns", "tls", "quic", "https", "http", "esphome"]
             .iter()
@@ -775,7 +775,7 @@ fn listeners(state: &State) -> Option<Line> {
     Some(Line::section("Listeners").with(under))
 }
 
-/// What router advertisements tell of each listener's encrypted DNS, on each interface, or why
+/// What router advertisements say about each listener's encrypted DNS, on each interface, or why
 /// they don't.
 fn advertised(state: &State) -> Option<Line> {
     let advertising = std::sync::Arc::clone(&state.advertising.borrow());
@@ -833,7 +833,7 @@ fn advertised(state: &State) -> Option<Line> {
     Some(Line::section("Router advertisements of encrypted DNS").with(under))
 }
 
-/// Seconds since a time of the wall clock.
+/// Seconds since a wall-clock time.
 fn ago(at: std::time::SystemTime) -> i64 {
     let at = at
         .duration_since(std::time::UNIX_EPOCH)
@@ -841,8 +841,8 @@ fn ago(at: std::time::SystemTime) -> i64 {
     seconds_now().saturating_sub(at)
 }
 
-/// The guard: its alarms, the routers and DHCP servers it heard, and how the sending of its
-/// alarms goes.
+/// The guard: its alarms, the routers and DHCP servers it heard, and the state of sending its
+/// alarms.
 fn guard(state: &State) -> Option<Line> {
     let guarded = std::sync::Arc::clone(&state.guarded.borrow());
     if !guarded.enabled {
@@ -927,8 +927,8 @@ fn guard(state: &State) -> Option<Line> {
     Some(Line::section("Guard").with(under))
 }
 
-/// A socket as it is told: where, and of an encrypted one, the names it is reached by, each with
-/// whether its certificate has it, and none for a client that gives no name.
+/// A socket as reported: where it is, and for an encrypted one, the names that reach it, each with
+/// whether its certificate covers it, plus none for a client that sends no name.
 type Told = (String, Option<Vec<(Option<String>, bool)>>);
 
 fn listening(socket: &crate::app::Socket) -> Told {
@@ -981,7 +981,8 @@ fn sources(state: &State) -> Option<Line> {
                 addresses.push(Line::new("the prefix ").part(Role::Address, prefix.to_string()));
             }
             let given = if addresses.is_empty() { "" } else { "; gives:" };
-            // A push source is sent, not asked: when it last was tells one whose sender stopped.
+            // A push source receives updates rather than polling: when it last did shows one whose
+            // sender stopped.
             let last = match (*kind, status.last_success) {
                 ("push", Some(at)) => format!(
                     ", last sent {} ago",
@@ -1068,7 +1069,7 @@ fn blocklists(state: &State) -> Option<Line> {
                         )
                     })
                 };
-                // One without names, which none of its downloads got yet, is in red.
+                // One without names, because no download has succeeded yet, is in red.
                 let mood = match (loaded.list.is_empty(), loaded.last_error.is_some()) {
                     (true, _) => Mood::Fails,
                     (false, true) => Mood::Waits,
@@ -1111,7 +1112,7 @@ fn discovery(state: &State, now: Instant) -> Line {
         .values()
         .map(|host| host.addresses.len())
         .sum();
-    // The names each address went to, of the tasks: none, without a configuration.
+    // The names each address went to, from the tasks; none without a configuration.
     let trace = crate::insight::trace(state, &snapshot);
     let mut hosts: Vec<&discovery::Host> = snapshot.hosts.values().map(|host| &**host).collect();
     hosts.sort_by(|a, b| host_order(a, b));
@@ -1127,8 +1128,8 @@ fn discovery(state: &State, now: Instant) -> Line {
         .with(under)
 }
 
-/// The plugin that read a network of one of its router's interfaces with this MAC: the MAC is
-/// that router's.
+/// The plugin that read a network on one of its router's interfaces with this MAC: the MAC is that
+/// router's.
 fn plugin_of(snapshot: &discovery::Snapshot, mac: discovery::Mac) -> Option<String> {
     snapshot
         .prefixes
@@ -1142,8 +1143,8 @@ fn plugin_of(snapshot: &discovery::Snapshot, mac: discovery::Mac) -> Option<Stri
         })
 }
 
-/// How the router that told of a network is called: by its host's first name, or else by the
-/// plugin that reads it, its MAC, or the address it advertised from. None, of this machine's own.
+/// How to call the router that announced a network: by its host's first name, or else by the plugin
+/// that reads it, its MAC, or the address it advertised from. None for this machine itself.
 fn router(snapshot: &discovery::Snapshot, told: &discovery::Told) -> Option<(Role, String)> {
     let mac = snapshot.router(told);
     let named = mac.map(|mac| crate::insight::label(snapshot, mac));
@@ -1161,8 +1162,8 @@ fn router(snapshot: &discovery::Snapshot, told: &discovery::Told) -> Option<(Rol
     }
 }
 
-/// The routers of a network, each once, after ` of `: `this machine`, of one that only this
-/// machine's own addresses tell of, which it may be the router of.
+/// A network's routers, each once, after ` of `: `this machine` for one known only from this
+/// machine's own addresses, which may be its router.
 fn routers(line: Line, snapshot: &discovery::Snapshot, prefix: &discovery::Prefix) -> Line {
     let mut labels: Vec<(Role, String)> = Vec::new();
     for label in prefix.told.iter().filter_map(|told| router(snapshot, told)) {
@@ -1189,12 +1190,12 @@ fn network_of(snapshot: &discovery::Snapshot, prefix: &discovery::Prefix) -> Lin
     routers(line, snapshot, prefix)
 }
 
-/// Whether a router said the network is on its way out: new connections no longer use it.
+/// Whether a router said the network is being phased out: new connections no longer use it.
 fn deprecated(told: &discovery::Told, now: Instant) -> bool {
     matches!(&told.by, discovery::Teller::Advertised { preferred: Some(until), .. } if *until <= now)
 }
 
-/// What one that told of a network says of it, in a few words.
+/// What a source of a network says about it, in a few words.
 fn network_words(by: &discovery::Teller) -> Vec<&'static str> {
     match by {
         discovery::Teller::Advertised {
@@ -1224,9 +1225,8 @@ fn network_words(by: &discovery::Teller) -> Vec<&'static str> {
     }
 }
 
-/// The IPv6 networks of the links, each with who told of it under it: the routers that
-/// advertise it, those a plugin read it of, and this machine's own interfaces. None, without
-/// any.
+/// The links' IPv6 networks, each with its sources under it: the routers that advertise it, the
+/// plugins that read it, and this machine's own interfaces. None when there are none.
 fn networks(state: &State, now: Instant) -> Option<Line> {
     let snapshot = state.hosts.now();
     if snapshot.prefixes.is_empty() {
@@ -1268,12 +1268,12 @@ fn networks(state: &State, now: Instant) -> Option<Line> {
                         .iter()
                         .map(|word| format!("  {word}"))
                         .collect();
-                    // What the router says, where the time before it is how long the network
-                    // is kept without hearing of it again.
+                    // What the router says, with the time before it being how long the network is
+                    // kept without hearing about it again.
                     if let discovery::Teller::Advertised { valid, .. } = &told.by {
                         words += &match valid {
                             None => "  valid for ever".to_string(),
-                            // The router took it back: it says it holds no longer.
+                            // The router withdrew it: it says it no longer holds.
                             Some(until) if *until <= now => "  withdrawn".to_string(),
                             Some(until) => {
                                 format!("  valid {}", lasting(until.saturating_duration_since(now)))
@@ -1302,7 +1302,7 @@ fn networks(state: &State, now: Instant) -> Option<Line> {
     )
 }
 
-/// The networks for `/status.json`: each with who told of it.
+/// The networks for `/status.json`, each with who announced it.
 pub(crate) fn networks_json(snapshot: &discovery::Snapshot, now: Instant) -> serde_json::Value {
     use serde_json::json;
     let until = |at: Instant| at.saturating_duration_since(now).as_secs();
@@ -1367,7 +1367,7 @@ pub(crate) fn networks_json(snapshot: &discovery::Snapshot, now: Instant) -> ser
         .collect()
 }
 
-/// Who made a MAC's card, as the IEEE's registry says, or that software gave it: a phone's
+/// Who made a MAC's network card, per the IEEE registry, or that software assigned it: a phone's
 /// private address, a container's or a virtual machine's. None for a block no list has.
 pub fn maker(mac: discovery::Mac) -> Option<String> {
     match mac.is_local() {
@@ -1376,7 +1376,7 @@ pub fn maker(mac: discovery::Mac) -> Option<String> {
     }
 }
 
-/// How long ago it was first seen, and how long it stays: in two columns.
+/// How long ago it was first seen, and how long it stays, in two columns.
 fn seen_at(now: Instant) -> impl Fn(Instant, Option<Instant>) -> String {
     move |first: Instant, expires: Option<Instant>| {
         let left = expires.map_or("this machine's".to_string(), |at| {
@@ -1390,8 +1390,8 @@ fn seen_at(now: Instant) -> impl Fn(Instant, Option<Instant>) -> String {
     }
 }
 
-/// How an address was seen, as a detail, of what it was seen by and on in their colors:
-/// `ndp:answered on eth0`, `reported by router from neighbors on eth0`.
+/// How an address was seen, as a detail, with what saw it and where in their colors: `ndp:answered
+/// on eth0`, `reported by router from neighbors on eth0`.
 pub(crate) fn origin(origin: &discovery::Origin) -> Line {
     let on = |line: Line, on: &discovery::Interface| {
         line.part(Role::Quiet, " on ")
@@ -1416,7 +1416,7 @@ pub(crate) fn origin(origin: &discovery::Origin) -> Line {
     }
 }
 
-/// What said a host's name, as a detail, in the same way: `mdns on eth0`, `reported by router
+/// What reported a host's name, as a detail, in the same way: `mdns on eth0`, `reported by router
 /// from leases`.
 pub(crate) fn name_origin(origin: &discovery::NameOrigin) -> Line {
     match origin {
@@ -1447,9 +1447,9 @@ fn host_report(
     trace: Option<&crate::desired::Trace>,
 ) -> Line {
     let seen = seen_at(now);
-    // A child's times show only where they differ from those of the line it is under: the
-    // name's of what said it, the address's of each record, and, of an instance with several
-    // services, the first service's of the others.
+    // A child line shows times only where they differ from its parent's: a name's sources from the
+    // name, an address's records from the address, and in an instance with several services, the
+    // others from the first service.
     let unless = |times: String, parent: &str| {
         if times == parent {
             String::new()
@@ -1502,8 +1502,8 @@ fn host_report(
                 })
                 .collect();
             let ip = address.ip.to_string();
-            // Its kinds, as a filter's `type` names them and by the filter's own test.
-            // None, as of an IPv4-mapped address, leaves no space after the times.
+            // Its kinds, as a filter's `type` names them, using the filter's own test. None, as for
+            // an IPv4-mapped address, leaves no space after the times.
             let of_kinds = config::filter::kinds_of(host.mac, address);
             let kinds: String = of_kinds.iter().map(|kind| format!("  {kind}")).collect();
             let line = Line::empty().part(Role::Address, &ip).pad(48);
@@ -1525,11 +1525,11 @@ fn host_report(
     host_line(host).with(lines)
 }
 
-/// A host's services, by instance: a line of the instance's name, with a line under it of each
-/// of its services, the types and places in columns across all the host's instances, so the
-/// times line up whatever the instances' names. Where it is is `:port` when the
-/// target is one of the host's own names, else `target:port`. The first service under an
-/// instance always shows its times; each after it, only where they differ from the first's.
+/// A host's services, by instance: a line with the instance name, and under it one line per
+/// service. Types and locations line up in columns across all the host's instances, so the times
+/// line up whatever the instance names. The location is `:port` when the target is one of the
+/// host's own names, else `target:port`. The first service of an instance always shows its times;
+/// the others only where they differ from the first's.
 fn services(
     host: &discovery::Host,
     seen: &dyn Fn(Instant, Option<Instant>) -> String,
@@ -1577,7 +1577,7 @@ fn services(
                     } else {
                         times
                     };
-                    // Where it is: of another host, that host's name, in its color.
+                    // The location: for another host, that host's name, in its color.
                     let said = &service.service;
                     let line = Line::quiet(format!("{:<kind$} ", said.kind));
                     let line = match own(&said.target) {
@@ -1586,7 +1586,7 @@ fn services(
                             .part(Role::Host, &said.target)
                             .part(Role::Quiet, format!(":{}", said.port)),
                     };
-                    // Its times end in the column of the names' and the addresses'.
+                    // Its times end in the same column as the names' and addresses'.
                     line.pad(kind + 1 + place)
                         .pad(44)
                         .part(Role::Quiet, format!(" {times}"))
@@ -1597,9 +1597,8 @@ fn services(
         .collect()
 }
 
-/// The order of the hosts, the same from one refresh to the next: those with a name first, by
-/// their first name in the order of [`natural`]; then those without, by their first address,
-/// an IPv4 one before IPv6 and each by its value; then by MAC.
+/// The host order, stable between refreshes: named hosts first, by first name in [`natural`] order;
+/// then unnamed ones, by first address, IPv4 before IPv6 and each by value; then by MAC.
 pub fn host_order(a: &discovery::Host, b: &discovery::Host) -> std::cmp::Ordering {
     use std::cmp::Ordering::{Greater, Less};
     let name = |host: &discovery::Host| host.names.keys().next().map(|n| n.as_str().to_string());
@@ -1617,8 +1616,8 @@ pub fn host_order(a: &discovery::Host, b: &discovery::Host) -> std::cmp::Orderin
     order.then_with(|| a.mac.cmp(&b.mac))
 }
 
-/// A host's line: its MAC, and after it, as a detail, who made its card. Its names are
-/// under it, not here.
+/// A host's line: its MAC, followed by the card's maker as a detail. Its names go under it, not
+/// here.
 fn host_line(host: &discovery::Host) -> Line {
     let at = host.mac.to_string();
     match maker(host.mac) {
@@ -1629,12 +1628,12 @@ fn host_line(host: &discovery::Host) -> Line {
     }
 }
 
-/// How soon before it expires an address not being asked for is marked as about to.
+/// How soon before expiry an address not being probed is marked as about to expire.
 const EXPIRES_SOON: Duration = Duration::from_secs(60);
 
 /// What an address's line says after its kinds: how it was found, in a few words, and, in the
-/// mood of what waits, that it is being asked for or is about to expire. The times and how it
-/// was found are a detail; the mark is not, so it shows in the mood's color.
+/// waiting mood, that it is being probed or about to expire. The times and how it was found are a
+/// detail; the mark isn't, so it shows in the mood's color.
 fn found_and_checking(
     line: Line,
     times: String,
@@ -1653,7 +1652,7 @@ fn found_and_checking(
     }
 }
 
-/// Whether an address is being asked for, or about to expire: what its line marks.
+/// Whether an address is being probed or about to expire, as its line marks.
 fn checking(address: &discovery::Address, now: Instant) -> Option<String> {
     if address.probes > 0 {
         return Some(format!(
@@ -1666,7 +1665,7 @@ fn checking(address: &discovery::Address, now: Instant) -> Option<String> {
     (left <= EXPIRES_SOON).then(|| format!("! expires in {}", lasting(left)))
 }
 
-/// What in the configuration runs, and does nothing: as the log said it, once.
+/// The parts of the configuration that run but do nothing, as logged, once each.
 fn warnings(state: &State) -> Option<Line> {
     let warnings = state.events.warnings();
     if warnings.is_empty() {
@@ -1692,7 +1691,7 @@ fn warnings(state: &State) -> Option<Line> {
     )
 }
 
-/// The last things that happened, the newest first, each with its time.
+/// Recent events, newest first, each with its time.
 fn recent(state: &State) -> Option<Line> {
     let events = state.events.recent();
     if events.is_empty() {
@@ -1710,8 +1709,8 @@ fn recent(state: &State) -> Option<Line> {
     Some(Line::section("Recent").with(under))
 }
 
-/// The configuration as it was read, with nothing of it that is a secret: what each task
-/// takes and names, and what each zone is.
+/// The configuration as read, without any secrets: what each task takes and names, and what each
+/// zone is.
 fn configuration(state: &State) -> Option<Line> {
     let config = state.config.as_ref()?;
     let mut under = vec![
@@ -1773,7 +1772,7 @@ fn configuration(state: &State) -> Option<Line> {
     Some(Line::section("Config").with(under))
 }
 
-/// What the discovery was told to do.
+/// How discovery is configured.
 fn discovery_settings(settings: &discovery::Settings) -> Line {
     let (only, except) = (&settings.interfaces.only, &settings.interfaces.except);
     let interfaces = if only.is_empty() {
@@ -1830,8 +1829,8 @@ fn discovery_settings(settings: &discovery::Settings) -> Line {
     Line::new("Discovery:").with(under)
 }
 
-/// What the discovery sent and received: the most it sent in a second shows whether it is a
-/// burden to the network, and the limits it keeps to are said under.
+/// What discovery sent and received: the most it sent in one second shows whether it burdens the
+/// network, and its limits are listed below.
 fn traffic(state: &State) -> Line {
     use discovery::traffic::Counts;
     let report = state.traffic.report();
@@ -1841,7 +1840,7 @@ fn traffic(state: &State) -> Line {
             counts.sent, counts.received, counts.last_minute, counts.busiest_second
         )
     };
-    // A table under each interface: what the columns are, then a protocol a line.
+    // A table under each interface: a header row, then one line per protocol.
     let columns = Line::quiet(format!(
         "{:<8} {:>8} {:>9} {:>12} {:>15}",
         "", "sent", "received", "last minute", "busiest second"
@@ -1857,8 +1856,7 @@ fn traffic(state: &State) -> Line {
             counts.last_minute,
             counts.busiest_second
         ));
-        // "DNS servers" are where the discovery's questions of names go: a place, as an
-        // interface is.
+        // "DNS servers" are where discovery's name queries go: a place, like an interface.
         match under
             .iter_mut()
             .find(|line| line.text == format!("{place}:"))
@@ -1883,7 +1881,7 @@ fn traffic(state: &State) -> Line {
         .with(under)
 }
 
-/// The program itself: its version, how long it runs, and what the system tells of it.
+/// The program itself: its version, its uptime, and what the system reports about it.
 fn process(state: &State) -> Line {
     let mut told = vec![format!("up {}", lasting(state.started.elapsed()))];
     told.extend(system());
@@ -1891,7 +1889,7 @@ fn process(state: &State) -> Line {
         .text(format!(" {}", told.join(", ")))
 }
 
-/// What the system tells of the program: Linux, its memory and its open files.
+/// What the system reports about the program, on Linux: its memory and open files.
 #[cfg(target_os = "linux")]
 fn system() -> Vec<String> {
     let mut told = Vec::new();
@@ -1909,8 +1907,8 @@ fn system() -> Vec<String> {
     Vec::new()
 }
 
-/// The device of Home Assistant: who it is, whether it has its key, and whether Home
-/// Assistant is connected.
+/// Home Assistant's device: its identity, whether it has its key, and whether Home Assistant is
+/// connected.
 fn device(state: &State) -> Option<Line> {
     let server = state.device.as_ref()?;
     let connected = state
@@ -1941,15 +1939,15 @@ fn device(state: &State) -> Option<Line> {
     )
 }
 
-/// The report of the state as it is now: its sections, each with what is under it.
+/// The report of the current state: its sections, each with its contents.
 pub fn report(state: &State) -> Vec<Line> {
     let now = Instant::now();
-    // What there is: what is wrong, the names, and what happened lately.
+    // What there is: problems, the names, and recent events.
     let mut sections: Vec<Line> = warnings(state).into_iter().collect();
     sections.push(zones(state, now));
     sections.extend(recent(state));
-    // Why: the tasks that give the names, and what they take from, the sources and what
-    // discovery found, with the plugins that tell it.
+    // Why: the tasks that give the names and what they take from, the sources, and what discovery
+    // found, with the plugins that feed it.
     sections.extend(crate::insight::tasks(state, &state.hosts.now()));
     sections.extend(sources(state));
     sections.extend(plugins(state));
@@ -1969,8 +1967,7 @@ pub fn report(state: &State) -> Vec<Line> {
     sections
 }
 
-/// The report as text: each line under another four spaces further in, and a blank line
-/// between the sections.
+/// The report as text: each level indented four more spaces, and a blank line between sections.
 pub fn text(sections: &[Line]) -> String {
     fn draw(line: &Line, depth: usize, out: &mut String) {
         let _ = writeln!(out, "{}{}", "    ".repeat(depth), line.text.trim_end());
@@ -1994,7 +1991,7 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// The class of the page for how a part is drawn: none for plain text.
+/// The page class for how a part is drawn; none for plain text.
 pub fn class(paint: Paint) -> Option<&'static str> {
     match paint {
         Paint::Mood(Mood::Plain) => None,
@@ -2015,8 +2012,8 @@ pub fn class(paint: Paint) -> Option<&'static str> {
     }
 }
 
-/// The colors of the page, in the light theme and the dark one, of each class: the pictures
-/// of the documentation are drawn in them too.
+/// The page colors for each class, in the light and dark themes: the documentation's pictures use
+/// them too.
 pub const COLORS: &[(&str, &str, &str)] = &[
     ("background", "#ffffff", "#0b0e14"),
     ("text", "#1e293b", "#e2e8f0"),
@@ -2034,9 +2031,9 @@ pub const COLORS: &[(&str, &str, &str)] = &[
     ("quiet", "#64748b", "#94a3b8"),
 ];
 
-/// How the page draws itself again: every five seconds, it asks for itself, and puts the new
-/// report's lines in place of its own, where one is in it. It waits while text is selected,
-/// and while the page is not seen. Without scripts, the page is as it was sent.
+/// How the page redraws itself: every five seconds it fetches itself and replaces its lines with
+/// the new report's, where it has them. It waits while text is selected, and while the page is
+/// hidden. Without scripts, the page stays as sent.
 pub const REFRESH: &str = r#"<script>
 (function () {
   var pre = document.querySelector("pre");
@@ -2064,11 +2061,11 @@ pub const REFRESH: &str = r#"<script>
 })();
 </script>"#;
 
-/// What folds the page and filters it. A line with lines under it folds at its mark, a section
-/// at its title too; what the reader folded or opened is remembered in the browser's storage,
-/// by the line's key, and put back each time the page draws its lines again. A link opens what
-/// its place is folded in. The filter shows the lines right under a title, and a zone's names,
-/// that have its text, and no others. Without JavaScript nothing folds.
+/// What folds and filters the page. A line with lines under it folds at its mark, and a section at
+/// its title too; what the reader folded or opened is remembered in browser storage, by line key,
+/// and restored each time the page redraws. A link opens whatever its target is folded in. The
+/// filter shows only the lines directly under a title, and a zone's names, that contain its text.
+/// Without JavaScript nothing folds.
 pub const FOLDS: &str = r#"<script>
 (function () {
   var pre = document.querySelector("pre");
@@ -2139,9 +2136,9 @@ pub const FOLDS: &str = r#"<script>
 })();
 </script>"#;
 
-/// What the page lets its reader hide: the link-local addresses, with what is under each. The
-/// CSS hides them while the box is ticked, with no script; the script remembers the box in the
-/// browser's storage. The box stays out of the lines the page draws again.
+/// What the page lets the reader hide: the link-local addresses, with everything under each. CSS
+/// hides them while the box is ticked, without a script; the script remembers the box in browser
+/// storage. The box stays outside the lines the page redraws.
 pub const TOGGLES: &str = r#"<div class="toggles"><input type="search" id="filter" placeholder="filter: a name, a MAC, an address" size="34"> <label><input type="checkbox" id="hide-link-local"> hide link-local</label></div>
 <script>
 (function () {
@@ -2155,7 +2152,7 @@ pub const TOGGLES: &str = r#"<div class="toggles"><input type="search" id="filte
 })();
 </script>"#;
 
-/// The title of a section, without its colon: `Discovery`.
+/// A section's title, without its colon: `Discovery`.
 fn title(section: &Line) -> &str {
     match section.marks.first() {
         Some((part, Role::Heading)) => section.text[part.clone()].trim_end_matches(':'),
@@ -2163,9 +2160,9 @@ fn title(section: &Line) -> &str {
     }
 }
 
-/// What a line is the place of, by the part it starts with: in a section, so many lines
-/// under its title. A zone is where its names are, a host where discovery found it, a task
-/// where it says what it took. The page leads there from wherever else the thing is named.
+/// What a line is the anchor for, by its first part, within a section, so many lines under its
+/// title. A zone's anchor is where its names are, a host's where discovery found it, a task's where
+/// it says what it took. The page links there from everywhere else the thing is named.
 fn place(section: &str, depth: usize, role: Role) -> Option<&'static str> {
     Some(match (section, depth, role) {
         ("DNS", 1, Role::Zone) => "zone",
@@ -2183,12 +2180,12 @@ fn place(section: &str, depth: usize, role: Role) -> Option<&'static str> {
     })
 }
 
-/// So many lines under one, and more, start folded in the page: a network of many hosts is
-/// then a page of a line each.
+/// When a line has more than this many lines under it, they start folded in the page: a network
+/// with many hosts becomes one line per host.
 const MANY: usize = 20;
 
-/// What a folded line says of what is under it, beside its own words: a zone how many names,
-/// a name its addresses, a host its names and how many addresses.
+/// What a folded line shows about its contents, beside its own text: a zone its name count, a name
+/// its addresses, a host its names and address count.
 fn folded(section: &str, depth: usize, line: &Line) -> Option<String> {
     let head = |line: &Line| Some(line.pieces().first()?.1.trim().to_string());
     match (section, depth) {
@@ -2223,8 +2220,8 @@ fn folded(section: &str, depth: usize, line: &Line) -> Option<String> {
     }
 }
 
-/// A text as a part of a key of the page: the characters an address of the page takes as
-/// they are, and the others by their code.
+/// A text as part of a page key: characters allowed in a URL fragment as they are, and the others
+/// by their code.
 fn slug(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
@@ -2238,19 +2235,18 @@ fn slug(text: &str) -> String {
     out
 }
 
-/// The name of a place in the page: its kind and its text, of the characters an address of
-/// the page takes as they are, and the others by their code.
+/// An anchor name in the page: its kind and its text, with characters allowed in a URL fragment as
+/// they are, and the others by their code.
 fn anchor(kind: &str, text: &str) -> String {
     format!("{kind}-{}", slug(text))
 }
 
-/// The places of the page, and the names its hosts are known by: what a part of a line may
-/// lead to.
+/// The page's anchors, and the names its hosts are known by: what a part of a line may link to.
 struct Links {
     places: std::collections::HashSet<String>,
-    /// A name a host says it has, to the host's place: none of a name two hosts say.
+    /// A name a host claims, mapped to the host's anchor; none for a name two hosts claim.
     named: std::collections::HashMap<String, Option<String>>,
-    /// The places already drawn: the first line of one is it.
+    /// The anchors already drawn: the first line of each is the anchor.
     placed: std::collections::HashSet<String>,
 }
 
@@ -2299,10 +2295,10 @@ impl Links {
         links
     }
 
-    /// Where a part of a line leads: the place of what it names, if the page has it. A name
-    /// leads to its records, or to the host that says it; an address to its network, or to
-    /// the host that has it; a part of the configuration to its own section, the one the
-    /// line's section speaks of first.
+    /// Where a part of a line links to: the anchor of what it names, if the page has one. A name
+    /// links to its records, or to the host claiming it; an address to its network, or to the host
+    /// that has it; a part of the configuration to its own section, the first one the line's
+    /// section refers to.
     fn to(&self, section: &str, role: Role, text: &str) -> Option<String> {
         let kinds: &[&str] = match role {
             Role::Zone => &["zone"],
@@ -2328,21 +2324,21 @@ impl Links {
     }
 }
 
-/// The report as a page: the same lines, each kind of thing in a color of its own, zones in
-/// violet, tasks in pink, hosts in green, MACs in orange, interfaces in blue, the rest of the
-/// configuration in indigo and addresses in cyan, the details in grey and the titles in bold;
-/// what fails in red and what waits in amber; in the browser's light or dark theme. What names
-/// a thing the page has a place of leads there: a host, a task, a zone, an address.
+/// The report as a page: the same lines, each kind of thing in its own color (zones violet, tasks
+/// pink, hosts green, MACs orange, interfaces blue, the rest of the configuration indigo, addresses
+/// cyan, details grey, titles bold), failures red and waits amber, in the browser's light or dark
+/// theme. Whatever names something the page has an anchor for links there: a host, a task, a zone,
+/// an address.
 pub fn page(sections: &[Line]) -> String {
-    /// Where a line is: its section, how far under the title, the key of the line above it,
-    /// and whether the lines beside it are so many that they start folded.
+    /// Where a line is: its section, its depth under the title, the key of its parent line, and
+    /// whether its siblings are numerous enough to start folded.
     struct At<'a> {
         section: &'a str,
         depth: usize,
         above: &'a str,
         many: bool,
-        /// Whether a section follows this one: the empty line between them is this one's
-        /// last, so that it folds with it and every line of the page starts a line.
+        /// Whether another section follows: the blank line between them belongs to this one, so it
+        /// folds with it and every page line starts a line.
         followed: bool,
     }
     fn draw(line: &Line, at: &At, links: &mut Links, out: &mut String) {
@@ -2350,8 +2346,8 @@ pub fn page(sections: &[Line]) -> String {
         if let Some(hides) = line.hides {
             let _ = write!(out, "<f-x class=\"{hides}\">");
         }
-        // A line with lines under it folds; one right under a title, or a name of a zone, is
-        // what the filter shows or hides, whole.
+        // A line with lines under it folds; one directly under a title, or a zone's name, is what
+        // the filter shows or hides, as a whole.
         let folds = depth == 0 || !line.under.is_empty();
         let unit = depth == 1 || (section, depth) == ("DNS", 2);
         let pieces = line.pieces();
@@ -2392,14 +2388,14 @@ pub fn page(sections: &[Line]) -> String {
                 .filter(|_| head)
                 .and_then(|role| place(section, depth, role))
                 .map(|kind| anchor(kind, piece));
-            // The name a host says, under the host: it is of that place, and leads nowhere.
+            // A name a host claims, under the host: it belongs to that anchor, and links nowhere.
             let own = head && matches!((section, depth, role), ("Discovery", 3, Some(Role::Host)));
             head = false;
             let to = role
                 .filter(|_| !own)
                 .and_then(|role| links.to(section, role, piece));
             let _ = match (here, to) {
-                // The place of the thing itself, once: what the others lead to.
+                // The thing's own anchor, once: what the other mentions link to.
                 (Some(id), _) if links.placed.insert(id.clone()) => {
                     write!(out, "<a id=\"{id}\">{drawn}</a>")
                 }
@@ -2456,7 +2452,7 @@ pub fn page(sections: &[Line]) -> String {
             .join(" ")
     };
     let (light, dark) = (variables(false), variables(true));
-    // A class of each color but the ground's and the text's: the bold ones weigh more.
+    // A class per color except background and text: the bold ones have more weight.
     let classes: String = COLORS
         .iter()
         .filter(|(name, _, _)| !matches!(*name, "background" | "text"))
@@ -2491,7 +2487,7 @@ mod tests {
         assert_eq!(date(951_782_400), "2000-02-29T00:00:00Z");
     }
 
-    /// The page without what folds it: its lines, with their links.
+    /// The page without the folding: its lines, with their links.
     fn unfolded(page: &str) -> String {
         let mut out = String::new();
         let mut rest = page;
@@ -2509,7 +2505,7 @@ mod tests {
         out + rest
     }
 
-    /// The page without its links and what folds it: the lines as they are drawn.
+    /// The page without links or folding: the lines as drawn.
     fn unlinked(page: &str) -> String {
         let page = unfolded(page);
         let mut out = String::new();
@@ -2567,7 +2563,7 @@ mod tests {
             Line::section("Discovery").with(vec![
                 host("00:11:22:33:44:55", "nas", "2001:db8::5"),
                 host("00:11:22:33:44:01", "router", "2001:db8::1"),
-                // Two hosts say the same name: it leads to neither.
+                // Two hosts claim the same name: it links to neither.
                 host("00:11:22:33:44:02", "twin", "2001:db8::2"),
                 host("00:11:22:33:44:03", "twin", "2001:db8::3"),
             ]),
@@ -2580,18 +2576,18 @@ mod tests {
         ];
         let page = unfolded(&page(&sections));
         for drawn in [
-            // Each thing's own place, once, and what names it elsewhere leads there.
+            // Each thing's own anchor, once, and its mentions elsewhere link there.
             "    <a id=\"zone-example.com\"><span class=\"zone\">example.com</span></a>, answered by the resolver <a href=\"#resolver-lan\"><span class=\"object\">lan</span></a>\n",
             "        <a id=\"name-nas.example.com\"><span class=\"host\">nas.example.com</span></a>\n",
-            // An address of a name leads to the host that has it; one no host has, nowhere.
+            // A name's address links to the host that has it; one no host has links nowhere.
             "            <a href=\"#address-2001:db8::5\"><span class=\"address\">2001:db8::5</span></a>\n",
             "            <span class=\"address\">192.0.2.9</span>\n",
             "    <a id=\"resolver-lan\"><span class=\"object\">lan</span></a>\n        <a href=\"#zone-example.com\"><span class=\"zone\">example.com</span></a>\n",
-            // A listener and a resolver of one name are two places.
+            // A listener and a resolver with the same name are two anchors.
             "    <a id=\"listener-lan\"><span class=\"object\">lan</span></a>\n",
             "    <a id=\"network-2001:db8::_2f64\"><span class=\"address\">2001:db8::/64</span></a><span class=\"quiet\"> of </span><a href=\"#host-00:11:22:33:44:01\"><span class=\"host\">router</span></a>\n",
             "    <a id=\"host-00:11:22:33:44:55\"><span class=\"mac\">00:11:22:33:44:55</span></a>\n",
-            // The name a host says is of its own place: it leads nowhere there.
+            // A name a host claims belongs to its own anchor: it links nowhere there.
             "            <span class=\"host\">nas</span>\n",
             "            <a id=\"address-2001:db8::5\"><span class=\"address\">2001:db8::5</span></a>\n",
             "<span class=\"quiet\">task </span><a href=\"#task-a_20b\"><span class=\"task\">a b</span></a>\n",
@@ -2601,12 +2597,12 @@ mod tests {
             "        <a href=\"#host-00:11:22:33:44:55\"><span class=\"host\">nas</span></a>\n",
             "        <span class=\"host\">twin</span>\n",
             "        <a href=\"#host-00:11:22:33:44:01\"><span class=\"mac\">00:11:22:33:44:01</span></a>\n",
-            // A host the page has no place of.
+            // A host the page has no anchor for.
             "        <span class=\"mac\">00:11:22:33:44:99</span>\n",
         ] {
             assert!(page.contains(drawn), "{drawn} in {page}");
         }
-        // No place twice, and every link to a place there is.
+        // No anchor twice, and every link points to an existing anchor.
         let ids: Vec<&str> = page
             .split("<a id=\"")
             .skip(1)
@@ -2663,25 +2659,26 @@ mod tests {
             ]
         };
         let few = page(&sections(MANY));
-        // A section folds, and never starts folded; a line right under it is what the filter
-        // shows or hides, and folds if it has lines under it, with a key of its own.
+        // A section folds, and never starts folded; a line directly under it is what the filter
+        // shows or hides, and folds if it has lines under it, with its own key.
         for drawn in [
             "<f-e class=\"\" data-k=\"DNS\"><f-h><f-t></f-t><span class=\"heading\">DNS:</span>\n</f-h><f-b>",
             "<f-e class=\"u\" data-k=\"DNS/example.com\"><f-h>    <f-t></f-t><a id=\"zone-example.com\"><span class=\"zone\">example.com</span></a><f-s>  2 names</f-s>\n</f-h><f-b>",
-            // A name of a zone too, and folded it says its addresses.
+            // A zone's name too, and folded it shows its addresses.
             "<f-e class=\"u\" data-k=\"DNS/example.com/n1.example.com\"><f-h>        <f-t></f-t><a id=\"name-n1.example.com\"><span class=\"host\">n1.example.com</span></a><f-s>  192.0.2.1, 2001:db8::1</f-s>\n</f-h><f-b>",
-            // A line with none under it does not fold.
+            // A line with nothing under it doesn't fold.
             "<f-u class=\"u\">    <span class=\"quiet\">a thing that happened</span>\n</f-u>\n</f-b></f-e><f-e class=\"\" data-k=\"Discovery\">",
             "<f-e class=\"u\" data-k=\"Discovery/00:11:22:33:44:03\"><f-h>    <f-t></f-t>",
-            // A folded host says its names and how many addresses.
+            // A folded host shows its names and address count.
             "<f-s>  host3, a&lt;b, 1 address</f-s>\n</f-h><f-b>",
-            // Lines further in fold, and the filter leaves them to their host.
+            // Deeper lines fold, and the filter leaves them to their host.
             "<f-e class=\"\" data-k=\"Discovery/00:11:22:33:44:03/names:\"><f-h>        <f-t></f-t><span class=\"quiet\">names:</span>\n</f-h><f-b>            <span class=\"host\">host3</span>\n",
         ] {
             assert!(few.contains(drawn), "{drawn} in {few}");
         }
         assert!(!few.contains("class=\"u d\""), "{few}");
-        // More lines under one than so many: each starts folded, where the page has its script.
+        // More lines under one than the threshold: each starts folded, when the page has its
+        // script.
         let many = page(&sections(MANY + 1));
         assert_eq!(
             many.matches("<f-e class=\"u d\" data-k=\"Discovery/")
@@ -2696,7 +2693,7 @@ mod tests {
             many.contains("<f-e class=\"u\" data-k=\"DNS/example.com\">"),
             "{many}"
         );
-        // Every key once, every mark closed, and the lines are the text's.
+        // Every key once, every mark closed, and the lines match the text.
         let keys: Vec<&str> = many
             .split("data-k=\"")
             .skip(1)
@@ -2727,8 +2724,7 @@ mod tests {
         }
         plain.push_str(rest);
         assert_eq!(plain.replace("&lt;", "<"), text(&sections(MANY + 1)));
-        // What folds it and filters it is in the page, and the lines drawn again are folded
-        // again.
+        // The folding and filtering are in the page, and redrawn lines are folded again.
         assert!(many.contains(FOLDS) && many.contains("id=\"filter\""));
         assert!(many.contains("<script>document.documentElement.className = \"js\";</script>"));
         assert!(REFRESH.contains("window.ipv6ddnsDrawn()"));
@@ -2768,19 +2764,19 @@ mod tests {
         for drawn in [
             "<span class=\"heading\">DNS:</span> 1 names\n",
             "    <span class=\"zone\">lan</span>: lan.example.com\n",
-            // A line that works is plain past its parts: the host's color says it.
+            // A working line is plain after its parts: the host's color says enough.
             "        <span class=\"host\">nas</span>: &lt;ok&gt; &amp; more\n",
             "            <span class=\"address\">2001:db8::1</span>\n",
-            // One that waits says so in its mood, past its parts.
+            // A waiting line says so in its mood, after its parts.
             "        <span class=\"host\">gone</span><span class=\"waits\">: no address </span><span class=\"quiet\">(a while)</span>\n",
             "\n<span class=\"fails\">Resolvers: 1, 0 serving</span>",
         ] {
             assert!(page.contains(drawn), "{drawn} in {page}");
         }
-        // It draws itself again, by a script of its own, with nothing from elsewhere.
+        // It redraws itself with its own script, loading nothing from elsewhere.
         assert!(page.contains(REFRESH), "{page}");
         assert!(!page.contains("src="), "{page}");
-        // The page with its marks taken out is the text.
+        // The page with its markup removed is the text.
         let body = page
             .split("<pre>")
             .nth(1)
@@ -2807,8 +2803,8 @@ mod tests {
         );
     }
 
-    /// A line is made of its parts: each keeps its role, the text between them none, and an
-    /// empty part is no part.
+    /// A line is made of its parts: each keeps its role, the text between them has none, and an
+    /// empty part is not a part.
     #[test]
     fn a_line_is_its_parts_each_with_its_role() {
         let line = Line::new("host ")
@@ -2831,7 +2827,7 @@ mod tests {
                 (Paint::Role(Role::Interface), "eth0"),
             ]
         );
-        // A list, and what is padded to a column.
+        // A list, and text padded to a column.
         let line = Line::empty()
             .list(Role::Zone, ["a", "b"], ", ")
             .pad(8)
@@ -2847,7 +2843,7 @@ mod tests {
         );
     }
 
-    /// Every class a part is drawn in has its color in the page.
+    /// Every class a part is drawn in has a color in the page.
     #[test]
     fn every_class_of_the_page_has_its_color() {
         let page = page(&[]);
@@ -2874,8 +2870,7 @@ mod tests {
         }
     }
 
-    /// Each color of the page can be read on its ground: 4.5 to 1 at least, as WCAG asks of
-    /// text.
+    /// Each page color is readable on its background: at least 4.5 to 1, as WCAG requires for text.
     #[test]
     fn every_color_can_be_read_on_its_theme() {
         fn luminance(hex: &str) -> f64 {
@@ -3007,7 +3002,7 @@ mod tests {
             !drawn.contains("Warnings:") && !drawn.contains("Recent:"),
             "none yet"
         );
-        // The page has the same errors, in the color of a detail.
+        // The page has the same errors, in the detail color.
         let page = page(&report(&state));
         assert!(
             page.contains("<span class=\"quiet\">api.ipify.org: the connection timed out</span>"),
@@ -3074,7 +3069,8 @@ mod tests {
         }
         // The newest first.
         assert!(drawn.find("written in lan").unwrap() < drawn.find("Z warning:").unwrap());
-        // The time is a detail, the tasks in their own color; the warning's time a detail too.
+        // The time is a detail and the tasks are in their own color; the warning's time is a detail
+        // too.
         let page = unlinked(&page(&sections));
         assert!(
             page.contains("<span class=\"quiet\">(tasks </span><span class=\"task\">lan</span><span class=\"quiet\">, </span><span class=\"task\">nas</span><span class=\"quiet\">; writing now)</span>"),
@@ -3300,7 +3296,7 @@ blocklists:
         stop.cancel();
     }
 
-    /// A certificate of that name, valid until that many days from now.
+    /// A certificate with that name, valid for that many more days.
     fn certificate(of: &str, days: i64) -> Arc<crate::certs::Cert> {
         let folder = crate::certs::testing::folder(of);
         let mut params = rcgen::CertificateParams::new(vec![format!("{of}.example.com")]).unwrap();
@@ -3435,8 +3431,8 @@ blocklists:
         );
     }
 
-    /// A host of that MAC, with those names and addresses, each said or seen a minute ago and
-    /// staying an hour, by mDNS on eth0.
+    /// A host with that MAC, and those names and addresses, each reported or seen a minute ago and
+    /// staying an hour, via mDNS on eth0.
     fn host(mac: [u8; 6], names: &[&str], ips: &[&str], now: Instant) -> discovery::Host {
         let on = discovery::Interface::new("eth0");
         let (first, expires) = (
@@ -3544,7 +3540,7 @@ blocklists:
                 &[][..],
                 "da:a1:19:01:02:03 locally administered",
             ),
-            // A block no list has: the MAC alone.
+            // A block no list has: just the MAC.
             ([0xfc, 0x00, 0x00, 1, 2, 3], &[][..], "fc:00:00:01:02:03"),
         ] {
             let line = host_line(&host(mac, names, &[], now));
@@ -3580,7 +3576,7 @@ blocklists:
             service(camera, "_psia._tcp", "other.local", 8080, first, now),
             service("Printer", "_ipp._tcp", own, 631, first, expires),
         ];
-        // A source that differs from its name's times shows them.
+        // A source whose times differ from its name's shows them.
         let name = printer.names.values_mut().next().unwrap();
         name.said.push(discovery::Said {
             origin: discovery::NameOrigin::Protocol {
@@ -3605,12 +3601,12 @@ blocklists:
         );
         assert_eq!(lines[1], "    names:");
         assert_eq!(words(2), ["i91bf20210111aawrf01234567", "1m0s", "1h0m"]);
-        // The source that agrees with its name says no times; the one that doesn't, does.
+        // The source that matches its name shows no times; the one that doesn't, does.
         assert_eq!(words(3), ["mdns", "on", "eth0"], "{drawn}");
         assert_eq!(words(4), ["llmnr", "0s", "1h0m"], "{drawn}");
         assert_eq!(lines[5], "    services:");
         assert_eq!(lines[6], format!("        {camera}"));
-        // The types in a column, the host's own target as its port alone.
+        // The types in a column, and the host's own target as just its port.
         assert!(
             lines[7].starts_with("            _cgi._tcp  :80         "),
             "{drawn}"
@@ -3631,8 +3627,8 @@ blocklists:
             words(15)[..4],
             ["fe80::2ea5:9cff:fe11:2233", "1m0s", "1h0m", "link_local"]
         );
-        // The page puts the link-local address, with what is under it, in what its toggle
-        // hides, and has the toggle.
+        // The page puts the link-local address, with everything under it, in what its toggle hides,
+        // and has the toggle.
         let page = page(&[host_report(
             &printer,
             &discovery::Snapshot::default(),
@@ -3876,13 +3872,13 @@ blocklists:
             .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect();
         assert_eq!(squeezed[1], "2001:db8:1::/64 of router-9", "{drawn}");
-        // The plugin read nothing of the second network: its router is known by its MAC.
+        // The plugin read nothing for the second network: its router is known by its MAC.
         assert_eq!(squeezed[4], "2001:db8:2::/64 of router-9", "{drawn}");
         assert_eq!(
             squeezed[5], "advertised by router-9 from fe80::1 on eth0 0s 2h0m slaac valid 1d0h",
             "{drawn}"
         );
-        // The router takes the second back: it is kept, and said to be on its way out.
+        // The router withdraws the second: it is kept, and shown as being phased out.
         reports
             .tell(discovery::Event::Advertised(discovery::Advertisement {
                 on: discovery::Interface::new("eth0"),
@@ -4101,7 +4097,7 @@ blocklists:
             "2001:db8::1  0s  via ndp, mdns  ! checking now, 2 of 3 asked"
         );
         assert_eq!(asked.mood, Mood::Waits);
-        // The mark is in the mood's color; what is before it is a detail.
+        // The mark is in the mood's color; what precedes it is a detail.
         assert_eq!(
             asked.pieces(),
             [

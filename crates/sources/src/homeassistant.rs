@@ -1,14 +1,15 @@
-//! The addresses in the state of an entity of Home Assistant's, or of its attribute: given
-//! by Home Assistant when it connects and when the state changes, and not asked for.
+//! The addresses in a Home Assistant entity's state, or in one of its attributes: sent by Home
+//! Assistant when it connects and when the state changes, never asked for.
 //!
-//! Nothing here expires by time: a state that doesn't change is not sent again.
+//! Nothing here expires with time: a state that doesn't change isn't sent again.
 //!
-//! - A new state takes the place of what it had, at once. An empty state is no address.
-//! - While the entity has no value, as while its integration starts, what it had stays.
-//! - While Home Assistant is not connected, what it had stays, however long: Home Assistant
+//! - A new state replaces the old addresses at once. An empty state means no address.
+//! - While the entity has no value, such as while its integration starts, the old addresses
+//!   stay.
+//! - While Home Assistant is disconnected, the old addresses stay, however long: Home Assistant
 //!   sends every state again when it connects.
-//! - A state that is no address, and a connection that sends no state of the entity, are
-//!   errors, which keep what it had too.
+//! - A state that isn't an address, and a connection that sends no state for the entity, are
+//!   errors, which keep the old addresses too.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -22,8 +23,8 @@ use tracing::{info, warn};
 
 use crate::{HomeAssistant, Outcome, Remembered, Status, Waiting};
 
-/// How long Home Assistant may be connected without sending the entity's state, before that
-/// is an error: it has no such entity, or the entity no such attribute.
+/// How long Home Assistant may be connected without sending the entity's state before that is an
+/// error: it has no such entity, or the entity has no such attribute.
 const UNSENT: Duration = Duration::from_secs(30);
 
 /// What a state is.
@@ -34,8 +35,7 @@ enum Read {
     Told(Outcome),
 }
 
-/// What a state of Home Assistant's tells: one or more addresses, with commas, semicolons or
-/// spaces between.
+/// The addresses in a Home Assistant state: one or more, separated by commas, semicolons or spaces.
 fn read(state: &str) -> Read {
     let trimmed = state.trim();
     if ["unknown", "unavailable", "none"].contains(&trimmed.to_ascii_lowercase().as_str()) {
@@ -69,22 +69,22 @@ fn seconds_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// A source of an entity of Home Assistant's.
+/// A source from a Home Assistant entity.
 pub struct Entity {
     name: String,
     pub entity: String,
     pub attribute: String,
-    /// Whether the state was told since Home Assistant last connected.
+    /// Whether the state was sent since Home Assistant last connected.
     told: Mutex<bool>,
     status: watch::Sender<Status>,
     changed: Arc<Notify>,
-    /// Where what it told is kept, with `remember`.
+    /// Where its addresses are kept, with `remember`.
     remembered: Option<Remembered>,
 }
 
 impl Entity {
-    /// The source, with what it told before the start, with `remembered`: it gives that until
-    /// Home Assistant sends the state again.
+    /// The source, with the addresses it had before the start, from `remembered`: it gives those
+    /// until Home Assistant sends the state again.
     pub fn new(
         name: &str,
         settings: &HomeAssistant,
@@ -99,7 +99,7 @@ impl Entity {
         if !before.is_empty() {
             changed.notify_one();
         }
-        // Until Home Assistant first connects, it waits for it.
+        // Until Home Assistant first connects, it waits.
         status.send_modify(|status| {
             status.waiting = Some(Waiting::home_assistant());
             status.addresses = before;
@@ -138,7 +138,7 @@ impl Entity {
         }
         let mut differs = false;
         self.status.send_modify(|status| {
-            // A state that is no address keeps what it had.
+            // A state that isn't an address keeps the old addresses.
             if outcome.error.is_none() {
                 differs = status.addresses != outcome.addresses;
                 status.addresses.clone_from(&outcome.addresses);
@@ -156,15 +156,15 @@ impl Entity {
         }
     }
 
-    /// Says when Home Assistant is not connected, and when it is connected and doesn't send
-    /// the state, until `stop`.
+    /// Reports when Home Assistant is disconnected, and when it is connected but doesn't send the
+    /// state, until `stop`.
     pub async fn run(
         self: Arc<Self>,
         mut connected: watch::Receiver<bool>,
         stop: CancellationToken,
     ) {
-        // When Home Assistant connected, while it is, and whether the state not sent since was
-        // said.
+        // When Home Assistant connected, while it stays connected, and whether the missing state
+        // was already reported.
         let mut since: Option<Instant> = None;
         let mut said = false;
         if *connected.borrow_and_update() {
@@ -323,7 +323,7 @@ mod tests {
         running.entity.tell("203.0.113.7");
         assert_eq!(running.addresses(), ["203.0.113.7"]);
 
-        // No state comes again for hours: the address stays.
+        // No new state for hours: the address stays.
         tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
         assert_eq!(running.addresses(), ["203.0.113.7"]);
         assert_eq!(running.status.borrow().error, None);
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(running.status.borrow().waiting, None);
         running.entity.tell("203.0.113.7");
 
-        // Home Assistant goes, for a day: the address stays, and the source says it waits.
+        // Home Assistant is gone for a day: the address stays, and the source says it is waiting.
         running.connect(false).await;
         let waiting = running.status.borrow().waiting.clone().unwrap();
         assert_eq!(waiting.what, "Home Assistant to connect");
@@ -370,7 +370,7 @@ mod tests {
         assert_eq!(running.addresses(), ["203.0.113.7"]);
         assert_eq!(running.status.borrow().error, None);
 
-        // It comes back with a new state, which takes the place of the old.
+        // It comes back with a new state, which replaces the old one.
         running.connect(true).await;
         assert_eq!(running.status.borrow().waiting, None);
         running.entity.tell("203.0.113.9");
@@ -393,7 +393,7 @@ mod tests {
         running.entity.tell("203.0.113.7");
         running.connect(false).await;
 
-        // It comes back, and sends nothing of the entity.
+        // It comes back and sends nothing for the entity.
         running.connect(true).await;
         tokio::time::sleep(Duration::from_secs(29)).await;
         assert_eq!(running.status.borrow().error, None);
@@ -409,7 +409,7 @@ mod tests {
         );
         assert_eq!(running.addresses(), ["203.0.113.7"]);
 
-        // The state comes late: the error is over.
+        // The state arrives late: the error is over.
         running.entity.tell("203.0.113.7");
         assert_eq!(running.status.borrow().error, None);
         running.end().await;

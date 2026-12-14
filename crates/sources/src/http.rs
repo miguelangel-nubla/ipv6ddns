@@ -1,5 +1,5 @@
-//! The address of whoever asks, as a service of the web tells it: asked over each family, so
-//! that the answer is the network's public address of that family.
+//! The caller's address as a web service reports it: asked over each family, so the answer is the
+//! network's public address in that family.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
@@ -9,7 +9,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::{Outcome, Source, of_family, share};
 
-/// Three services, each of another company.
+/// Three services, each from a different company.
 const V4: &[&str] = &[
     "https://api.ipify.org",
     "https://ipv4.icanhazip.com",
@@ -20,20 +20,20 @@ const V6: &[&str] = &[
     "https://ipv6.icanhazip.com",
     "https://v6.ident.me",
 ];
-/// The longest answer read: an address is far less.
+/// The longest answer read: an address is far shorter.
 const LONGEST: usize = 256;
 
 pub struct Http {
-    /// Each family asked about, with the client that speaks over it alone and the URLs asked,
-    /// each beside the form an error shows of it.
+    /// Each family asked about, with a client that speaks only over it, and the URLs asked, each
+    /// next to the form an error shows.
     families: Vec<(u8, Client, Vec<Url>)>,
 }
 
-/// A URL asked, and the form an error shows of it.
+/// A URL asked, and the form an error shows.
 type Url = (String, String);
 
-/// A URL as an error names it: its scheme, host and port alone, as a user, a password, a path
-/// or a query may hold a token, and an error is shown on the report to whoever reads it.
+/// A URL as an error names it: only its scheme, host and port, since a user, password, path or
+/// query may hold a token, and errors are shown in the report to whoever reads it.
 fn shown(url: &str) -> String {
     match reqwest::Url::parse(url) {
         Ok(parsed) => {
@@ -49,7 +49,7 @@ fn shown(url: &str) -> String {
 
 impl Http {
     pub fn new(settings: &crate::Http) -> Result<Self, String> {
-        // TLS is rustls with ring, said once for the process: whoever said it first, it is said.
+        // TLS is rustls with ring, installed once per process: whoever installs it first wins.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let mut families = Vec::new();
         for family in &settings.family {
@@ -58,9 +58,9 @@ impl Http {
             } else {
                 (Ipv4Addr::UNSPECIFIED.into(), V4)
             };
-            // From an address of the family, so that the connection is of it. A proxy of the
-            // environment is used: the address is then the one the proxy goes out from. A
-            // service that moved is followed, ten times at most, over the same family.
+            // From an address of the family, so the connection uses it. A proxy from the
+            // environment is used, and the address is then the one the proxy goes out from.
+            // Redirects are followed, ten at most, over the same family.
             let client = Client::builder()
                 .local_address(local)
                 .redirect(reqwest::redirect::Policy::limited(10))
@@ -88,10 +88,10 @@ impl Http {
 
 /// What a service answers: the address alone, as text.
 async fn ask(client: &Client, url: &str, v6: bool) -> Result<IpAddr, String> {
-    // An error of reqwest names the URL, which is said already, and may have a token.
+    // A reqwest error names the URL, which is already reported and may hold a token.
     let plain = |error: reqwest::Error| {
         let error = error.without_url();
-        // Down to the cause, which says the most: no route, a name that is not there.
+        // Down to the root cause, which says the most: no route, a name that doesn't exist.
         let mut said = error.to_string();
         let mut cause = std::error::Error::source(&error);
         while let Some(inner) = cause {
@@ -136,8 +136,8 @@ impl Source for Http {
         let mut errors = Vec::new();
         let count = self.families.len();
         for (i, (family, client, urls)) in self.families.iter().enumerate() {
-            // Saturating: once the time is spent, what is left is none, and a try of none fails
-            // at once rather than the clock going below zero.
+            // Saturating: once the time is spent, none is left, and a try with none fails at once
+            // rather than the clock going below zero.
             let family_end =
                 Instant::now() + share(end.saturating_duration_since(Instant::now()), count - i);
             let mut failed = Vec::new();
@@ -312,7 +312,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_longer_than_an_address_is_an_error_that_does_not_show_it() {
-        // What the service answers lives as long as it does.
+        // The service's answers live as long as it does.
         let answer = |body: String| -> &'static [(u16, &'static str)] {
             Box::leak(Box::new([(200, &*Box::leak(body.into_boxed_str()))]))
         };

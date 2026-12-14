@@ -1,4 +1,4 @@
-//! Gravity, by its API: the records of a zone it hosts.
+//! Gravity, through its API: the records of a zone it hosts.
 
 use async_trait::async_trait;
 use reqwest::Method;
@@ -49,7 +49,7 @@ struct Record {
     kind: String,
     #[serde(default)]
     data: String,
-    /// Absent from a Gravity older than the one that has a TTL for each record.
+    /// Absent from Gravity versions older than per-record TTLs.
     #[serde(default)]
     ttl: Option<u64>,
 }
@@ -65,8 +65,8 @@ impl Gravity {
         })
     }
 
-    /// The name as Gravity keeps it: in lower case, without its zone, which is `@` itself. It
-    /// lists by the name exactly as it is asked, so one asked in other letters finds nothing.
+    /// The name as Gravity keeps it: lower case, without the zone, and `@` for the zone itself. It
+    /// lists records by the exact name asked, so a name in a different case finds nothing.
     fn host(&self, name: &Fqdn) -> Result<String, Error> {
         relative(name, &self.settings.zone, "@").map(|host| host.to_ascii_lowercase())
     }
@@ -93,7 +93,7 @@ impl Gravity {
             request = request.json(&body);
         }
         // `send` reads at most `LONGEST` of the answer, so a server can't make it grow without
-        // end.
+        // bound.
         let answer = send(request).await?;
         if answer.status.is_success() {
             return Ok(answer);
@@ -109,7 +109,7 @@ impl Gravity {
 
 #[async_trait]
 impl PerRecord for Gravity {
-    /// The type of a record and its identifier: both are asked to delete it.
+    /// A record's type and ID, both needed to delete it.
     type Id = (String, String);
 
     async fn list(&self, name: &Fqdn, kind: &str) -> Result<Vec<Kept<Self::Id>>, Error> {
@@ -122,7 +122,7 @@ impl PerRecord for Gravity {
             serde_json::from_value(listed["records"].clone()).unwrap_or_default();
         Ok(records
             .into_iter()
-            // A list may have other names, as the whole zone's when the name is empty.
+            // A list may include other names, such as the whole zone when the name is empty.
             .filter(|record| record.kind == kind && record.hostname.eq_ignore_ascii_case(&host))
             .map(|record| Kept {
                 id: (record.kind, record.uid),
@@ -140,7 +140,7 @@ impl PerRecord for Gravity {
     }
 
     async fn delete(&self, _: &Self::Id) -> Result<(), Error> {
-        // A record is deleted by its name too, which this has not: see `set`.
+        // A record is also deleted by its name, which this doesn't have: see `set`.
         Err(Error::new("a record of Gravity is deleted with its name"))
     }
 
@@ -151,7 +151,7 @@ impl PerRecord for Gravity {
         record: &Kept<Self::Id>,
         ttl: u64,
     ) -> Result<(), Error> {
-        // Written again with its own identifier, which replaces it.
+        // Written again with its own ID, which replaces it.
         let same = json!({"type": kind, "data": record.value, "ttl": ttl});
         self.call(
             Method::POST,
@@ -164,7 +164,7 @@ impl PerRecord for Gravity {
     }
 }
 
-/// Gravity with the name its records are deleted by.
+/// Gravity, with the name its records are deleted by.
 struct Named<'a> {
     gravity: &'a Gravity,
     name: &'a Fqdn,
@@ -227,15 +227,15 @@ mod tests {
     use super::*;
     use crate::testing::{Fake, Reply, Request};
 
-    /// The records: the name, the identifier, the type, the data and the TTL.
+    /// The records: name, ID, type, data and TTL.
     type Records = Arc<Mutex<Vec<(String, String, String, String, u64)>>>;
 
     fn serve(records: &Records, with_ttl: bool) -> Fake {
         serve_with(records, with_ttl, false, &Arc::default())
     }
 
-    /// The server, which lists the whole zone whatever the name asked when `whole_zone`, and
-    /// counts in `writes` each record it writes or deletes.
+    /// The server. With `whole_zone`, it lists the whole zone whatever name is asked. It counts
+    /// each record written or deleted in `writes`.
     fn serve_with(
         records: &Records,
         with_ttl: bool,
@@ -261,7 +261,7 @@ mod tests {
             }
             match request.method.as_str() {
                 "GET" => {
-                    // By the name exactly as it is asked, as Gravity does.
+                    // By the exact name asked, as Gravity does.
                     let list: Vec<Value> = records
                         .iter()
                         .filter(|r| whole_zone || r.0 == host)
@@ -365,7 +365,7 @@ mod tests {
         let writes = Arc::default();
         let fake = serve_with(&records, true, false, &writes);
         let gravity = provider(&fake.url(), "token");
-        // The name in other letters is the same name, kept in small ones.
+        // The name in a different case is the same name, stored in lower case.
         let name: Fqdn = "NAS.home.lan".parse().unwrap();
         let wanted = addresses(&["2001:db8::1", "192.168.1.9"]);
         gravity.set(&name, &wanted).await.unwrap();
@@ -387,12 +387,12 @@ mod tests {
             "its TTL is put right with its own identifier"
         );
 
-        // Once right, the same addresses are no write.
+        // Once correct, the same addresses cause no write.
         *writes.lock().unwrap() = 0;
         gravity.set(&name, &wanted).await.unwrap();
         assert_eq!(*writes.lock().unwrap(), 0);
 
-        // The zone itself, and none.
+        // The zone apex, and then an empty set.
         let zone: Fqdn = "home.lan".parse().unwrap();
         gravity
             .set(&zone, &addresses(&["2001:db8::2"]))
@@ -439,7 +439,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_records_of_other_names_are_not_the_names() {
-        // A Gravity that lists the whole zone, whatever the name asked.
+        // A Gravity that lists the whole zone, whatever name is asked.
         let records: Records = Arc::default();
         {
             let mut has = records.lock().unwrap();

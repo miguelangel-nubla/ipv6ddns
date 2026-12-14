@@ -1,4 +1,4 @@
-//! The sockets of the names' protocols, and the task that asks and listens on them.
+//! The name protocols' sockets, and the task that asks and listens on them.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -22,7 +22,7 @@ use crate::run::{Hosts, Reports};
 use crate::sys::LinkUdp;
 use crate::traffic::Traffic;
 
-/// What the names' protocols are told to do.
+/// The name protocols' settings.
 #[derive(Clone, Debug)]
 pub(crate) struct Settings {
     pub rediscover: Duration,
@@ -30,20 +30,20 @@ pub(crate) struct Settings {
     pub lifetime: Duration,
     /// Whether IPv4 addresses are asked about, and asked over.
     pub ipv4: bool,
-    /// The DNS servers asked for the name of an address.
+    /// The DNS servers asked for an address's name.
     pub servers: Vec<SocketAddr>,
 }
 
-/// How many devices are remembered as asked for their document.
+/// How many devices are remembered as having had their document fetched.
 const FETCHED_MOST: usize = 1024;
-/// How many types of services browsed are remembered at once, of every interface: past that, no
-/// more are browsed until a round ends.
+/// The most browsed service types remembered at once, across all interfaces: past that, no more are
+/// browsed until a round ends.
 const TYPES_BROWSED_MOST: usize = 256;
 
-/// How often the hosts are looked at for one to ask, when nothing is due before.
+/// How often the hosts are checked for one to ask, when nothing is due sooner.
 const LOOK: Duration = Duration::from_secs(1);
 
-/// A datagram that came by a socket.
+/// A datagram received on a socket.
 struct Heard {
     socket: Socket,
     data: Vec<u8>,
@@ -51,16 +51,16 @@ struct Heard {
     index: Option<u32>,
 }
 
-/// The sockets the questions are asked from, each of one family: none of a family the system
-/// doesn't have, or that is left out.
+/// The sockets questions are asked from, one per family: none for a family the system lacks or that
+/// is excluded.
 struct Sockets {
     mdns: [Option<Arc<LinkUdp>>; 2],
     llmnr: [Option<Arc<LinkUdp>>; 2],
     netbios: Option<Arc<LinkUdp>>,
     dns: [Option<Arc<UdpSocket>>; 2],
-    /// Where what is said to mDNS's group over IPv4 is heard, on every interface.
+    /// Where messages to the mDNS group over IPv4 are heard, on every interface.
     group_v4: Option<Arc<LinkUdp>>,
-    /// Where the devices of UPnP and of WS-Discovery are searched from, over IPv6.
+    /// Where UPnP and WS-Discovery devices are searched from, over IPv6.
     ssdp: Option<Arc<LinkUdp>>,
     wsd: Option<Arc<LinkUdp>>,
 }
@@ -73,7 +73,7 @@ fn any(v6: bool) -> SocketAddr {
     }
 }
 
-/// Opens a socket to ask from, which stays on the link by its hop limit.
+/// Opens a socket to ask from, kept on the link by its hop limit.
 fn asker(v6: bool, hops: u32, what: &str) -> Option<Arc<LinkUdp>> {
     let open = || {
         let socket = LinkUdp::open(any(v6), false)?;
@@ -130,13 +130,13 @@ async fn pump_dns(socket: Arc<UdpSocket>, heard: mpsc::Sender<Heard>) {
                     return;
                 }
             }
-            // As a server that is not there, which the system tells at the next read.
+            // Like a missing server, which the system reports at the next read.
             Err(_) => sleep(Duration::from_millis(100)).await,
         }
     }
 }
 
-/// Asks the hosts for their names and listens to those they say, until `stop`.
+/// Asks the hosts for their names and listens to those they announce, until `stop`.
 pub(crate) async fn run(
     settings: Settings,
     mut links: watch::Receiver<Arc<Vec<Link>>>,
@@ -163,11 +163,11 @@ pub(crate) async fn run(
     };
     for &v6 in families {
         let at = usize::from(v6);
-        // 255 shows a host that the question passed no router: mDNS answers no other.
+        // 255 shows that the question passed no router: mDNS answers nothing else.
         sockets.mdns[at] = asker(v6, 255, "mDNS");
         sockets.llmnr[at] = asker(v6, 1, "LLMNR");
     }
-    // A server is asked over the family of its own address, whatever the discovery finds.
+    // A server is queried over its own address's family, whatever the discovery finds.
     for v6 in [false, true] {
         if settings.servers.iter().any(|server| server.is_ipv6() == v6) {
             sockets.dns[usize::from(v6)] = UdpSocket::bind(any(v6)).await.ok().map(Arc::new);
@@ -208,9 +208,9 @@ pub(crate) async fn run(
     let mut asked = Asked::new(settings.servers.clone());
     let mut upnp = Upnp::default();
     let fetching = Arc::new(Semaphore::new(fetch::AT_ONCE));
-    // When each device was last asked for its document.
+    // When each device's document was last fetched.
     let mut fetched: HashMap<(Protocol, u32, Ipv6Addr), Instant> = HashMap::new();
-    // The documents that told a name, to be asked for again.
+    // The documents that gave a name, to fetch again.
     let (told_tx, mut told) = mpsc::channel::<upnp::Fetch>(64);
     let mut plan = Plan::new(
         settings.rediscover,
@@ -219,15 +219,15 @@ pub(crate) async fn run(
         settings.ipv4,
         Instant::now(),
     );
-    // Where mDNS's group is heard over IPv6: a socket for each interface, as the group's
-    // address is of one link.
+    // Where the mDNS group is heard over IPv6: one socket per interface, since the group address is
+    // link-scoped.
     let mut groups_v6: HashMap<u32, AbortHandle> = HashMap::new();
     let mut joined_v4: HashSet<u32> = HashSet::new();
-    // The interfaces whose hosts with a service were asked, over each family, since they are up,
-    // or shortly before.
+    // The interfaces whose service hosts were queried, per family, since they came up, or shortly
+    // before.
     let mut browsed: Swept<(u32, bool)> = Swept::default();
-    // The types of services browsed on each interface, over each family, and when: each once a
-    // round, however many hosts tell it.
+    // The service types browsed on each interface, per family, and when: each once a round, however
+    // many hosts report it.
     let mut types_browsed: HashMap<(u32, bool, String), Instant> = HashMap::new();
     let mut again = interval(settings.rediscover);
     again.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -257,9 +257,9 @@ pub(crate) async fn run(
                                 continue;
                             }
                         }
-                        // Each type is browsed once a round on a link, of at most
-                        // TYPES_BROWSED_MOST, and only of the form _x._tcp or _x._udp: answers
-                        // made up can't make more be sent.
+                        // Each type is browsed once a round per link, up to TYPES_BROWSED_MOST, and
+                        // only of the form _x._tcp or _x._udp: made-up answers can't cause more
+                        // sending.
                         let browse = asked.browse_type(link, v6, &key.2, now);
                         types_browsed.insert(key, now);
                         send(&sockets, &traffic, &current, browse).await;
@@ -271,8 +271,8 @@ pub(crate) async fn run(
                     reports.tell(event).await;
                 }
                 let Some(document) = document else { continue };
-                // A host that has a name is not asked for another, and no device is asked
-                // twice in a round.
+                // A host with a name isn't asked for another, and no device is asked twice in a
+                // round.
                 let from = IpAddr::V6(document.from);
                 let named = hosts.now().host_of(from).is_some_and(|host| !host.names.is_empty());
                 let key = (document.protocol, document.index, document.from);
@@ -286,7 +286,7 @@ pub(crate) async fn run(
                         continue;
                     }
                 }
-                // With as many as may be asked at once, this one is not asked at all.
+                // With as many as can be asked at once, this one isn't asked at all.
                 let Ok(permit) = Arc::clone(&fetching).try_acquire_owned() else { continue };
                 fetched.insert(key, now);
                 ask_document(document, permit, &reports, &traffic, &told_tx);
@@ -297,8 +297,8 @@ pub(crate) async fn run(
                     return;
                 }
                 let current = Arc::clone(&links.borrow_and_update());
-                // A reader stopped at a change before has ended by now: the set lets it go only
-                // when it is taken out.
+                // A reader stopped at an earlier change has ended by now: the set only releases it
+                // when it is removed.
                 while readers.try_join_next().is_some() {}
                 groups_v6.retain(|index, reader| {
                     let stays = current.iter().any(|link| link.index == *index && has(link, true));
@@ -375,8 +375,8 @@ pub(crate) async fn run(
     }
 }
 
-/// Asks a device for its document over HTTP, apart, and tells the table the name it tells: and
-/// the worker, which asks for it again before that name expires.
+/// Fetches a device's document over HTTP, separately, and gives the table the name in it; and the
+/// worker, which fetches it again before that name expires.
 fn ask_document(
     document: upnp::Fetch,
     permit: tokio::sync::OwnedSemaphorePermit,
@@ -385,7 +385,7 @@ fn ask_document(
     told: &mpsc::Sender<upnp::Fetch>,
 ) {
     let (reports, told) = (reports.clone(), told.clone());
-    // The request of the document, of the protocol that told where it is.
+    // The document request, for the protocol that gave its location.
     traffic.sent(Some(&document.on), document.protocol);
     tokio::spawn(async move {
         let _permit = permit;
@@ -412,7 +412,7 @@ fn ask_document(
                 lifetime: None,
             }))
             .await;
-        // A worker with too many to take forgets it, and a search finds it again.
+        // A worker with too many forgets it, and a search finds it again.
         let _ = told.try_send(document);
     });
 }
@@ -422,8 +422,8 @@ fn has(link: &Link, v6: bool) -> bool {
     link.addresses.iter().any(|(ip, _)| ip.is_ipv6() == v6)
 }
 
-/// A socket at mDNS's group and port on one interface: at the group's address, and not at
-/// every address, so that what is sent to this machine alone stays with its own responder.
+/// A socket bound to the mDNS group and port on one interface: to the group address, not to every
+/// address, so that unicast traffic to this machine stays with its own responder.
 fn group_v6(index: u32) -> io::Result<LinkUdp> {
     let at = SocketAddrV6::new(mdns::GROUP_V6, mdns::PORT, 0, index);
     let socket = LinkUdp::open(SocketAddr::V6(at), true)?;
@@ -431,7 +431,7 @@ fn group_v6(index: u32) -> io::Result<LinkUdp> {
     Ok(socket)
 }
 
-/// The protocol of what comes or goes by a socket.
+/// The protocol of what arrives or leaves on a socket.
 fn protocol(socket: Socket) -> Protocol {
     match socket {
         Socket::Mdns | Socket::MdnsGroup => Protocol::Mdns,

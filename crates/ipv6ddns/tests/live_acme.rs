@@ -1,5 +1,5 @@
-//! A certificate got by ACME from Pebble, Let's Encrypt's own test server, with BIND as the
-//! zone's provider: `tools/live-acme.sh` starts both, and says where they are.
+//! A certificate obtained over ACME from Pebble, Let's Encrypt's test server, with BIND as the
+//! zone's provider. `tools/live-acme.sh` starts both and says where they are.
 
 #![allow(clippy::unwrap_used)]
 
@@ -9,7 +9,7 @@ use std::time::Duration;
 use ipv6ddns::certs::Cert;
 use tokio_util::sync::CancellationToken;
 
-/// The settings of the environment's variable of that name: none, without the script.
+/// The settings in the environment variable of that name; none when the script didn't set it.
 fn settings(variable: &str) -> Option<serde_json::Value> {
     match std::env::var(variable) {
         Ok(text) => Some(serde_json::from_str(&text).unwrap()),
@@ -22,7 +22,7 @@ fn settings(variable: &str) -> Option<serde_json::Value> {
     }
 }
 
-/// The TXT records a name has at the zone's own server.
+/// The TXT records of a name, as the zone's own server has them.
 async fn texts(server: &str, name: &str) -> Vec<String> {
     use hickory_proto::op::{Message, MessageType, OpCode, Query};
     use hickory_proto::rr::{Name, RData, RecordType};
@@ -76,7 +76,7 @@ async fn a_certificate_is_got_written_and_shown_and_its_challenges_are_removed()
         acme: Some(serde_json::from_value(acme).unwrap()),
     };
 
-    // Another writer's value at the challenge's name, which stays.
+    // Another writer's value at the challenge name, which must stay.
     let challenge: values::Fqdn = format!("_acme-challenge.acme.{origin}").parse().unwrap();
     let other = std::collections::BTreeSet::from(["another writer's".to_string()]);
     provider
@@ -84,7 +84,7 @@ async fn a_certificate_is_got_written_and_shown_and_its_challenges_are_removed()
         .await
         .unwrap();
 
-    // None yet: its encrypted entries would refuse their connections.
+    // No certificate yet: the encrypted entries would refuse connections.
     let certificate = Cert::new("home", &files).unwrap();
     assert!(certificate.shown().is_none());
     assert_eq!(
@@ -118,7 +118,7 @@ async fn a_certificate_is_got_written_and_shown_and_its_challenges_are_removed()
     );
     assert!(shown.not_after > shown.not_before);
 
-    // Its files are its owner's alone, with the account's key beside them.
+    // Its files are readable by the owner only, with the account key beside them.
     for file in [
         &files.certificate,
         &files.key,
@@ -144,7 +144,7 @@ async fn a_certificate_is_got_written_and_shown_and_its_challenges_are_removed()
         provider.texts(&challenge).await.unwrap(),
         Some(other.clone())
     );
-    // The account's key alone is kept, in PEM, and the directory beside the certificate.
+    // Only the account key is kept, in PEM, with the directory file beside the certificate.
     let account = std::fs::read_to_string(folder.join("tls/home/acme-account.key")).unwrap();
     assert!(
         account.starts_with("-----BEGIN PRIVATE KEY-----\n"),
@@ -154,7 +154,7 @@ async fn a_certificate_is_got_written_and_shown_and_its_challenges_are_removed()
     let directory_file = folder.join("tls/home/fullchain.pem.directory");
     assert_eq!(std::fs::read_to_string(&directory_file).unwrap(), directory);
 
-    // The next start reads it from its files, and asks for none: it is not due.
+    // The next start reads it from its files and orders nothing: it isn't due.
     stop.cancel();
     task.await.unwrap();
     let again = Cert::new("home", &files).unwrap();
@@ -182,8 +182,8 @@ async fn a_certificate_is_got_written_and_shown_and_its_challenges_are_removed()
         "none was asked for"
     );
 
-    // One got from another directory, as the staging one, is asked for again at the start,
-    // by the same account's key.
+    // A certificate from another directory, such as staging, is ordered again at start, with the
+    // same account key.
     std::fs::write(&directory_file, "https://staging.example/directory").unwrap();
     let staged = Cert::new("home", &files).unwrap();
     let stop = CancellationToken::new();

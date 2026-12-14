@@ -1,7 +1,7 @@
-//! The guard's alarms, as they begin and end: in the log and the events, and sent on to an
-//! Apprise API server, which sends them to any of its services, and to webhooks, as JSON. The
-//! report, `/status.json`, the metrics and Home Assistant's device read the alarms themselves
-//! from the state.
+//! The guard's alarms as they begin and end: logged, kept in the events, and sent to an Apprise API
+//! server (which forwards them to any of its services) and to webhooks, as JSON. The report,
+//! `/status.json`, the metrics and Home Assistant's device read the alarms from the state
+//! themselves.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,7 +17,7 @@ use tracing::{info, warn};
 use crate::events::Events;
 use crate::report::{Line, Mood, Role};
 
-/// The waits before each try again of a message not delivered: it is given up after the last.
+/// The waits before each retry of an undelivered message; it is given up after the last.
 #[cfg(not(test))]
 const AGAIN: [Duration; 3] = [
     Duration::from_secs(10),
@@ -26,18 +26,18 @@ const AGAIN: [Duration; 3] = [
 ];
 #[cfg(test)]
 const AGAIN: [Duration; 3] = [Duration::from_millis(10); 3];
-/// The messages that wait for a target at the most: past them, the newest is not sent.
+/// The most messages that may wait for one target; past that, the newest is not sent.
 const WAITING: usize = 64;
-/// The alarms of one kind sent at once at the most: after them, one more each [`REFILL`]. A
-/// flood of made-up routers or servers is in the log and the report, not in as many messages.
+/// The most alarms of one kind sent in a burst; after that, one more per [`REFILL`]. A flood of
+/// made-up routers or servers shows in the log and the report, not as as many messages.
 const BURST: u32 = 5;
 const REFILL: Duration = Duration::from_secs(10 * 60);
 
-/// What may still be sent of a kind of alarm.
+/// How much of one kind of alarm may still be sent.
 struct Budget {
     left: u32,
     since: tokio::time::Instant,
-    /// The alarms of it not sent since the last that was.
+    /// The alarms of this kind held back since the last one sent.
     held: u64,
 }
 
@@ -50,7 +50,7 @@ impl Budget {
         }
     }
 
-    /// Whether one more may be sent now: if so, how many were held before it.
+    /// Whether one more may be sent now, and if so, how many were held back before it.
     fn take(&mut self) -> Option<u64> {
         let now = tokio::time::Instant::now();
         while self.left < BURST && now.duration_since(self.since) >= REFILL {
@@ -85,10 +85,10 @@ impl Change {
     }
 }
 
-/// How the sending to a target goes, for the report.
+/// The state of sending to one target, for the report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Delivery {
-    /// The target, without what is secret.
+    /// The target, with its secrets removed.
     pub told: String,
     pub sent: u64,
     /// The messages given up.
@@ -98,7 +98,7 @@ pub struct Delivery {
     pub last: Option<SystemTime>,
 }
 
-/// How the sending to each target goes, shared with the report.
+/// The state of sending to each target, shared with the report.
 #[derive(Clone, Default)]
 pub struct Deliveries(Arc<Mutex<Vec<Delivery>>>);
 
@@ -122,12 +122,12 @@ impl Deliveries {
     }
 }
 
-/// The alarms known, by kind and subject, as they were last.
+/// The known alarms, by kind and subject, as last seen.
 type Known = HashMap<(Kind, String), Alarm>;
 
-/// What began and ended between what was known and `now`, which then is. One that went on and
-/// is gone, as the guard keeps so many, ends; one that ended and began again between two looks
-/// ends and begins.
+/// What began and ended between the known alarms and `now`, which then becomes the known state. An
+/// active alarm that disappears (the guard keeps only so many) ends; one that ended and began again
+/// between two checks ends and begins.
 fn changes(known: &mut Known, now: &Guarded) -> Vec<(Change, Alarm)> {
     let mut out = Vec::new();
     for alarm in &now.alarms {
@@ -178,7 +178,7 @@ fn rfc3339(at: SystemTime) -> String {
     crate::report::date(seconds)
 }
 
-/// The alarm's title, as a notification has it.
+/// The alarm's title, for a notification.
 fn title(change: Change, alarm: &Alarm, host: &str) -> String {
     let ended = match change {
         Change::Began => "",
@@ -187,9 +187,10 @@ fn title(change: Change, alarm: &Alarm, host: &str) -> String {
     format!("{ended}{} on {host}", alarm.kind.title())
 }
 
-/// What a notification says of the alarm, and of the `held` of its kind not sent before it.
+/// A notification's text for the alarm, mentioning the `held` alarms of its kind not sent before
+/// it.
 fn body(change: Change, alarm: &Alarm, held: u64) -> String {
-    // The text says where it was seen; a subject of an address alone doesn't.
+    // The text says where it was seen; a subject that is only an address doesn't.
     let on = alarm
         .on
         .as_ref()
@@ -228,7 +229,7 @@ fn apprise(change: Change, alarm: &Alarm, held: u64, host: &str, tags: Option<&s
     message
 }
 
-/// The JSON posted to a webhook: every field of the alarm, to be read by a program.
+/// The JSON posted to a webhook: every field of the alarm, for a program to read.
 fn webhook(change: Change, alarm: &Alarm, held: u64, host: &str) -> Value {
     json!({
         "source": "ipv6ddns",
@@ -247,7 +248,7 @@ fn webhook(change: Change, alarm: &Alarm, held: u64, host: &str) -> Value {
     })
 }
 
-/// Posts one message to a target: what is wrong never has its URL, which may hold a key.
+/// Posts one message to a target. Errors never include its URL, which may hold a key.
 async fn post(http: &reqwest::Client, target: &Notify, message: &Value) -> Result<(), String> {
     let mut request = http.post(target.url.expose()).json(message);
     if let Some((user, password)) = &target.login {
@@ -271,8 +272,8 @@ async fn post(http: &reqwest::Client, target: &Notify, message: &Value) -> Resul
     })
 }
 
-/// Sends a target's messages, one after another so they arrive in their order, each tried
-/// again after each wait of [`AGAIN`].
+/// Sends a target's messages one at a time, so they arrive in order, retrying each after each wait
+/// in [`AGAIN`].
 async fn deliver(
     http: reqwest::Client,
     target: Notify,
@@ -318,7 +319,7 @@ async fn deliver(
     }
 }
 
-/// The name of this machine, as the messages say where they come from.
+/// This machine's name, so messages say where they come from.
 fn host() -> String {
     #[cfg(unix)]
     if let Ok(name) = nix::unistd::gethostname()
@@ -329,8 +330,8 @@ fn host() -> String {
     "ipv6ddns".to_string()
 }
 
-/// Follows the guard's alarms, until `stop`: each that begins or ends is logged, kept in the
-/// events, and sent to each target of `notify`.
+/// Follows the guard's alarms until `stop`: each one that begins or ends is logged, kept in the
+/// events, and sent to each target in `notify`.
 pub async fn run(
     mut guarded: watch::Receiver<Arc<Guarded>>,
     notify: Vec<Notify>,
@@ -362,8 +363,8 @@ pub async fn run(
     }
     let mut known = Known::new();
     let mut budgets: HashMap<Kind, Budget> = HashMap::new();
-    // The alarms whose beginning was sent, by kind, subject and how many times it began: their
-    // end is sent too.
+    // The alarms whose beginning was sent, by kind, subject and how many times it began: their end
+    // is sent too.
     let mut sent: std::collections::HashSet<(Kind, String, u64)> = std::collections::HashSet::new();
     let mut learning = guarded.borrow().learning;
     loop {
@@ -478,21 +479,21 @@ mod tests {
         let began = changes(&mut known, &guarded(vec![alarm("192.168.1.66", 1, true)]));
         assert_eq!(began.len(), 1);
         assert_eq!(began[0].0, Change::Began);
-        // Seen again, as it goes on: nothing new.
+        // Seen again while active: nothing new.
         assert!(changes(&mut known, &guarded(vec![alarm("192.168.1.66", 1, true)])).is_empty());
         let ended = changes(&mut known, &guarded(vec![alarm("192.168.1.66", 1, false)]));
         assert_eq!(ended[0].0, Change::Ended);
         assert!(changes(&mut known, &guarded(vec![alarm("192.168.1.66", 1, false)])).is_empty());
         let again = changes(&mut known, &guarded(vec![alarm("192.168.1.66", 2, true)]));
         assert_eq!(again[0].0, Change::Began);
-        // One that ended before it was known says nothing; one gone is forgotten, and ends if
-        // it went on.
+        // One that ended before it was known says nothing; one that disappears is forgotten, and
+        // ends if it was active.
         let said = changes(&mut known, &guarded(vec![alarm("10.0.0.1", 1, false)]));
         let said: Vec<(Change, &str)> =
             said.iter().map(|(c, a)| (*c, a.subject.as_str())).collect();
         assert_eq!(said, [(Change::Ended, "192.168.1.66")]);
         assert!(known.keys().all(|(_, subject)| subject == "10.0.0.1"));
-        // One that went on and is gone ends; one that ended and began again between two looks
+        // An active one that disappears ends; one that ended and began again between two checks
         // ends and begins.
         changes(&mut known, &guarded(vec![alarm("10.0.0.2", 1, true)]));
         let gone = changes(&mut known, &guarded(Vec::new()));
@@ -558,7 +559,7 @@ mod tests {
         tokio::time::advance(REFILL).await;
         assert_eq!(budget.take(), Some(2));
         assert_eq!(budget.take(), None);
-        // Quiet long enough, it has its burst again.
+        // Once quiet long enough, it gets its full burst back.
         tokio::time::advance(REFILL * BURST).await;
         for _ in 0..BURST {
             assert!(budget.take().is_some());
@@ -566,7 +567,7 @@ mod tests {
         assert_eq!(budget.take(), None);
     }
 
-    /// A server that answers each request with `status`, and tells what it was sent.
+    /// A server that answers each request with `status`, and reports what it was sent.
     async fn server(statuses: Vec<u16>) -> (String, mpsc::Receiver<String>) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
@@ -576,7 +577,7 @@ mod tests {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut read = Vec::new();
                 let mut buffer = [0u8; 4096];
-                // The headers, then as much of the body as they say.
+                // The headers, then as much of the body as they announce.
                 loop {
                     let n = stream.read(&mut buffer).await.unwrap();
                     read.extend_from_slice(&buffer[..n]);

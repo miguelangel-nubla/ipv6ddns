@@ -1,7 +1,7 @@
-//! How fast what the table asks goes out: the addresses to check before they expire, and those
-//! heard of that have no MAC yet. Each comes when its own time does, but many can come at once,
-//! as after the network was away, or from someone sending from many addresses: they are
-//! spaced, and those past what waits are dropped.
+//! How fast the table's requests go out: addresses to check before they expire, and those heard
+//! about without a MAC yet. Each falls due at its own time, but many can fall due at once, such as
+//! after a network outage, or when someone sends from many addresses: they are spaced out, and
+//! those beyond the queue limit are dropped.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -13,17 +13,17 @@ use tokio_util::sync::CancellationToken;
 
 use crate::model::Request;
 
-/// The time between two requests, of both families together: a hundred a second at most.
+/// The time between two requests, both families together: at most a hundred a second.
 pub const PACE: Duration = Duration::from_millis(10);
 
-/// How many requests wait to go out at most: forty seconds of them. The checks of an address
-/// are minutes apart, so one that waits that long is still in time.
+/// The most requests waiting to go out: forty seconds' worth. An address's checks are minutes
+/// apart, so one that waits that long is still in time.
 pub const WAITING: usize = 4096;
 
-/// Gives each request of the table, and of the solicitation, to the protocol of its address's
-/// family, one each [`PACE`] of both together. One past the [`WAITING`], or that a protocol
-/// has no room for, is dropped: an address not asked again expires on time, and one solicited
-/// is asked again at the next minute.
+/// Passes each request from the table and the solicitation to the protocol of its address's family,
+/// one per [`PACE`] across both. One beyond [`WAITING`], or that a protocol has no room for, is
+/// dropped: an address not asked again expires on time, and a solicited one is asked again the next
+/// minute.
 #[cfg_attr(
     not(any(target_os = "linux", target_vendor = "apple")),
     allow(dead_code, reason = "only these systems send what the table asks")
@@ -37,7 +37,7 @@ pub(crate) async fn by_family(
     let mut waiting: VecDeque<Request> = VecDeque::new();
     let mut pace = interval(PACE);
     pace.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    // Whether the solicitation still sends: without it, only the table does.
+    // Whether the solicitation is still sending: without it, only the table is.
     let mut soliciting = true;
     loop {
         tokio::select! {
@@ -61,17 +61,17 @@ pub(crate) async fn by_family(
     }
 }
 
-/// How many packets an interface is sent at most each second, kept up: of everything that
-/// asks on its own, the ARP sweep, the checks of the table, the solicitations and the pings
-/// together, so that what each paces can't add up past it.
+/// The most packets per second an interface is sent, sustained: across everything that sends on its
+/// own, the ARP sweep, the table's checks, the solicitations and the pings together, so that their
+/// individual paces can't add up past it.
 pub const EACH_SECOND: u32 = 80;
 
-/// How many packets an interface can be sent at once, after it was quiet.
+/// How many packets an interface can be sent at once after being quiet.
 pub const BURST: u32 = 16;
 
-/// What each interface may still be sent: a bucket of [`BURST`] packets, filled again at
-/// [`EACH_SECOND`], one per interface. Every sender that asks on its own takes from it, and
-/// one that finds it empty waits.
+/// What each interface may still be sent: a bucket of [`BURST`] packets, refilled at
+/// [`EACH_SECOND`], one per interface. Every independent sender takes from it, and one that finds
+/// it empty waits.
 #[derive(Clone, Default)]
 pub struct Budget {
     buckets: Arc<Mutex<HashMap<u32, Bucket>>>,
@@ -89,8 +89,8 @@ impl Budget {
         Self::default()
     }
 
-    /// Takes a packet for the interface of `index` at once, or returns how long until one is
-    /// there.
+    /// Takes a packet for the interface with `index` at once, or returns how long until one is
+    /// available.
     pub fn try_take(&self, index: u32) -> Result<(), Duration> {
         let now = Instant::now();
         let mut buckets = self
@@ -109,12 +109,12 @@ impl Budget {
             bucket.tokens -= 1.0;
             Ok(())
         } else {
-            // At least a millisecond, so that a waiter can't spin on a rounding.
+            // At least a millisecond, so a waiter can't spin on rounding.
             Err(Duration::from_secs_f64((1.0 - bucket.tokens) / rate).max(Duration::from_millis(1)))
         }
     }
 
-    /// Takes a packet for the interface of `index`, waiting for it as long as it takes.
+    /// Takes a packet for the interface with `index`, waiting as long as needed.
     pub async fn take(&self, index: u32) {
         while let Err(wait) = self.try_take(index) {
             sleep(wait).await;
@@ -152,7 +152,7 @@ mod tests {
         one.await.unwrap();
         two.await.unwrap();
         let elapsed = began.elapsed();
-        // Twice the rate, the burst already spent: 160 / 80 s.
+        // Twice the rate, with the burst already spent: 160 / 80 s.
         assert!(elapsed >= Duration::from_millis(1990), "{elapsed:?}");
         assert!(elapsed <= Duration::from_millis(2100), "{elapsed:?}");
     }
@@ -231,7 +231,7 @@ mod tests {
             table_tx.send(request.clone()).await.unwrap();
             solicit_tx.send(request).await.unwrap();
         }
-        // The solicitation ending leaves the table's going.
+        // The solicitation stopping leaves the table's requests going.
         drop(solicit_tx);
         let began = Instant::now();
         for _ in 0..200 {
@@ -254,9 +254,9 @@ mod tests {
         task.await.unwrap();
     }
 
-    /// The worst a network of a thousand hosts makes the table ask: every address seen in the
-    /// same instant, so that all their checks are due together, and none of them answering, so
-    /// that each is checked as often as it can be before it expires.
+    /// The worst load the table can generate on a network of a thousand hosts: every address seen
+    /// at the same instant, so all their checks fall due together, and none answering, so each is
+    /// checked as often as possible before it expires.
     #[tokio::test(start_paused = true)]
     async fn a_thousand_hosts_seen_at_once_are_checked_within_the_budget() {
         use std::collections::HashMap;
@@ -293,7 +293,7 @@ mod tests {
         }
         let addresses = usize::from(HOSTS) * 2;
 
-        // What goes out, by the second it goes out in, for three hours.
+        // What goes out, per second, for three hours.
         let mut each_second: HashMap<u64, u32> = HashMap::new();
         let mut each_address: HashMap<std::net::IpAddr, u32> = HashMap::new();
         let end = began + Duration::from_secs(3 * 3600);
@@ -304,13 +304,13 @@ mod tests {
         }
         let busiest = each_second.values().max().copied().unwrap_or(0);
         assert!(busiest <= 100, "{busiest} in a second");
-        // Each address is checked three times, none is dropped, and none more.
+        // Each address is checked three times: none dropped, and none more.
         assert_eq!(each_address.len(), addresses);
         assert!(
             each_address.values().all(|&checks| checks == 3),
             "{each_address:?}"
         );
-        // And as none answered, every one expired.
+        // And since none answered, every one expired.
         assert_eq!(hosts.now().address_count(), 0);
 
         stop.cancel();
