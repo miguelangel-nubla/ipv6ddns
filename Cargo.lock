@@ -977,6 +977,8 @@ dependencies = [
  "nix 0.32.0",
  "quick-xml",
  "rtnetlink",
+ "serde",
+ "serde_json",
  "socket2",
  "tokio",
  "tokio-util",

@@ -10,7 +10,7 @@ use tokio::time::{MissedTickBehavior, interval};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::{Kept, Source};
+use crate::{Kept, Remembered, Source};
 
 /// How a source is doing, and what it gives now.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -66,15 +66,30 @@ fn within(every: Duration) -> Duration {
 /// [`Kept`].
 ///
 /// An error is logged when it starts, and when it is over: not each time while it lasts.
+///
+/// With `remembered`, it starts with what it told before the start, which a run that fails
+/// keeps too, and it writes what it tells each time that changes.
 pub async fn run(
     name: String,
     mut source: Box<dyn Source>,
     every: Duration,
     status: watch::Sender<Status>,
     changed: Arc<Notify>,
+    remembered: Option<Remembered>,
     stop: CancellationToken,
 ) {
     let mut kept = Kept::default();
+    if let Some(remembered) = &remembered {
+        let before = remembered.read();
+        if !before.is_empty() {
+            kept.take(&crate::Outcome {
+                addresses: before,
+                error: None,
+            });
+            status.send_modify(|status| status.addresses.clone_from(kept.addresses()));
+            changed.notify_one();
+        }
+    }
     let mut ticks = interval(every);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut failing: Option<String> = None;
@@ -110,6 +125,9 @@ pub async fn run(
         now.addresses.clone_from(kept.addresses());
         status.send_replace(now);
         if differs {
+            if let Some(remembered) = &remembered {
+                remembered.write(kept.addresses());
+            }
             changed.notify_one();
         }
     }
@@ -164,6 +182,7 @@ mod tests {
             every,
             tx,
             Arc::clone(&changed),
+            None,
             stop.clone(),
         ));
 
@@ -211,6 +230,7 @@ mod tests {
             Duration::from_secs(60),
             tx,
             changed,
+            None,
             stop.clone(),
         ));
         let mut seen = Vec::new();
@@ -231,6 +251,49 @@ mod tests {
         assert_eq!(status.borrow().error, None);
         stop.cancel();
         task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn with_remember_a_start_has_what_it_told_before_while_it_fails() {
+        let folder =
+            std::env::temp_dir().join(format!("ipv6ddns-run-remember-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        Remembered::new("wan", &folder).write(&["203.0.113.5".parse().unwrap()].into());
+
+        let source = Fake(VecDeque::from([
+            Outcome::failed("no answer"),
+            told(&["203.0.113.6"], None),
+        ]));
+        let (tx, mut status) = watch::channel(Status::default());
+        let (changed, stop) = (Arc::new(Notify::new()), CancellationToken::new());
+        let task = tokio::spawn(run(
+            "wan".into(),
+            Box::new(source),
+            Duration::from_secs(60),
+            tx,
+            Arc::clone(&changed),
+            Some(Remembered::new("wan", &folder)),
+            stop.clone(),
+        ));
+        status.wait_for(|status| status.asked == 1).await.unwrap();
+        assert_eq!(
+            addresses(&status),
+            ["203.0.113.5"],
+            "a first run that fails keeps it"
+        );
+        status.wait_for(|status| status.asked == 2).await.unwrap();
+        assert_eq!(
+            addresses(&status),
+            ["203.0.113.6"],
+            "one that works takes its place"
+        );
+        assert_eq!(
+            Remembered::new("wan", &folder).read(),
+            ["203.0.113.6".parse().unwrap()].into()
+        );
+        stop.cancel();
+        task.await.unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// A source that hangs at its second asking, until it is stopped.
@@ -256,6 +319,7 @@ mod tests {
             Duration::from_secs(60),
             tx,
             Arc::new(Notify::new()),
+            None,
             stop.clone(),
         ));
         status.changed().await.unwrap();

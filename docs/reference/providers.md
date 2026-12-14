@@ -33,6 +33,7 @@ AdGuard Home, by the API of its web interface: the names are DNS rewrites, which
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `adguardhome`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `url` | string | **Required.** Where its web interface is, as `http://192.168.1.2:3000`. |
 | `username` | string | The user of the web interface: not needed when it asks for none. |
 | `password` | secret | The user's password. |
@@ -46,6 +47,7 @@ Cloudflare, by its API: version 4, with an API token.
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `cloudflare`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `token` | secret | **Required.** An API token that can edit the zone's DNS: *My Profile*, *API Tokens*, with the template *Edit zone DNS*. |
 | `zone` | DNS name | **Required.** The zone the names are of, as `example.com`. |
 | `ttl` | duration | The TTL of the records: a minute at the least. Without it, Cloudflare's automatic one. |
@@ -58,6 +60,7 @@ deSEC, by its API: version 1, with a token.
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `desec`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `token` | secret | **Required.** A token of the account, that can write the domain's records. |
 | `zone` | DNS name | **Required.** The domain the names are of, as `example.dedyn.io`. |
 | `ttl` | duration | The TTL of the records. Without it, the least the domain takes, which is an hour unless deSEC lowered it for the account: a shorter one is raised to that. |
@@ -69,6 +72,7 @@ DigitalOcean, by its API: version 2, with a personal access token.
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `digitalocean`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `token` | secret | **Required.** A personal access token that can write: *API*, *Tokens*, with the scope of the domains. |
 | `zone` | DNS name | **Required.** The domain the names are of, as `example.com`. |
 | `ttl` | duration | The TTL of the records: 30 seconds at the least, and an hour without it. |
@@ -80,6 +84,7 @@ Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `duckdns`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `token` | secret | **Required.** The token of the account, as its page shows it. |
 
 ## gandi
@@ -89,6 +94,7 @@ Gandi's LiveDNS, by its API: version 5, with a personal access token.
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `gandi`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `token` | secret | **Required.** A personal access token that can manage the domain's technical configuration. |
 | `zone` | DNS name | **Required.** The domain the names are of, as `example.com`: it must use Gandi's LiveDNS. |
 | `ttl` | duration | The TTL of the records: five minutes at the least, and three hours without it. |
@@ -100,6 +106,7 @@ Gravity, by its API: the records of a zone it hosts.
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `gravity`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `url` | string | **Required.** Where Gravity is, as `http://192.168.1.2:8008`. |
 | `token` | secret | **Required.** A token of its API. |
 | `zone` | DNS name | **Required.** The zone the names are of, as `home.lan`. It should have the etcd handler alone: with the memory handler first, Gravity answers one record of each type. |
@@ -113,6 +120,7 @@ Hetzner, by the DNS part of its Cloud API, with a project's token.
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `hetzner`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `token` | secret | **Required.** A token of the project that has the zone, that can read and write. |
 | `zone` | DNS name | **Required.** The zone the names are of, as `example.com`. |
 | `ttl` | duration | The TTL of the records. Without it they get the zone's own, and the TTL of a record that is there is left as it is. |
@@ -124,6 +132,7 @@ A MikroTik router, by its API: the names are the static records of its DNS, whic
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `mikrotik`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `address` | string | **Required.** The router: a name or an address, with a port or without. The API's port is 8728, or 8729 with TLS. |
 | `username` | string | **Required.** A user of a group with the policies `read`, `write` and `api`. |
 | `password` | secret | **Required.** The user's password. |
@@ -139,6 +148,7 @@ OpenWrt, over SSH: the names are the `domain` sections of dnsmasq's configuratio
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `openwrt`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `address` | string | **Required.** The router: a name or an address, with a port or without, as `192.168.1.1`. |
 | `username` | string | **Required.** A user of the router that may change its configuration: root, as OpenWrt has it. |
 | `password` | secret | The password of the user: not needed with `identity_file`. |
@@ -153,6 +163,7 @@ OPNsense, by the API of its Unbound: the names are host overrides, and Unbound i
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `opnsense`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `url` | string | **Required.** Where its web interface is, as `https://192.168.1.1`. |
 | `key` | string | **Required.** The key of an API key of a user that can change Unbound's overrides. |
 | `secret` | secret | **Required.** The secret that came with the key. |
@@ -167,6 +178,7 @@ OVH, by its API: each request signed with the keys of an application and of its 
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `ovh`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `endpoint` | string | Which OVH: `ovh-eu`, `ovh-ca` or `ovh-us`, or the URL of an API. `ovh-eu` without it. |
 | `application_key` | string | **Required.** The key of the application made for ipv6ddns. |
 | `application_secret` | secret | **Required.** Its secret. |
@@ -181,6 +193,7 @@ pfSense, by the REST API package for it, version 2: the names are the host overr
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `pfsense`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `url` | string | **Required.** Where its web interface is, as `https://192.168.1.1`. |
 | `key` | secret | **Required.** An API key of the REST API package, of a user that can change the DNS resolver. |
 | `zone` | DNS name | **Required.** The zone the names are of, as `lan`. |
@@ -193,6 +206,7 @@ Pi-hole, by its API: version 6. The names are its local DNS records, which have 
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `pihole`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `url` | string | **Required.** Where its web interface is, as `http://192.168.1.2`. |
 | `password` | secret | The password of the web interface, or an application password, which it takes alone when two-factor login is on. Not needed when it asks for none. |
 | `zone` | DNS name | **Required.** The zone the names are of, as `lan`: Pi-hole has none, so it only completes a name written without it. |
@@ -205,6 +219,7 @@ Porkbun, by its API: version 3, with the two keys of an account in each request.
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `porkbun`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `api_key` | secret | **Required.** The API key of the account, as `pk1_...`. |
 | `secret_api_key` | secret | **Required.** The secret key that came with it, as `sk1_...`. |
 | `zone` | DNS name | **Required.** The domain the names are of, as `example.com`: *API Access* must be on for it, in *Domain Management*. |
@@ -229,6 +244,7 @@ Any DNS server that takes dynamic updates, of RFC 2136, signed with a TSIG key o
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `rfc2136`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `server` | string | **Required.** The zone's primary server: a name or an address, with a port or without, as `192.168.1.2` or `ns1.example.com:5353`. |
 | `zone` | DNS name | **Required.** The zone the names are of, as `example.com`. |
 | `ttl` | duration | The TTL of the records: five minutes without it. |
@@ -243,6 +259,7 @@ Amazon Route 53, by its API, with the keys of a user: each request signed as AWS
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `route53`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `access_key_id` | string | **Required.** The access key of a user that may read the zone and change its records. |
 | `secret_access_key` | secret | **Required.** Its secret. |
 | `hosted_zone_id` | string | **Required.** The identifier of the hosted zone, as `Z0123456789ABCDEFGHIJ`: its name is asked of Route 53. |
@@ -256,6 +273,7 @@ Technitium DNS Server, by its HTTP API.
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `technitium`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `url` | string | **Required.** Where the server's web console is, as `http://192.168.1.2:5380`. |
 | `token` | secret | **Required.** An API token of the server: *Administration*, *Sessions*, *Create Token*. |
 | `zone` | DNS name | **Required.** The zone the names are of, as `lan.example.com`. It is there already: ipv6ddns makes no zone. |
@@ -269,6 +287,7 @@ A UniFi gateway, by the API of its Network application: the names are its DNS re
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `unifi`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `url` | string | **Required.** The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`. |
 | `api_key` | secret | An API key of a UniFi OS console: in place of `username` and `password`. |
 | `username` | string | A local user, without two-factor login. |
@@ -285,6 +304,7 @@ The DNS server of Windows, by its PowerShell cmdlets: run over SSH, or on the se
 | Key | Takes | |
 |---|---|---|
 | `provider` | string | **Required:** `windows`. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 | `zone` | DNS name | **Required.** The zone the names are of, as `corp.example.com`. |
 | `address` | string | The server, reached over SSH: a name or an address, with a port or without. Without it, the cmdlets are run on this machine, which is the server itself. |
 | `username` | string | A user of the server that may change the zone's records. |

@@ -17,6 +17,7 @@ pub mod names;
 pub mod ndp;
 pub mod pace;
 mod prefixes;
+mod remember;
 mod run;
 pub mod solicit;
 pub mod sys;

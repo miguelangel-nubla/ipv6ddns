@@ -421,6 +421,62 @@ impl Table {
         }
     }
 
+    /// What the table has that a start after this one can take again: each way each address was
+    /// seen, with when it last was, and each name with what said it and until when. This
+    /// machine's own addresses are left out: the system tells them again at once.
+    pub(crate) fn memory(&self) -> crate::remember::Memory {
+        let mut memory = crate::remember::Memory::default();
+        for (mac, host) in &self.hosts {
+            for (ip, address) in &host.addresses {
+                if address.own() {
+                    continue;
+                }
+                // The records that keep the address first: a lease's says more of an address
+                // that is there already.
+                let mut records: Vec<&Record> = address.records.iter().collect();
+                records.sort_by_key(|record| !record.origin.keeps());
+                for record in records {
+                    memory.addresses.push(crate::remember::Seen {
+                        mac: *mac,
+                        ip: *ip,
+                        origin: record.origin.clone(),
+                        last_seen: record.last_seen,
+                    });
+                }
+            }
+        }
+        for (holder, names) in &self.names {
+            for (name, state) in &names.names {
+                for said in &state.said {
+                    memory.names.push(crate::remember::Named {
+                        holder: *holder,
+                        name: name.clone(),
+                        origin: said.origin.clone(),
+                        expires: said.expires,
+                    });
+                }
+            }
+        }
+        memory
+    }
+
+    /// How long an address of that family stays after it was last seen: none, of a family the
+    /// table leaves out.
+    pub(crate) fn lifetime_of(&self, ip: IpAddr) -> Option<Duration> {
+        self.lifetime(canonical(ip))
+    }
+
+    /// Whether the table knows a network the address is in: one a router advertises or a plugin
+    /// reads, or one of this machine's own.
+    pub(crate) fn knows_network_of(&self, ip: IpAddr) -> bool {
+        let IpAddr::V6(ip) = canonical(ip) else {
+            return false;
+        };
+        self.standing
+            .iter()
+            .any(|(network, _)| network.contains(ip))
+    }
+
     /// Queues the time the networks next change by themselves, when it is sooner than the one
     /// queued; and when a network came, went, or is now on its way out, or no longer is, every
     /// host is shown again: its addresses say whether their network is on its way out.
