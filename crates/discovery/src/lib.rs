@@ -1,7 +1,7 @@
 //! The hosts on the network: their addresses, their names, and how each was seen.
 //!
 //! The protocols and plugins report what they see as [`Event`]s. One task owns the host [`Table`],
-//! applies the events, and publishes a [`Snapshot`] after each change: see [`run`]. Nothing else
+//! applies the events, and publishes a [`Snapshot`] after each change: see `run`. Nothing else
 //! reads or writes the table.
 
 pub mod advertise;

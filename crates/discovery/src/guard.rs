@@ -309,7 +309,7 @@ impl Guard {
     }
 
     /// Whether its state changed since it was last published and should be published now: at most
-    /// every [`PUBLISH`].
+    /// every `PUBLISH`.
     pub fn take_changed(&mut self, now: Instant) -> bool {
         if !self.changed
             || self

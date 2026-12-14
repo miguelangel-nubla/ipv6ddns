@@ -4702,7 +4702,7 @@
               }
             }
           ],
-          "description": "The service is of one of these types, as `_googlecast._tcp`."
+          "description": "The service is of one of these types, such as `_googlecast._tcp`."
         },
         "instance": {
           "anyOf": [
@@ -4713,7 +4713,7 @@
               "type": "null"
             }
           ],
-          "description": "Its instance's name matches this, whatever its case: `*` stands for any characters, and\n`?` for one, as `Living*`."
+          "description": "Its instance name matches this, in any case: `*` matches any characters and `?` one,\nsuch as `Living*`."
         }
       },
       "required": [
