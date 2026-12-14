@@ -254,7 +254,7 @@ The ipv6disc command is retired and its repository archived: its discovery is no
 - **The configuration.** ipv6disc's file is 0.31's `discovery` block, at the top level: write it under `discovery:` as described in [discovery](#discovery) above, with `plugins` at the top level. A configuration with nothing else is complete.
 - **The flags.** `--config`, `--live` and `--version` are unchanged. Without `--config`, ipv6ddns reads its own `config.yaml` or `/etc/ipv6ddns/config.yaml`, and one of them must exist: an empty file discovers with the defaults.
 - **The log.** The events have names: `host identified`, `host expired`, `host removed` and `host named`, each with its `ip` or `name` and its `mac`. What found the host is `origin`, not `source`, and the text is `message`, not `msg`. ipv6disc's `host name expired` has no counterpart: a name that goes away shows in the report. In JSON, for example: `jq 'select(.message == "host identified") | .ip'`.
-- **The hosts as JSON** are at the web server's `/status.json`, with a `web` block: see [what it serves](installation.md#what-it-serves).
+- **The hosts as JSON** are at the web server's `/status.json`, with a `web` block: see [what it serves](web-report.md#what-it-serves).
 - **The image** is `ghcr.io/miguelangel-nubla/ipv6ddns`, and the formula `miguelangel-nubla/tap/ipv6ddns`. ipv6disc's image and formula stay at its last version, 0.24.3.
 - **The Go library** has no successor: discovery is part of the program, not a crate of its own.
 

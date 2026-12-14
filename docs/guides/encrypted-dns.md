@@ -77,7 +77,7 @@ web:
 What changes from the network-wide guide:
 
 - **The listener `lan`** has the three encrypted transports beside plain DNS, on the same address. They give the same answers as plain DNS. `tls` names the certificate they present.
-- **`certificates.home`** is a certificate from Let's Encrypt for `dns.lan.example.com`. ipv6ddns proves the name is yours with the DNS challenge: it writes a TXT record at Cloudflare, through the zone `public`, and removes it once Let's Encrypt has read it. It renews the certificate 30 days before it expires, and the servers pick up the new one without a restart. See [a certificate from Let's Encrypt](../dns-encryption.md#a-certificate-from-lets-encrypt).
+- **`certificates.home`** is a certificate from Let's Encrypt for `dns.lan.example.com`. ipv6ddns proves the name is yours with the DNS challenge: it writes a TXT record at Cloudflare, through the zone `public`, and removes it once Let's Encrypt has read it. It renews the certificate 30 days before it expires, and the servers pick up the new one without a restart. See [a certificate from Let's Encrypt](../certificates.md#a-certificate-from-lets-encrypt).
 - **`zones.public`** is only there for the challenge here: no task writes to it.
 - **The record `dns A 192.168.1.2`** points the certificate's name at this machine. A client given the name looks it up through the resolver, connects to the address, and checks that the certificate is for that name.
 

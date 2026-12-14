@@ -58,7 +58,7 @@ What each part does:
 - **`zones.home`** is the router, and `zone` is the domain the names go under. RouterOS has no zones, so any domain works: a subdomain of a domain you own, or `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. [MikroTik as a DNS provider](../mikrotik.md#dns-provider) says which user ipv6ddns needs on the router.
 - **`remove_orphans`** keeps a list of the names ipv6ddns wrote, in its [state folder](../configuration.md#state). The router keeps the records ipv6ddns made, so without this setting, a host that left while ipv6ddns was stopped keeps its name on the router until you remove it. With it, such names are removed an hour after the start, once the hosts still present have been found again: see [when a host leaves](../hostnames.md#when-a-host-leaves).
 - **`tasks.lan`** gives every host a name, as in [every machine on the network by name](network-wide-names.md#the-configuration), which says how a host gets its name and what to do for one that says none.
-- **`web`** serves the [web report](../installation.md#the-web-report): the hosts found, their names, and the state of each update. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
+- **`web`** serves the [web report](../web-report.md): the hosts found, their names, and the state of each update. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
 
 To give a device a name of your choice, by its MAC, see [a name that matters](network-wide-names.md#a-name-that-matters): the task there works here, with `home` as its zone.
 

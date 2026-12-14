@@ -81,7 +81,7 @@ ipv6ddns writes a few files of its own and reads them back at start, so that a r
 | The hosts the discovery found, with [`discovery.remember`](discovery.md#after-a-start) | `discovery.json` |
 | The addresses an `http`, `dns` or `homeassistant` [source](sources.md#runs) told last, with its `remember` | `source-<source>.json` |
 | The names a zone wrote addresses for, with its [`remove_orphans`](hostnames.md#when-a-host-leaves) | `published-<zone>.json` |
-| The [ACME](dns-encryption.md#a-certificate-from-lets-encrypt) certificates and their keys, with the account's key, `acme-account.key`, and the directory each certificate came from, `<certificate>.directory`, beside them | `tls/<certificate>/`, or its `certificate` and `key` |
+| The [ACME](certificates.md#a-certificate-from-lets-encrypt) certificates and their keys, with the account's key, `acme-account.key`, and the directory each certificate came from, `<certificate>.directory`, beside them | `tls/<certificate>/`, or its `certificate` and `key` |
 | The [blocklists](blocking.md), and what their servers said about them, each named after a hash of its `url` | `blocklists/<hash>.txt` and `blocklists/<hash>.json` |
 | The names a DHCP server sent with a key of a resolver's [dynamic updates](guides/dhcp-server-names.md) | `names-<key>,<zone>.json` |
 | The key Home Assistant gave the [device](home-assistant-integration.md) | `homeassistant.state` |

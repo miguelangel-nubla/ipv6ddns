@@ -61,6 +61,7 @@ The resolver's other pages:
 - [Listeners](listeners.md): the addresses and ports it answers on, shared with the web server and Home Assistant's device.
 - [Local zones](local-zones.md): its zones, choosing a domain, records you write, and dynamic updates from a DHCP server or certbot.
 - [Encrypted DNS](dns-encryption.md): DNS over TLS, HTTPS and QUIC, to the upstream servers and for the clients, and how clients discover it.
+- [Certificates](certificates.md): the certificate the encrypted entries show, from your files or from Let's Encrypt.
 - [Blocking](blocking.md): answering ads, trackers and malware as blocked, from lists.
 
 ## A resolver
@@ -398,7 +399,7 @@ resolvers:
 - **Blocking still applies.** A name in a forwarded domain that is on one of the resolver's [`block`](blocking.md) lists is answered as blocked, and isn't asked of the domain's servers. To keep a domain's names from being blocked, put the domain in the block's `allow`.
 - **The answers are kept in [the cache](#the-cache),** like the upstream servers' answers, and counted as `forwarded` and `cached`.
 
-The [web report](installation.md#the-web-report) has a `Forward:` line for each domain, with its servers and how many queries each didn't answer, in amber when there are any. `/status.json` has each resolver's `forward`, each with its `domain` and its `upstream`: each server with its `server`, its `failures`, and, for one given by host name, the `addresses` found. `/metrics` has `ipv6ddns_resolver_forward_failures_total`, by `domain` and `upstream`.
+The [web report](web-report.md) has a `Forward:` line for each domain, with its servers and how many queries each didn't answer, in amber when there are any. `/status.json` has each resolver's `forward`, each with its `domain` and its `upstream`: each server with its `server`, its `failures`, and, for one given by host name, the `addresses` found. `/metrics` has `ipv6ddns_resolver_forward_failures_total`, by `domain` and `upstream`.
 
 ## The cache
 
@@ -526,7 +527,7 @@ This check doesn't catch an address already taken by another program, or by anot
 - A query still waiting for an upstream server when the time is up is abandoned.
 - Connections kept open to encrypted upstream servers are closed.
 
-**Status.** The [web report](installation.md#the-web-report) shows each resolver: where it listens, whom it answers, how many queries of each kind it answered, and how many answers its cache holds; and, once there are any, how many of them are stale, how many names were prefetched, and how many stale answers were given, by reason.
+**Status.** The [web report](web-report.md) shows each resolver: where it listens, whom it answers, how many queries of each kind it answered, and how many answers its cache holds; and, once there are any, how many of them are stale, how many names were prefetched, and how many stale answers were given, by reason.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/resolvers-dark.svg">
