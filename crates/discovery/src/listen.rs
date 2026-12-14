@@ -12,6 +12,20 @@ fn valid(mac: Mac, link: &Link) -> bool {
     !mac.is_multicast() && !mac.is_zero() && mac != link.mac
 }
 
+/// A DHCP server's answer heard, for the guard: from the frame's MAC, which a relay's answer
+/// is of the relay's.
+fn server_heard(server: dhcp::Server, frame_from: Mac, link: &Link) -> Vec<Event> {
+    if !valid(frame_from, link) {
+        return Vec::new();
+    }
+    vec![Event::DhcpServer(crate::guard::ServerHeard {
+        on: link.interface.clone(),
+        mac: frame_from,
+        from: server.from,
+        said: server.said,
+    })]
+}
+
 /// What a host's message to a DHCP server over IPv4 tells, from a frame sent by `frame_from`.
 ///
 /// Any host can write another's MAC in a message, and none but its own in the frame: a message
@@ -19,6 +33,9 @@ fn valid(mac: Mac, link: &Link) -> bool {
 /// it, and is not read. The address is the host's word: the table takes it as a hint, which
 /// counts once that MAC is seen with it.
 pub fn dhcp4(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
+    if let Some(server) = dhcp::server4(packet) {
+        return server_heard(server, frame_from, link);
+    }
     let Some(client) = dhcp::client4(packet) else {
         return Vec::new();
     };
@@ -57,6 +74,9 @@ pub fn dhcp4(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
 /// What a host's message to the DHCP servers over IPv6 tells: its name, which is that of the
 /// address it sent from when the frame's MAC has it.
 pub fn dhcp6(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
+    if let Some(server) = dhcp::server6(packet) {
+        return server_heard(server, frame_from, link);
+    }
     let Some(client) = dhcp::client6(packet) else {
         return Vec::new();
     };
@@ -141,7 +161,7 @@ pub fn lldp(frame: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
 }
 
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-pub(crate) use worker::{Sockets, run};
+pub(crate) use worker::{Ask, Sockets, run};
 
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 mod worker {
@@ -169,6 +189,24 @@ mod worker {
 
     /// What reads a frame of one of the protocols.
     type Reader = fn(&[u8], crate::Mac, &Link) -> Vec<crate::Event>;
+
+    /// When the DHCP servers are asked after the start, or after a new interface comes: three
+    /// times within the guard's learning, as a question or its answer can be lost, or the
+    /// interface may have no address yet.
+    const ASK_SOON: [Duration; 3] = [
+        Duration::from_secs(5),
+        Duration::from_secs(2 * 60),
+        Duration::from_secs(8 * 60),
+    ];
+    /// How often the DHCP servers are asked after: a server that came since answers.
+    const ASK_EVERY: Duration = Duration::from_secs(60 * 60);
+
+    /// Which DHCP servers are asked to answer, for the guard to hear each of them.
+    #[derive(Clone, Copy, Debug, Default)]
+    pub(crate) struct Ask {
+        pub(crate) v4: bool,
+        pub(crate) v6: bool,
+    }
 
     /// The sockets the discovery only listens on.
     pub(crate) struct Sockets {
@@ -221,21 +259,85 @@ mod worker {
         }
     }
 
-    /// Hears DHCP and LLDP on the interfaces `links` has, until `stop`.
+    /// Asks the DHCP servers of each link to answer, as `ask` says.
+    async fn ask_servers(
+        sockets: &Sockets,
+        links: &[Link],
+        ask: Ask,
+        traffic: &crate::traffic::Traffic,
+    ) {
+        // A new number each time, as a host's.
+        let xid = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.subsec_nanos());
+        for link in links {
+            let has = |v4: bool| link.addresses.iter().any(|(ip, _)| ip.is_ipv4() == v4);
+            if ask.v4 && has(true) {
+                let discover = dhcp::discover4(link.mac, xid);
+                match sockets
+                    .dhcp4
+                    .send(&discover, link.index, crate::Mac::new([0xff; 6]))
+                    .await
+                {
+                    Ok(()) => traffic.sent(Some(&link.interface), Protocol::Dhcp),
+                    Err(error) => {
+                        debug!(%error, on = %link.interface, "discovery: the DHCP servers can't be asked")
+                    }
+                }
+            }
+            let link_local = link.addresses.iter().find_map(|(ip, _)| match ip {
+                IpAddr::V6(v6) if v6.is_unicast_link_local() => Some(*v6),
+                _ => None,
+            });
+            if ask.v6
+                && let Some(from) = link_local
+            {
+                let [_, a, b, c] = xid.to_be_bytes();
+                let request = dhcp::information_request6(from, link.mac, [a, b, c]);
+                match sockets
+                    .dhcp6
+                    .send(&request, link.index, dhcp::SERVERS_V6_MAC)
+                    .await
+                {
+                    Ok(()) => traffic.sent(Some(&link.interface), Protocol::Dhcp),
+                    Err(error) => {
+                        debug!(%error, on = %link.interface, "discovery: the DHCPv6 servers can't be asked")
+                    }
+                }
+            }
+        }
+    }
+
+    /// Hears DHCP and LLDP on the interfaces `links` has, and asks the DHCP servers as `ask`
+    /// says, until `stop`.
     pub(crate) async fn run(
         sockets: Sockets,
         mut links: watch::Receiver<Arc<Vec<Link>>>,
         reports: Reports,
         traffic: crate::traffic::Traffic,
+        ask: Ask,
         stop: CancellationToken,
     ) {
         // The interfaces whose groups are heard.
         let mut joined: HashSet<u32> = HashSet::new();
         sockets.follow(&links.borrow(), &mut joined);
+        let asking = ask.v4 || ask.v6;
+        // The times to ask, of the start and of each interface that came since.
+        let start = tokio::time::Instant::now();
+        let mut asks: Vec<tokio::time::Instant> =
+            ASK_SOON.iter().map(|after| start + *after).collect();
+        let mut next_ask = asks.remove(0);
+        let mut known: HashSet<u32> = links.borrow().iter().map(|link| link.index).collect();
         loop {
             let current = Arc::clone(&links.borrow());
             let heard: io::Result<(Frame, Reader, Protocol)> = tokio::select! {
                 () = stop.cancelled() => return,
+                () = tokio::time::sleep_until(next_ask), if asking => {
+                    ask_servers(&sockets, &current, ask, &traffic).await;
+                    asks.sort();
+                    next_ask = if asks.is_empty() { next_ask + ASK_EVERY } else { asks.remove(0) };
+                    continue;
+                }
                 frame = sockets.dhcp4.receive() => frame.map(|f| (f, super::dhcp4 as _, Protocol::Dhcp)),
                 frame = sockets.dhcp6.receive() => frame.map(|f| (f, super::dhcp6 as _, Protocol::Dhcp)),
                 frame = sockets.lldp.receive() => frame.map(|f| (f, super::lldp as _, Protocol::Lldp)),
@@ -245,6 +347,15 @@ mod worker {
                     }
                     let current = Arc::clone(&links.borrow_and_update());
                     sockets.follow(&current, &mut joined);
+                    // A new interface is asked soon, as at the start: its servers are learned.
+                    if current.iter().any(|link| known.insert(link.index)) {
+                        let now = tokio::time::Instant::now();
+                        asks.push(next_ask);
+                        asks.extend(ASK_SOON.iter().map(|after| now + *after));
+                        asks.sort();
+                        asks.dedup();
+                        next_ask = asks.remove(0);
+                    }
                     continue;
                 }
             };

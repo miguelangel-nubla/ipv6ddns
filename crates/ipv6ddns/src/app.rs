@@ -28,6 +28,10 @@ pub struct State {
     pub traffic: discovery::Traffic,
     /// What router advertisements tell of the encrypted DNS on each interface.
     pub advertising: watch::Receiver<Arc<Vec<discovery::Advertising>>>,
+    /// The guard's alarms, and the routers and DHCP servers it heard.
+    pub guarded: watch::Receiver<Arc<discovery::guard::Guarded>>,
+    /// How the sending of the alarms to each target goes.
+    pub deliveries: crate::alerts::Deliveries,
     /// When the program started.
     pub started: tokio::time::Instant,
     /// Each zone by the name the configuration calls it, with its provider's name.
@@ -96,6 +100,8 @@ impl State {
             hosts: Hosts::none(),
             traffic: discovery::Traffic::new(),
             advertising: watch::channel(Arc::new(Vec::new())).1,
+            guarded: watch::channel(Arc::default()).1,
+            deliveries: crate::alerts::Deliveries::default(),
             started: tokio::time::Instant::now(),
             zones: IndexMap::new(),
             plugins: IndexMap::new(),
@@ -311,6 +317,8 @@ pub async fn run_with(
         hosts: discovery.hosts.clone(),
         traffic: discovery.traffic.clone(),
         advertising: discovery.advertising.clone(),
+        guarded: discovery.guarded.clone(),
+        deliveries: crate::alerts::Deliveries::default(),
         started: tokio::time::Instant::now(),
         plugins: plugin_states,
         sources: source_states,
@@ -328,6 +336,16 @@ pub async fn run_with(
         admitted,
     };
     tasks.spawn(crate::events::follow(state.clone(), stop.clone()));
+    if config.discovery.guard.enabled {
+        tasks.spawn(crate::alerts::run(
+            state.guarded.clone(),
+            config.alerts.notify.clone(),
+            http.client().clone(),
+            state.events.clone(),
+            state.deliveries.clone(),
+            stop.clone(),
+        ));
+    }
     if let Some(made) = device {
         for source in &watched {
             tasks.spawn(Arc::clone(source).run(made.connected.subscribe(), stop.clone()));

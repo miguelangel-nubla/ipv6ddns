@@ -3,6 +3,7 @@
 //! [`load`] reads a file's text. What it returns is valid: every value is of a type that only
 //! a valid text makes, and what one key says of another was checked.
 
+pub mod alerts;
 pub mod dns;
 pub mod filter;
 mod load;
@@ -49,6 +50,8 @@ pub struct Config {
     pub web: Option<Web>,
     /// The device of Home Assistant: none, without the block.
     pub homeassistant: Option<HomeAssistant>,
+    /// Where the guard's alarms are sent: what it allows is the discovery's.
+    pub alerts: alerts::Alerts,
     /// The folder of the files ipv6ddns writes and reads back at its start: `state` in the
     /// configuration's, without `state_dir`.
     pub state_dir: std::path::PathBuf,

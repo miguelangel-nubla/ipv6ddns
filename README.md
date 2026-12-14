@@ -75,6 +75,7 @@ It runs on one machine on the network. It can also run as a [Home Assistant app]
 
 **Running it**
 
+- **Alerts of rogue routers and DHCP servers, ARP and NDP spoofing, and address conflicts**, from what discovery already hears, sent to an [Apprise API](https://github.com/caronc/apprise-api) server, and so to Discord, Slack, Telegram, Gotify, ntfy, email and the rest, or to a webhook as JSON, and shown as problems on the Home Assistant device: [alerts](docs/alerts.md).
 - **Least privilege**: it gives root up at its start, and keeps only `CAP_NET_RAW`, with `CAP_NET_BIND_SERVICE` for a port under 1024 on the host's network: [what it runs as](docs/installation.md#what-it-runs-as).
 - **An image of ipv6ddns alone**, with no shell, and its own health check, `--health`: [with Docker Compose](docs/installation.md#with-docker-compose), [flags](docs/installation.md#flags).
 - **A web report, the same in the terminal with `--live`, `/status.json`, and Prometheus metrics at `/metrics`**: [the web report](docs/installation.md#the-web-report).

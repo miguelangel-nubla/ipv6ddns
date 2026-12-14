@@ -303,6 +303,7 @@ impl Table {
                 }
             }
             Event::Unlisted { mac, ip, by } => self.unlisted(mac, ip, &by, &mut effects),
+            Event::DhcpServer(_) | Event::OwnClaimed(_) | Event::LocalMacs(_) => {}
             Event::Hint(hint) => self.hint(hint, now, &mut effects),
             Event::Name(claim) => self.claim(claim, now, &mut effects),
             Event::Unnamed { name, origin } => self.unname(&name, &origin, &mut effects),

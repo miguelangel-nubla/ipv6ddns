@@ -274,6 +274,7 @@ Discovery asks the network, so it sends. It keeps that small, and spread out, so
 | An mDNS browse, of the types of services | At the start, then every `rediscover` | One on each interface, over each family; then one for each type of [service](#services) the answers tell, once a round, up to 256 types remembered at once |
 | A [solicitation](#solicitation) | Every minute, when on, and for a new network | One for each MAC in each network, with the checks: 100 a second together |
 | A router solicitation, for the link's [networks](#networks) | When an interface comes, then every `rediscover` | One on each interface, to its routers alone |
+| A question to the DHCP servers, for the [guard](alerts.md#routers-and-dhcp-servers) | 5 seconds, 2 minutes and 8 minutes after the start, and after an interface comes, then every hour | One on each interface: an INFORMATION-REQUEST over IPv6, and with `ipv4` on, a DISCOVER over IPv4 |
 
 Whatever each of these paces itself to, an interface is sent at most 80 of the ARP requests, pings, checks and solicitations, of hosts and of routers, a second together, after a first 16 at once: past that they wait their turn.
 

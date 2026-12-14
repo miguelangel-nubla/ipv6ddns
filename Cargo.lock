@@ -686,6 +686,7 @@ dependencies = [
  "serde_path_to_error",
  "sources",
  "tokio",
+ "url",
  "values",
 ]
 
