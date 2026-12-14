@@ -24,4 +24,4 @@ The strict build fails on a link to a page or an anchor that isn't there, and on
 
 ## Publishing
 
-`.github/workflows/site.yaml` builds the site on every push and pull request that changes it, and publishes it to GitHub Pages from `main`. The repository's Pages setting must have its source as GitHub Actions.
+`.github/workflows/site.yaml` builds the site on every push and pull request that changes it, and publishes it to GitHub Pages from `main`, at https://ipv6ddns.com. The repository's Pages settings must have GitHub Actions as their source, and `ipv6ddns.com` as the custom domain: a workflow's deployment takes the domain from there, not from a `CNAME` file.

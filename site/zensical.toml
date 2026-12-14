@@ -4,7 +4,7 @@
 [project]
 site_name = "ipv6ddns"
 site_description = "DNS names for every device on your network, on the LAN and on the internet, wherever its addresses move."
-site_url = "https://miguelangel-nubla.github.io/ipv6ddns/"
+site_url = "https://ipv6ddns.com/"
 repo_url = "https://github.com/miguelangel-nubla/ipv6ddns"
 repo_name = "miguelangel-nubla/ipv6ddns"
 edit_uri = "edit/main/docs/"
