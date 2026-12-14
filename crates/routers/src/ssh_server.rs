@@ -1,5 +1,5 @@
-//! An SSH server in the process, for the tests of what runs commands over SSH: it logs in a
-//! user with a password, and answers each command as the test says.
+//! An in-process SSH server for testing code that runs commands over SSH. It logs a user in with a
+//! password and answers each command as the test says.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,7 +9,7 @@ use russh::server::{self, Auth, Msg, Session};
 use russh::{Channel, ChannelId};
 use tokio::net::TcpListener;
 
-/// A key of Ed25519, the kind a client asks for first.
+/// An Ed25519 key, the kind a client asks for first.
 const ED25519: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW
 QyNTUxOQAAACCdOlq/EQoJXe3iBmTWZWw1MfsxoVwj2GhCQaanD1duiAAAAIgX1nkzF9Z5
@@ -19,7 +19,7 @@ AAAEBQwBWwhDKO1wX4uMx3Z43qNgTSVVnOXoGqKgPW0Xl1Z506Wr8RCgld7eIGZNZlbDUx
 -----END OPENSSH PRIVATE KEY-----
 ";
 
-/// A key of ECDSA on P-256, which a host that has one of Ed25519 too doesn't show by default.
+/// An ECDSA P-256 key, which a host that also has an Ed25519 key doesn't show by default.
 const ECDSA: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
 b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAaAAAABNlY2RzYS
 1zaGEyLW5pc3RwMjU2AAAACG5pc3RwMjU2AAAAQQRHBbGzISOLAlaZAqEsNiAvxDoLn6OE
@@ -30,11 +30,11 @@ YAAAAgdYhcHUwmOhYVsOZJet1GksYQ9GCYO1xLyRKut5rBg4MAAAAA
 -----END OPENSSH PRIVATE KEY-----
 ";
 
-/// What a command prints, or `None` for one that never ends. A text that ends with [`CUT`]
-/// is printed without it, and the connection is then cut before the command ends.
+/// What a command prints, or `None` for a command that never ends. Text ending with [`CUT`] is
+/// printed without it, and the connection is then cut before the command ends.
 pub type Answer = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-/// The end of an answer whose connection is cut, as a router that reboots cuts it.
+/// Marks an answer whose connection is cut, as when a router reboots.
 pub const CUT: &str = "<cut>";
 
 /// What the server saw.
@@ -50,9 +50,9 @@ pub struct Seen {
 
 /// A server that runs until the test's runtime ends.
 pub struct Server {
-    /// Its address, as `127.0.0.1:port`.
+    /// Its address, such as `127.0.0.1:port`.
     pub address: String,
-    /// The fingerprints of its keys, as `SHA256:...`: the one shown by default first.
+    /// The fingerprints of its keys, such as `SHA256:...`, the default one first.
     pub host_keys: Vec<String>,
     pub seen: Arc<Mutex<Seen>>,
 }
@@ -62,12 +62,12 @@ fn fingerprint(key: &PrivateKey) -> String {
     key.public_key().fingerprint(HashAlg::Sha256).to_string()
 }
 
-/// A host with a key of Ed25519, that logs `username` in with `password`.
+/// A host with an Ed25519 key that logs `username` in with `password`.
 pub async fn start(username: &str, password: &str, answer: Answer) -> Server {
     start_with_keys(username, password, answer, false).await
 }
 
-/// A host with a key of Ed25519 and, with `ecdsa`, one of ECDSA too.
+/// A host with an Ed25519 key and, with `ecdsa`, an ECDSA key too.
 pub async fn start_with_keys(
     username: &str,
     password: &str,
@@ -114,7 +114,7 @@ pub async fn start_with_keys(
     }
 }
 
-/// A host that accepts connections and never says a thing on them.
+/// A host that accepts connections and never says anything on them.
 pub async fn silent() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let address = listener.local_addr().expect("its address").to_string();
@@ -139,7 +139,8 @@ impl server::Handler for Handler {
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
         self.seen.lock().expect("seen").logins += 1;
-        // A plain comparison: this server is built for tests alone, and no product reaches it.
+        // A plain comparison is fine: this server is for tests only, and no product code reaches
+        // it.
         if user == self.username && password == self.password {
             Ok(Auth::Accept)
         } else {
@@ -170,7 +171,7 @@ impl server::Handler for Handler {
             .commands
             .push(command.clone());
         session.channel_success(channel)?;
-        // A command that never ends is left so.
+        // A command that never ends is left running.
         if let Some(text) = (self.answer)(&command) {
             if let Some(printed) = text.strip_suffix(CUT) {
                 session.data(channel, printed.as_bytes().to_vec())?;

@@ -1,5 +1,5 @@
-//! LLDP, of IEEE 802.1AB: what a switch, an access point or a phone says of itself to the
-//! link, read from what follows the Ethernet header.
+//! LLDP (IEEE 802.1AB): what a switch, access point or phone announces about itself to the link,
+//! read from after the Ethernet header.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -7,8 +7,8 @@ use crate::Mac;
 
 pub const ETHERTYPE: u16 = 0x88cc;
 
-/// The groups LLDP is sent to: the first is never passed on by a bridge, the other two reach
-/// a little further.
+/// The groups LLDP is sent to: bridges never forward the first, and the other two reach a little
+/// further.
 pub const GROUPS: [Mac; 3] = [
     Mac::new([0x01, 0x80, 0xc2, 0x00, 0x00, 0x0e]),
     Mac::new([0x01, 0x80, 0xc2, 0x00, 0x00, 0x03]),
@@ -24,24 +24,24 @@ const MANAGEMENT_ADDRESS: u8 = 8;
 /// How many addresses of a frame are read.
 const MOST_ADDRESSES: usize = 8;
 
-/// What a device said of itself.
+/// What a device announced about itself.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Neighbor {
     pub name: Option<String>,
-    /// The chassis's MAC, when its ID is one, of a host: a switch whose ports each have their
-    /// own sends from a port's.
+    /// The chassis MAC, when the chassis ID is a host MAC: a switch whose ports each have their own
+    /// MAC sends from a port's.
     pub chassis: Option<Mac>,
-    /// The addresses it says it is managed at: its word, which nothing proves.
+    /// The management addresses it gives: its claim, which nothing proves.
     pub addresses: Vec<IpAddr>,
 }
 
-/// Reads a frame, if it is well formed and its device stays: one with a lifetime of zero says
-/// it leaves.
+/// Parses a frame, if it is well formed and its device is staying: one with a TTL of zero says it
+/// is leaving.
 pub fn parse(frame: &[u8]) -> Option<Neighbor> {
     let mut neighbor = Neighbor::default();
     let (mut chassis, mut stays) = (false, false);
     let mut rest = frame;
-    // A frame may be padded after its end, or have no end.
+    // A frame may be padded after its end TLV, or have no end TLV.
     while let Some((head, after)) = rest.split_first_chunk::<2>() {
         let kind = head[0] >> 1;
         let length = usize::from(u16::from_be_bytes(*head) & 0x1ff);
@@ -78,10 +78,10 @@ pub fn parse(frame: &[u8]) -> Option<Neighbor> {
     (chassis && stays).then_some(neighbor)
 }
 
-/// The chassis ID's subtype that says it is a MAC.
+/// The chassis ID subtype meaning a MAC.
 const CHASSIS_MAC: u8 = 4;
 
-/// The MAC of a chassis ID, when it is one of a host: not of a group, nor all zeros.
+/// The MAC of a chassis ID, when it is a host's: not multicast, nor all zeros.
 fn chassis_mac(value: &[u8]) -> Option<Mac> {
     let (&subtype, bytes) = value.split_first()?;
     let bytes = <[u8; 6]>::try_from(bytes).ok()?;
@@ -89,7 +89,7 @@ fn chassis_mac(value: &[u8]) -> Option<Mac> {
     (subtype == CHASSIS_MAC && !mac.is_multicast() && bytes != [0; 6]).then_some(mac)
 }
 
-/// The address of a management address: its length, its family as IANA numbers it, and it.
+/// A management address's address: its length, its IANA address family, and the address.
 fn address(value: &[u8]) -> Option<IpAddr> {
     let (&length, rest) = value.split_first()?;
     let (&family, address) = rest.get(..usize::from(length))?.split_first()?;
@@ -110,7 +110,7 @@ pub(crate) mod testing {
         bytes
     }
 
-    /// A frame of a device with that name and those addresses, each a family and its bytes.
+    /// A frame from a device with that name and those addresses, each a family and its bytes.
     pub fn frame(name: &str, lifetime: u16, addresses: &[(u8, &[u8])]) -> Vec<u8> {
         let mut frame = tlv(1, &[4, 2, 0, 0, 0, 0, 7]);
         frame.extend(tlv(2, &[5, b'p', b'1']));

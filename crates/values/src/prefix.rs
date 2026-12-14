@@ -1,4 +1,4 @@
-//! A network: an address and how many of its bits are the network's.
+//! A network: an address and a prefix length.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -6,8 +6,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// A network, as `2001:db8::/32` or `192.168.1.0/24`. An address alone is the network of that
-/// one address.
+/// A network, such as `2001:db8::/32` or `192.168.1.0/24`. A bare address is a network of
+/// that one address.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Prefix {
     address: IpAddr,
@@ -27,8 +27,8 @@ impl fmt::Display for ParsePrefixError {
 impl std::error::Error for ParsePrefixError {}
 
 impl Prefix {
-    /// The network of `length` bits that `address` is in. None, with more bits than the
-    /// address has.
+    /// The `length`-bit network that contains `address`. `None` if `length` is longer than the
+    /// address.
     pub fn new(address: IpAddr, length: u8) -> Option<Self> {
         let address = address.to_canonical();
         let bits = match address {
@@ -50,14 +50,14 @@ impl Prefix {
         self.length
     }
 
-    /// Whether the address is in the network: one of the other family never is.
+    /// Whether the address is in the network. An address of the other family never is.
     pub fn contains(&self, address: IpAddr) -> bool {
         let address = address.to_canonical();
         address.is_ipv4() == self.address.is_ipv4() && mask(address, self.length) == self.address
     }
 }
 
-/// The address with only its first `length` bits.
+/// The address with all but its first `length` bits cleared.
 fn mask(address: IpAddr, length: u8) -> IpAddr {
     match address {
         IpAddr::V4(v4) => IpAddr::V4(
@@ -75,7 +75,7 @@ impl FromStr for Prefix {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let wrong = || {
             ParsePrefixError(format!(
-                "{text:?} is not a network: write an address and the length of its prefix, as 2001:db8::/32 or 192.168.1.0/24"
+                "{text:?} is not a network: write an address and a prefix length, such as 2001:db8::/32 or 192.168.1.0/24"
             ))
         };
         let (address, length) = match text.split_once('/') {

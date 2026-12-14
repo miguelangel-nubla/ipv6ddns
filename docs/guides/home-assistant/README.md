@@ -2,7 +2,7 @@
 
 These are the [guides](../README.md) for ipv6ddns when it runs as the Home Assistant app. The app is the same program as any other install, with the same configuration. Three things differ: where the configuration file is, how you edit it, and how you see what ipv6ddns does.
 
-The steps below cover those three things, for every guide. Each guide for the app then has only the steps that are specific to the app, if there are any. For everything else, it sends you to the plain guide.
+The steps below cover those three things for every guide. Each app guide then has only the steps specific to the app, if any, and sends you to the plain guide for everything else.
 
 ## The app's side, for every guide
 
@@ -11,13 +11,13 @@ The steps below cover those three things, for every guide. Each guide for the ap
 3. **Keep what the starting file has.** It has five blocks:
    - `listeners` and `web` serve the app's page, and say where Home Assistant connects to the device.
    - `homeassistant` makes ipv6ddns a device in Home Assistant.
-   - `log` says how much the log says.
+   - `log` sets how much the app logs.
    - `discovery` leaves out Home Assistant's own containers.
 
    Add a guide's blocks to the file, beside these. When a guide has a block that the file already has, such as `discovery`, put the guide's keys into the existing block. A key written twice is an error, and the app doesn't start.
 4. **Keep secrets in files beside it.** To the app, a file next to `config.yaml` is `/config/<file>`. So put a token in a file, and write `${file:/config/cloudflare_token}` in `config.yaml`, not the token itself.
 5. **Restart the app** after each change. If something is wrong with the file, the *Log* tab says what, and where.
-6. **See what it does** on the app's page, *Open Web UI*. It shows the hosts found, the names, and their updates. This page is the web report that the plain guides refer to. The plain guides have it at `http://<machine>:8053`, but the app serves it to Home Assistant only.
+6. **See what it does** on the app's page, *Open Web UI*. It shows the hosts found, the names, and their updates. This is the web report the plain guides refer to: they have it at `http://<machine>:8053`, but the app serves it only to Home Assistant.
 
 ## The guides
 

@@ -1,17 +1,17 @@
-//! The pictures of the report in the documentation: a page of GitHub has no colors in text, so
-//! the report is shown as a picture, for the light theme and the dark one. Each is drawn from
-//! a report as the page at `/` writes it, the lines inside its `<pre>`, kept beside it as
-//! `docs/images/<name>.report`: each part of a line in the color the page gives it.
+//! The report pictures in the documentation. GitHub pages can't color text, so the report is
+//! shown as a picture, in light and dark themes. Each is drawn from a report as the page at `/`
+//! renders it (the lines inside its `<pre>`), saved beside it as `docs/images/<name>.report`,
+//! with each part of a line in the page's color for it.
 
 use std::fmt::Write as _;
 
-/// The pictures, each with the page that shows it and how the page names its files.
+/// The pictures, each with the page that shows it and how that page names its files.
 pub const PICTURES: &[(&str, &str, &str)] = &[
-    ("report", "docs/installation.md", "images/"),
+    ("report", "docs/web-report.md", "images/"),
     ("resolvers", "docs/resolver.md", "images/"),
 ];
 
-/// A theme: the border of the picture, and whether its colors are the dark ones of the page.
+/// A theme: the picture's border, and whether it uses the page's dark colors.
 struct Theme {
     border: &'static str,
     dark: bool,
@@ -28,7 +28,7 @@ const DARK: Theme = Theme {
 };
 
 impl Theme {
-    /// The page's color of a class, in this theme.
+    /// The page's color for a class, in this theme.
     fn color(&self, class: &str) -> &'static str {
         ipv6ddns::report::COLORS
             .iter()
@@ -37,21 +37,21 @@ impl Theme {
     }
 }
 
-/// The width of a character and the height of a line, of a 13px monospace font.
+/// The width of a character and the height of a line, in a 13px monospace font.
 const CHARACTER: f64 = 7.8;
 const LINE: f64 = 19.0;
 const MARGIN: f64 = 16.0;
 
-/// The text of the page as it shows: its marks read.
+/// The page's text as displayed: with its entities decoded.
 fn unescaped(text: &str) -> String {
     text.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&amp;", "&")
 }
 
-/// The lines of the page without what a picture has none of: its links, from what names a
-/// thing to its place, and what folds it, the marks of its own, `<f-…>`, with what a folded
-/// line alone says, in `<f-s>`. The text of the page has no `<` that is not a mark's.
+/// The page's lines without what a picture can't have: links, and the folding markup
+/// (`<f-…>` tags, plus the summary a folded line shows, in `<f-s>`). The page's text has no `<`
+/// outside of markup.
 fn flat(report: &str) -> String {
     let mut out = String::new();
     let mut rest = report;
@@ -75,7 +75,7 @@ fn flat(report: &str) -> String {
     out + rest
 }
 
-/// A line of the report: its indent, and its parts, each with its class, or none.
+/// A report line: its indent, and its parts, each with an optional class.
 fn lines(report: &str) -> Vec<(usize, Vec<(String, String)>)> {
     flat(report)
         .lines()
@@ -118,7 +118,7 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// The runs of a text that two spaces or more part, each with the character it starts at.
+/// The runs of a text separated by two or more spaces, each with its starting column.
 fn runs(text: &str) -> Vec<(usize, &str)> {
     let mut runs = Vec::new();
     let mut start: Option<(usize, usize)> = None;
@@ -178,8 +178,8 @@ fn svg(report: &str, theme: &Theme) -> String {
     );
     for (i, (indent, parts)) in lines.iter().enumerate() {
         let y = MARGIN + 13.0 + i as f64 * LINE;
-        // Each run of words at the column it starts at, so that the columns stay whatever the
-        // font, and no renderer has to keep a run of spaces.
+        // Each run of words is placed at its starting column, so columns line up whatever the
+        // font, and no renderer needs to preserve runs of spaces.
         let mut at = *indent;
         for (class, text) in parts {
             let color = match class.as_str() {
@@ -205,14 +205,13 @@ fn svg(report: &str, theme: &Theme) -> String {
     out
 }
 
-/// The light picture and the dark one of a report.
+/// A report's light and dark pictures.
 pub fn draw(report: &str) -> (String, String) {
     (svg(report, &LIGHT), svg(report, &DARK))
 }
 
-/// Each color of the drawing of how ipv6ddns works, in the light theme, and its dark one: its
-/// ground, its boxes, its borders, its box of ipv6ddns, its names, its text, its headings, its
-/// details, and what an address loses and gains.
+/// Each color of the architecture drawing, light and dark: background, boxes, borders, the
+/// ipv6ddns box, names, text, headings, details, and an address's removals and additions.
 const DARK_OF: &[(&str, &str)] = &[
     ("#ffffff", "#12161c"),
     ("#f6f8fa", "#1a2029"),
@@ -226,9 +225,9 @@ const DARK_OF: &[(&str, &str)] = &[
     ("#1d7a3e", "#5fcf83"),
 ];
 
-/// The drawing of how ipv6ddns works, in the dark theme, of the light one, which is the one
-/// edited: each color of its style in its dark one. A color past the style, or one without a
-/// dark one, is an error, as the dark drawing would have it unchanged.
+/// The dark architecture drawing, made from the light one, which is the one edited: each color
+/// in its style is swapped for its dark counterpart. A color outside the style, or one without
+/// a dark counterpart, is an error, since the dark drawing would keep it unchanged.
 pub fn architecture_dark(light: &str) -> Result<String, String> {
     let (style, body) = light
         .split_once("</style>")

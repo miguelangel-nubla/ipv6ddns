@@ -1,4 +1,4 @@
-//! DigitalOcean, by its API: version 2, with a personal access token.
+//! DigitalOcean, through its API (version 2), with a personal access token.
 
 use std::collections::BTreeSet;
 
@@ -14,23 +14,22 @@ use crate::{Error, Provider, Values};
 
 const API: &str = "https://api.digitalocean.com/v2";
 const DEFAULT_TTL: u64 = 3600;
-/// The least TTL DigitalOcean takes.
+/// The lowest TTL DigitalOcean accepts.
 const LEAST_TTL: u64 = 30;
 /// The TTL of a challenge's TXT records, which are read once and removed.
 const TEXT_TTL: u64 = 60;
-/// How many records a page of a list has, the most DigitalOcean gives.
+/// Records per page of a list: the most DigitalOcean returns.
 const PAGE: u32 = 200;
 
-/// DigitalOcean, by its API: version 2, with a personal access token.
+/// DigitalOcean, through its API (version 2), with a personal access token.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// A personal access token that can write: *API*, *Tokens*, with the scope of the
-    /// domains.
+    /// A personal access token with write access: *API*, *Tokens*, with the scope of the domains.
     pub token: Secret,
-    /// The domain the names are of, as `example.com`.
+    /// The domain the names are in, such as `example.com`.
     pub zone: Fqdn,
-    /// The TTL of the records: 30 seconds at the least, and an hour without it.
+    /// The TTL of the records, at least 30 seconds. Default: an hour.
     #[serde(default)]
     pub ttl: Option<Span>,
     /// Where the API is: another than DigitalOcean's only in the tests.
@@ -49,7 +48,7 @@ impl DigitalOcean {
         let ttl = settings.ttl.map_or(DEFAULT_TTL, |span| span.0.as_secs());
         if ttl < LEAST_TTL {
             return Err(format!(
-                "ttl: {ttl}s is a TTL DigitalOcean refuses: write {LEAST_TTL} seconds at the least, as ttl: 5m"
+                "ttl: {ttl}s is a TTL DigitalOcean doesn't accept: write at least {LEAST_TTL} seconds, such as ttl: 5m"
             ));
         }
         Ok(Self {
@@ -83,10 +82,8 @@ impl DigitalOcean {
         }
         let said = answer.field(&["message"]);
         let hint = match answer.status.as_u16() {
-            401 | 403 => {
-                ". The token is refused: it must be one that can write the domain's records"
-            }
-            404 => ". The domain is not one of the token's account",
+            401 | 403 => ". The token was refused: it needs write access to the domain's records",
+            404 => ". The domain isn't in the token's account",
             _ => "",
         };
         Err(answer.refused(&format!("{said}{hint}")))
@@ -152,7 +149,7 @@ impl PerRecord for DigitalOcean {
         Ok(())
     }
 
-    async fn delete(&self, id: &u64) -> Result<(), Error> {
+    async fn delete(&self, _: &Fqdn, id: &u64) -> Result<(), Error> {
         self.call(Method::DELETE, &format!("/records/{id}"), &[], None)
             .await?;
         Ok(())
@@ -200,7 +197,7 @@ mod tests {
 
     const TOKEN: &str = "dop_v1_secret";
 
-    /// The records of a domain, as DigitalOcean keeps them, and what was asked of it.
+    /// A domain's records as DigitalOcean keeps them, and the requests made to it.
     #[derive(Default)]
     struct Server {
         next: u64,
@@ -240,7 +237,7 @@ mod tests {
                         })
                         .map(|r| json!({"id": r.0, "type": r.1, "name": r.2, "data": r.3, "ttl": r.4}))
                         .collect();
-                    // Two at a time: a list of more has pages.
+                    // Two per page, so a longer list has several pages.
                     let records: Vec<_> =
                         all.iter().skip((page - 1) * 2).take(2).cloned().collect();
                     let more = all.len() > page * 2;
@@ -332,7 +329,7 @@ mod tests {
             ["nas A 203.0.113.5 300", "nas AAAA 2001:db8::1 300"]
         );
 
-        // The prefix changed: the new address is there before the old one goes.
+        // The prefix changed: the new address is added before the old one is removed.
         server.lock().unwrap().calls.clear();
         ocean
             .set(&name(), &addresses(&["2001:db8:1::1", "203.0.113.5"]))
@@ -343,7 +340,7 @@ mod tests {
             ["POST 2001:db8:1::1", "DELETE 2001:db8::1"]
         );
 
-        // Nothing to do asks nothing but what there is.
+        // Nothing to do sends nothing but the read.
         server.lock().unwrap().calls.clear();
         ocean
             .set(&name(), &addresses(&["2001:db8:1::1", "203.0.113.5"]))
@@ -351,7 +348,7 @@ mod tests {
             .unwrap();
         assert!(server.lock().unwrap().calls.is_empty());
 
-        // The zone itself is written as DigitalOcean names it, and none removes them all.
+        // The zone apex is written as DigitalOcean names it, and an empty set removes all records.
         ocean
             .set(
                 &"example.com".parse().unwrap(),
@@ -431,7 +428,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "reading the A records of nas.example.com: HTTP 401: Unable to authenticate you. The token is refused: it must be one that can write the domain's records"
+            "reading the A records of nas.example.com: HTTP 401: Unable to authenticate you. The token was refused: it needs write access to the domain's records"
         );
         assert!(!error.contains("wrong-token"));
         let other = provider(&fake, TOKEN)
@@ -440,9 +437,9 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             other.to_string(),
-            "nas.other.org is not of the zone example.com"
+            "nas.other.org is not in the zone example.com"
         );
-        // A domain that is not of the token's account.
+        // A domain not in the token's account.
         let mut settings: Settings =
             serde_json::from_value(json!({"token": TOKEN, "zone": "other.org"})).unwrap();
         settings.api = Some(fake.url());
@@ -453,7 +450,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.ends_with("HTTP 404: The resource you requested could not be found.. The domain is not one of the token's account"),
+            error.ends_with("HTTP 404: The resource you requested could not be found.. The domain isn't in the token's account"),
             "{error}"
         );
         let settings: Settings =
@@ -463,7 +460,7 @@ mod tests {
             .err()
             .unwrap();
         assert!(
-            refused.starts_with("ttl: 10s is a TTL DigitalOcean refuses"),
+            refused.starts_with("ttl: 10s is a TTL DigitalOcean doesn't accept"),
             "{refused}"
         );
     }

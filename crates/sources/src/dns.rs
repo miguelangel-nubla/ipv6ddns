@@ -1,5 +1,5 @@
-//! The address of whoever asks, as a public resolver tells it: asked directly, over each
-//! family, so that the answer is the network's public address of that family.
+//! The caller's address as a public resolver reports it: asked directly over each family, so the
+//! answer is the network's public address in that family.
 
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
@@ -14,14 +14,14 @@ use crate::{Outcome, Source, of_family, share};
 /// A resolver that answers a question with the address the question came from.
 #[derive(Clone, Debug)]
 pub(crate) struct Resolver {
-    /// The name asked: for its A or AAAA records, or its TXT one.
+    /// The name asked: for its A or AAAA records, or its TXT record.
     pub name: &'static str,
     pub txt: bool,
     pub v4: SocketAddr,
     pub v6: SocketAddr,
 }
 
-/// Two resolvers, each of another company.
+/// Two resolvers, each from a different company.
 fn resolvers() -> Vec<Resolver> {
     let at = |address: &str| {
         address
@@ -65,7 +65,7 @@ fn new_id() -> u16 {
         .finish() as u16
 }
 
-/// What the answer to a question tells: the address, or why it has none.
+/// What the answer to a question gives: the address, or why there is none.
 fn told(answer: &Message, txt: bool, v6: bool) -> Result<IpAddr, String> {
     if answer.metadata.response_code != ResponseCode::NoError {
         return Err(format!("it answered {}", answer.metadata.response_code));
@@ -76,12 +76,15 @@ fn told(answer: &Message, txt: bool, v6: bool) -> Result<IpAddr, String> {
         match &record.data {
             RData::A(a) if !txt => {
                 return of_family(&a.0.to_string(), v6).ok_or_else(|| {
-                    format!("it answered {}, which is no IPv{family} address", a.0)
+                    format!("it answered {}, which is not an IPv{family} address", a.0)
                 });
             }
             RData::AAAA(aaaa) if !txt => {
                 return of_family(&aaaa.0.to_string(), v6).ok_or_else(|| {
-                    format!("it answered {}, which is no IPv{family} address", aaaa.0)
+                    format!(
+                        "it answered {}, which is not an IPv{family} address",
+                        aaaa.0
+                    )
                 });
             }
             RData::TXT(text) if txt => texts.push(
@@ -96,28 +99,28 @@ fn told(answer: &Message, txt: bool, v6: bool) -> Result<IpAddr, String> {
     if !txt {
         return Err("it answered no address".into());
     }
-    // Asked directly, the server answers the address alone. With the subnet of a client beside
-    // it, another resolver asked in this one's place, as where a network redirects DNS to its
-    // own: the address is that resolver's.
+    // Asked directly, the server answers with the address alone. With a client subnet next to it,
+    // another resolver asked on our behalf, as when a network redirects DNS to its own: the address
+    // is that resolver's.
     if texts
         .iter()
         .any(|text| text.trim().starts_with("edns0-client-subnet"))
     {
-        return Err("another resolver relayed the question, so the answer is that resolver's address, not this network's. Is DNS redirected here? A source of type: http is not affected".into());
+        return Err("another resolver relayed the query, so the answer is that resolver's address, not this network's. Is DNS redirected here? A source of type: http is not affected".into());
     }
     match texts
         .iter()
         .find_map(|text| text.trim().parse::<IpAddr>().ok())
     {
         Some(ip) => of_family(&ip.to_string(), v6)
-            .ok_or_else(|| format!("it answered {ip}, which is no IPv{family} address")),
+            .ok_or_else(|| format!("it answered {ip}, which is not an IPv{family} address")),
         None => Err(format!(
             "it answered no address in its TXT records: {texts:?}"
         )),
     }
 }
 
-/// Asks one resolver, over the family of its address.
+/// Asks one resolver, over its address's family.
 async fn ask(resolver: &Resolver, server: SocketAddr) -> Result<IpAddr, String> {
     let v6 = server.is_ipv6();
     let local: SocketAddr = if v6 { "[::]:0" } else { "0.0.0.0:0" }
@@ -126,7 +129,7 @@ async fn ask(resolver: &Resolver, server: SocketAddr) -> Result<IpAddr, String> 
     let socket = UdpSocket::bind(local)
         .await
         .map_err(|error| format!("no socket: {error}"))?;
-    // Connected: an answer of another address is not read.
+    // Connected: an answer from another address isn't read.
     socket
         .connect(server)
         .await
@@ -146,16 +149,16 @@ async fn ask(resolver: &Resolver, server: SocketAddr) -> Result<IpAddr, String> 
         .send(&bytes)
         .await
         .map_err(|error| error.to_string())?;
-    // One buffer, read into again and again: what comes takes no more memory, and the wait,
-    // whatever comes, ends with the caller's timeout of the try. An answer longer than the
-    // buffer is cut, and does not read as one.
+    // One buffer, read into repeatedly: incoming data takes no more memory, and the wait, whatever
+    // arrives, ends with the caller's timeout for the try. An answer longer than the buffer is
+    // truncated, and doesn't parse.
     let mut buffer = [0u8; 1500];
     loop {
         let length = socket
             .recv(&mut buffer)
             .await
             .map_err(|error| error.to_string())?;
-        // What is no answer to this question is not read: the wait goes on.
+        // Anything that isn't an answer to this question is skipped: the wait goes on.
         let Ok(answer) = Message::from_vec(&buffer[..length]) else {
             continue;
         };
@@ -174,8 +177,8 @@ impl Source for Dns {
         let mut errors = Vec::new();
         let count = self.families.len();
         for (i, family) in self.families.iter().enumerate() {
-            // Saturating: once the time is spent, what is left is none, and a try of none fails
-            // at once rather than the clock going below zero.
+            // Saturating: once the time is spent, none is left, and a try with none fails at once
+            // rather than the clock going below zero.
             let family_end =
                 Instant::now() + share(end.saturating_duration_since(Instant::now()), count - i);
             let mut failed = Vec::new();
@@ -208,7 +211,7 @@ impl Source for Dns {
                     outcome.addresses.insert(ip);
                 }
                 None => errors.push(format!(
-                    "no resolver told the IPv{family} address: {}",
+                    "no resolver returned the IPv{family} address: {}",
                     failed.join("; ")
                 )),
             }
@@ -248,7 +251,7 @@ mod tests {
                 for data in &data {
                     answer.add_answer(Record::from_rdata(name.clone(), 0, data.clone()));
                 }
-                // One of another question first, which is not this one's answer.
+                // An answer to another question first, which isn't this one's.
                 let mut other = answer.clone();
                 other.metadata.id = question.metadata.id.wrapping_add(1);
                 socket
@@ -331,12 +334,12 @@ mod tests {
         let error = outcome.error.unwrap();
         assert!(
             error.starts_with(&format!(
-                "no resolver told the IPv4 address: myip.example at {refuses}: it answered "
+                "no resolver returned the IPv4 address: myip.example at {refuses}: it answered "
             )),
             "{error}"
         );
         assert!(
-            error.contains("another resolver relayed the question")
+            error.contains("another resolver relayed the query")
                 && error.contains("no answer within"),
             "{error}"
         );
@@ -380,7 +383,7 @@ mod tests {
         dns.resolvers[0].v6 = other;
         let error = dns.ask(Duration::from_secs(10)).await.error.unwrap();
         assert!(
-            error.contains("it answered 203.0.113.6, which is no IPv6 address"),
+            error.contains("it answered 203.0.113.6, which is not an IPv6 address"),
             "{error}"
         );
     }

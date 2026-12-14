@@ -4,7 +4,7 @@
 
 Pointing `my-web.example.com` at your application is both simpler and harder with IPv6 than with IPv4.
 
-With IPv4, all traffic goes to one public address, your router's, and NAT forwards it to the right machine. With IPv6, NAT is neither needed nor a good idea, because every address is globally routable. Instead, each machine, each container, and even each application has its own public address (a GUA), and a client must connect to exactly that one. DNS names become almost mandatory, since nobody types `https://[2001:db8:85a3::8a2e:370:7334]`.
+With IPv4, all traffic goes to one public address, your router's, and NAT forwards it to the right machine. With IPv6, NAT is neither needed nor a good idea, because every address is globally routable. Each machine, each container, and even each application has its own public address (a GUA), and a client must connect to exactly that one. DNS names become almost mandatory, since nobody types `https://[2001:db8:85a3::8a2e:370:7334]`.
 
 And those addresses change. IPv6 hosts rotate their temporary addresses. Many ISPs also change the network's prefix when the router restarts, or periodically, and then every address on the network changes at once.
 
@@ -35,7 +35,7 @@ The configuration and the credentials for the whole network are in one place, an
 
 ### Multi-WAN: several ISPs at once
 
-A network can have addresses from several ISPs at once, for example a fiber connection, a backup LTE connection and Starlink. Each device has an address in each ISP's prefix, and a name gets those of the connections in use, so a client can connect through whichever is up. When a connection goes down, its addresses leave the name as soon as the router advertises its network as no longer preferred, or else once the devices drop them. The router must also send replies out through the ISP they came from. [Multi-WAN](guides/multi-wan.md) sets it up.
+A network can have addresses from several ISPs at once, for example a fiber connection, a backup LTE connection and Starlink. Each device has an address in each ISP's prefix, and a name gets the addresses of the connections in use, so a client can connect through whichever is up. When a connection goes down, its addresses leave the name as soon as the router advertises its network as no longer preferred, or otherwise once the devices drop them. The router must also send replies out through the ISP the request came in on. [Multi-WAN](guides/multi-wan.md) sets it up.
 
 ### IPv4 too
 

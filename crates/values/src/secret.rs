@@ -4,8 +4,8 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer};
 
-/// A secret: a token, a password, a key. It doesn't print: not in the log, not in a debug
-/// dump, not in the report. What needs its text asks for it by name, with [`Secret::expose`].
+/// A secret: a token, a password, a key. It never prints, not in the log, a debug dump or the
+/// report. Code that needs the text must ask for it explicitly, with [`Secret::expose`].
 #[derive(Clone, PartialEq, Eq)]
 pub struct Secret(String);
 
@@ -14,7 +14,7 @@ impl Secret {
         Self(text.into())
     }
 
-    /// The secret's text, for the one place that sends it.
+    /// The secret's text, for the code that actually sends it.
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -36,9 +36,9 @@ impl<'de> Deserialize<'de> for Secret {
     }
 }
 
-/// The file of a private key, as an SSH login's `identity_file`: its path, as written, and its
-/// text, read once when the configuration is, as root before ipv6ddns gives that up. Nothing
-/// that runs after reads the file again, so it may stay readable by root alone.
+/// A private key file, such as an SSH login's `identity_file`: its path as written, and its
+/// text, read once with the configuration, while still root. Nothing reads the file again
+/// after ipv6ddns drops root, so it can stay readable by root only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyFile {
     pub path: std::path::PathBuf,
@@ -53,7 +53,7 @@ impl KeyFile {
         }
     }
 
-    /// Reads the key, of a path relative to `folder`, the configuration's, unless absolute.
+    /// Reads the key. A relative path is relative to `folder`, the configuration's folder.
     pub fn read(&mut self, folder: &std::path::Path) -> Result<(), String> {
         let text = std::fs::read_to_string(folder.join(&self.path))
             .map_err(|error| format!("{}: the key can't be read: {error}", self.path.display()))?;
@@ -61,7 +61,7 @@ impl KeyFile {
         Ok(())
     }
 
-    /// The key: as read with the configuration, or read now, of one that wasn't, as in a test.
+    /// The key as read with the configuration, or read now if it wasn't, as in a test.
     pub fn key(&self) -> Result<Secret, String> {
         match &self.key {
             Some(key) => Ok(key.clone()),
@@ -93,7 +93,7 @@ mod tests {
         let mut file: KeyFile = serde_json::from_str("\"id\"").unwrap();
         assert!(file.read(std::path::Path::new("/no/such/folder")).is_err());
         file.read(&folder).unwrap();
-        // Gone from the disk, as after its owner's rights were given up: it was read before.
+        // Unreadable now, as after root is dropped: it was read before.
         std::fs::remove_file(folder.join("id")).unwrap();
         assert_eq!(file.key().unwrap().expose(), "PRIVATE KEY");
         assert!(!format!("{file:?}").contains("PRIVATE"));

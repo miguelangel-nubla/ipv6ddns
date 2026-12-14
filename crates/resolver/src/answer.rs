@@ -1,7 +1,7 @@
-//! How a query is answered: from the resolver's own records, from a zone, from the reverse
-//! names, or by a question to ask upstream.
+//! How a query is answered: from the resolver's own records, a zone or the reverse names, or by
+//! asking upstream.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::time::Instant;
 
@@ -12,28 +12,27 @@ use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 
 use crate::{BlockedAnswer, PrivateReverse, View, Zone, reverse};
 
-/// The size of UDP the resolver says it takes, and the most it sends: what crosses any path
-/// without being cut in pieces.
+/// The UDP size the resolver advertises, and the most it sends: a size that crosses any path
+/// without being fragmented.
 pub const UDP_SIZE: u16 = 1232;
-/// The option of EDNS that says why a query failed, of RFC 8914.
+/// The EDNS option that says why a query failed (RFC 8914).
 const EXTENDED_ERROR: EdnsCode = EdnsCode::Unknown(15);
-/// How many CNAMEs are followed among the local names.
+/// How many CNAMEs are followed among local names.
 const CNAMES: usize = 8;
-/// How long a client keeps "no data" of a zone: a host that shows up has its name a moment
-/// later.
-const NO_DATA: u32 = 10;
+/// How long a client caches a zone's "no data": a host that shows up gets its name a moment later.
+pub(crate) const NO_DATA: u32 = 10;
 
 /// How a query was answered, for the counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// From the names of the zones, the records, or the reverse names.
+    /// From the zones' names, the records, or the reverse names.
     Local,
-    /// A local name with nothing of the type asked, or no such name of a private network.
+    /// A local name with nothing of the type asked, or a missing name in a private network.
     NoData,
     Forwarded,
-    /// What upstream answered before, from the cache.
+    /// A previous upstream answer, from the cache.
     Cached,
-    /// A name of a blocklist.
+    /// A name on a blocklist.
     Blocked,
     Refused,
     ServFail,
@@ -53,33 +52,33 @@ pub enum Step {
     Ask(Pending),
 }
 
-/// Whom a question is asked.
+/// Who a question is asked of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     /// The upstream servers.
     Upstream,
-    /// The servers of the domain of `forward` at that place.
+    /// The servers of the `forward` domain that holds the name.
     Domain(usize),
 }
 
-/// A reply that waits for what upstream answers.
+/// A reply waiting for upstream's answer.
 #[derive(Debug)]
 pub struct Pending {
     pub route: Route,
-    /// What to ask: the name asked, or the target of the local CNAMEs it led to.
+    /// What to ask: the name asked, or the target its local CNAMEs led to.
     pub question: Query,
     /// The reply so far: the local CNAMEs.
     reply: Message,
-    /// The client's AD bit, asked upstream: a validating server sets AD in its answer only
-    /// when the query has AD or DO (RFC 6840 5.7). It is not in the reply, as a local answer
-    /// is not verified.
+    /// The client's AD bit, passed upstream: a validating server sets AD in its answer only when
+    /// the query has AD or DO (RFC 6840 5.7). It is left out of the reply, since local answers
+    /// aren't validated.
     authentic_data: bool,
 }
 
 impl Pending {
-    /// What is sent upstream: the question, with the client's bits that change the answer, and
-    /// EDNS of the resolver's own when the client's query has EDNS. Nothing else of the
-    /// client's goes upstream: no cookie, and no subnet.
+    /// The query sent upstream: the question, the client's bits that change the answer, and the
+    /// resolver's own EDNS when the client's query has EDNS. Nothing else of the client's goes
+    /// upstream: no cookie and no subnet.
     pub fn upstream(&self) -> Message {
         let mut message = Message::new(0, MessageType::Query, OpCode::Query);
         message.metadata.recursion_desired = self.reply.metadata.recursion_desired;
@@ -92,8 +91,8 @@ impl Pending {
         message
     }
 
-    /// The reply, with what upstream answered, or the cache in its place: with none, the
-    /// servers did not answer.
+    /// The reply, completed with upstream's answer or the cached one in its place; with neither,
+    /// the servers did not answer.
     pub fn complete(self, upstream: Option<&Message>, cached: bool) -> Reply {
         let mut message = self.reply;
         let local = !message.answers.is_empty();
@@ -106,12 +105,12 @@ impl Pending {
             };
         };
         message.metadata.response_code = upstream.metadata.response_code;
-        // Upstream's word that the data is verified is of its own answer, not of a local CNAME.
+        // Upstream's AD bit vouches for its own answer, not for a local CNAME.
         message.metadata.authentic_data = upstream.metadata.authentic_data && !local;
         message.answers.extend(upstream.answers.iter().cloned());
         message.authorities = upstream.authorities.clone();
         message.additionals = upstream.additionals.clone();
-        // Of what upstream sent with its own EDNS, only why it failed is carried over.
+        // Of upstream's EDNS, only the reason it failed is carried over.
         if let (Some(own), Some(theirs)) = (&mut message.edns, &upstream.edns)
             && let Some(error) = theirs.option(EXTENDED_ERROR)
         {
@@ -126,7 +125,7 @@ impl Pending {
     }
 }
 
-/// The reply to a query, with nothing in it yet: what every reply has.
+/// An empty reply to a query, with what every reply has.
 pub(crate) fn base(query: &Message, code: ResponseCode) -> Message {
     let mut reply = Message::new(
         query.metadata.id,
@@ -138,7 +137,7 @@ pub(crate) fn base(query: &Message, code: ResponseCode) -> Message {
     reply.metadata.checking_disabled = query.metadata.checking_disabled;
     reply.metadata.response_code = code;
     reply.queries = query.queries.clone();
-    // EDNS is the resolver's own on each side, and never passed through.
+    // Each side gets the resolver's own EDNS; it is never passed through.
     if let Some(asked) = &query.edns {
         let mut edns = Edns::new();
         edns.set_max_payload(UDP_SIZE)
@@ -153,7 +152,7 @@ fn done(message: Message, kind: Kind) -> Step {
     Step::Reply(Reply { message, kind })
 }
 
-/// The most a reply over UDP has, for who sent that query.
+/// The largest UDP reply for the client that sent this query.
 pub fn udp_limit(query: &Message) -> usize {
     usize::from(
         query
@@ -163,8 +162,8 @@ pub fn udp_limit(query: &Message) -> usize {
     )
 }
 
-/// A reply as bytes. Over UDP it has a limit: one that is longer goes without its records,
-/// and says so, for the client to ask again over TCP.
+/// A reply as bytes. Over UDP it has a limit: a longer reply is sent without its records and with
+/// TC set, so the client asks again over TCP.
 pub fn wire(reply: &Message, limit: Option<usize>) -> Vec<u8> {
     let whole = reply.to_vec();
     match (whole, limit) {
@@ -178,7 +177,7 @@ pub fn wire(reply: &Message, limit: Option<usize>) -> Vec<u8> {
         }
         (Ok(bytes), _) => bytes,
         (Err(_), _) => {
-            // What can't be written is a failure of this server.
+            // Failing to write it is this server's failure.
             let mut failed = Message::new(
                 reply.metadata.id,
                 MessageType::Response,
@@ -193,14 +192,14 @@ pub fn wire(reply: &Message, limit: Option<usize>) -> Vec<u8> {
 
 /// What a name has here.
 struct Found<'a> {
-    /// Its records of every type, each with the name as it was asked.
+    /// Its records of every type, each with the name as asked.
     records: Vec<Record>,
-    /// The zone it is of: none, of a name of the resolver's own records.
+    /// Its zone: none for a name in the resolver's own records.
     zone: Option<&'a Zone>,
 }
 
-/// The seconds an address has left, for a TTL: one at the least. An address at or past its end
-/// has none, before any time is taken from it, so nothing here goes under zero.
+/// The seconds an address has left, as a TTL, at least one. An address at or past its end has none,
+/// checked before any time is subtracted, so nothing here goes below zero.
 fn left(expires: Option<Instant>, now: Instant, ttl: u32) -> Option<u32> {
     match expires {
         None => Some(ttl.max(1)),
@@ -220,7 +219,7 @@ fn address(name: &Name, ttl: u32, ip: IpAddr) -> Record {
     Record::from_rdata(name.clone(), ttl, data)
 }
 
-/// The SOA the resolver makes for a zone, which tells how long "no data" is kept.
+/// The SOA the resolver makes for a zone, which sets how long "no data" is cached.
 pub(crate) fn soa(origin: &Name, ttl: u32) -> Record {
     let contact = Name::from_ascii("hostmaster")
         .ok()
@@ -233,8 +232,8 @@ pub(crate) fn soa(origin: &Name, ttl: u32) -> Record {
     )
 }
 
-/// The name a wildcard stands for, at one of the names above `name`: the first that has one,
-/// unless a name between has something of its own.
+/// The wildcard that covers `name`: the first one found above it, unless a name in between has data
+/// of its own.
 fn wildcard<T>(names: &BTreeMap<Name, T>, name: &Name, top: &Name) -> Option<Name> {
     let mut above = name.base_name();
     loop {
@@ -245,7 +244,7 @@ fn wildcard<T>(names: &BTreeMap<Name, T>, name: &Name, top: &Name) -> Option<Nam
         if names.contains_key(&star) {
             return Some(star);
         }
-        // A name there, or below it, has something: the wildcard above is not for this one.
+        // A name here, or below it, has data: the wildcard above doesn't cover this name.
         if names.keys().any(|other| above.zone_of(other)) || above == *top {
             return None;
         }
@@ -262,8 +261,8 @@ impl View {
             .max_by_key(|zone| zone.origin.num_labels())
     }
 
-    /// Whom a name that is not the resolver's is asked: the servers of the deepest domain of
-    /// `forward` that holds it, or the upstream ones.
+    /// Who is asked about a name that isn't the resolver's: the servers of the deepest `forward`
+    /// domain that holds it, or else the upstream servers.
     fn route(&self, name: &Name) -> Route {
         let lower = name.to_lowercase();
         self.forward
@@ -274,8 +273,8 @@ impl View {
             .map_or(Route::Upstream, |(at, _)| Route::Domain(at))
     }
 
-    /// Whether a name that would be asked upstream is blocked: of a list, and not of the
-    /// names that never are.
+    /// Whether a name that would go upstream is blocked: on a list, and not among the names that
+    /// are never blocked.
     fn blocked(&self, name: &Name) -> bool {
         let Some(block) = &self.block else {
             return false;
@@ -288,7 +287,7 @@ impl View {
         block.lists.iter().any(|list| list.blocks(&text))
     }
 
-    /// What a name has here: none, of a name that is not the resolver's.
+    /// What a name has here: none for a name that isn't the resolver's.
     fn data_at(&self, asked: &Name, kind: RecordType, now: Instant) -> Option<Found<'_>> {
         let name = asked.to_lowercase();
         let renamed = |records: &[Record]| -> Vec<Record> {
@@ -301,8 +300,8 @@ impl View {
                 })
                 .collect()
         };
-        // The resolver's own records are of no zone: each answers its own name alone, and a
-        // wildcard among them is for no name below it.
+        // The resolver's own records belong to no zone: each answers only its own name, and a
+        // wildcard among them covers no name below it.
         if let Some(records) = self.own.get(&name) {
             return Some(Found {
                 records: renamed(records),
@@ -310,7 +309,7 @@ impl View {
             });
         }
         let zone = self.zone_of(&name)?;
-        // The names of the zone, of the tasks and of the records, as one.
+        // The zone's names, from tasks and from records, together.
         let mut all: BTreeMap<Name, ()> =
             zone.hosts.keys().map(|name| (name.clone(), ())).collect();
         all.extend(zone.records.keys().map(|name| (name.clone(), ())));
@@ -318,8 +317,8 @@ impl View {
             name
         } else {
             let star = wildcard(&all, &name, &zone.origin)?;
-            // A name with names below it is there, with nothing of its own: no wildcard is
-            // for it (RFC 4592 2.2.3).
+            // A name with names below it exists, with no data of its own: no wildcard covers it
+            // (RFC 4592 2.2.3).
             if all
                 .keys()
                 .any(|other| *other != name && name.zone_of(other))
@@ -344,7 +343,7 @@ impl View {
                 ))
             })
             .collect();
-        // One TTL for a set, as RFC 2181 says: the soonest of its addresses, and of ANY, of
+        // One TTL per set, as RFC 2181 says: the soonest of its addresses' ends, and for ANY, of
         // all of them.
         for family in [RecordType::A, RecordType::AAAA] {
             let of = |record: &Record| kind == RecordType::ANY || record.record_type() == family;
@@ -366,8 +365,8 @@ impl View {
         })
     }
 
-    /// Every address that has a name here, with the name and its TTL: a wildcard is no host.
-    /// It walks every name of the view, which costs no more than a network's names.
+    /// Every address that has a name here, with the name and its TTL; a wildcard is not a host. It
+    /// walks every name of the view, which costs no more than the network's names.
     fn named(&self, now: Instant) -> Vec<(IpAddr, Name, u32)> {
         let mut named = Vec::new();
         let of_records = |records: &BTreeMap<Name, Vec<Record>>,
@@ -389,7 +388,7 @@ impl View {
             }
         };
         for zone in &self.zones {
-            // A name of a deeper zone is not this one's to answer, nor its reverse.
+            // A name in a deeper zone isn't this zone's to answer, and neither is its reverse.
             let ours = |name: &Name| {
                 !name.is_wildcard()
                     && self
@@ -405,13 +404,13 @@ impl View {
             }
             of_records(&zone.records, &ours, &mut named);
         }
-        // The resolver's own records are of no zone.
+        // The resolver's own records belong to no zone.
         of_records(&self.own, &|_| true, &mut named);
         named
     }
 
-    /// The reply to the reverse name of an address, or of a network: none, of a name that is
-    /// asked upstream.
+    /// The reply for the reverse name of an address or network: none when the name is asked
+    /// upstream.
     fn reverse(
         &self,
         query: &Message,
@@ -419,25 +418,23 @@ impl View {
         kind: RecordType,
         now: Instant,
     ) -> Option<Reply> {
+        let address = reverse::address_of(asked);
+        let private = reverse::private_zone_of(asked);
+        // Any other name is asked upstream: the names here aren't walked for it.
+        if address.is_none() && private.is_none() {
+            return None;
+        }
         let named = self.named(now);
-        if let Some(ip) = reverse::address_of(asked) {
-            let mut names: BTreeMap<Name, u32> = BTreeMap::new();
-            for (_, name, ttl) in named.iter().filter(|(of, _, _)| *of == ip) {
-                names.entry(name.clone()).or_insert(*ttl);
-            }
-            if !names.is_empty() {
-                // One TTL for the set: the shortest.
-                let ttl = named
-                    .iter()
-                    .filter(|(of, _, _)| *of == ip)
-                    .map(|(_, _, ttl)| *ttl)
-                    .min()
-                    .unwrap_or(NO_DATA);
+        if let Some(ip) = address {
+            let of_ip = || named.iter().filter(|(of, _, _)| *of == ip);
+            // One TTL for the set: the shortest.
+            if let Some(ttl) = of_ip().map(|(_, _, ttl)| *ttl).min() {
+                let names: BTreeSet<&Name> = of_ip().map(|(_, name, _)| name).collect();
                 let mut reply = base(query, ResponseCode::NoError);
                 reply.metadata.authoritative = true;
                 if matches!(kind, RecordType::PTR | RecordType::ANY) {
                     reply.answers = names
-                        .keys()
+                        .into_iter()
                         .map(|name| {
                             Record::from_rdata(asked.clone(), ttl, RData::PTR(PTR(name.clone())))
                         })
@@ -454,12 +451,12 @@ impl View {
                 });
             }
         }
-        let zone = reverse::private_zone_of(asked)?;
-        // A reverse zone that is forwarded is asked of its servers, and not answered here.
+        let zone = private?;
+        // A forwarded reverse zone is asked of its servers, not answered here.
         if self.private_reverse == PrivateReverse::Forward || self.route(asked) != Route::Upstream {
             return None;
         }
-        // The zone of RFC 6303: its SOA and its NS, of itself.
+        // The RFC 6303 zone: its own SOA and NS.
         let ttl = 10800;
         let apex = Record::from_rdata(
             zone.clone(),
@@ -484,7 +481,7 @@ impl View {
                         .answers
                         .push(Record::from_rdata(zone.clone(), ttl, RData::NS(NS(zone))))
                 }
-                // ANY too is no data: RFC 8482 lets a server answer it with less.
+                // ANY gets no data too: RFC 8482 lets a server answer it with less.
                 _ => reply.authorities.push(apex),
             }
             let kind = if reply.answers.is_empty() {
@@ -498,9 +495,9 @@ impl View {
             });
         }
         reply.authorities.push(apex);
-        // A name above an address that has a name exists, with no data: no such name there
-        // would say that nothing is below it.
-        // So is one above a name written, as a PTR of the resolver's own or of a reverse zone.
+        // A name above an address that has a name exists, with no data: answering "no such name"
+        // there would say nothing exists below it. The same goes for a name above a written PTR, of
+        // the resolver's own or of a reverse zone.
         let lower = asked.to_lowercase();
         let mut written = self.own.keys().chain(
             self.zones
@@ -520,17 +517,17 @@ impl View {
         })
     }
 
-    /// Answers a query, as far as the resolver can by itself. `allowed` is whether the client
-    /// is one the resolver answers.
+    /// Answers a query as far as the resolver can by itself. `allowed` is whether the resolver
+    /// answers this client.
     ///
-    /// A message that is itself a response is FORMERR here, but the caller drops it before:
+    /// A message that is itself a response would be FORMERR here, but the caller drops it first:
     /// answering one could start a loop between two servers.
     pub fn answer(&self, query: &Message, allowed: bool, now: Instant) -> Step {
         if query.metadata.message_type != MessageType::Query || query.queries.len() != 1 {
             return done(base(query, ResponseCode::FormErr), Kind::Refused);
         }
         if query.metadata.op_code != OpCode::Query {
-            // An update is taken before this, of a key: one that comes here is of none.
+            // Updates are handled before this, by their key; one that gets here has no key.
             let code = if query.metadata.op_code == OpCode::Update {
                 ResponseCode::Refused
             } else {
@@ -558,43 +555,36 @@ impl View {
         let mut current = question.name().clone();
         loop {
             let Some(found) = self.data_at(&current, kind, now) else {
-                // Only the name asked is a reverse name answered here: a CNAME to one that is
-                // not written is asked upstream, and a target there can be written as a PTR.
+                // Only the name asked is answered here as a reverse name: a CNAME to an unwritten
+                // one is asked upstream, where the target may be a written PTR.
                 if reply.answers.is_empty()
                     && let Some(reversed) = self.reverse(query, &current, kind, now)
                 {
                     return Step::Reply(reversed);
                 }
-                // Not the resolver's: the name asked, or what the local CNAMEs led to. One of
-                // a blocklist is answered as blocked, after the CNAMEs, and not asked.
-                if self.blocked(&current) {
-                    let block = self
-                        .block
-                        .as_ref()
-                        .map(|block| (block.answer, block.ttl))
-                        .unwrap_or_default();
-                    reply.authorities.push(soa(&current, block.1));
-                    match (block.0, kind) {
-                        (BlockedAnswer::NxDomain, _) => {
-                            reply.metadata.response_code = ResponseCode::NXDomain
+                // Not the resolver's: the name asked, or where the local CNAMEs led. A blocklisted
+                // one is answered as blocked, after the CNAMEs, and not asked upstream.
+                if let Some(block) = &self.block
+                    && self.blocked(&current)
+                {
+                    let unspecified = match (block.answer, kind) {
+                        (BlockedAnswer::Null, RecordType::A) => {
+                            Some(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
                         }
-                        (BlockedAnswer::Null, RecordType::A) => reply.answers.push(address(
-                            &current,
-                            block.1,
-                            IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
-                        )),
-                        (BlockedAnswer::Null, RecordType::AAAA) => reply.answers.push(address(
-                            &current,
-                            block.1,
-                            IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
-                        )),
-                        (BlockedAnswer::Null, _) => {}
-                    }
-                    if !reply.authorities.is_empty()
-                        && reply.metadata.response_code == ResponseCode::NoError
-                        && matches!(kind, RecordType::A | RecordType::AAAA)
-                    {
-                        reply.authorities.clear();
+                        (BlockedAnswer::Null, RecordType::AAAA) => {
+                            Some(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED))
+                        }
+                        _ => None,
+                    };
+                    match unspecified {
+                        Some(ip) => reply.answers.push(address(&current, block.ttl, ip)),
+                        // No such name, or no data: with an SOA, for how long it is cached.
+                        None => {
+                            if block.answer == BlockedAnswer::NxDomain {
+                                reply.metadata.response_code = ResponseCode::NXDomain;
+                            }
+                            reply.authorities.push(soa(&current, block.ttl));
+                        }
                     }
                     return done(reply, Kind::Blocked);
                 }
@@ -757,7 +747,7 @@ mod tests {
         query
     }
 
-    /// A reply in a line: its code, its answers, and what its authority has.
+    /// A reply on one line: its code, its answers, and its authority section.
     fn told(step: Step) -> String {
         let reply = match step {
             Step::Reply(reply) => reply,
@@ -936,7 +926,7 @@ mod tests {
             "ServFail aa ServFail [] []"
         );
 
-        // What upstream answers is put after the CNAME, and none is a failure.
+        // Upstream's answer goes after the CNAME; no answer is a failure.
         let now = Instant::now();
         let Step::Ask(pending) =
             view(now).answer(&query("out.lan.example.com.", RecordType::A), true, now)
@@ -996,7 +986,7 @@ mod tests {
             ask(&rev("192.168.1.5"), RecordType::TXT),
             "NoData aa NoError [] [SOA 5.1.168.192.in-addr.arpa.]"
         );
-        // The address that is over has no name: of a private network, there is none.
+        // The expired address has no name: in a private network, none exists.
         assert_eq!(
             ask(&rev("192.168.1.99"), RecordType::PTR),
             "NoData aa NXDomain [] [SOA 168.192.in-addr.arpa.]"
@@ -1028,7 +1018,7 @@ mod tests {
             "any other address is asked upstream"
         );
 
-        // Asked upstream instead, where the servers are of the network.
+        // Asked upstream instead, since the servers are on the network.
         let now = Instant::now();
         let mut forwards = view(now);
         forwards.private_reverse = PrivateReverse::Forward;
@@ -1072,10 +1062,10 @@ mod tests {
             panic!()
         };
         let back = Message::from_vec(&wire(&reply.message, None)).unwrap();
-        // The code of a version that is not known: 16, with its high bits in the EDNS.
+        // The code for an unknown version: 16, with its high bits in the EDNS.
         assert_eq!(u16::from(back.metadata.response_code), 16);
         assert!(back.edns.is_some());
-        // A client it does not answer is refused, whatever version it asks with.
+        // A client the resolver doesn't answer is refused, whatever version it asks with.
         assert_eq!(
             told(view.answer(&versioned, false, now)),
             "Refused Refused [] []"
@@ -1140,8 +1130,8 @@ mod tests {
             ask("example.org.", RecordType::A),
             "ask example.org. A after []"
         );
-        // The reverse zone of a private network that is forwarded is not answered here, and
-        // the rest of the network's still is.
+        // A forwarded reverse zone of a private network isn't answered here, but the rest of the
+        // network still is.
         assert_eq!(
             ask("9.7.168.192.in-addr.arpa.", RecordType::PTR),
             "ask 9.7.168.192.in-addr.arpa. PTR of domain 2 after []"
@@ -1288,8 +1278,8 @@ mod tests {
         assert!(reply.edns.is_none());
     }
 
-    /// The view of the tests, with more: a wildcard over an empty name between, several
-    /// names of one address, a PTR written, and more of the zone's sets.
+    /// The tests' view, plus: a wildcard over an empty name in between, several names for one
+    /// address, a written PTR, and more of the zone's sets.
     fn fuller(now: Instant) -> View {
         let mut view = view(now);
         let origin = name("lan.example.com.");
@@ -1408,7 +1398,7 @@ mod tests {
             "RA, as every reply"
         );
 
-        // One TTL for the set, the soonest of its addresses; of ANY, of all of them.
+        // One TTL per set, the soonest of its addresses' ends; for ANY, of all of them.
         let ttls = |kind: RecordType| -> Vec<u32> {
             let Step::Reply(reply) = view.answer(&query("mixed.lan.example.com.", kind), true, now)
             else {
@@ -1450,7 +1440,7 @@ mod tests {
             ask_fuller("below.given.wild.lan.example.com.", RecordType::A),
             "ask below.given.wild.lan.example.com. A after []"
         );
-        // Its addresses gone, the wildcard is for the names below it again.
+        // With its addresses gone, the wildcard covers the names below it again.
         let now = Instant::now();
         let mut view = fuller(now);
         view.zones[0]
@@ -1464,7 +1454,8 @@ mod tests {
             )),
             "Local aa NoError [below.given.wild.lan.example.com. 60 A 192.168.1.40] []"
         );
-        // A name given in a zone, but of a deeper one: neither it nor its reverse is answered.
+        // A name given in a zone but belonging to a deeper one: neither it nor its reverse is
+        // answered.
         let rev = |ip: &str| reverse::name_of(ip.parse().unwrap()).to_ascii();
         assert_eq!(
             ask_fuller("pc.lab.lan.example.com.", RecordType::A),
@@ -1474,7 +1465,7 @@ mod tests {
             ask_fuller(&rev("192.168.1.64"), RecordType::PTR),
             "NoData aa NXDomain [] [SOA 168.192.in-addr.arpa.]"
         );
-        // The same of a record written in a zone, of a deeper one.
+        // The same for a record written in a zone but belonging to a deeper one.
         assert_eq!(
             ask_fuller("pc2.lab.lan.example.com.", RecordType::A),
             "ask pc2.lab.lan.example.com. A after []"
@@ -1672,7 +1663,7 @@ mod tests {
         assert_eq!(ttls, [60, 200], "the CNAME whole, the target counting down");
     }
 
-    /// Bytes as a fuzzer makes them, the same at each run: a xorshift of a fixed seed.
+    /// Fuzzer-style bytes, the same at each run: a xorshift with a fixed seed.
     struct Fuzz(u64);
 
     impl Fuzz {
@@ -1687,7 +1678,8 @@ mod tests {
             (self.0 % bound as u64) as usize
         }
 
-        /// A message's bytes with some flipped, cut short or grown, or bytes of no message.
+        /// A message's bytes with some flipped, truncated or extended, or bytes that are no
+        /// message.
         fn mutate(&mut self, seed: &[u8]) -> Vec<u8> {
             let mut bytes = seed.to_vec();
             match self.below(4) {
@@ -1751,8 +1743,8 @@ mod tests {
 
     #[test]
     fn a_mapped_address_or_a_class_other_than_in_is_asked_upstream_without_local_data() {
-        // nas has 192.168.1.5; its IPv4-mapped IPv6 address is no address a name has, and is
-        // in no zone of the private reverse.
+        // nas has 192.168.1.5; its IPv4-mapped IPv6 address belongs to no name, and is in no
+        // private reverse zone.
         let mapped = reverse::name_of("::ffff:192.168.1.5".parse().unwrap());
         assert_eq!(
             ask(&mapped.to_string(), RecordType::PTR),

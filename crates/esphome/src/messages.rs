@@ -1,9 +1,9 @@
-//! The messages of ESPHome's native API that a device like this one takes and sends, as its
-//! `api.proto` has them: written as types, so that no build needs the compiler of protobuf.
+//! The ESPHome native API messages this device receives and sends, as defined in `api.proto`.
+//! They are written by hand as types, so the build doesn't need the protobuf compiler.
 
 use prost::Message;
 
-/// The number of each message's type, which a frame has before the message.
+/// The type number of each message, which a frame carries before the message.
 pub mod id {
     pub const HELLO_REQUEST: u32 = 1;
     pub const HELLO_RESPONSE: u32 = 2;
@@ -33,7 +33,7 @@ pub mod id {
     pub const NOISE_ENCRYPTION_SET_KEY_RESPONSE: u32 = 125;
 }
 
-/// The category of an entity that tells of the device itself, and not of what it is for.
+/// The category of an entity about the device itself rather than what it is for.
 pub const DIAGNOSTIC: i32 = 2;
 
 #[derive(Clone, PartialEq, Message)]
@@ -90,12 +90,12 @@ pub struct DeviceInfoResponse {
     pub api_encryption_supported: bool,
     #[prost(message, repeated, tag = "20")]
     pub devices: Vec<SubDeviceInfo>,
-    /// Whether the device waits for its client to give it its key.
+    /// Whether the device is waiting for the client to provide its key.
     #[prost(bool, tag = "26")]
     pub api_encryption_provisionable: bool,
 }
 
-/// A sub-device, as the device's information lists it.
+/// A sub-device, as listed in the device information.
 #[derive(Clone, PartialEq, Message)]
 pub struct SubDeviceInfo {
     #[prost(uint32, tag = "1")]
@@ -227,7 +227,7 @@ pub struct TextSensorState {
     pub device_id: u32,
 }
 
-/// What the device asks Home Assistant to send: the state of an entity, or of its attribute.
+/// A request for Home Assistant to send the state of an entity, or of one of its attributes.
 #[derive(Clone, PartialEq, Message)]
 pub struct SubscribeHomeAssistantState {
     #[prost(string, tag = "1")]
@@ -266,7 +266,7 @@ pub struct NoiseEncryptionSetKeyResponse {
     pub success: bool,
 }
 
-/// A message with no field, as a request to list the entities is.
+/// A message with no fields, such as a request to list the entities.
 #[derive(Clone, PartialEq, Message)]
 pub struct Empty {}
 
@@ -283,8 +283,8 @@ mod tests {
             .collect()
     }
 
-    /// The bytes of the messages the device writes are those of `api.proto`'s fields: a
-    /// number that slips shows here, without Home Assistant's library.
+    /// The device's messages encode `api.proto`'s field numbers: a wrong number shows up here,
+    /// without needing Home Assistant's library.
     #[test]
     fn a_message_is_written_with_the_numbers_of_its_fields() {
         let key = 0x0403_0201;
@@ -409,7 +409,7 @@ mod tests {
             device_id: 0,
         };
         assert_eq!(hex(&on), "0d01020304".to_string() + "1001");
-        // A state of a sub-device's entity names it, field 4.
+        // The state of a sub-device's entity names the sub-device, in field 4.
         assert_eq!(
             hex(&BinarySensorState { device_id: 5, ..on }),
             "0d01020304".to_string() + "1001" + "2005"

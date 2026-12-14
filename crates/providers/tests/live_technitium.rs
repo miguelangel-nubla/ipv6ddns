@@ -1,6 +1,6 @@
-//! The Technitium provider against a real Technitium DNS Server, which
-//! `tools/live-providers.sh` starts in a container. Without the settings in the
-//! environment, there is no server, and the test does nothing.
+//! The Technitium provider against a real Technitium DNS Server, which `tools/live-providers.sh`
+//! starts in a container. Without the settings in the environment, there is no server and the test
+//! does nothing.
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
@@ -11,7 +11,7 @@ use providers::{Http, Provider, Values};
 use serde_json::Value;
 use values::Fqdn;
 
-/// The settings of the zone, as JSON: `url`, `token`, `zone` and `ttl`.
+/// The zone's settings, as JSON: `url`, `token`, `zone` and `ttl`.
 const SETTINGS: &str = "IPV6DDNS_LIVE_TECHNITIUM";
 
 struct Server {
@@ -21,7 +21,7 @@ struct Server {
 }
 
 impl Server {
-    /// Asks the server's API, as an administrator would by hand.
+    /// Calls the server's API, as an administrator would by hand.
     async fn api(&self, action: &str, domain: &str, more: &[(&str, &str)]) -> Value {
         let url = format!("{}/api/zones/records/{action}", self.url);
         let query = [
@@ -43,7 +43,8 @@ impl Server {
         answer
     }
 
-    /// The records of the name the server has, as `TYPE value ttl`, with ` disabled` after one that is.
+    /// The server's records for the name, as `TYPE value ttl`, with ` disabled` after disabled
+    /// ones.
     async fn records(&self, domain: &str) -> Vec<String> {
         let answer = self.api("get", domain, &[]).await;
         let mut records: Vec<String> = answer["response"]["records"]
@@ -101,7 +102,7 @@ async fn it_keeps_a_name_at_a_real_server() {
     let other = format!("extra.{}", server.zone);
     assert_eq!(technitium.zone().await.unwrap().as_str(), server.zone);
 
-    // What was there before, which is none of an update's: another name, and another type.
+    // Records that were already there and aren't the update's: another name, and another type.
     server
         .api(
             "add",
@@ -140,7 +141,7 @@ async fn it_keeps_a_name_at_a_real_server() {
         ["A 192.0.2.1 300", "AAAA 2001:db8:1::1 300", "TXT keep 300"]
     );
 
-    // Someone disables a record, and gives another its own TTL: both are put right.
+    // Someone disables a record and gives another its own TTL: both are fixed.
     server
         .api(
             "update",
@@ -167,7 +168,7 @@ async fn it_keeps_a_name_at_a_real_server() {
         ["A 192.0.2.1 300", "AAAA 2001:db8:1::1 300", "TXT keep 300"]
     );
 
-    // The zone itself, and a wildcard.
+    // The zone apex, and a wildcard.
     let zone: Fqdn = server.zone.parse().unwrap();
     technitium
         .set(&zone, &addresses(&["2001:db8::2"]))
@@ -189,12 +190,12 @@ async fn it_keeps_a_name_at_a_real_server() {
         ["AAAA 2001:db8::3 300"]
     );
 
-    // None removes the addresses, and leaves the rest.
+    // No addresses removes the address records and leaves the rest.
     technitium.set(&name, &addresses(&[])).await.unwrap();
     assert_eq!(server.records(name.as_str()).await, ["TXT keep 300"]);
     assert_eq!(server.records(&other).await, ["AAAA 2001:db8::f 300"]);
 
-    // A token the server refuses, said in its words, without the token.
+    // A token the server refuses: the error has the server's words, without the token.
     let mut wrong = json;
     wrong["token"] = "not-the-token".into();
     let refused =

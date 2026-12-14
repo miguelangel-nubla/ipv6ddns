@@ -1,6 +1,6 @@
-//! The JSON schema of the configuration, made of its types: each section's is derived from the
-//! type serde reads it with, and its descriptions are the types' doc comments. The pages of the
-//! reference are made of it, by `cargo xtask reference`.
+//! The JSON schema of the configuration, built from its types: each section's schema is derived
+//! from the type serde reads it into, with the types' doc comments as descriptions. The reference
+//! pages are generated from it by `cargo xtask reference`.
 
 use std::borrow::Cow;
 
@@ -12,7 +12,7 @@ use crate::filter::{
 };
 use crate::names::NameSpec;
 
-/// A key that takes one value, or a list of them: one needs no dash.
+/// A key that takes one value or a list: a single value needs no dash.
 pub(crate) fn one_or_many<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
     let one = generator.subschema_for::<T>();
     json_schema!({
@@ -47,7 +47,7 @@ impl JsonSchema for KindRule {
             .flat_map(|(name, _)| [(*name).to_string(), format!("!{name}")])
             .collect();
         json_schema!({
-            "description": "A kind of address, or with `!` before it, a kind it is not.",
+            "description": "A kind of address, or `!` and a kind it must not be.",
             "enum": kinds
         })
     }
@@ -64,7 +64,7 @@ impl JsonSchema for MacTypeRule {
             .flat_map(|(name, _)| [(*name).to_string(), format!("!{name}")])
             .collect();
         json_schema!({
-            "description": "A kind of MAC, or with `!` before it, a kind it is not.",
+            "description": "A kind of MAC, or `!` and a kind it must not be.",
             "enum": kinds
         })
     }
@@ -77,7 +77,7 @@ impl JsonSchema for MacPattern {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A MAC, as `00:11:22:33:44:55`, or a MAC and a mask, as `00:11:22:00:00:00/ff:ff:ff:00:00:00`.",
+            "description": "A MAC, such as `00:11:22:33:44:55`, or a MAC and a mask, such as `00:11:22:00:00:00/ff:ff:ff:00:00:00`.",
             "type": "string",
             "pattern": "^[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5}(/[0-9A-Fa-f]{2}([:-][0-9A-Fa-f]{2}){5})?$"
         })
@@ -91,7 +91,7 @@ impl JsonSchema for ServiceType {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A type of DNS-SD service, as `_esphomelib._tcp`.",
+            "description": "A DNS-SD service type, such as `_esphomelib._tcp`.",
             "type": "string",
             "pattern": "^_[A-Za-z0-9-]{1,15}\\._(tcp|udp|TCP|UDP)(\\.local)?\\.?$"
         })
@@ -105,7 +105,7 @@ impl JsonSchema for InstancePattern {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A pattern of a service's instance's name, whatever its case: `*` for any characters, `?` for one.",
+            "description": "A pattern for a service's instance name, in any case: `*` matches any characters, `?` one.",
             "type": "string",
             "minLength": 1,
             "maxLength": 63
@@ -150,7 +150,7 @@ impl JsonSchema for MaskedAddress {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "An address and a mask, of one family, as `::1/::ffff:ffff:ffff:ffff`.",
+            "description": "An address and a mask of the same family, such as `::1/::ffff:ffff:ffff:ffff`.",
             "type": "string",
             "pattern": "/"
         })
@@ -164,7 +164,7 @@ impl JsonSchema for NameSpec {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A name of the zone, as `nas` or `nas.example.com`, `@` for the zone itself, or a template of `{hostname}`, `{mac}` and `{n}`.",
+            "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{mac}` and `{n}`.",
             "type": "string"
         })
     }
@@ -257,7 +257,7 @@ pub fn schema() -> serde_json::Value {
     })
 }
 
-/// A map of names of your choice, each one of these.
+/// A map from names of your choice to values of this type.
 fn by_name(each: Schema) -> Schema {
     json_schema!({
         "type": "object",
@@ -265,8 +265,8 @@ fn by_name(each: Schema) -> Schema {
     })
 }
 
-/// One type of a part picked by a key, as a zone by its `provider`: the key, with that type's
-/// name, the keys every type takes, and the type's own settings, in one object.
+/// One variant of a part chosen by a key, such as a zone by its `provider`: the key with the
+/// variant's name, the keys every variant takes, and the variant's own settings, in one object.
 fn merged(
     generator: &SchemaGenerator,
     key: &str,
@@ -304,7 +304,7 @@ fn merged(
     object
 }
 
-/// The schema a reference points to, of the generator's definitions, or the schema itself.
+/// The schema a `$ref` points to in the generator's definitions, or the schema itself.
 fn resolved<'a>(generator: &'a SchemaGenerator, schema: &'a Schema) -> &'a serde_json::Value {
     let value = schema.as_value();
     match value

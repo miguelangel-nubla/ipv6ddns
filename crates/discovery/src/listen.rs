@@ -1,5 +1,5 @@
-//! What the hosts say of themselves to others, which the discovery only hears: their names
-//! and addresses to a DHCP server, and what a device announces over LLDP.
+//! What hosts say about themselves to others, which the discovery only overhears: their names and
+//! addresses to a DHCP server, and what a device announces over LLDP.
 
 use std::net::IpAddr;
 
@@ -12,8 +12,8 @@ fn valid(mac: Mac, link: &Link) -> bool {
     !mac.is_multicast() && !mac.is_zero() && mac != link.mac
 }
 
-/// A DHCP server's answer heard, for the guard: from the frame's MAC, which a relay's answer
-/// is of the relay's.
+/// A DHCP server answer heard, for the guard: from the frame's MAC, which for a relayed answer is
+/// the relay's.
 fn server_heard(server: dhcp::Server, frame_from: Mac, link: &Link) -> Vec<Event> {
     if !valid(frame_from, link) {
         return Vec::new();
@@ -26,12 +26,12 @@ fn server_heard(server: dhcp::Server, frame_from: Mac, link: &Link) -> Vec<Event
     })]
 }
 
-/// What a host's message to a DHCP server over IPv4 tells, from a frame sent by `frame_from`.
+/// What a host's IPv4 message to a DHCP server tells, from a frame sent by `frame_from`.
 ///
-/// Any host can write another's MAC in a message, and none but its own in the frame: a message
-/// that names another MAC than the frame's is a lie, or was passed on by a bridge that rewrote
-/// it, and is not read. The address is the host's word: the table takes it as a hint, which
-/// counts once that MAC is seen with it.
+/// Any host can write another's MAC in the message, but only its own in the frame: a message naming
+/// a MAC other than the frame's is a lie, or was forwarded by a bridge that rewrote it, and is
+/// ignored. The address is the host's claim: the table takes it as a hint, which counts once that
+/// MAC is seen with it.
 pub fn dhcp4(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
     if let Some(server) = dhcp::server4(packet) {
         return server_heard(server, frame_from, link);
@@ -71,8 +71,8 @@ pub fn dhcp4(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
     events
 }
 
-/// What a host's message to the DHCP servers over IPv6 tells: its name, which is that of the
-/// address it sent from when the frame's MAC has it.
+/// What a host's IPv6 message to the DHCP servers tells: its name, which belongs to the address it
+/// sent from when the frame's MAC has that address.
 pub fn dhcp6(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
     if let Some(server) = dhcp::server6(packet) {
         return server_heard(server, frame_from, link);
@@ -110,13 +110,13 @@ pub fn dhcp6(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
     ]
 }
 
-/// What an LLDP frame tells: the name of the device at the frame's MAC, and the addresses it
-/// says it is managed at, each a hint for that MAC.
+/// What an LLDP frame tells: the name of the device at the frame's MAC, and the management
+/// addresses it gives, each a hint for that MAC.
 ///
-/// The name is also of the chassis's own MAC, when the frame tells one, as a switch whose ports
-/// each have theirs sends from a port's. That MAC is the frame's word alone, so it is named only
-/// when it is of the maker of the frame's, as a chassis's ports are: a host can't name any other
-/// of the link by writing its MAC there.
+/// The name also goes to the chassis MAC, when the frame gives one, since a switch whose ports each
+/// have their own MAC sends from a port's. That MAC is only the frame's claim, so it is named only
+/// when it has the same maker as the frame's MAC, as a chassis's ports do: a host can't name any
+/// other host on the link by writing its MAC there.
 pub fn lldp(frame: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
     let Some(neighbor) = lldp::parse(frame) else {
         return Vec::new();
@@ -184,24 +184,24 @@ mod worker {
 
     const ETHERTYPE_IPV4: u16 = 0x0800;
     const ETHERTYPE_IPV6: u16 = 0x86dd;
-    /// The group of every DHCP server and relay of a link.
+    /// The all-DHCP-servers-and-relays group of a link.
     const DHCP_SERVERS: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 2);
 
-    /// What reads a frame of one of the protocols.
+    /// What reads one protocol's frames.
     type Reader = fn(&[u8], crate::Mac, &Link) -> Vec<crate::Event>;
 
-    /// When the DHCP servers are asked after the start, or after a new interface comes: three
-    /// times within the guard's learning, as a question or its answer can be lost, or the
+    /// When the DHCP servers are queried after the start, or after a new interface appears: three
+    /// times within the guard's learning period, since a question or its answer can be lost, or the
     /// interface may have no address yet.
     const ASK_SOON: [Duration; 3] = [
         Duration::from_secs(5),
         Duration::from_secs(2 * 60),
         Duration::from_secs(8 * 60),
     ];
-    /// How often the DHCP servers are asked after: a server that came since answers.
+    /// How often the DHCP servers are queried afterwards: a server that appeared since answers.
     const ASK_EVERY: Duration = Duration::from_secs(60 * 60);
 
-    /// Which DHCP servers are asked to answer, for the guard to hear each of them.
+    /// Which DHCP servers are asked to answer, so the guard hears each of them.
     #[derive(Clone, Copy, Debug, Default)]
     pub(crate) struct Ask {
         pub(crate) v4: bool,
@@ -213,8 +213,8 @@ mod worker {
         dhcp4: PacketSocket,
         dhcp6: PacketSocket,
         lldp: PacketSocket,
-        /// In the group of the DHCP servers on each interface, and never read: an interface
-        /// takes the frames of a group only while something of the machine is in it.
+        /// Joined to the DHCP server group on each interface, and never read: an interface accepts
+        /// a group's frames only while something on the machine is in it.
         servers: Option<LinkUdp>,
     }
 
@@ -229,11 +229,11 @@ mod worker {
             })
         }
 
-        /// Hears the interfaces of `links`, and the groups on those it did not hear yet.
+        /// Listens on the interfaces in `links`, and joins the groups on those not yet joined.
         fn follow(&self, links: &[Link], joined: &mut HashSet<u32>) {
             for socket in [&self.dhcp4, &self.dhcp6, &self.lldp] {
                 for (on, error) in socket.follow(links) {
-                    debug!(%error, %on, "discovery: DHCP and LLDP can't be heard on {on}");
+                    debug!(%error, %on, "discovery: can't listen to DHCP and LLDP on {on}");
                 }
             }
             joined.retain(|index| links.iter().any(|link| link.index == *index));
@@ -252,21 +252,21 @@ mod worker {
                         joined.insert(link.index);
                     }
                     Err(error) => {
-                        debug!(%error, on = %link.interface, "discovery: the groups of LLDP and DHCP can't be heard");
+                        debug!(%error, on = %link.interface, "discovery: can't join the LLDP and DHCP groups");
                     }
                 }
             }
         }
     }
 
-    /// Asks the DHCP servers of each link to answer, as `ask` says.
+    /// Asks each link's DHCP servers to answer, as `ask` says.
     async fn ask_servers(
         sockets: &Sockets,
         links: &[Link],
         ask: Ask,
         traffic: &crate::traffic::Traffic,
     ) {
-        // A new number each time, as a host's.
+        // A new transaction ID each time, like a host.
         let xid = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.subsec_nanos());
@@ -281,7 +281,7 @@ mod worker {
                 {
                     Ok(()) => traffic.sent(Some(&link.interface), Protocol::Dhcp),
                     Err(error) => {
-                        debug!(%error, on = %link.interface, "discovery: the DHCP servers can't be asked")
+                        debug!(%error, on = %link.interface, "discovery: can't query the DHCP servers")
                     }
                 }
             }
@@ -301,15 +301,15 @@ mod worker {
                 {
                     Ok(()) => traffic.sent(Some(&link.interface), Protocol::Dhcp),
                     Err(error) => {
-                        debug!(%error, on = %link.interface, "discovery: the DHCPv6 servers can't be asked")
+                        debug!(%error, on = %link.interface, "discovery: can't query the DHCPv6 servers")
                     }
                 }
             }
         }
     }
 
-    /// Hears DHCP and LLDP on the interfaces `links` has, and asks the DHCP servers as `ask`
-    /// says, until `stop`.
+    /// Listens for DHCP and LLDP on the interfaces in `links`, and queries the DHCP servers as
+    /// `ask` says, until `stop`.
     pub(crate) async fn run(
         sockets: Sockets,
         mut links: watch::Receiver<Arc<Vec<Link>>>,
@@ -318,11 +318,11 @@ mod worker {
         ask: Ask,
         stop: CancellationToken,
     ) {
-        // The interfaces whose groups are heard.
+        // The interfaces being listened on.
         let mut joined: HashSet<u32> = HashSet::new();
         sockets.follow(&links.borrow(), &mut joined);
         let asking = ask.v4 || ask.v6;
-        // The times to ask, of the start and of each interface that came since.
+        // When to query, from the start and from each interface that appeared since.
         let start = tokio::time::Instant::now();
         let mut asks: Vec<tokio::time::Instant> =
             ASK_SOON.iter().map(|after| start + *after).collect();
@@ -347,7 +347,7 @@ mod worker {
                     }
                     let current = Arc::clone(&links.borrow_and_update());
                     sockets.follow(&current, &mut joined);
-                    // A new interface is asked soon, as at the start: its servers are learned.
+                    // A new interface is queried soon, as at the start: its servers are learned.
                     if current.iter().any(|link| known.insert(link.index)) {
                         let now = tokio::time::Instant::now();
                         asks.push(next_ask);
@@ -370,7 +370,7 @@ mod worker {
                     }
                 }
                 Err(error) => {
-                    warn!(%error, "discovery: reading DHCP or LLDP failed: it is tried again in a second");
+                    warn!(%error, "discovery: reading DHCP or LLDP failed: retrying in a second");
                     sleep(Duration::from_secs(1)).await;
                 }
             }
@@ -475,7 +475,7 @@ mod tests {
 
     #[test]
     fn an_lldp_frame_from_a_port_names_its_chassis_too_of_the_same_maker() {
-        // The frame's chassis is 02:00:00:00:00:07; a port of it sends from another MAC.
+        // The frame's chassis is 02:00:00:00:00:07; one of its ports sends from another MAC.
         let bytes = frame("switch-1", 120, &[]);
         assert_eq!(
             told(lldp(&bytes, mac(20), &link())),

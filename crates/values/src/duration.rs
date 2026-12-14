@@ -1,4 +1,4 @@
-//! A length of time, as a configuration writes it.
+//! A length of time, as written in a configuration.
 
 use std::fmt;
 use std::time::Duration;
@@ -17,28 +17,28 @@ impl From<Span> for Duration {
     }
 }
 
-const WRITE: &str = "write a time as 90s, 5m, 1h30m or 2d, or as a number of seconds";
+const WRITE: &str = "write a duration such as 90s, 5m, 1h30m or 2d, or a number of seconds";
 
-/// Reads a length of time: numbers each with a unit, `ms`, `s`, `m`, `h` or `d`, one after the
-/// other; or a number alone, of seconds.
+/// Reads a length of time: one or more numbers, each with a unit (`ms`, `s`, `m`, `h` or `d`),
+/// or a bare number of seconds.
 pub fn parse_duration(text: &str) -> Result<Duration, String> {
     let text = text.trim();
     if text.is_empty() {
-        return Err(format!("the time is empty: {WRITE}"));
+        return Err(format!("the duration is empty: {WRITE}"));
     }
     if let Ok(seconds) = text.parse::<u64>() {
-        return of_seconds(seconds).ok_or_else(|| format!("{text:?} is too long a time: {WRITE}"));
+        return of_seconds(seconds).ok_or_else(|| format!("{text:?} is too long: {WRITE}"));
     }
     let mut total = Duration::ZERO;
     let mut rest = text;
     while !rest.is_empty() {
         let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
         if digits == 0 {
-            return Err(format!("{text:?} is not a time: {WRITE}"));
+            return Err(format!("{text:?} is not a duration: {WRITE}"));
         }
         let number: u64 = rest[..digits]
             .parse()
-            .map_err(|_| format!("{text:?} is too long a time: {WRITE}"))?;
+            .map_err(|_| format!("{text:?} is too long: {WRITE}"))?;
         rest = &rest[digits..];
         let letters = rest.len()
             - rest
@@ -48,7 +48,7 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
             number
                 .checked_mul(each)
                 .map(Duration::from_secs)
-                .ok_or_else(|| format!("{text:?} is too long a time: {WRITE}"))
+                .ok_or_else(|| format!("{text:?} is too long: {WRITE}"))
         };
         let part = match &rest[..letters] {
             "ms" => Duration::from_millis(number),
@@ -59,23 +59,23 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
             "" => return Err(format!("{text:?} has a number without a unit: {WRITE}")),
             unit => {
                 return Err(format!(
-                    "{text:?} has the unit {unit:?}, which is none of ms, s, m, h and d: {WRITE}"
+                    "{text:?} has the unit {unit:?}, which isn't one of ms, s, m, h and d: {WRITE}"
                 ));
             }
         };
         total = total
             .checked_add(part)
-            .ok_or_else(|| format!("{text:?} is too long a time: {WRITE}"))?;
+            .ok_or_else(|| format!("{text:?} is too long: {WRITE}"))?;
         rest = &rest[letters..];
     }
     if total > LONGEST {
-        return Err(format!("{text:?} is too long a time: {WRITE}"));
+        return Err(format!("{text:?} is too long: {WRITE}"));
     }
     Ok(total)
 }
 
-/// The longest time taken, ten years: more than any setting needs, and far from what a clock
-/// adds without overflow.
+/// The longest time accepted, ten years: more than any setting needs, and far below what a
+/// clock can add without overflowing.
 const LONGEST: Duration = Duration::from_secs(10 * 365 * 86400);
 
 fn of_seconds(seconds: u64) -> Option<Duration> {
@@ -90,7 +90,7 @@ impl<'de> Deserialize<'de> for Span {
             type Value = Span;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a time, as 90s, 5m, 1h30m or 2d, or a number of seconds")
+                f.write_str("a duration, such as 90s, 5m, 1h30m or 2d, or a number of seconds")
             }
 
             fn visit_str<E: de::Error>(self, text: &str) -> Result<Span, E> {
@@ -100,12 +100,12 @@ impl<'de> Deserialize<'de> for Span {
             fn visit_u64<E: de::Error>(self, seconds: u64) -> Result<Span, E> {
                 of_seconds(seconds)
                     .map(Span)
-                    .ok_or_else(|| E::custom(format!("{seconds} is too long a time: {WRITE}")))
+                    .ok_or_else(|| E::custom(format!("{seconds} is too long: {WRITE}")))
             }
 
             fn visit_i64<E: de::Error>(self, seconds: i64) -> Result<Span, E> {
                 let seconds = u64::try_from(seconds)
-                    .map_err(|_| E::custom(format!("{seconds} is less than no time: {WRITE}")))?;
+                    .map_err(|_| E::custom(format!("{seconds} is negative: {WRITE}")))?;
                 self.visit_u64(seconds)
             }
 
@@ -170,7 +170,7 @@ mod tests {
             assert!(error.contains("90s, 5m, 1h30m or 2d"), "{text:?}: {error}");
         }
         assert!(parse_duration("5min").unwrap_err().contains("\"min\""));
-        // Ten years at the most: a clock can't have a time of 2^63 seconds added to it.
+        // Ten years at most: a clock can't add 2^63 seconds.
         assert_eq!(parse_duration("3650d").unwrap(), LONGEST);
         assert!(serde_json::from_str::<Span>("18446744073709551615").is_err());
         assert!(serde_json::from_str::<Span>("1e14").is_err());
@@ -192,7 +192,7 @@ mod tests {
         );
         assert!(serde_json::from_str::<Span>("-1").is_err());
         assert!(serde_json::from_str::<Span>("1.5").is_err());
-        // Too large for a time, or below zero: refused, not wrapped.
+        // Too large, or negative: refused, not wrapped.
         for number in ["1e300", "1e15", "-1e12", "18446744073709551616"] {
             assert!(serde_json::from_str::<Span>(number).is_err(), "{number}");
         }
@@ -200,7 +200,7 @@ mod tests {
             serde_json::from_str::<Span>("true")
                 .unwrap_err()
                 .to_string()
-                .contains("a time, as 90s")
+                .contains("a duration, such as 90s")
         );
     }
 }

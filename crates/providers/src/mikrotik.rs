@@ -1,5 +1,4 @@
-//! A MikroTik router, by its API: the names are the static records of its DNS, which have
-//! no zone.
+//! A MikroTik router, through its API. The names are static records of its DNS, which have no zone.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -16,32 +15,32 @@ use crate::records::verify_on;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
 const DEFAULT_TTL: u64 = 300;
-/// How long an update may take, with the connection and the login: a router that says
-/// nothing is not waited for.
+/// How long an update may take, including connecting and logging in, so an unresponsive router
+/// isn't waited on forever.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A MikroTik router, by its API: the names are the static records of its DNS, which have no zone.
+/// A MikroTik router, through its API. The names are static records of its DNS, which have no zone.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The router: a name or an address, with a port or without. The API's port is 8728, or
-    /// 8729 with TLS.
+    /// The router's name or address, with an optional port. The API's port is 8728, or 8729 with
+    /// TLS.
     pub address: String,
-    /// A user of a group with the policies `read`, `write` and `api`.
+    /// A user in a group with the `read`, `write` and `api` policies.
     pub username: String,
     /// The user's password.
     pub password: Secret,
-    /// Whether the API is spoken over TLS: the service `api-ssl` of the router.
+    /// Whether to use the API over TLS: the router's `api-ssl` service.
     #[serde(default)]
     pub tls: bool,
-    /// The SHA-256 fingerprint of the router's certificate: no other is spoken with. Without
-    /// it the certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of the router's certificate: only that certificate is accepted.
+    /// Without it, the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
-    /// The zone the names are of, as `lan`: RouterOS has none, so it only completes a name
-    /// written without it.
+    /// The domain the names are in, such as `lan`. RouterOS has no zones: this only completes names
+    /// written without a domain.
     pub zone: Fqdn,
-    /// The TTL of the records: five minutes without it.
+    /// The TTL of the records. Default: five minutes.
     #[serde(default)]
     pub ttl: Option<Span>,
 }
@@ -52,8 +51,8 @@ pub struct Mikrotik {
     ttl: u64,
 }
 
-/// A time as RouterOS writes one: `5m`, `1w2d3h4m5s`, `00:05:00` or `1d00:05:00`, in seconds.
-/// None, of what is none of those.
+/// A duration as RouterOS writes it, such as `5m`, `1w2d3h4m5s`, `00:05:00` or `1d00:05:00`, in
+/// seconds. `None` for anything else.
 fn seconds(text: &str) -> Option<u64> {
     let text = text.trim();
     if let Some((days, clock)) = text.split_once('d').filter(|(_, rest)| rest.contains(':')) {
@@ -80,7 +79,7 @@ fn seconds(text: &str) -> Option<u64> {
             'w' => 604_800,
             'd' => 86400,
             'h' => 3600,
-            // Milliseconds are less than what a TTL counts.
+            // Milliseconds are finer than a TTL counts.
             'm' if letters.peek() == Some(&'s') => {
                 letters.next();
                 0
@@ -96,8 +95,8 @@ fn seconds(text: &str) -> Option<u64> {
     (any && number.is_empty()).then_some(total)
 }
 
-/// The address records of a name's rows, each with its address. Without a type it is an A
-/// record, which RouterOS leaves unsaid. One of another type is whoever made it's.
+/// The address records among a name's rows, each with its address. A row without a type is an A
+/// record, which RouterOS leaves implicit. Rows of other types belong to whoever made them.
 fn addresses(rows: &[Row]) -> Vec<(IpAddr, &Row)> {
     rows.iter()
         .filter(|row| ["A", "AAAA"].contains(&row.get("type").map_or("A", String::as_str)))
@@ -105,12 +104,12 @@ fn addresses(rows: &[Row]) -> Vec<(IpAddr, &Row)> {
         .collect()
 }
 
-/// Whether a row is turned off.
+/// Whether a row is disabled.
 fn off(row: &Row) -> bool {
     row.get("disabled").is_some_and(|d| d == "true")
 }
 
-/// A time as RouterOS takes one, of whole seconds.
+/// A duration as RouterOS accepts it, in whole seconds.
 fn written(seconds: u64) -> String {
     format!(
         "{}h{}m{}s",
@@ -127,14 +126,14 @@ impl Mikrotik {
                 let pinned = tls::fingerprint(fingerprint)
                     .map_err(|error| format!("tls_fingerprint: {error}"))?;
                 if !settings.tls {
-                    return Err("tls_fingerprint: it is of a certificate, and tls is not on: write tls: true too, or the password is sent as it is".into());
+                    return Err("tls_fingerprint: it checks a certificate, but tls is off: write tls: true too, or the password is sent unencrypted".into());
                 }
                 Some(pinned)
             }
             None => None,
         };
         if settings.address.trim().is_empty() || settings.username.trim().is_empty() {
-            return Err("address: it and username must not be empty".into());
+            return Err("address: it and username can't be empty".into());
         }
         let (host, address) =
             host_and_port(&settings.address, if settings.tls { 8729 } else { 8728 });
@@ -157,14 +156,14 @@ impl Mikrotik {
         wanted: &std::collections::BTreeSet<IpAddr>,
     ) -> Result<(), Error> {
         let mut router = self.client.connect().await.map_err(Error::new)?;
-        // Each word of the API has its length before it: a name can't end one, nor start another.
+        // Each API word is prefixed with its length, so a name can't end one word or start another.
         let rows = router
             .ask(&["/ip/dns/static/print", &format!("?name={name}")])
             .await
             .map_err(|e| {
                 Error::new(e).while_doing(format_args!("reading the records of {name}"))
             })?;
-        // The address records of the name, by the address.
+        // The name's address records, by address.
         let mut has: BTreeMap<IpAddr, Vec<&Row>> = BTreeMap::new();
         for (ip, row) in addresses(&rows) {
             has.entry(ip).or_default().push(row);
@@ -182,11 +181,11 @@ impl Mikrotik {
             ];
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             router.ask(&words).await.map_err(|e| {
-                Error::new(e).while_doing(format_args!("making the record {ip} of {name}"))
+                Error::new(e).while_doing(format_args!("creating the record {ip} of {name}"))
             })?;
         }
         for (ip, rows) in &has {
-            // One that is turned off is left as it is, and its address is not written again.
+            // A disabled one is left alone, and its address isn't written again.
             if rows.iter().any(|row| off(row)) {
                 continue;
             }
@@ -202,7 +201,7 @@ impl Mikrotik {
                             .while_doing(format_args!("deleting the record {ip} of {name}"))
                     })?;
             }
-            // A TTL that can't be read is written as it should be.
+            // A TTL that can't be parsed is rewritten as it should be.
             if let Some(kept) = rows.first().filter(|_| keep == 1)
                 && kept.get("ttl").and_then(|ttl| seconds(ttl)) != Some(self.ttl)
                 && let Some(id) = kept.get(".id")
@@ -224,7 +223,7 @@ impl Mikrotik {
         if !changed {
             return Ok(());
         }
-        // Read back: the router lists what it wrote at once.
+        // Read back: the router lists what it wrote right away.
         let after = router
             .ask(&["/ip/dns/static/print", &format!("?name={name}")])
             .await
@@ -249,12 +248,12 @@ impl Provider for Mikrotik {
 
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let Values::Addresses(wanted) = values else {
-            return Err(Error::new("the TXT records of RouterOS are not written"));
+            return Err(Error::new("ipv6ddns doesn't write TXT records at RouterOS"));
         };
         match timeout(TIMEOUT, self.reconcile(name, wanted)).await {
             Ok(result) => result,
             Err(_) => Err(Error::new(format!(
-                "{} did not finish within {} seconds",
+                "{} didn't finish within {} seconds",
                 self.client.address,
                 TIMEOUT.as_secs()
             ))),
@@ -272,15 +271,15 @@ mod tests {
 
     use super::*;
 
-    /// The records: the identifier, the name, the type, the address, the TTL, whether it is off.
+    /// The records: ID, name, type, address, TTL, and whether it's disabled.
     type Records = Arc<Mutex<Vec<(String, String, String, String, String, bool)>>>;
 
-    /// A router that takes the password, keeps the records, and answers as RouterOS does.
+    /// A router that accepts the password, keeps the records, and answers like RouterOS.
     async fn router(records: &Records) -> String {
         router_counting(records, &Arc::default()).await
     }
 
-    /// The router, counting in `writes` each command that adds, removes or sets a record.
+    /// The router, counting each command that adds, removes or sets a record in `writes`.
     async fn router_counting(records: &Records, writes: &Arc<Mutex<usize>>) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap().to_string();
@@ -328,7 +327,7 @@ mod tests {
                                         format!("=ttl={}", r.4),
                                         format!("=disabled={}", r.5),
                                     ];
-                                    // The type of an A record is left unsaid.
+                                    // An A record's type is left implicit.
                                     if r.2 != "A" {
                                         row.push(format!("=type={}", r.2));
                                     }
@@ -492,7 +491,7 @@ mod tests {
         let name: Fqdn = "nas.lan".parse().unwrap();
         let wanted = addresses(&["2001:db8::1", "192.168.1.9"]);
         mikrotik.set(&name, &wanted).await.unwrap();
-        // RouterOS prints the TTL it keeps with days.
+        // RouterOS prints stored TTLs with days.
         for r in records.lock().unwrap().iter_mut() {
             r.4 = "1d2h".into();
         }
@@ -513,7 +512,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            format!("{at} refused the login of api: invalid user name or password (6)")
+            format!("{at} refused the login for api: invalid user name or password (6)")
         );
         let settings = |more: serde_json::Value| -> Result<Mikrotik, String> {
             let mut all = json!({"address": "192.168.88.1", "username": "api", "password": "x", "zone": "lan"});
@@ -526,7 +525,7 @@ mod tests {
             settings(json!({"tls_fingerprint": "ab".repeat(32)}))
                 .err()
                 .unwrap()
-                .starts_with("tls_fingerprint: it is of a certificate")
+                .starts_with("tls_fingerprint: it checks a certificate")
         );
         assert_eq!(
             settings(json!({"tls": true})).unwrap().client.address,

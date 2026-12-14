@@ -1,12 +1,12 @@
 # Sources
 
-A source gives addresses that have no MAC, which discovery therefore can't find. Examples are the network's public IPv4, or an address that a script knows. A task gets the addresses of the sources it names in its `sources`, in addition to the addresses its [filters](filtering.md) choose. The keys are in the [reference](reference/configuration.md#sources).
+A source gives addresses that have no MAC, so discovery can't find them: the network's public IPv4, say, or an address a script knows. A task gets the addresses of the sources in its `sources`, on top of the addresses its [filters](filtering.md) choose. The keys are in the [reference](reference/configuration.md#sources).
 
-A source's addresses go to the names a task writes as they are, and to no [template](hostnames.md): a source has no host to fill one in.
+A source's addresses go only to a task's fixed names, never to a [template](hostnames.md): there is no host to fill one in.
 
 ## The public IPv4
 
-Behind IPv4 NAT, a server has a private address. The internet reaches the server at the router's public address, through a port forward. So the server's A record must be the network's public IPv4. A `dns` source finds that address:
+Behind IPv4 NAT, a server has a private address, and the internet reaches it through a port forward on the router's public address. So the server's A record must be the network's public IPv4. A `dns` source finds it:
 
 ```yaml
 sources:
@@ -37,24 +37,23 @@ zones:
 | Type | Gives |
 |---|---|
 | `dns` | The network's public address for each `family`, as public resolvers see it. It asks OpenDNS for `myip.opendns.com`, or Google for `o-o.myaddr.l.google.com` if OpenDNS fails. Each query goes out over its own family, so it gets that family's public address |
-| `http` | The same public address, from services of the web. It asks ipify, icanhazip and ident.me in turn, or the `urls` you give, which must answer with the address alone |
+| `http` | The same public address, from web services. It asks ipify, icanhazip and ident.me in turn, or the `urls` you give, which must answer with the address alone |
 | `static` | The `addresses` you list. Use it for an address that doesn't change, or that discovery can't reach |
-| `homeassistant` | The addresses in the state of a Home Assistant `entity`, or of its `attribute`: see the [Home Assistant integration](home-assistant-integration.md#an-entitys-addresses) |
-| `push` | The addresses your router sends, as it would to a DynDNS service: see [a router's updates](#a-routers-updates). Or those a script puts: see [a script's updates](#a-scripts-updates). Or those a host sends as dynamic updates, signed with a key: see [a key's updates](#a-keys-updates) |
+| `homeassistant` | The addresses in the state of a Home Assistant `entity`, or in one of its `attribute`s: see the [Home Assistant integration](home-assistant-integration.md#an-entitys-addresses) |
+| `push` | The addresses sent to it: by your router, as it would send them to a DynDNS service (see [a router's updates](#a-routers-updates)); by a script (see [a script's updates](#a-scripts-updates)); or by a host as dynamic updates signed with a key (see [a key's updates](#a-keys-updates)) |
 
-A `dns` or `http` source asks its services in order until one answers. Each service gets its share of the time a run has. So a service that hangs doesn't stop the next one from being asked.
+About `dns` and `http`:
 
-A `dns` source asks the public resolvers directly, over UDP port 53. Some networks redirect all outgoing DNS to a resolver of their own, for example with a router rule that forces DNS through Pi-hole or AdGuard. Some ISPs do the same. That resolver then asks on the source's behalf, and the answer can be the resolver's address instead of the network's. On such a network, use `type: http`. ipv6ddns refuses the answers it can tell were relayed, but it can't always tell.
+- **`family`** is `4` alone by default. With `4` and `6`, they also find the public IPv6, for a network whose hosts all go out through one address.
+- **The services are asked in order** until one answers. Each gets its share of the run's time, so one that hangs doesn't stop the next.
+- **DNS redirected by the network:** a `dns` source asks the public resolvers directly, over UDP port 53. Some routers force all DNS through Pi-hole or AdGuard, and some ISPs redirect it too. That resolver then asks on the source's behalf, and the answer can be its address instead of the network's. On such a network, use `type: http`. ipv6ddns refuses answers it can tell were relayed, but it can't always tell.
+- **A proxy:** an `http` source goes through `HTTPS_PROXY` when it is set, and then finds the address the proxy goes out from.
 
-An `http` source goes through the `HTTPS_PROXY` proxy when that variable is set. The address it finds is then the one the proxy goes out from.
-
-For `dns` and `http`, `family` is `4` alone by default. Both, `4` and `6`, also find the public IPv6, for a network whose hosts all go out through one address.
-
-Each type takes its own keys alone. A key of another type, such as `addresses` in an `http` source, is an error, so a source never gives something other than what its keys say.
+Each type accepts only its own keys: `addresses` in an `http` source, for example, is an error.
 
 ## A name with fixed addresses
 
-A `static` source and a task that takes it make a name of addresses you write, as a service's, at a provider or in a zone of the resolver. It is kept as any task's name: at a provider, it has exactly these addresses after each update, its other types of record are left alone, and ipv6ddns writes it again at each start. This is how a router's or a DNS server's zone gets names of your own: a zone at a provider has no `records`, which are a zone of the resolver's.
+A `static` source gives a name addresses you write yourself, at a provider or in a resolver zone. This is how you add names of your own to a provider's zone, such as a router's or a DNS server's, since only a resolver zone has `records`. The name is kept like any task's name: after each update it has exactly these addresses, its other record types are left alone, and ipv6ddns writes it again at each start.
 
 <!-- part -->
 ```yaml
@@ -86,32 +85,36 @@ tasks:
         - 4.printer
 ```
 
-- **A task takes every address of its sources.** So a name of one family alone, as `4.printer`, has a source of that family alone, and at a provider its records of the other family are removed.
-- **One task gives a name in several zones,** as `home` and `lan` above: the same records at a provider and in a zone of the resolver, written once.
-- **`*` and `@` are names as any other,** of a wildcard and of the zone itself.
-- **A name you take out stays at the provider**, unless the zone has [`remove_orphans`](hostnames.md#when-a-host-leaves), which keeps a list of what ipv6ddns wrote and removes it after a start. Otherwise, remove it there.
+- **A task takes every address of its sources.** So a name with one family alone, such as `4.printer`, needs a source with that family alone.
+- **One task can give a name in several zones,** as `home` and `lan` above: the same records at a provider and in a resolver zone, written once.
+- **`*` and `@` are names like any other,** for a wildcard and for the zone itself.
+- **A name you take out stays at the provider**, unless the zone has [`remove_orphans`](hostnames.md#when-a-host-leaves), which keeps a list of what ipv6ddns wrote and removes it after a start. Otherwise, remove it there yourself.
 
-A zone of the resolver also takes records written as lines of a zone file, of every type, as a CNAME: see [its records](resolver.md#records).
+A resolver zone also takes records written as zone-file lines, of any type, such as a CNAME: see [its records](local-zones.md#records).
 
 ## Runs
 
-A source runs at start, and then every `every`, five minutes by default. A `homeassistant` source isn't run: Home Assistant gives it the entity's state when it connects, and each time the state changes. A `push` source isn't run either: it is sent its addresses.
+A `dns` or `http` source runs at start, then every `every`, five minutes by default. A run may take most of the time until the next one, and a minute at most. The other types don't run: a `static` source always has its `addresses`, a `homeassistant` source gets the entity's state when Home Assistant connects and whenever it changes, and a `push` source is sent its addresses.
 
-No source's addresses expire by time, but a `push` source's with a `lifetime`. A source keeps its addresses until a run that works, or a new state, takes their place, however long it fails meanwhile.
-
-A run may take most of the time until the next, and a minute at most.
-
-Each run ends in one of these ways:
+A source keeps its addresses until a run that works, or a new state, replaces them. They don't expire with time, except a `push` source's when it has a `lifetime`:
 
 | A run | The source's addresses |
 |---|---|
-| **Works** | The source has the addresses the run gives. An address it no longer gives goes at once, such as the public address from before the ISP changed it. If the run gives none, the source has none, and a name with no other address loses its record |
-| **Fails** | The source keeps the addresses it had, however long it fails. So a service that is down for days doesn't take the record away. The report shows the error |
-| **Fails in part**, such as one `family` of two | Each family the run gives an address of, IPv4 or IPv6, has the run's addresses of it, in place of the old ones. Each family it gives none of keeps the addresses it had. The report shows the error |
+| **Works** | Become what the run gives. An address no longer given goes at once, such as the public address from before the ISP changed it. A run that gives none leaves the source with none |
+| **Fails** | Stay as they were, however long it fails, so a service down for days doesn't take the record away |
+| **Fails in part**, such as one `family` of two | Are replaced for each family the run gave an address of, and kept for the other. So with `family` `4` and `6`, a run whose IPv6 service is down still updates the IPv4 address |
 
-So with `family` `4` and `6`, a run whose IPv6 service is down still changes the IPv4 address, and keeps the IPv6 one.
+When a source gives no address:
 
-A restart starts a source with no address, so a service that is down at the start has nothing to keep, and the names it gives have no record until it answers. With `remember`, an `http`, `dns` or `homeassistant` source keeps what it told in `source-<name>.json` of the [state folder](configuration.md#state), and a start has it at once, as if ipv6ddns had kept running: a first run that fails keeps it, and one that works takes its place. A `homeassistant` source gives it until Home Assistant sends the state again. The file is written each time the addresses change, and at no other time.
+- **`homeassistant`:** an empty state, such as a cleared `input_text`, means no addresses, and the old ones go at once. An entity with no value yet, or Home Assistant not connected, is a wait, and the addresses are kept.
+- **`http` and `dns`:** a service that answers with no address has failed, since a network always has a public address.
+- **`static`:** one without `addresses` is refused when the configuration is read.
+
+An error is logged when it starts and when it ends, not at every run in between. The report shows each source's addresses, its runs and failures, its last error, and what it waits for; `/status.json` has the same under `sources`.
+
+### Across a restart
+
+A restart starts a `dns`, `http` or `homeassistant` source with no address, so if its service is down at start, its names have no record until it answers. With `remember`, the source saves its addresses in `source-<name>.json` in the [state folder](configuration.md#state), whenever they change, and has them at once after a start:
 
 <!-- part -->
 ```yaml
@@ -121,31 +124,19 @@ sources:
     remember: true
 ```
 
-A `push` source always keeps its addresses: see [a router's updates](#a-routers-updates).
+A first run that fails then keeps them, and one that works replaces them. A `homeassistant` source gives them until Home Assistant sends the state again. A `push` source always keeps its addresses across a restart: see [a router's updates](#a-routers-updates).
 
-An error is logged when it starts, and when it is over: not at each run while it lasts. An old configuration's `lifetime` in an `http` or `dns` source is refused as a key it doesn't take: remove it. A static source takes no `every`.
-
-A run that gives no address means different things for different sources:
-
-| Source | Gives no address when | Which counts as |
-|---|---|---|
-| `homeassistant` | The state is empty, such as a cleared `input_text` | No addresses: the old ones go at once |
-| | The entity has no value yet, or Home Assistant isn't connected | A wait: the addresses are kept, however long it lasts |
-| `http`, `dns` | The service doesn't answer with an address | A failure. A network always has a public address, so a missing answer is the service's fault |
-
-A static source always gives its `addresses`. A static source without any is refused when the configuration is read.
-
-The report shows each source's addresses, its runs and its failures, with its last error under it, and what it waits for. `/status.json` has them as `addresses`, `asked`, `failed`, `error`, `last_success_seconds_ago`, and `waiting_for` with `waiting_seconds`.
+A `lifetime` in an `http` or `dns` source, left from an old configuration, is refused: remove it.
 
 ## A router's updates
 
-A router's dynamic DNS can send its public addresses to ipv6ddns, as it would to a DynDNS service, as soon as they change. A `push` source takes them, through the [web server](installation.md#the-web-report), at `/nic/update`, in the dyndns2 protocol that most routers speak:
+A router's dynamic DNS can send its public addresses to ipv6ddns as soon as they change, as it would to a DynDNS service. A `push` source takes them through the [web server](web-report.md), at `/nic/update`, in the dyndns2 protocol that most routers speak:
 
 ```yaml
 listeners:
   web:
     listen:
-      - http://192.168.1.2:8053 # the router must reach it
+      - http://192.168.1.2:8053 # the router must be able to reach it
 
 web:
   listeners:
@@ -177,7 +168,7 @@ zones:
     ttl: 1h
 ```
 
-On the router, the hostname is the source's name, `wan`, and the password the source's:
+On the router, the hostname is the source's name, `wan`, and the password is the source's:
 
 | Router | Where | What |
 |---|---|---|
@@ -188,21 +179,21 @@ On the router, the hostname is the source's name, `wan`, and the password the so
 | OpenWrt | ddns-scripts, a custom update URL | `http://[USERNAME]:[PASSWORD]@192.168.1.2:8053/nic/update?hostname=[DOMAIN]&myip=[IP]` |
 | ddclient | `protocol=dyndns2` | `server=192.168.1.2:8053`, `ssl=no`, the hostname `wan` |
 
-- **Each update replaces the addresses of the families it has.** An IPv4 address replaces the IPv4 one, and the IPv6 address stays: routers that send each family apart, as OPNsense, pfSense and OpenWrt do, don't take one away with the other. `myip` takes one address or several, separated by commas, as ddclient sends them; `myipv6`, the IPv6 one apart, and an empty value is no address.
-- **Without `myip`,** the address the update came from, when the internet reaches it, as from a router on the internet. From the LAN, an update without `myip` is refused. So is one that comes through a tunnel or a carrier's NAT, whose addresses, `100.64.0.0/10`, nothing on the internet reaches.
-- **The password** is the HTTP basic one, or `password` in the URL, for the routers that write it there. The username is not checked. A refused password waits a second for its answer.
-- **The answer** is dyndns2's: `good` and the addresses, or `nochg` when they didn't change, with HTTP 200; and on an error, `badauth` with 401, `nohost` with 404 for a hostname that is no push source, or `911` with 400 for an update that has no address it can take. Some routers read the status alone, so an error never comes with 200.
-- **The addresses stay until the next update**, however far: routers send when the address changes, and some only every few weeks otherwise. With `lifetime`, a minute at the least, each goes if no update sends it again within that time.
+- **Each update replaces the addresses of the families it has.** An IPv4 address replaces the IPv4 one and leaves the IPv6 one, so routers that send each family separately, as OPNsense, pfSense and OpenWrt do, don't remove one with the other. `myip` takes one address or several separated by commas, as ddclient sends them; `myipv6` takes the IPv6 one separately. An empty value is no address.
+- **Without `myip`,** the address is the one the update came from, if the internet can reach it, as for a router on the internet. An update without `myip` is refused when it comes from the LAN, or through a tunnel or a carrier's NAT (`100.64.0.0/10`), whose addresses nothing on the internet reaches.
+- **The password** is HTTP basic's, or `password` in the URL, for routers that put it there. The username is not checked. A refused password waits a second before its answer.
+- **The answer** is dyndns2's: `good` and the addresses, or `nochg` when they didn't change, with HTTP 200. On an error: `badauth` with 401, `nohost` with 404 for a hostname that is not a push source, or `911` with 400 for an update with no address it can take. Some routers read only the status, so an error never comes with 200.
+- **The addresses stay until the next update**, however long that takes: routers send when the address changes, and otherwise some only every few weeks. With a `lifetime`, of a minute at least, each address goes if no update sends it again within that time.
 - **A restart keeps them,** each for what is left of its `lifetime`. They are written to `push-<source>.json` in the [state folder](configuration.md#state).
-- **The source's name** is the hostname the router sends, and part of its file's name. It has no comma, which separates several hostnames, no slash, and no space around it.
+- **The source's name** is the hostname the router sends, and part of its file's name. It can't contain a comma, which separates several hostnames, or a slash, and can't start or end with a space.
 
 ### The prefix of the LAN
 
-A Fritz!Box also sends the IPv6 prefix of its LAN, as `ip6lanprefix` in the URL above, with its length, or a /64 without one. When the ISP changes it, the devices keep their addresses of the prefix before for a while, and discovery keeps them for their lifetime, an hour by default: so a name would have the old address and the new one together. A filter whose [`prefix`](filtering.md#prefix) names the source takes only the IPv6 addresses in the prefix the source's router sent last, so the old ones leave the name as soon as the router sends the new prefix:
+A Fritz!Box also sends its LAN's IPv6 prefix, as `ip6lanprefix` in the URL above, with its length (a /64 without one). When the ISP changes the prefix, the devices keep their addresses in the old prefix for a while, and discovery keeps them for their lifetime, an hour by default. So a name would have the old address and the new one together. A filter whose [`prefix`](filtering.md#prefix) names the source takes only the IPv6 addresses in the prefix that source's router sent last, so the old ones leave the name as soon as the router sends the new prefix:
 
 <!-- part -->
 ```yaml
-# The task above, with the server's addresses of the LAN's prefix alone.
+# The task above, taking only the server's addresses in the LAN's prefix.
 tasks:
   web:
     hosts:
@@ -219,16 +210,16 @@ tasks:
         - www
 ```
 
-- No address is in it until the router has sent a prefix, and no IPv4 address: give those a filter of their own, if the name is to have them.
-- Where ipv6ddns runs on the router's own link, none of this is needed: it hears the router advertise the old network as no longer preferred, and such addresses are [`deprecated`](filtering.md#address), which no filter takes unless it asks.
-- A unique local address, `fd00::/8`, is in no prefix the ISP gives: a filter with the rule leaves it out. Give it a filter of its own, if a name is to have it.
-- The prefix is kept in the source's file, so a restart keeps it, and shown in `/status.json`.
+- Until the router has sent a prefix, the filter takes no address. It never takes an IPv4 address: give those a filter of their own, if the name should have them.
+- Where ipv6ddns runs on the router's own link, none of this is needed: it hears the router advertise the old network as no longer preferred, and those addresses are [`deprecated`](filtering.md#address), which no filter takes unless it asks.
+- A unique local address, `fd00::/8`, is never in a prefix the ISP gives, so a filter with this rule leaves it out. Give it a filter of its own, if a name should have it.
+- The prefix is kept in the source's file, so it survives a restart, and `/status.json` shows it.
 
-The web server has no other authentication, so give it an address of the LAN, not one the internet reaches. UniFi's dynamic DNS sends IPv4 alone; the IPv6 addresses of the devices come from discovery anyway.
+The web server has no other authentication, so give it a LAN address, not one the internet reaches. UniFi's dynamic DNS sends IPv4 alone; the devices' IPv6 addresses come from discovery anyway.
 
 ## A script's updates
 
-A script, a program or a cron job puts a push source's addresses at `/push/<source>` of the [web server](installation.md#the-web-report), with an HTTP `PUT` whose body has them, one per line:
+A script, program or cron job sets a push source's addresses with an HTTP `PUT` to `/push/<source>` on the [web server](web-report.md). The body has the addresses, one per line. ipv6ddns runs no programs itself: the script runs wherever its tools are, and reaches ipv6ddns with the source's password alone, so it can change that source's addresses and nothing else.
 
 ```yaml
 listeners:
@@ -247,24 +238,33 @@ sources:
     lifetime: 15m
 ```
 
-Run as often as the address may change, as by cron every 5 minutes, wherever the script's tools are:
+Run it as often as the address may change, such as from cron every 5 minutes:
 
 ```sh
-./wan_address.sh | curl --fail --silent --show-error -X PUT \
+addresses=$(./wan_address.sh) && printf '%s\n' "$addresses" | curl --fail --silent --show-error -X PUT \
   -H "Authorization: Bearer $(cat /etc/wan_push_password)" \
   --data-binary @- http://192.168.1.2:8053/push/wan
 ```
 
-- **The body is all the addresses the source has**: those it had and the body doesn't are taken away, unlike a router's update, which replaces only the families it sends. `?family=4` or `?family=6` replaces those of one family alone, and leaves the other. An empty body, or a `DELETE`, takes them away.
-- **A line that is not an address refuses the whole update**, and changes nothing: a script that prints an error where its address would be takes nothing away. Blank lines, and spaces around an address, are passed over.
-- **The password** is the source's, as a Bearer token, or as HTTP basic's, as `curl -u script:password` sends it. It is never read from the URL, which logs keep. A refused one waits a second for its answer.
+The script runs to the end before anything is sent, so a script that fails sends nothing.
+
+- **The body is all the addresses the source has.** Addresses it had that the body lacks are removed, unlike a router's update, which replaces only the families it sends. `?family=4` or `?family=6` replaces one family alone and leaves the other. An empty body, or a `DELETE`, removes them all.
+- **A line that is not an address refuses the whole update**, and nothing changes. So a script that prints an error where its address would be removes nothing. Blank lines, and spaces around an address, are ignored.
+- **The password** is the source's, as a Bearer token, or as HTTP basic's, as `curl -u script:password` sends it. It is never read from the URL, which logs keep. A refused one waits a second before its answer.
 - **The answer** is JSON: `{"source": "wan", "changed": true, "addresses": [...]}` with 200, and `{"error": "..."}` with 400, 401, 404 or 405.
-- **A `lifetime`** takes away what isn't put again within it: give one a little longer than the script's interval, so that a script that stopped leaves no old address behind. The report then says the source has had none within its lifetime, and `ipv6ddns_source_last_success_timestamp_seconds` tells when it was last sent anything.
-- What a script puts stays across a restart, as a router's, in `push-<source>.json`.
+- **A `lifetime`** removes what isn't sent again within it. Make it a little longer than the script's interval, so that a script that stopped leaves no old address behind. The report then says the source has had no addresses within its lifetime, and `ipv6ddns_source_last_success_timestamp_seconds` tells when it was last sent anything.
+- What a script sends survives a restart, as a router's does, in `push-<source>.json`.
+
+Write the script so that each outcome does the right thing, with `set -euo pipefail` and `curl --fail`:
+
+- **With addresses to give:** print them, one per line. The `PUT` replaces the source's addresses with them.
+- **With none to give:** print nothing. The `PUT` of an empty body removes the addresses.
+- **When it can't tell**, for example because the service it asks doesn't answer: fail, and send nothing. The addresses stay, for their `lifetime` if the source has one. Inside the script, `pipefail` makes a failing `curl` early in a pipe fail the whole script.
+- **Never print anything but addresses.** A line that isn't an address refuses the update, such as the `null` that `jq` prints for a missing field: use `jq -e`, which fails there instead.
 
 ## A key's updates
 
-A host can send its own addresses as RFC 2136 dynamic updates, signed with a TSIG key, to a [resolver](resolver.md#dynamic-updates) of ipv6ddns: a VPS whose address changes, with `nsupdate` from cron, or a router's RFC 2136 client, as pfSense's. A key's permission of `addresses` makes them a push source's:
+A host can send its own addresses as RFC 2136 dynamic updates, signed with a TSIG key, to an ipv6ddns [resolver](local-zones.md#dynamic-updates). Examples are a VPS whose address changes, running `nsupdate` from cron, or a router's RFC 2136 client, such as pfSense's. A key's `addresses` permission sends them to a push source:
 
 ```yaml
 sources:
@@ -320,21 +320,9 @@ send
 EOF
 ```
 
-- **The name the client updates** is the source's name in the zone, `vps.example.com`, unless the permission gives another `name`. It only says what the update is of: the names published are the tasks', as above, where the task gives it the same name.
-- **An update says exactly what changes**: an address added, one removed, or all of a family removed. Unlike dyndns2, sending IPv4 leaves the IPv6 addresses as they are, and removing them takes `update delete vps.example.com AAAA`.
-- **An update changes what the source has, whoever sent it**: an address sent to `/nic/update`, or kept from before a restart, stays until an update removes it. Its prerequisites, and the signed questions of a client, see those addresses too.
-- **Without a `password`,** the source takes the key's updates alone, and refuses every request at `/nic/update`. It needs no web server then. With one, it takes both.
-- **The addresses stay until the next update**, and a restart keeps them, as a router's. The TTL sent is ignored: the zone sets its own.
-- **Only A and AAAA records of that name**: an update of anything else is refused, unless the key has a permission of it.
-
-## A script of yours
-
-ipv6ddns runs no program of its own: a script runs where its tools are, from cron or a timer, and puts what it finds at the source's `/push/<source>`, as [a script's updates](#a-scripts-updates) says. That keeps the script's rights its own: it reaches ipv6ddns with the source's password alone, and can change that source's addresses and nothing else.
-
-What the script must do, with `set -euo pipefail` and `curl --fail`:
-
-- **With addresses to give:** print them, one per line. The `PUT` replaces the source's addresses with them.
-- **With none to give:** print nothing. The `PUT` of an empty body takes the addresses away.
-- **When it can't tell**, for example because the service it asks doesn't answer: fail, and put nothing. The addresses stay, for their `lifetime` if the source has one. With `pipefail`, a failing `curl` before the pipe's end does that for you.
-
-A line that isn't an address refuses the update. One example is the `null` that `jq` prints for a missing field: use `jq -e`, which exits non-zero there instead.
+- **The name the client updates** is the source's name in the zone, `vps.example.com`, unless the permission gives another `name`. It only says which source the update is for: the names published are the tasks', as above, where the task gives it the same name.
+- **An update says exactly what changes**: an address added, one removed, or all of a family removed. Unlike dyndns2, sending IPv4 leaves the IPv6 addresses as they are; removing them takes `update delete vps.example.com AAAA`.
+- **An update changes what the source has, whoever sent it.** An address sent to `/nic/update`, or kept from before a restart, stays until an update removes it. An update's prerequisites, and a client's signed queries, see those addresses too.
+- **Without a `password`,** the source takes only the key's updates, and refuses every request at `/nic/update`; it needs no web server then. With one, it takes both.
+- **The addresses stay until the next update**, and a restart keeps them, as with a router's. The TTL sent is ignored: the zone sets its own.
+- **Only A and AAAA records of that name** can be updated: an update of anything else is refused, unless the key has a permission for it.

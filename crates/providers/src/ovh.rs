@@ -1,4 +1,4 @@
-//! OVH, by its API: each request signed with the keys of an application and of its user.
+//! OVH, through its API. Each request is signed with the keys of an application and of its user.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,28 +17,28 @@ use crate::records::{Kept, PerRecord, apply, relative};
 use crate::{Error, Provider, Values};
 
 const DEFAULT_TTL: u64 = 3600;
-/// The least TTL OVH takes.
+/// The lowest TTL OVH accepts.
 const LEAST_TTL: u64 = 60;
 /// The TTL of a challenge's TXT records, which are read once and removed.
 const TEXT_TTL: u64 = 60;
 
-/// OVH, by its API: each request signed with the keys of an application and of its user.
+/// OVH, through its API. Each request is signed with the keys of an application and of its user.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Which OVH: `ovh-eu`, `ovh-ca` or `ovh-us`, or the URL of an API. `ovh-eu` without it.
+    /// Which OVH: `ovh-eu`, `ovh-ca`, `ovh-us`, or the URL of an API. Default: `ovh-eu`.
     #[serde(default)]
     pub endpoint: Option<String>,
-    /// The key of the application made for ipv6ddns.
+    /// The key of the application created for ipv6ddns.
     pub application_key: String,
-    /// Its secret.
+    /// The application's secret.
     pub application_secret: Secret,
-    /// The key that lets the application act for the account: it must allow GET, POST, PUT
-    /// and DELETE on `/domain/zone/<zone>/*`.
+    /// The key that lets the application act for the account. It must allow GET, POST, PUT and
+    /// DELETE on `/domain/zone/<zone>/*`.
     pub consumer_key: Secret,
-    /// The zone the names are of, as `example.com`.
+    /// The zone the names are in, such as `example.com`.
     pub zone: Fqdn,
-    /// The TTL of the records: a minute at the least, and an hour without it.
+    /// The TTL of the records, at least a minute. Default: an hour.
     #[serde(default)]
     pub ttl: Option<Span>,
 }
@@ -48,15 +48,15 @@ pub struct Ovh {
     api: String,
     ttl: u64,
     http: Http,
-    /// How far OVH's clock is from this machine's, in seconds: asked once, and again after a
-    /// request is refused, as this machine's clock may have been set right since.
+    /// How far OVH's clock is from this machine's, in seconds. Fetched once, and again after a
+    /// refused request, since this machine's clock may have been corrected since.
     clock: Mutex<Option<i64>>,
-    /// Whether the zone has changes that OVH was not told to publish yet. It stays so past an
-    /// update that fails, so that the next one publishes what that one changed.
+    /// Whether the zone has changes OVH hasn't been told to publish yet. It survives a failed
+    /// update, so the next one publishes what that one changed.
     unpublished: AtomicBool,
 }
 
-/// The API of an endpoint's name, or the URL itself.
+/// The API URL for an endpoint's name, or the URL itself.
 fn api_of(endpoint: Option<&str>) -> Result<String, String> {
     Ok(match endpoint.unwrap_or("ovh-eu") {
         "ovh-eu" => "https://eu.api.ovh.com/1.0".to_string(),
@@ -73,7 +73,7 @@ fn api_of(endpoint: Option<&str>) -> Result<String, String> {
     })
 }
 
-/// The signature of a request, as OVH checks it.
+/// A request's signature, as OVH verifies it.
 fn signature(
     secret: &str,
     consumer: &str,
@@ -93,7 +93,7 @@ impl Ovh {
         let ttl = settings.ttl.map_or(DEFAULT_TTL, |span| span.0.as_secs());
         if ttl < LEAST_TTL {
             return Err(format!(
-                "ttl: {ttl}s is a TTL OVH refuses: write a minute at the least, as ttl: 5m"
+                "ttl: {ttl}s is a TTL OVH doesn't accept: write at least a minute, such as ttl: 5m"
             ));
         }
         Ok(Self {
@@ -106,7 +106,7 @@ impl Ovh {
         })
     }
 
-    /// The time, as OVH has it: a request signed with another is refused.
+    /// The current time by OVH's clock: a request signed with another time is refused.
     async fn time(&self) -> Result<i64, Error> {
         let ours = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -119,7 +119,7 @@ impl Ovh {
         let theirs: i64 = std::str::from_utf8(&answer.body)
             .ok()
             .and_then(|text| text.trim().parse().ok())
-            .ok_or_else(|| answer.refused("not the time of OVH's API: check the endpoint"))?;
+            .ok_or_else(|| answer.refused("not a time from OVH's API: check the endpoint"))?;
         *clock = Some(theirs - ours);
         Ok(theirs)
     }
@@ -132,14 +132,14 @@ impl Ovh {
         body: Option<Value>,
     ) -> Result<Answer, Error> {
         let zone = &self.settings.zone;
-        // The URL is signed as it is sent: with a query only when there is one.
+        // The URL is signed exactly as sent: with a query only when there is one.
         let base = format!("{}/domain/zone/{zone}{path}", self.api);
         let url = if query.is_empty() {
             reqwest::Url::parse(&base)
         } else {
             reqwest::Url::parse_with_params(&base, query)
         }
-        .map_err(|error| Error::new(format!("the endpoint is no URL: {error}")))?;
+        .map_err(|error| Error::new(format!("the endpoint is not a valid URL: {error}")))?;
         let body = body.map(|body| body.to_string()).unwrap_or_default();
         let time = self.time().await?;
         let signed = signature(
@@ -173,17 +173,17 @@ impl Ovh {
         let said = answer.field(&["message"]);
         let hint = match answer.status.as_u16() {
             401 | 403 => format!(
-                ". The keys are refused: the consumer key must allow GET, POST, PUT and DELETE on /domain/zone/{zone}/*"
+                ". The keys were refused: the consumer key must allow GET, POST, PUT and DELETE on /domain/zone/{zone}/*"
             ),
-            404 => ". The zone is not one of the account, or the endpoint is another's".to_string(),
+            404 => ". The zone isn't in the account, or the endpoint is the wrong one".to_string(),
             _ => String::new(),
         };
         Err(answer.refused(&format!("{said}{hint}")))
     }
 
-    /// Tells OVH to publish the zone's changes.
-    /// The flag is taken before the refresh is asked: a change that another update makes
-    /// while it is asked sets it again, and that update publishes its change itself.
+    /// Tells OVH to publish the zone's changes. The flag is cleared before the refresh is
+    /// requested: another update that makes a change meanwhile sets it again and publishes its own
+    /// change.
     async fn publish(&self) -> Result<(), Error> {
         self.unpublished.store(false, Ordering::SeqCst);
         self.call(Method::POST, "/refresh", &[], None)
@@ -207,7 +207,7 @@ struct Record {
     ttl: u64,
 }
 
-/// A field that is null, as OVH's API may send one, read as one that is not there.
+/// A null field, as OVH's API may send, read as a missing one.
 fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -233,7 +233,7 @@ impl PerRecord for Ovh {
                 .call(Method::GET, &format!("/record/{id}"), &[], None)
                 .await?
                 .json("OVH's API")?;
-            // The zone itself is the empty name, which an API may take for every name.
+            // The zone apex is the empty name, which an API may treat as every name.
             if record.sub_domain.eq_ignore_ascii_case(&sub) {
                 kept.push(Kept {
                     id: record.id,
@@ -258,7 +258,7 @@ impl PerRecord for Ovh {
         Ok(())
     }
 
-    async fn delete(&self, id: &u64) -> Result<(), Error> {
+    async fn delete(&self, _: &Fqdn, id: &u64) -> Result<(), Error> {
         self.unpublished.store(true, Ordering::SeqCst);
         self.call(Method::DELETE, &format!("/record/{id}"), &[], None)
             .await?;
@@ -302,7 +302,7 @@ impl Provider for Ovh {
             Values::Text(_) => TEXT_TTL,
         };
         let applied = apply(self, name, values, ttl).await;
-        // What changed is published also when the update failed after it.
+        // Changes are published even when the update failed after making them.
         if self.unpublished.load(Ordering::SeqCst) {
             let published = self.publish().await;
             applied?;
@@ -345,7 +345,7 @@ mod tests {
             if request.path == "/auth/time" {
                 return Reply::text(200, &TIME.to_string());
             }
-            // The request is signed as OVH would check it.
+            // The request is signed the way OVH would verify it.
             let mut full = format!("{}{}", url.lock().unwrap(), request.path);
             if !request.query.is_empty() {
                 let query: Vec<String> = ["fieldType", "subDomain"]
@@ -384,7 +384,7 @@ mod tests {
             match (request.method.as_str(), rest, id) {
                 ("GET", "/record", _) => {
                     let (kind, sub) = (&request.query["fieldType"], &request.query["subDomain"]);
-                    // As an API that takes the empty name for every name would.
+                    // Like an API that treats the empty name as every name.
                     let ids: Vec<u64> = server
                         .records
                         .iter()
@@ -502,7 +502,7 @@ mod tests {
     async fn a_clock_set_right_since_is_asked_again_after_a_refusal() {
         let server = Arc::new(StdMutex::new(Server::default()));
         let (ovh, _fake) = provider(&server);
-        // As if this machine's clock had been stepped after OVH's time was asked.
+        // As if this machine's clock had been stepped after OVH's time was fetched.
         *ovh.clock.lock().await = Some(
             TIME - 86_400
                 - SystemTime::now()
@@ -523,7 +523,7 @@ mod tests {
 
     #[test]
     fn a_request_is_signed_as_ovh_documents_it() {
-        // The example of OVH's own documentation of the signature.
+        // The example from OVH's own documentation of the signature.
         assert_eq!(
             signature(
                 "EXEgWIz07P0HYwtQDs7cNIqCiQaWSuHF",
@@ -560,7 +560,7 @@ mod tests {
         .unwrap();
         let error = Ovh::new(settings, Http::new().unwrap()).err().unwrap();
         assert!(
-            error.starts_with("ttl: 30s is a TTL OVH refuses"),
+            error.starts_with("ttl: 30s is a TTL OVH doesn't accept"),
             "{error}"
         );
     }
@@ -591,7 +591,7 @@ mod tests {
             .unwrap();
         assert!(server.lock().unwrap().calls.is_empty());
 
-        // The zone itself is the empty name, and its records are not those of every name.
+        // The zone apex is the empty name, and its records aren't every name's.
         let zone: Fqdn = "example.com".parse().unwrap();
         ovh.set(&zone, &addresses(&["2001:db8::2"])).await.unwrap();
         ovh.set(&zone, &addresses(&[])).await.unwrap();
@@ -617,8 +617,8 @@ mod tests {
             error.to_string(),
             "publishing the zone example.com: HTTP 500: Internal error"
         );
-        // The records are as wanted already: the next update finds nothing to change, and
-        // still publishes.
+        // The records are already as wanted: the next update has nothing to change, and still
+        // publishes.
         server.lock().unwrap().refuse_refresh = false;
         server.lock().unwrap().calls.clear();
         ovh.set(&name(), &addresses(&["2001:db8::1"]))
@@ -653,12 +653,12 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("HTTP 403: Invalid signature. The keys are refused"),
+            error.contains("HTTP 403: Invalid signature. The keys were refused"),
             "{error}"
         );
         assert!(!error.contains("other-secret"));
 
-        // A zone that is not of the account.
+        // A zone not in the account.
         let settings: Settings = serde_json::from_value(json!({
             "endpoint": fake.url(), "application_key": "app-key", "application_secret": "app-secret",
             "consumer_key": "consumer", "zone": "other.org",
@@ -672,7 +672,7 @@ mod tests {
             .to_string();
         assert!(
             error.ends_with(
-                "HTTP 404: This service does not exist. The zone is not one of the account, or the endpoint is another's"
+                "HTTP 404: This service does not exist. The zone isn't in the account, or the endpoint is the wrong one"
             ),
             "{error}"
         );

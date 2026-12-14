@@ -2,7 +2,7 @@
 
 The app can keep a public name, such as `nas.example.com`, for any device on your network, and one for Home Assistant itself. The names follow the devices when your ISP changes your IPv6 prefix. Nothing is installed on the devices.
 
-This page is the app's side of the guide [a public name for any device, over IPv6](../public-ipv6-names.md). It has the configuration as it goes in the app's file, and what Home Assistant adds. The firewall and the checks are the same as on any install, so those steps send you to the plain guide. The steps that every app guide shares are in [the app's side, for every guide](README.md#the-apps-side-for-every-guide).
+This is the app's side of [a public name for any device, over IPv6](../public-ipv6-names.md): the configuration as it goes in the app's file, and what Home Assistant adds. Do [the steps every app guide shares](README.md#the-apps-side-for-every-guide) first.
 
 ## The configuration
 

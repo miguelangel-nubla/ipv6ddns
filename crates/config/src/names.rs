@@ -1,19 +1,19 @@
-//! The names a task writes in a zone, as the configuration spells them.
+//! The names a task writes to a zone, as written in the configuration.
 
 use std::fmt;
 
-use discovery::{HostName, Mac};
+use discovery::Mac;
 use serde::{Deserialize, Deserializer};
 use values::{Fqdn, ParseFqdnError};
 
-/// A name of a task, as written: a name as it is, or a template that makes a name for each
-/// host the task takes.
+/// A task's name, as written: a fixed name, or a template that makes a name for each host
+/// the task takes.
 ///
-/// - `nas`, `*.nas` and `a.b` are names of the zone: `nas.example.com` in `example.com`.
-/// - `nas.example.com`, or `nas.example.com.`, is that name in full, which must be of the zone.
+/// - `nas`, `*.nas` and `a.b` are relative to the zone: `nas.example.com` in `example.com`.
+/// - `nas.example.com`, or `nas.example.com.`, is a full name, which must be in the zone.
 /// - `@` is the zone itself.
-/// - `{hostname}` is what each host is called, `{mac}` its MAC without the colons, and `{n}`
-///   the number of a host among those of one name, from 1.
+/// - `{hostname}` is each host's name, `{mac}` its MAC without colons, and `{n}` the host's
+///   number among those with the same name, from 1.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NameSpec {
     text: String,
@@ -28,7 +28,7 @@ enum Part {
     Number,
 }
 
-/// Why a text is not a name of a task.
+/// Why a text is not a valid task name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NameSpecError(String);
 
@@ -55,7 +55,7 @@ impl NameSpec {
                 "hostname" => Part::Hostname,
                 "mac" => Part::Mac,
                 "n" => Part::Number,
-                other => return Err(NameSpecError(format!("{text:?} has {{{other}}}, which is nothing a name is made of: write {{hostname}}, {{mac}} or {{n}}"))),
+                other => return Err(NameSpecError(format!("{text:?} has {{{other}}}, which is not a placeholder: write {{hostname}}, {{mac}} or {{n}}"))),
             });
             rest = &rest[open + close + 1..];
         }
@@ -68,11 +68,11 @@ impl NameSpec {
         };
         if spec.parts.contains(&Part::Number) && !spec.parts.contains(&Part::Hostname) {
             return Err(NameSpecError(format!(
-                "{text:?} has {{n}} without {{hostname}}: {{n}} tells apart the hosts of one name, as {{n}}.{{hostname}}"
+                "{text:?} has {{n}} without {{hostname}}: {{n}} numbers the hosts that share a name, such as {{n}}.{{hostname}}"
             )));
         }
-        // What it makes is a name: tried with the shortest host name and number. A real host's
-        // name that makes it too long is left out when the names are made, and said then.
+        // Check that it makes a valid name, using the shortest host name and number. A real host
+        // name that makes it too long is skipped later, when the names are made, and logged.
         let sample = spec.expand(Some("a"), 1, Mac::new([0; 6]));
         check(&sample)
             .map_err(|error| NameSpecError(format!("{text:?} is not a name: {error}")))?;
@@ -84,18 +84,18 @@ impl NameSpec {
         &self.text
     }
 
-    /// Whether it makes a name for each host, and not one name.
+    /// Whether it makes a name per host, rather than one name.
     pub fn is_template(&self) -> bool {
         self.parts.iter().any(|part| !matches!(part, Part::Text(_)))
     }
 
-    /// Whether the names it makes are by what the hosts are called.
+    /// Whether the names it makes use the hosts' names.
     pub fn uses_hostname(&self) -> bool {
         self.parts.contains(&Part::Hostname)
     }
 
-    /// The name it makes for a host: called `hostname`, the `number`th of that name from 1, of
-    /// that MAC. `{n}.{hostname}` is `1.printer`, and then `2.printer`.
+    /// The name it makes for a host named `hostname`, the `number`th with that name (from 1),
+    /// with that MAC. `{n}.{hostname}` gives `1.printer`, then `2.printer`.
     pub fn expand(&self, hostname: Option<&str>, number: usize, mac: Mac) -> String {
         let mut name = String::new();
         for part in &self.parts {
@@ -110,7 +110,7 @@ impl NameSpec {
     }
 }
 
-/// Whether a text, of a name written as it is or made by a template, is a name of a zone.
+/// Whether a text, literal or made by a template, is a valid name in a zone.
 fn check(text: &str) -> Result<(), ParseFqdnError> {
     if text == "@" {
         return Ok(());
@@ -118,9 +118,9 @@ fn check(text: &str) -> Result<(), ParseFqdnError> {
     text.parse::<Fqdn>().map(|_| ())
 }
 
-/// The name in full that a text is in a zone: `nas` of `example.com` is `nas.example.com`,
-/// `@` is the zone, and a name that ends with the zone is itself. One written with a dot at its
-/// end is in full, and is refused when it is not of the zone.
+/// The full name of a text in a zone: `nas` in `example.com` is `nas.example.com`, `@` is the
+/// zone, and a name ending with the zone is already full. One with a trailing dot is full, and
+/// is refused if it is outside the zone.
 pub fn in_zone(text: &str, zone: &Fqdn) -> Result<Fqdn, String> {
     if text == "@" {
         return Ok(zone.clone());
@@ -133,7 +133,7 @@ pub fn in_zone(text: &str, zone: &Fqdn) -> Result<Fqdn, String> {
     }
     if text.ends_with('.') {
         return Err(format!(
-            "{text} is not of the zone {zone}: write a name of the zone, as nas or nas.{zone}"
+            "{text} is not in the zone {zone}: write a name in the zone, such as nas or nas.{zone}"
         ));
     }
     zone.child(text).map_err(|error| error.to_string())
@@ -144,11 +144,6 @@ impl<'de> Deserialize<'de> for NameSpec {
         let text = String::deserialize(deserializer)?;
         Self::parse(&text).map_err(serde::de::Error::custom)
     }
-}
-
-/// What a host is called, for a template: its names, by name's order.
-pub fn hostnames(names: impl Iterator<Item = HostName>) -> Vec<String> {
-    names.map(|name| name.to_string()).collect()
 }
 
 #[cfg(test)]
@@ -215,7 +210,7 @@ mod tests {
             let error = NameSpec::parse(text).unwrap_err().to_string();
             assert!(error.contains(wrong), "{text:?}: {error}");
         }
-        // Whatever the words, each of these is refused.
+        // Each of these is refused, whatever the wording.
         for text in [
             "hostname}",
             "nas}",
@@ -250,7 +245,7 @@ mod tests {
             "*.nas.example.com"
         );
         assert_eq!(in_zone("a.b", &zone()).unwrap().as_str(), "a.b.example.com");
-        // Of another zone, without a dot at its end, it is a name under this one.
+        // A name of another zone, without a trailing dot, is taken as a name under this one.
         assert_eq!(
             in_zone("nas.example.org", &zone()).unwrap().as_str(),
             "nas.example.org.example.com"
@@ -258,7 +253,7 @@ mod tests {
         let error = in_zone("nas.example.org.", &zone()).unwrap_err();
         assert_eq!(
             error,
-            "nas.example.org. is not of the zone example.com: write a name of the zone, as nas or nas.example.com"
+            "nas.example.org. is not in the zone example.com: write a name in the zone, such as nas or nas.example.com"
         );
     }
 }

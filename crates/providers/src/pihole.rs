@@ -1,4 +1,4 @@
-//! Pi-hole, by its API: version 6. The names are its local DNS records, which have no zone
+//! Pi-hole, through its API (version 6). The names are its local DNS records, which have no zone
 //! and no TTL.
 
 use std::net::IpAddr;
@@ -14,22 +14,22 @@ use crate::http::{Answer, Http, send, send_listing};
 use crate::records::verify;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
-/// Pi-hole, by its API: version 6. The names are its local DNS records, which have no zone and no
-/// TTL.
+/// Pi-hole, through its API (version 6). The names are its local DNS records, which have no zone
+/// and no TTL.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Where its web interface is, as `http://192.168.1.2`.
+    /// The URL of its web interface, such as `http://192.168.1.2`.
     pub url: String,
-    /// The password of the web interface, or an application password, which it takes alone
-    /// when two-factor login is on. Not needed when it asks for none.
+    /// The web interface's password, or an application password, which is the only one accepted
+    /// when two-factor login is on. Not needed when it asks for no login.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The zone the names are of, as `lan`: Pi-hole has none, so it only completes a name
-    /// written without it.
+    /// The domain the names are in, such as `lan`. Pi-hole has no zones: this only completes names
+    /// written without a domain.
     pub zone: Fqdn,
-    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
-    /// certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of its certificate: only that certificate is accepted. Without it,
+    /// the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }
@@ -38,8 +38,8 @@ pub struct PiHole {
     settings: Settings,
     url: String,
     http: Http,
-    /// The session Pi-hole gave, kept from one update to the next: it has only a few to
-    /// give, and each lasts half an hour past its last request.
+    /// The session Pi-hole issued, kept between updates: it has only a few to give, and each lasts
+    /// half an hour after its last request.
     session: Mutex<Option<String>>,
 }
 
@@ -54,10 +54,10 @@ impl PiHole {
         })
     }
 
-    /// The URL of the list of records, or of one entry of it, written as the path takes it.
+    /// The URL of the record list, or of one entry in it, encoded as a path segment.
     fn hosts(&self, entry: Option<&str>) -> Result<reqwest::Url, Error> {
         let mut url = reqwest::Url::parse(&format!("{}/api/config/dns/hosts", self.url))
-            .map_err(|error| Error::new(format!("the URL is no URL: {error}")))?;
+            .map_err(|error| Error::new(format!("the URL is not valid: {error}")))?;
         if let Some(entry) = entry
             && let Ok(mut path) = url.path_segments_mut()
         {
@@ -79,7 +79,7 @@ impl PiHole {
         send_listing(request).await
     }
 
-    /// Logs in, and returns the session.
+    /// Logs in and returns the session.
     async fn login(&self) -> Result<String, Error> {
         let password = self
             .settings
@@ -98,27 +98,27 @@ impl PiHole {
         match session["sid"].as_str() {
             Some(sid) if answer.status.is_success() && session["valid"] == true => Ok(sid.to_string()),
             _ => Err(answer.refused(&format!(
-                "Pi-hole refuses the password. With two-factor login on, write an application password. It said: {}",
+                "Pi-hole refused the password. With two-factor login on, write an application password. It said: {}",
                 self.said(&answer)
             ))),
         }
     }
 
-    /// What Pi-hole says is wrong, of an answer of its API.
+    /// The error Pi-hole reports in an API answer.
     fn said(&self, answer: &Answer) -> String {
         let (message, hint) = (
             answer.field(&["error", "message"]),
             answer.field(&["error", "hint"]),
         );
         match (message.is_empty(), hint.is_empty()) {
-            (true, _) => "not an answer of the API of Pi-hole 6: check the URL, and that it is not an older Pi-hole".to_string(),
+            (true, _) => "not an answer from Pi-hole 6's API: check the URL, and that it isn't an older Pi-hole".to_string(),
             (false, true) => message,
             (false, false) => format!("{message}: {hint}"),
         }
     }
 
-    /// Asks the API, with the session it has: when Pi-hole takes it no longer, it logs in
-    /// again, once.
+    /// Calls the API with the current session. If Pi-hole no longer accepts it, logs in again,
+    /// once.
     async fn call(&self, method: Method, url: &reqwest::Url) -> Result<Answer, Error> {
         let mut session = self.session.lock().await;
         let mut answer = self.once(&method, url, session.as_deref()).await?;
@@ -128,10 +128,10 @@ impl PiHole {
             *session = Some(new);
             if answer.status.as_u16() == 401 {
                 *session = None;
-                return Err(answer.refused("Pi-hole refuses the session it just gave"));
+                return Err(answer.refused("Pi-hole refused the session it just granted"));
             }
         }
-        // An entry that is not there is as gone as one that was deleted.
+        // An entry that isn't there is as good as deleted.
         let gone = method == Method::DELETE && answer.status.as_u16() == 404;
         if answer.status.is_success() || gone {
             return Ok(answer);
@@ -139,8 +139,8 @@ impl PiHole {
         Err(answer.refused(&self.said(&answer)))
     }
 
-    /// The entries of the list that are an address and this name alone, with the address: a
-    /// line with more names is whoever wrote it's.
+    /// The list entries that map an address to this name alone, with the address. A line with more
+    /// names belongs to whoever wrote it.
     async fn entries(&self, name: &Fqdn) -> Result<Vec<(String, IpAddr)>, Error> {
         let listed: Value = self
             .call(Method::GET, &self.hosts(None)?)
@@ -180,7 +180,8 @@ impl Provider for PiHole {
             .entries(name)
             .await
             .map_err(|e| e.while_doing(format_args!("reading the records of {name}")))?;
-        // The first of a wanted address stays: the same written another way goes.
+        // The first entry of a wanted address stays; other spellings of the same address are
+        // removed.
         let mut kept = Vec::new();
         let mut gone = Vec::new();
         for (entry, ip) in &entries {
@@ -190,14 +191,14 @@ impl Provider for PiHole {
                 gone.push((entry, ip));
             }
         }
-        // The missing are made first, and the others deleted after, so that the name is at
-        // no moment without an address, and an update that fails halfway leaves the old ones.
+        // Missing ones are created first and the others deleted after, so the name is never without
+        // an address, and an update that fails halfway leaves the old ones.
         let mut changed = !gone.is_empty();
         for ip in wanted.iter().filter(|ip| !kept.contains(ip)) {
             changed = true;
             self.call(Method::PUT, &self.hosts(Some(&format!("{ip} {name}")))?)
                 .await
-                .map_err(|e| e.while_doing(format_args!("making the record {ip} of {name}")))?;
+                .map_err(|e| e.while_doing(format_args!("creating the record {ip} of {name}")))?;
         }
         for (entry, ip) in gone {
             self.call(Method::DELETE, &self.hosts(Some(entry))?)
@@ -207,7 +208,7 @@ impl Provider for PiHole {
         if !changed {
             return Ok(());
         }
-        // Read back: Pi-hole's API lists what it wrote at once.
+        // Read back: Pi-hole's API lists what it wrote right away.
         let after = self.entries(name).await.map_err(|e| {
             e.while_doing(format_args!(
                 "reading the records of {name} after the update"
@@ -238,7 +239,7 @@ mod tests {
         logins: u32,
         /// The entries it was asked to add or delete.
         writes: u32,
-        /// The session it takes: another is refused.
+        /// The session it accepts; any other is refused.
         session: String,
     }
 
@@ -271,14 +272,14 @@ mod tests {
             let Some(rest) = request.path.strip_prefix("/api/config/dns/hosts") else {
                 return Reply::text(404, "<html>404</html>");
             };
-            // The entry is written in the path, with its space as a path has one.
+            // The entry is in the path, with its space encoded as in a path.
             let entry = rest.trim_start_matches('/').replace("%20", " ");
             if ["PUT", "DELETE"].contains(&request.method.as_str()) {
                 server.writes += 1;
             }
             match request.method.as_str() {
                 "GET" => Reply::json(200, json!({"config": {"dns": {"hosts": server.hosts}}})),
-                // An address it fails to take, as a server that is busy.
+                // An address it fails to accept, like a busy server.
                 "PUT" if entry.starts_with("2001:db8::bad ") => Reply::json(
                     500,
                     json!({"error": {"key": "busy", "message": "busy", "hint": null}}),
@@ -357,8 +358,8 @@ mod tests {
             ]
         );
 
-        // The session is kept, and asked again when Pi-hole forgot it. Once right, the same
-        // addresses are no write.
+        // The session is kept, and renewed when Pi-hole forgets it. Once correct, the same
+        // addresses cause no write.
         server.lock().unwrap().writes = 0;
         pihole
             .set(&name, &addresses(&["2001:db8::1", "192.168.1.9"]))
@@ -382,9 +383,9 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.starts_with("reading the records of nas.lan: HTTP 401: Pi-hole refuses the password. With two-factor login on, write an application password"), "{error}");
+        assert!(error.starts_with("reading the records of nas.lan: HTTP 401: Pi-hole refused the password. With two-factor login on, write an application password"), "{error}");
         assert!(!error.contains("guess"));
-        // The API at another place of the server is another thing's.
+        // An API at another path on the server belongs to something else.
         let elsewhere = provider(&format!("{}/elsewhere", fake.url()), "secret")
             .set(&name, &addresses(&[]))
             .await
@@ -395,7 +396,7 @@ mod tests {
                 || elsewhere.contains("not an answer of the API of Pi-hole 6"),
             "{elsewhere}"
         );
-        // A server without the API of Pi-hole 6, as an older Pi-hole, answers 404 to it.
+        // A server without Pi-hole 6's API, such as an older Pi-hole, answers 404.
         let older = Fake::start(|_| Reply::text(404, "<html>404</html>"));
         let error = provider(&older.url(), "secret")
             .set(&name, &addresses(&[]))
@@ -404,7 +405,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "reading the records of nas.lan: HTTP 404: not an answer of the API of Pi-hole 6: check the URL, and that it is not an older Pi-hole"
+            "reading the records of nas.lan: HTTP 404: not an answer from Pi-hole 6's API: check the URL, and that it isn't an older Pi-hole"
         );
     }
 }

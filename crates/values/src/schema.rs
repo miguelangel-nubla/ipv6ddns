@@ -1,5 +1,5 @@
-//! The JSON schema of the values a configuration writes as text: each is a string, of the form
-//! its own reader takes, and a time a number of seconds too.
+//! The JSON schema of the values written as text: each is a string in the form its parser
+//! accepts, and a duration may also be a number of seconds.
 
 use std::borrow::Cow;
 
@@ -14,7 +14,7 @@ impl JsonSchema for Span {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A time, as `90s`, `5m`, `1h30m` or `2d`, of the units ms, s, m, h and d; or a number of seconds, written as a number.",
+            "description": "A duration such as `90s`, `5m`, `1h30m` or `2d`, in the units ms, s, m, h and d; or a plain number of seconds.",
             "anyOf": [
                 { "type": "string", "pattern": "^([0-9]+(ms|s|m|h|d))+$" },
                 { "type": "integer", "minimum": 0 }
@@ -30,7 +30,7 @@ impl JsonSchema for Fqdn {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A DNS name in full, as `nas.example.com`, without the dot at its end.",
+            "description": "A full DNS name, such as `nas.example.com`, without a trailing dot.",
             "type": "string"
         })
     }
@@ -43,7 +43,7 @@ impl JsonSchema for KeyFile {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "The path of a file of a private key, relative to the configuration's folder unless absolute: read once, at the start.",
+            "description": "The path of a private key file, relative to the configuration's folder unless absolute. Read once, at start.",
             "type": "string"
         })
     }
@@ -56,7 +56,7 @@ impl JsonSchema for Secret {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A secret, never shown: best as `${NAME}`, of the environment, or `${file:PATH}`, of a file.",
+            "description": "A secret, never shown. Best written as `${NAME}`, from the environment, or `${file:PATH}`, from a file.",
             "type": "string"
         })
     }
@@ -69,7 +69,7 @@ impl JsonSchema for Prefix {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A network, as `2001:db8::/32` or `192.168.1.0/24`: an address alone is that one address.",
+            "description": "A network, such as `2001:db8::/32` or `192.168.1.0/24`. An address alone means that one address.",
             "type": "string"
         })
     }

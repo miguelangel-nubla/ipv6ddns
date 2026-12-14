@@ -1,5 +1,5 @@
-//! What the discovery sent and received, by interface and protocol: so that anyone can see it
-//! is no burden to the network, and a test can hold it to a budget.
+//! What the discovery sent and received, by interface and protocol: so anyone can see it doesn't
+//! burden the network, and a test can hold it to a budget.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -8,7 +8,7 @@ use tokio::time::Instant;
 
 use crate::model::{Interface, Protocol};
 
-/// How many seconds the recent sends are kept for.
+/// How many seconds of recent sends are kept.
 const RECENT: u64 = 60;
 
 /// The counts of one protocol on one interface, or of everything together.
@@ -16,7 +16,7 @@ const RECENT: u64 = 60;
 pub struct Counts {
     pub sent: u64,
     pub received: u64,
-    /// The packets sent in the last minute.
+    /// Packets sent in the last minute.
     pub last_minute: u64,
     /// The most packets sent in one second since the start.
     pub busiest_second: u64,
@@ -26,8 +26,7 @@ pub struct Counts {
 struct Counter {
     sent: u64,
     received: u64,
-    /// The sends of each of the last seconds that had any: the second, since the start, and how
-    /// many.
+    /// The sends of each recent second that had any: the second since the start, and how many.
     recent: VecDeque<(u64, u64)>,
     busiest_second: u64,
 }
@@ -65,8 +64,8 @@ impl Counter {
     }
 }
 
-/// Where a packet went or came: an interface, or none for a DNS server, which is reached by
-/// whatever route the system takes.
+/// Where a packet went or came from: an interface, or none for a DNS server, which is reached by
+/// whatever route the system picks.
 pub type Where = Option<Interface>;
 
 #[derive(Debug)]
@@ -76,7 +75,7 @@ struct Inner {
     all: Counter,
 }
 
-/// The counts, shared by every task of the discovery and whoever reads them.
+/// The counts, shared by every discovery task and every reader.
 #[derive(Clone, Debug)]
 pub struct Traffic(Arc<Mutex<Inner>>);
 
@@ -86,12 +85,12 @@ impl Default for Traffic {
     }
 }
 
-/// What was sent and received, as it is now.
+/// What was sent and received, as of now.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Report {
-    /// By interface, of none for a DNS server, and protocol.
+    /// By interface (none for a DNS server) and protocol.
     pub each: Vec<(Option<String>, Protocol, Counts)>,
-    /// Of everything together: its busiest second is the most the network got from it at once.
+    /// Everything together: its busiest second is the most the network got from it at once.
     pub all: Counts,
 }
 
@@ -112,7 +111,7 @@ impl Traffic {
         f(&mut inner, second)
     }
 
-    /// A packet of `protocol` was sent `on`.
+    /// A `protocol` packet was sent `on`.
     pub fn sent(&self, on: Option<&Interface>, protocol: Protocol) {
         self.with(|inner, second| {
             let key = (on.map(|on| on.name().to_string()), protocol);
@@ -121,7 +120,7 @@ impl Traffic {
         });
     }
 
-    /// A packet of `protocol` came `on`.
+    /// A `protocol` packet arrived `on`.
     pub fn received(&self, on: Option<&Interface>, protocol: Protocol) {
         self.with(|inner, _| {
             let key = (on.map(|on| on.name().to_string()), protocol);
@@ -206,7 +205,7 @@ mod tests {
             ]
         );
 
-        // A minute after, the first five are no longer of the last minute, and still the
+        // A minute later, the first five are no longer in the last minute, but are still the
         // busiest second.
         tokio::time::advance(Duration::from_secs(31)).await;
         let report = traffic.report();

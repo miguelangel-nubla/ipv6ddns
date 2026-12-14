@@ -1,8 +1,8 @@
-//! The discovery against a real macOS kernel: a pair of fake Ethernet interfaces, with this
-//! machine at one end, and at the other a host that the test plays itself, frame by frame,
-//! through the packet filter. They need macOS and root: `tools/live-test-macos.sh` runs them.
+//! The discovery against a real macOS kernel: a pair of fake Ethernet interfaces, with this machine
+//! at one end and, at the other, a host the test emulates frame by frame through the packet filter.
+//! These tests need macOS and root: `tools/live-test-macos.sh` runs them.
 #![cfg(all(target_vendor = "apple", feature = "live"))]
-// Helpers of tests, outside a test function, where clippy.toml already allows it.
+// Test helpers may unwrap too: clippy.toml allows it only inside test functions.
 #![allow(clippy::unwrap_used)]
 
 use std::collections::HashSet;
@@ -38,8 +38,8 @@ fn ifconfig(arguments: &[&str]) {
     );
 }
 
-/// Two interfaces joined as by a cable: this machine has addresses on `ours`, and none on
-/// `theirs`, so that the kernel answers nothing for the host at that end.
+/// Two interfaces joined like a cable: this machine has addresses on `ours` and none on `theirs`,
+/// so the kernel answers nothing for the host at that end.
 struct Wire {
     n: u32,
     ours: String,
@@ -74,7 +74,7 @@ impl Wire {
         Ipv4Addr::new(10, 79, self.n as u8, 2)
     }
 
-    /// An address of the wire's network.
+    /// An address in the wire's network.
     fn v6(&self, host: u16) -> Ipv6Addr {
         Ipv6Addr::new(0x2001, 0xdb8, 0x79, self.n as u16, 0, 0, 0, host)
     }
@@ -85,7 +85,7 @@ impl Wire {
 
     fn settings(&self, table: Config) -> Settings {
         Settings {
-            // ARP, for the table that keeps IPv4.
+            // ARP, for the IPv4 table.
             ipv4: table.ipv4.is_some(),
             table,
             interfaces: Selection {
@@ -108,7 +108,7 @@ impl Drop for Wire {
     }
 }
 
-/// The interface of that name, as the system tells it.
+/// The interface with that name, as the system reports it.
 async fn link(name: &str) -> Link {
     let mut links = Links::new(Selection {
         only: vec![name.to_string()],
@@ -117,7 +117,7 @@ async fn link(name: &str) -> Link {
     let (tell, mut changes) = tokio::sync::mpsc::channel(256);
     let watcher = tokio::spawn(watch_links(tell));
     let until = Instant::now() + SOON;
-    // What the system said of the interface, for when it is never usable.
+    // What the system said about the interface, in case it never becomes usable.
     let mut said = Vec::new();
     let found = loop {
         if let Some(link) = links.usable_links().into_iter().next() {
@@ -140,7 +140,7 @@ async fn link(name: &str) -> Link {
     found
 }
 
-/// The checksum of an ICMPv6 message, over the addresses it goes between.
+/// The checksum of an ICMPv6 message, over its source and destination addresses.
 fn checksum(from: Ipv6Addr, to: Ipv6Addr, message: &[u8]) -> u16 {
     let mut bytes = Vec::with_capacity(40 + message.len() + 1);
     bytes.extend_from_slice(&from.octets());
@@ -161,7 +161,7 @@ fn checksum(from: Ipv6Addr, to: Ipv6Addr, message: &[u8]) -> u16 {
     !(sum as u16)
 }
 
-/// An IPv6 packet with an ICMPv6 message, as it follows an Ethernet header.
+/// An IPv6 packet carrying an ICMPv6 message, as it follows an Ethernet header.
 fn icmp6(from: Ipv6Addr, to: Ipv6Addr, hop_limit: u8, mut message: Vec<u8>) -> Vec<u8> {
     message[2..4].copy_from_slice(&[0, 0]);
     let sum = checksum(from, to, &message);
@@ -175,14 +175,14 @@ fn icmp6(from: Ipv6Addr, to: Ipv6Addr, hop_limit: u8, mut message: Vec<u8>) -> V
     packet
 }
 
-/// The host at the other end of the wire: it answers ARP, pings and neighbor solicitations
-/// for its addresses, as a host would, while it is `there`.
+/// The host at the other end of the wire: it answers ARP, pings and neighbor solicitations for its
+/// addresses, like a real host, while it is `there`.
 struct Peer {
     link: Link,
     there: Arc<AtomicBool>,
-    /// How many ARP questions it got that were sent to it alone.
+    /// How many ARP questions it received that were sent to it alone.
     asked_alone: Arc<AtomicUsize>,
-    /// What it got over IPv6, and how many times: for when a test fails.
+    /// What it received over IPv6, and how many times: for diagnosing a failure.
     got: Arc<std::sync::Mutex<std::collections::BTreeMap<String, usize>>>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -250,15 +250,15 @@ impl Peer {
                         };
                         *note.lock().unwrap().entry(what).or_default() += 1;
                         let answer = match message[0] {
-                            // A ping: answered from the address of the same kind as the one
-                            // that asks.
+                            // A ping: answered from the address of the same kind as the one asking.
                             128 => {
                                 let own = if from.is_unicast_link_local() { local } else { global };
                                 let mut reply = message.to_vec();
                                 reply[0] = 129;
                                 icmp6(own, from, 64, reply)
                             }
-                            // Who has an address of this host's: it says so, with its MAC.
+                            // A solicitation for one of this host's addresses: it answers with its
+                            // MAC.
                             135 if message.len() >= 24 => {
                                 let target = Ipv6Addr::from(<[u8; 16]>::try_from(&message[8..24]).unwrap());
                                 if (target != global && target != local) || from.is_unspecified() {
@@ -293,7 +293,7 @@ impl Drop for Peer {
     }
 }
 
-/// Waits until the hosts are as `wanted` says, and returns them: it fails after `within`.
+/// Waits until the hosts match `wanted`, and returns them; fails after `within`.
 async fn until(
     hosts: &mut Hosts,
     within: Duration,
@@ -319,7 +319,7 @@ async fn until(
     }
 }
 
-/// How the host of that MAC was seen with the address: nothing, when it was not.
+/// How the host with that MAC was seen with the address: nothing if it wasn't.
 fn origins(snapshot: &Snapshot, mac: Mac, address: IpAddr) -> Vec<String> {
     snapshot
         .hosts
@@ -346,7 +346,7 @@ async fn the_packet_filter_gives_each_frame_once() {
     assert!(here.follow(std::slice::from_ref(&ours)).is_empty());
     assert!(there.follow(std::slice::from_ref(&theirs)).is_empty());
 
-    // Two hundred frames that differ, one way and then the other.
+    // Two hundred distinct frames, one way and then the other.
     for (from, to, sender, index) in [
         (&there, &here, &theirs, theirs.index),
         (&here, &there, &ours, ours.index),
@@ -360,7 +360,7 @@ async fn the_packet_filter_gives_each_frame_once() {
         let mut heard: Vec<Ipv4Addr> = Vec::new();
         let end = Instant::now() + Duration::from_secs(2);
         while let Ok(Ok(frame)) = timeout_at(end, to.receive()).await {
-            // The system asks for hosts of its own: only the test's frames are counted.
+            // The system looks for hosts of its own: only the test's frames are counted.
             if let Some(message) = arp::Message::parse(&frame.data)
                 && frame.from == sender.mac
                 && message.target_ip.octets()[2] == 200
@@ -375,8 +375,8 @@ async fn the_packet_filter_gives_each_frame_once() {
             (usize::from(FRAMES), usize::from(FRAMES)),
             "each frame sent is heard, and once"
         );
-        // What a socket sends is not given back to it: what it hears meanwhile is the other
-        // end's, as what the system says of its own addresses.
+        // A socket doesn't receive what it sends: what it hears meanwhile is from the other end,
+        // such as what the system says about its own addresses.
         let end = Instant::now() + Duration::from_millis(300);
         while let Ok(Ok(frame)) = timeout_at(end, from.receive()).await {
             assert_ne!(
@@ -389,7 +389,7 @@ async fn the_packet_filter_gives_each_frame_once() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn it_finds_a_host_over_both_families_and_keeps_it_while_it_answers() {
-    // The log of the discovery, which a test that fails shows.
+    // The discovery's log, shown when a test fails.
     let _ = tracing_subscriber::fmt()
         .with_max_level(tracing::Level::DEBUG)
         .with_test_writer()
@@ -404,7 +404,7 @@ async fn it_finds_a_host_over_both_families_and_keeps_it_while_it_answers() {
         names: None,
     };
     let stop = CancellationToken::new();
-    // Asked for again only by the questions before an expiry, to the host alone.
+    // Asked for again only by the probes before expiry, to that host alone.
     let settings = Settings {
         rediscover: Duration::from_secs(3600),
         ..wire.settings(table)
@@ -416,8 +416,8 @@ async fn it_finds_a_host_over_both_families_and_keeps_it_while_it_answers() {
         IpAddr::V6(wire.their_link_local()),
     );
 
-    // Each way of each address, whenever it was seen: a record lasts a lifetime, and the
-    // host is asked by neighbor discovery once, so not all are there at one time.
+    // Each way each address was seen, at any time: a record lasts a lifetime, and neighbor
+    // discovery asks the host once, so not all are present at the same moment.
     let wanted = [
         (v4, "arp:answered"),
         (global, "ping:answered"),
@@ -467,7 +467,7 @@ async fn it_finds_a_host_over_both_families_and_keeps_it_while_it_answers() {
         "this machine's addresses are its own: {own:#?}"
     );
 
-    // Two lifetimes later it is there still: it answered when it alone was asked.
+    // Two lifetimes later it is still there: it answered when it alone was asked.
     tokio::time::sleep(lifetime * 2).await;
     let snapshot = discovery.hosts.now();
     assert!(
@@ -492,7 +492,7 @@ async fn it_finds_a_host_over_both_families_and_keeps_it_while_it_answers() {
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 
-/// The names the host of that MAC has, each with what said it.
+/// The names of the host with that MAC, each with what said it.
 fn names_of(snapshot: &Snapshot, mac: Mac) -> Vec<String> {
     snapshot
         .hosts
@@ -534,7 +534,7 @@ async fn it_hears_the_names_a_host_tells_its_dhcp_server_and_the_link() {
     )
     .await;
 
-    // Over IPv4: a request to every host, with its name.
+    // Over IPv4: a broadcast request, with its name.
     let mut request = vec![0u8; 236];
     request[..3].copy_from_slice(&[1, 1, 6]);
     request[28..34].copy_from_slice(&mac.bytes());
@@ -547,7 +547,7 @@ async fn it_hears_the_names_a_host_tells_its_dhcp_server_and_the_link() {
         .write(&mut over_v4, &request)
         .unwrap();
 
-    // Over IPv6: a solicitation to the servers' group, with its name.
+    // Over IPv6: a solicitation to the servers' multicast group, with its name.
     let mut solicit = vec![1, 0xaa, 0xbb, 0xcc, 0, 39, 0, 9, 0, 7];
     solicit.extend_from_slice(b"laptop6");
     let servers: Ipv6Addr = "ff02::1:2".parse().unwrap();
@@ -557,7 +557,7 @@ async fn it_hears_the_names_a_host_tells_its_dhcp_server_and_the_link() {
         .write(&mut over_v6, &solicit)
         .unwrap();
 
-    // Over LLDP: a frame to the nearest bridge's group.
+    // Over LLDP: a frame to the nearest-bridge group.
     let mut announcement = vec![2, 7, 4];
     announcement.extend_from_slice(&mac.bytes());
     announcement.extend_from_slice(&[4, 3, 5, b'p', b'1', 6, 2, 0, 120, 10, 6]);

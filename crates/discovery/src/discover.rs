@@ -1,4 +1,4 @@
-//! The discovery, whole: the table of hosts, and what tells it on this system.
+//! The whole discovery: the host table, and what feeds it on this system.
 
 use std::io;
 use std::time::Duration;
@@ -13,36 +13,36 @@ use crate::links::Selection;
 use crate::model::Config;
 use crate::run::{Hosts, Reports};
 
-/// What the discovery is told to do.
+/// The discovery's settings.
 #[derive(Clone, Debug)]
 pub struct Settings {
     /// The lifetimes of what the table keeps.
     pub table: Config,
-    /// Whether this machine looks for IPv4 hosts itself: asks for them over ARP, hears ARP, and
-    /// asks their names over IPv4. The IPv4 addresses told otherwise, by the system's own
-    /// neighbor table, a plugin or a DHCP server, are kept without it.
+    /// Whether this machine looks for IPv4 hosts itself: queries them over ARP, listens to ARP, and
+    /// asks their names over IPv4. IPv4 addresses from other sources, such as the system's neighbor
+    /// table, a plugin or a DHCP server, are kept regardless.
     pub ipv4: bool,
     /// The interfaces it runs on.
     pub interfaces: Selection,
     /// How often every host is asked for again, whether or not something is about to expire.
     pub rediscover: Duration,
-    /// The DNS servers asked for the name of an address: none, without any.
+    /// The DNS servers asked for an address's name: none if empty.
     pub name_servers: Vec<std::net::SocketAddr>,
-    /// The MACs whose stable IPv6 address, the one made of the MAC, is asked for in each
-    /// network every minute: none, without solicitation.
+    /// The MACs whose stable (MAC-derived) IPv6 address is solicited in each network every minute:
+    /// none without solicitation.
     pub solicit: Vec<crate::Mac>,
-    /// The encrypted DNS resolvers that router advertisements tell, as they are at each
-    /// moment: none, without any.
+    /// The encrypted DNS resolvers to announce in router advertisements, as they are at each
+    /// moment: none if empty.
     pub announcements: Option<watch::Receiver<Arc<Vec<crate::advertise::Announcement>>>>,
-    /// What the guard allows, and whether it runs.
+    /// What the guard allows, and whether it is enabled.
     pub guard: crate::guard::Guarding,
-    /// The file the table is kept in, so that a start finds again what the one before it
-    /// found: none, without it.
+    /// The file the table is saved to, so that the next start finds what this one found: none
+    /// without it.
     pub remember: Option<std::path::PathBuf>,
 }
 
 impl Default for Settings {
-    /// Every interface, and all the hosts asked for again three times in a lifetime.
+    /// Every interface, and every host asked for again three times per lifetime.
     fn default() -> Self {
         Self {
             table: Config::default(),
@@ -60,22 +60,22 @@ impl Default for Settings {
 
 /// The discovery, running.
 pub struct Discovery {
-    /// The hosts, for whoever reads them.
+    /// The hosts, for any reader.
     pub hosts: Hosts,
-    /// Where anything else that finds hosts tells them: a plugin, or a test.
+    /// Where other host sources report: a plugin, or a test.
     pub reports: Reports,
     /// What it sent and received.
     pub traffic: crate::traffic::Traffic,
-    /// What the router advertisements of the encrypted DNS tell on each interface.
+    /// What the encrypted-DNS router advertisements announce on each interface.
     pub advertising: watch::Receiver<Arc<Vec<crate::advertise::Advertising>>>,
-    /// What the guard has: its alarms, and the routers and DHCP servers it heard.
+    /// The guard's state: its alarms, and the routers and DHCP servers it heard.
     pub guarded: watch::Receiver<Arc<crate::guard::Guarded>>,
     tasks: JoinSet<()>,
 }
 
 impl Discovery {
-    /// Starts the discovery, until `stop` is cancelled. It fails when the system refuses what
-    /// it needs, as a socket it has no permission for.
+    /// Starts the discovery, until `stop` is cancelled. Fails when the system refuses something it
+    /// needs, such as a socket it has no permission for.
     pub fn start(settings: Settings, stop: CancellationToken) -> io::Result<Self> {
         let mut tasks = JoinSet::new();
         let (reports, hosts, requests, guarded, table) = crate::run::start_guarded(
@@ -109,10 +109,10 @@ impl Discovery {
         })
     }
 
-    /// Waits for every task of the discovery to end, once its `stop` was cancelled.
+    /// Waits for every discovery task to end, once `stop` has been cancelled.
     pub async fn stopped(mut self) {
-        // Every task returns once `stop` is cancelled, whatever senders of reports are left;
-        // this one goes first anyway.
+        // Every task returns once `stop` is cancelled, whatever report senders remain; this one
+        // goes first anyway.
         drop(self.reports);
         while self.tasks.join_next().await.is_some() {}
     }
@@ -135,7 +135,7 @@ mod system {
     use crate::sys::{Icmp6Socket, watch_links};
     use crate::traffic::Traffic;
 
-    /// How many requests wait for a protocol at most.
+    /// The most requests waiting for a protocol.
     const REQUESTS: usize = 256;
 
     #[allow(clippy::too_many_arguments)]
@@ -154,11 +154,11 @@ mod system {
         })?;
         if !socket.can_solicit() {
             info!(
-                "discovery: without the right to a raw socket, the hosts are pinged and the kernel is asked for their MACs: run ipv6ddns as root to ask the hosts themselves"
+                "discovery: without raw socket access, hosts are pinged and their MACs read from the kernel: run ipv6ddns as root to query the hosts directly"
             );
         }
         let packets = packets::open(settings)?;
-        // What each interface may be sent, by all that asks on its own together.
+        // What each interface may be sent, shared by everything that sends on its own.
         let budget = crate::pace::Budget::new();
         let (links_tx, links_rx) = watch::channel(Arc::new(Vec::new()));
         tasks.spawn(follow_links(
@@ -169,7 +169,7 @@ mod system {
         ));
         let (ndp_tx, ndp_requests) = mpsc::channel(REQUESTS);
         let (arp_tx, arp_requests) = mpsc::channel(REQUESTS);
-        // The solicitations wait their turn with the table's requests.
+        // Solicitations wait their turn alongside the table's requests.
         let (solicit_tx, solicited) = mpsc::channel(crate::pace::WAITING);
         if !settings.solicit.is_empty() {
             tasks.spawn(crate::solicit::running::run(
@@ -228,8 +228,8 @@ mod system {
         Ok(())
     }
 
-    /// What reads and writes whole frames: ARP, and what is heard of DHCP and LLDP. Linux
-    /// has packet sockets for it, and macOS a packet filter, for root alone.
+    /// What reads and writes whole frames: ARP, and the DHCP and LLDP listeners. Linux has packet
+    /// sockets for it, and macOS a packet filter, for root only.
     mod packets {
         use std::io;
         use std::sync::Arc;
@@ -271,20 +271,20 @@ mod system {
                 }
                 #[cfg(not(target_os = "linux"))]
                 Some(Err(error)) => {
-                    info!(%error, "discovery.ipv4: without root there is no packet filter to ask the hosts over ARP: the system's own table is read");
+                    info!(%error, "discovery.ipv4: without root there is no packet filter for ARP requests: only the system's own neighbor table is read");
                     None
                 }
                 None => None,
             };
-            // What is only heard is done without.
+            // Listen-only features go without.
             let heard = match settings.table.names.map(|_| listen::Sockets::open()) {
                 Some(Ok(sockets)) => Some(sockets),
                 #[cfg(target_os = "linux")]
                 Some(Err(error)) => {
-                    warn!(%error, "discovery: DHCP and LLDP can't be heard: the names said there are not known");
+                    warn!(%error, "discovery: can't listen to DHCP and LLDP: names announced there won't be learned");
                     None
                 }
-                // Without root, as the log already says of the ping.
+                // Without root, as the log already says about the ping.
                 #[cfg(not(target_os = "linux"))]
                 Some(Err(_)) => None,
                 None => None,
@@ -296,7 +296,7 @@ mod system {
             packets: Packets,
             settings: &Settings,
             links: watch::Receiver<Arc<Vec<Link>>>,
-            // Where what is seen is told, and what is sent and received is counted.
+            // Where sightings are reported, and traffic is counted.
             (reports, traffic, budget): (&Reports, &Traffic, &crate::pace::Budget),
             requests: mpsc::Receiver<Request>,
             stop: &CancellationToken,
@@ -343,8 +343,8 @@ mod system {
         }
     }
 
-    /// Keeps the interfaces as the kernel tells them, tells the table what follows of each
-    /// change, and publishes those the discovery runs on.
+    /// Tracks the interfaces as the kernel reports them, tells the table what each change implies,
+    /// and publishes those the discovery runs on.
     async fn follow_links(
         selection: Selection,
         reports: Reports,
@@ -355,21 +355,21 @@ mod system {
     }
 }
 
-/// How long after the system's links could not be read they are read again, at first: twice as
-/// long after each failure in a row, up to [`READ_AGAIN_MOST`].
+/// How long after a failed read of the system's links they are read again, at first: doubled after
+/// each consecutive failure, up to [`READ_AGAIN_MOST`].
 #[cfg(any(target_os = "linux", target_vendor = "apple", test))]
 const READ_AGAIN: Duration = Duration::from_secs(5);
 #[cfg(any(target_os = "linux", target_vendor = "apple", test))]
 const READ_AGAIN_MOST: Duration = Duration::from_secs(300);
-/// How long a reading of the links lasts for its failure to be of a new run of them, read again
-/// soon.
+/// How long a successful read must last for its later failure to count as a new run of failures,
+/// retried soon.
 #[cfg(any(target_os = "linux", target_vendor = "apple", test))]
 const READ_LASTED: Duration = Duration::from_secs(60);
 
-/// Keeps the interfaces as `watch` tells them, tells the table what follows of each change, and
-/// publishes those the discovery runs on. When they can't be read, those it had stay, and are
-/// read again from nothing later, longer after each failure: once whole, only what differs is
-/// told and published, so the protocols don't ask the network again for nothing.
+/// Tracks the interfaces as `watch` reports them, tells the table what each change implies, and
+/// publishes those the discovery runs on. When they can't be read, the known ones stay, and a full
+/// read is retried later, longer after each failure. Once complete, only differences are reported
+/// and published, so the protocols don't query the network again for nothing.
 #[cfg(any(target_os = "linux", target_vendor = "apple", test))]
 async fn follow<W, F>(
     selection: Selection,
@@ -392,9 +392,9 @@ async fn follow<W, F>(
         let watcher = watch(changes_tx);
         tokio::pin!(watcher);
         let started = tokio::time::Instant::now();
-        // The links as they are told again from nothing, until they are whole.
+        // The links being re-listed from scratch, until the listing is complete.
         let mut fresh = Some(links.empty());
-        // The neighbors told with them, of links that may not be known before they are whole.
+        // Neighbors reported with them, on links that may be unknown until the listing is complete.
         let mut neighbors: Vec<Change> = Vec::new();
         let error = loop {
             tokio::select! {
@@ -440,7 +440,7 @@ async fn follow<W, F>(
         if started.elapsed() >= READ_LASTED {
             wait = READ_AGAIN;
         }
-        tracing::warn!(%error, "discovery: the kernel's links can't be read: those it had are kept, and they are read again in {} seconds", wait.as_secs());
+        tracing::warn!(%error, "discovery: the kernel's interfaces can't be read: the known ones are kept, and read again in {} seconds", wait.as_secs());
         tokio::select! {
             () = stop.cancelled() => return,
             () = tokio::time::sleep(wait) => {}
@@ -461,7 +461,7 @@ mod system {
     use crate::model::Request;
     use crate::run::{Hosts, Reports};
 
-    /// Nothing of this system tells the table yet: it has what is reported to it.
+    /// Nothing on this system feeds the table yet: it only has what is reported to it.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         _: &Settings,
@@ -500,7 +500,7 @@ mod tests {
     use crate::model::Event;
     use crate::run::Reports;
 
-    /// What a reading of the links tells, and how long after it fails: never, without.
+    /// What a read of the links returns, and how long after it fails: never, without one.
     type Reading = (Vec<Change>, Option<Duration>);
 
     fn eth(index: u32, ips: &[&str]) -> Vec<Change> {
@@ -533,7 +533,7 @@ mod tests {
         stop: CancellationToken,
     }
 
-    /// Follows links read as `readings` tell, one after the other, and then never told.
+    /// Follows links as `readings` give them, one after another, and then reports nothing more.
     fn following(readings: Vec<Reading>) -> Following {
         let (reports, events) = Reports::channel(64);
         let (usable_tx, usable) = watch::channel(Arc::new(Vec::new()));
@@ -674,7 +674,7 @@ mod tests {
     async fn links_are_read_again_later_after_each_failure_in_a_row() {
         let fails = |after| (Vec::new(), Some(Duration::from_secs(after)));
         let mut readings: Vec<Reading> = (0..8).map(|_| fails(0)).collect();
-        // One that lasted is of a new run of failures: it is read again soon.
+        // One that lasted starts a new run of failures: it is read again soon.
         readings.push(fails(READ_LASTED.as_secs()));
         readings.push(fails(0));
         let f = following(readings);

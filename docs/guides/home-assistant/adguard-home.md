@@ -2,7 +2,7 @@
 
 You run the AdGuard Home app on Home Assistant as the DNS server of your network. The ipv6ddns app can write the name of every device into it, such as `nas.lan.example.com`, and keep the names right as addresses change. The two apps don't compete for port 53, because ipv6ddns answers no DNS here.
 
-This page is the app's side of the guide [every device by name, in AdGuard Home](../adguard-home.md). It has the configuration as it goes in the app's file. The checks and everything else are the same as on any install, so those steps send you to the plain guide. The steps that every app guide shares are in [the app's side, for every guide](README.md#the-apps-side-for-every-guide).
+This is the app's side of [every device by name, in AdGuard Home](../adguard-home.md): the configuration as it goes in the app's file. Do [the steps every app guide shares](README.md#the-apps-side-for-every-guide) first.
 
 ## The configuration
 

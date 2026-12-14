@@ -1,4 +1,4 @@
-//! A name a device claims, made into one DNS label.
+//! A name a device claims, turned into one DNS label.
 
 use std::fmt;
 use std::net::IpAddr;
@@ -7,22 +7,21 @@ use std::sync::Arc;
 /// The longest DNS label.
 const MAX_LENGTH: usize = 63;
 
-/// A host's name: one DNS label, in lower case, of letters, digits and hyphens. It is whatever
-/// the device claims: nothing proves it, and two hosts can claim the same.
+/// A host's name: one DNS label, lower case, of letters, digits and hyphens. It is whatever the
+/// device claims: nothing proves it, and two hosts can claim the same one.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct HostName(Arc<str>);
 
 impl HostName {
-    /// The name a device claims, as one label, or none when there is no host's name in it.
+    /// The name a device claims, as one label, or none when there is no usable host name in it.
     ///
-    /// Of a dotted name, `host.domain` or `name.local.`, it is the first label. Upper case becomes
-    /// lower. An underscore or a space within, as in the `ESP_1A2B3C` that devices give their DHCP
-    /// server, becomes a hyphen, and the hyphens at either end are dropped.
+    /// For a dotted name, `host.domain` or `name.local.`, it is the first label. Upper case becomes
+    /// lower case. An underscore or space inside, as in the `ESP_1A2B3C` devices give their DHCP
+    /// server, becomes a hyphen, and hyphens at either end are dropped.
     ///
-    /// Anything else is no name, and is never mapped to one: an empty label, a label that starts
-    /// with an underscore, which is a service's, any other character, as the `*` of a lease
-    /// without a name, a byte that isn't ASCII, a label longer than 63 characters, and an IP
-    /// address in place of a name.
+    /// Anything else is rejected, never mapped to a name: an empty label, a label starting with an
+    /// underscore (a service's), any other character such as the `*` of a lease without a name, a
+    /// non-ASCII byte, a label longer than 63 characters, and an IP address instead of a name.
     pub fn clean(claimed: &str) -> Option<Self> {
         if claimed.trim_end_matches('.').parse::<IpAddr>().is_ok() {
             return None;

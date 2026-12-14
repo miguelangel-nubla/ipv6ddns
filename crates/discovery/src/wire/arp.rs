@@ -1,5 +1,5 @@
-//! ARP, of RFC 826, for IPv4 over Ethernet: the message as a packet socket gives and takes it,
-//! from the hardware type on, without the Ethernet header, read and written by etherparse.
+//! ARP (RFC 826) for IPv4 over Ethernet: the message as a packet socket sends and receives it, from
+//! the hardware type on, without the Ethernet header; etherparse reads and writes it.
 
 use std::net::Ipv4Addr;
 
@@ -7,16 +7,16 @@ use etherparse::{ArpEthIpv4Packet, ArpOperation, ArpPacket};
 
 use crate::Mac;
 
-/// The length of a message for IPv4 over Ethernet.
+/// The length of an IPv4-over-Ethernet message.
 pub const LENGTH: usize = 28;
 
-/// The MAC every host of a link takes frames for.
+/// The broadcast MAC, which every host on a link receives.
 pub const BROADCAST: Mac = Mac::new([0xff; 6]);
 
 /// An ARP message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Message {
-    /// A question, and not an answer.
+    /// A request rather than a reply.
     pub request: bool,
     pub sender_mac: Mac,
     pub sender_ip: Ipv4Addr,
@@ -25,8 +25,8 @@ pub struct Message {
 }
 
 impl Message {
-    /// Reads a message, if it is one for IPv4 over Ethernet and well formed. A frame is padded
-    /// to Ethernet's shortest, so what follows the message is passed over.
+    /// Parses a message, if it is a well-formed IPv4-over-Ethernet one. Frames are padded to
+    /// Ethernet's minimum, so anything after the message is ignored.
     pub fn parse(packet: &[u8]) -> Option<Self> {
         let message = ArpPacket::from_slice(packet).ok()?.try_eth_ipv4().ok()?;
         let request = match message.operation {
@@ -43,7 +43,7 @@ impl Message {
         })
     }
 
-    /// The message, as it is sent.
+    /// The message, as sent.
     pub fn bytes(&self) -> [u8; LENGTH] {
         let message = ArpEthIpv4Packet {
             operation: if self.request {
@@ -62,7 +62,7 @@ impl Message {
     }
 }
 
-/// The question of who has `target`, asked by the host of `sender_mac` and `sender_ip`.
+/// A request for who has `target`, from the host with `sender_mac` and `sender_ip`.
 pub fn request(sender_mac: Mac, sender_ip: Ipv4Addr, target: Ipv4Addr) -> [u8; LENGTH] {
     Message {
         request: true,

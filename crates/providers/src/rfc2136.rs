@@ -1,5 +1,5 @@
-//! Any DNS server that takes dynamic updates, of RFC 2136, signed with a TSIG key or not:
-//! BIND, Knot, PowerDNS, Windows DNS, and others.
+//! Any DNS server that accepts RFC 2136 dynamic updates, signed with a TSIG key or not: BIND, Knot,
+//! PowerDNS, Windows DNS, and others.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -24,34 +24,34 @@ use crate::{Error, Provider, Values};
 const DEFAULT_TTL: u64 = 300;
 /// The TTL of a challenge's TXT records, which are read once and removed.
 const TEXT_TTL: u64 = 60;
-/// How long one question or one update may take.
+/// How long one query or one update may take.
 const TIMEOUT: Duration = Duration::from_secs(10);
-/// How far the clocks of this machine and of the server may be apart, in seconds.
+/// How far apart this machine's and the server's clocks may be, in seconds.
 const FUDGE: u16 = 300;
-/// How long the server is given to serve what it took.
+/// How long the server has to start serving what it accepted.
 const SERVED: Duration = Duration::from_secs(5);
 
-/// Any DNS server that takes dynamic updates, of RFC 2136, signed with a TSIG key or not: BIND,
-/// Knot, PowerDNS, Windows DNS, and others.
+/// Any DNS server that takes dynamic updates (RFC 2136), signed with a TSIG key or not: BIND, Knot,
+/// PowerDNS, Windows DNS and others.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The zone's primary server: a name or an address, with a port or without, as
-    /// `192.168.1.2` or `ns1.example.com:5353`.
+    /// The zone's primary server: a name or address, with an optional port, such as `192.168.1.2`
+    /// or `ns1.example.com:5353`.
     pub server: String,
-    /// The zone the names are of, as `example.com`.
+    /// The zone the names are in, such as `example.com`.
     pub zone: Fqdn,
-    /// The TTL of the records: five minutes without it.
+    /// The TTL of the records. Default: five minutes.
     #[serde(default)]
     pub ttl: Option<Span>,
-    /// The name of the TSIG key the updates are signed with. Without a key, the server must
-    /// take updates from this machine's address.
+    /// The name of the TSIG key that signs the updates. Without a key, the server must accept
+    /// updates from this machine's address.
     #[serde(default)]
     pub tsig_key: Option<String>,
-    /// The key itself, in base64, as the server's configuration has it.
+    /// The key itself, in base64, as in the server's configuration.
     #[serde(default)]
     pub tsig_secret: Option<Secret>,
-    /// `hmac-sha256`, `hmac-sha384` or `hmac-sha512`: the first without it.
+    /// `hmac-sha256`, `hmac-sha384` or `hmac-sha512`. Default: `hmac-sha256`.
     #[serde(default)]
     pub tsig_algorithm: Option<String>,
 }
@@ -63,7 +63,7 @@ pub struct Rfc2136 {
     signer: Option<TSigner>,
 }
 
-/// The server with its port: DNS's, when it says none.
+/// The server with its port, using DNS's when none is given.
 fn with_port(server: &str) -> String {
     let server = server.trim();
     let has_port = match server.rsplit_once(':') {
@@ -87,13 +87,13 @@ impl Rfc2136 {
             (None, None) => None,
             (Some(_), None) => {
                 return Err(
-                    "tsig_secret: it is missing, and tsig_key is there: write both, or neither"
+                    "tsig_secret: it is missing, and tsig_key is set: write both, or neither"
                         .into(),
                 );
             }
             (None, Some(_)) => {
                 return Err(
-                    "tsig_key: it is missing, and tsig_secret is there: write both, or neither"
+                    "tsig_key: it is missing, and tsig_secret is set: write both, or neither"
                         .into(),
                 );
             }
@@ -104,17 +104,17 @@ impl Rfc2136 {
                     "hmac-sha512" => TsigAlgorithm::HmacSha512,
                     other => {
                         return Err(format!(
-                            "tsig_algorithm: {other:?} is none of hmac-sha256, hmac-sha384, hmac-sha512"
+                            "tsig_algorithm: {other:?} isn't one of hmac-sha256, hmac-sha384, hmac-sha512"
                         ));
                     }
                 };
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(secret.expose().trim())
-                    .map_err(|_| "tsig_secret: it is not base64: write the key as the server's configuration has it".to_string())?;
-                // A server signs its answers with the name in small letters, whatever it was
-                // made with.
+                    .map_err(|_| "tsig_secret: it isn't base64: write the key as it appears in the server's configuration".to_string())?;
+                // A server signs its answers with the key name in lower case, whatever case it was
+                // created with.
                 let name = Name::from_ascii(key.trim().to_ascii_lowercase())
-                    .map_err(|_| format!("tsig_key: {key:?} is not the name of a key"))?;
+                    .map_err(|_| format!("tsig_key: {key:?} is not a valid key name"))?;
                 Some(
                     TSigner::new(bytes, algorithm, name, FUDGE)
                         .map_err(|error| format!("tsig_algorithm: {error}"))?,
@@ -122,7 +122,7 @@ impl Rfc2136 {
             }
         };
         if settings.tsig_algorithm.is_some() && signer.is_none() {
-            return Err("tsig_algorithm: it is there without a key: write tsig_key and tsig_secret, or leave it out".into());
+            return Err("tsig_algorithm: it is set without a key: write tsig_key and tsig_secret, or leave it out".into());
         }
         Ok(Self {
             server: with_port(&settings.server),
@@ -132,7 +132,7 @@ impl Rfc2136 {
         })
     }
 
-    /// Sends a message over TCP, and returns the answer as it came.
+    /// Sends a message over TCP and returns the raw answer.
     async fn exchange(&self, message: &[u8]) -> Result<Vec<u8>, Error> {
         let server = &self.server;
         let asked = async {
@@ -147,27 +147,27 @@ impl Rfc2136 {
         match timeout(TIMEOUT, asked).await {
             Ok(Ok(answer)) => Ok(answer),
             Ok(Err(error)) => Err(Error::new(format!(
-                "{server} can't be asked over TCP: {error}"
+                "{server} can't be reached over TCP: {error}"
             ))),
             Err(_) => Err(Error::new(format!(
-                "{server} did not answer within {} seconds",
+                "{server} didn't answer within {} seconds",
                 TIMEOUT.as_secs()
             ))),
         }
     }
 
-    /// The records of one type that the server has of a name, each with its TTL: asked of the
-    /// server itself, which must not ask another.
+    /// The server's records of one type for a name, each with its TTL. Asked of the server itself,
+    /// which must not forward the query.
     async fn records(&self, name: &Name, kind: RecordType) -> Result<Vec<(String, u64)>, Error> {
         let mut query = Message::new(new_id(), MessageType::Query, OpCode::Query);
         query.metadata.recursion_desired = false;
         query.add_query(Query::query(name.clone(), kind));
         let bytes = query
             .to_vec()
-            .map_err(|error| Error::new(format!("the question can't be written: {error}")))?;
+            .map_err(|error| Error::new(format!("the query can't be encoded: {error}")))?;
         let answer = Message::from_vec(&self.exchange(&bytes).await?).map_err(|error| {
             Error::new(format!(
-                "{} answered what is no DNS message: {error}",
+                "{}'s answer is not a DNS message: {error}",
                 self.server
             ))
         })?;
@@ -175,7 +175,7 @@ impl Rfc2136 {
             ResponseCode::NoError | ResponseCode::NXDomain => {}
             code => {
                 return Err(Error::new(format!(
-                    "{} answered the question with {code}",
+                    "{} answered the query with {code}",
                     self.server
                 )));
             }
@@ -188,7 +188,7 @@ impl Rfc2136 {
                 let value = match &record.data {
                     RData::A(a) => a.0.to_string(),
                     RData::AAAA(aaaa) => aaaa.0.to_string(),
-                    // The strings of one record are one text.
+                    // The strings of one record form one text.
                     RData::TXT(txt) => txt
                         .txt_data
                         .iter()
@@ -201,9 +201,9 @@ impl Rfc2136 {
             .collect())
     }
 
-    /// Whether the server has of the name, of that type, exactly the wanted values with the TTL.
-    /// With `beside_wildcard`, records a name beside it is answered too are taken for a
-    /// wildcard's above it and not the name's own, when none are wanted.
+    /// Whether the server has exactly the wanted values, with the TTL, for the name and type. With
+    /// `beside_wildcard`, when none are wanted, records also answered for a sibling name are taken
+    /// as a wildcard's above it, not the name's own.
     async fn has(
         &self,
         name: &Name,
@@ -215,8 +215,8 @@ impl Rfc2136 {
         let records = self.records(name, kind).await?;
         let values: BTreeSet<String> = records.iter().map(|(value, _)| value.clone()).collect();
         if values != *wanted || records.len() != wanted.len() {
-            // Records that are not there, and are answered: those of a wildcard above the
-            // name, which any other name beside it has as well.
+            // Records that aren't there but are answered: those of a wildcard above the name, which
+            // any sibling name gets too.
             if wanted.is_empty() && beside_wildcard {
                 return self.of_a_wildcard(name, kind, records).await;
             }
@@ -227,19 +227,22 @@ impl Rfc2136 {
 }
 
 impl Rfc2136 {
-    /// Whether the records answered for a name are those of a wildcard above it, which any
-    /// other name beside it is answered as well. The zone itself is under no wildcard of its
-    /// own, and the name beside it would be outside the zone, which a server that answers for
-    /// its zones alone refuses. The two answers are compared in any order, as a server may
-    /// shuffle a set.
+    /// Whether the records answered for a name come from a wildcard above it, which any sibling
+    /// name is answered with too. The zone apex is under no wildcard of its own, and its sibling
+    /// would be outside the zone, which a server answering only for its zones refuses. The two
+    /// answers are compared in any order, since a server may shuffle a set.
     async fn of_a_wildcard(
         &self,
         name: &Name,
         kind: RecordType,
         mut records: Vec<(String, u64)>,
     ) -> Result<bool, Error> {
-        let zone = Name::from_ascii(self.settings.zone.with_dot())
-            .map_err(|error| Error::new(format!("{} is no name: {error}", self.settings.zone)))?;
+        let zone = Name::from_ascii(self.settings.zone.with_dot()).map_err(|error| {
+            Error::new(format!(
+                "{} is not a valid name: {error}",
+                self.settings.zone
+            ))
+        })?;
         if name.is_wildcard() || name.num_labels() <= zone.num_labels() {
             return Ok(false);
         }
@@ -281,7 +284,7 @@ impl Provider for Rfc2136 {
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let zone = &self.settings.zone;
         if !name.is_within(zone) {
-            return Err(Error::new(format!("{name} is not of the zone {zone}")));
+            return Err(Error::new(format!("{name} is not in the zone {zone}")));
         }
         let ttl = match values {
             Values::Addresses(_) => self.ttl,
@@ -290,10 +293,10 @@ impl Provider for Rfc2136 {
         let no_name = |error| Error::new(format!("{name} can't be written as a DNS name: {error}"));
         let owner = Name::from_ascii(name.with_dot()).map_err(no_name)?;
         let kinds = kinds(values);
-        // A question doesn't tell a name's own records from those of a wildcard above it,
-        // and the name may have its own, the same as the wildcard's. So what is answered of
-        // a type that is wanted to have none is always deleted: deleting what the name
-        // doesn't have changes nothing. Only the read back takes the wildcard's for none.
+        // A query can't tell a name's own records from a wildcard's above it, and the name may have
+        // its own records identical to the wildcard's. So whatever is answered for a type that
+        // should have none is always deleted: deleting what the name doesn't have changes nothing.
+        // Only the read-back treats the wildcard's records as none.
         let mut same = true;
         for (kind, wanted) in &kinds {
             same &= self
@@ -304,7 +307,7 @@ impl Provider for Rfc2136 {
         if same {
             return Ok(());
         }
-        // One update: the records of each type out, and the wanted ones in, all or none.
+        // One update: each type's records out and the wanted ones in, all or nothing.
         let mut update = Message::new(new_id(), MessageType::Query, OpCode::Update);
         update.add_query(Query::query(
             Name::from_ascii(zone.with_dot()).map_err(no_name)?,
@@ -322,10 +325,10 @@ impl Provider for Rfc2136 {
                         .map(RData::TXT)
                         .ok(),
                 };
-                let data =
-                    data.ok_or_else(|| Error::new(format!("{value} is no {kind} record")))?;
-                // A time of the settings is ten years at the most, under 2^31 seconds, so the
-                // TTL is whole here and within what RFC 2181 lets a server keep.
+                let data = data
+                    .ok_or_else(|| Error::new(format!("{value} is not a valid {kind} record")))?;
+                // A TTL from the settings is ten years at most, under 2^31 seconds, so it fits and
+                // is within what RFC 2181 lets a server keep.
                 update
                     .authorities
                     .push(Record::from_rdata(owner.clone(), ttl as u32, data));
@@ -345,28 +348,28 @@ impl Provider for Rfc2136 {
         };
         let bytes = update
             .to_vec()
-            .map_err(|error| Error::new(format!("the update can't be written: {error}")))?;
+            .map_err(|error| Error::new(format!("the update can't be encoded: {error}")))?;
         let answer = self.exchange(&bytes).await.map_err(writing)?;
         let parsed = Message::from_vec(&answer).map_err(|error| {
             writing(Error::new(format!(
-                "{} answered what is no DNS message: {error}",
+                "{}'s answer is not a DNS message: {error}",
                 self.server
             )))
         })?;
         let signed = self.signer.is_some();
-        // A refusal for the time says so in the answer's TSIG record, which can't be signed
-        // with a time the server refuses; it only names the cause, and writes nothing.
+        // A refusal over the time is reported in the answer's TSIG record, which can't be signed
+        // with a time the server refuses; it only names the cause, and changes nothing.
         let late = parsed
             .signature()
             .is_some_and(|tsig| tsig.data.error == Some(TsigError::BadTime));
         let refused = match parsed.metadata.response_code {
             ResponseCode::NoError => None,
-            ResponseCode::NotAuth if signed && late => Some(format!("the server refuses the update for its time: this machine's clock and the server's are more than {} minutes apart. Set the clock right, as with NTP", FUDGE / 60)),
-            ResponseCode::Refused if signed => Some("the server refuses the update: its policy doesn't let the key change this name".to_string()),
-            ResponseCode::Refused => Some("the server refuses the update: it takes none from this machine's address. Let it, or write tsig_key and tsig_secret".to_string()),
-            ResponseCode::NotAuth if signed => Some("the server doesn't take the key, or is not the zone's primary: check tsig_key, tsig_secret and tsig_algorithm, and that server is the primary".to_string()),
+            ResponseCode::NotAuth if signed && late => Some(format!("the server refused the update because of its time: this machine's clock and the server's are more than {} minutes apart. Set the clock right, as with NTP", FUDGE / 60)),
+            ResponseCode::Refused if signed => Some("the server refused the update: its policy doesn't let the key change this name".to_string()),
+            ResponseCode::Refused => Some("the server refused the update: it accepts none from this machine's address. Allow it, or write tsig_key and tsig_secret".to_string()),
+            ResponseCode::NotAuth if signed => Some("the server doesn't accept the key, or isn't the zone's primary: check tsig_key, tsig_secret and tsig_algorithm, and that server is the primary".to_string()),
             ResponseCode::NotAuth => Some("the server is not the zone's primary: write the primary as server".to_string()),
-            ResponseCode::NotZone => Some(format!("the server says {name} is not of the zone {zone}")),
+            ResponseCode::NotZone => Some(format!("the server says {name} is not in the zone {zone}")),
             code => Some(format!("the server answered the update with {code}")),
         };
         if let Some(refused) = refused {
@@ -377,9 +380,9 @@ impl Provider for Rfc2136 {
                 writing(Error::new("the server's answer is not signed with the key: check tsig_key, tsig_secret and tsig_algorithm"))
             })?;
         }
-        // The server took it: it is asked until it serves it, with a question of the name's
-        // records of each type, as any client asks. A transfer of the zone would show the
-        // same, and a server may refuse it.
+        // The server accepted it: it is queried until it serves it, for each record type of the
+        // name, as any client would. A zone transfer would show the same, but a server may refuse
+        // it.
         let end = Instant::now() + SERVED;
         loop {
             let mut served = true;
@@ -395,7 +398,7 @@ impl Provider for Rfc2136 {
             if Instant::now() >= end {
                 let late = |what: String| {
                     format!(
-                        "{what}, {} seconds after {} took it: is it the zone's primary?",
+                        "{what}, {} seconds after {} accepted it: is it the zone's primary?",
                         SERVED.as_secs(),
                         self.server
                     )
@@ -414,7 +417,7 @@ impl Provider for Rfc2136 {
                     .map_err(|error| Error::new(late(error.to_string())))?;
                 }
                 return Err(writing(Error::new(format!(
-                    "{} took the update and doesn't serve it after {} seconds: is it the zone's primary?",
+                    "{} accepted the update but doesn't serve it after {} seconds: is it the zone's primary?",
                     self.server,
                     SERVED.as_secs()
                 ))));
@@ -436,7 +439,7 @@ impl Provider for Rfc2136 {
             .records(&owner, RecordType::TXT)
             .await
             .map_err(reading)?;
-        // Those of a wildcard above the name, which a name beside it is answered too, are not
+        // Records of a wildcard above the name, which a sibling name is answered with too, aren't
         // the name's own.
         if !records.is_empty()
             && self
@@ -461,15 +464,15 @@ mod tests {
 
     type Zone = Arc<Mutex<Vec<Record>>>;
 
-    /// A primary of `example.com` that takes updates signed with the key, or any when it has
-    /// none, and answers from what it took. An update of `ignored.example.com` it answers as
-    /// taken, and takes nothing of.
+    /// A primary for `example.com` that accepts updates signed with the key, or any update when it
+    /// has no key, and answers from what it accepted. An update to `ignored.example.com` is
+    /// reported as accepted, and nothing is applied.
     async fn primary(zone: &Zone, signer: Option<TSigner>) -> String {
         primary_counting(zone, signer, &Arc::default()).await
     }
 
-    /// The primary, counting in `updates` each update it is sent. An update of
-    /// `refused.example.com` it refuses, as its policy does.
+    /// The primary, counting each update it receives in `updates`. It refuses updates to
+    /// `refused.example.com`, by policy.
     async fn primary_counting(
         zone: &Zone,
         signer: Option<TSigner>,
@@ -510,7 +513,7 @@ mod tests {
                             .iter()
                             .any(|record| record.name.to_ascii() == "late.example.com.");
                         if late && let Some(signed) = &asked.signature {
-                            // Its clock and the request's are apart, as RFC 8945 answers it.
+                            // Its clock and the request's differ, answered as RFC 8945 says.
                             let mut tsig = signed.as_ref().clone();
                             tsig.data.mac.clear();
                             tsig.data.error = Some(TsigError::BadTime);
@@ -548,7 +551,7 @@ mod tests {
                             }
                         }
                         if let Some(signer) = signer.filter(|_| allowed && !late) {
-                            // Signed as an answer is: over the request's signature too.
+                            // Signed as an answer is: covering the request's signature too.
                             let request = asked.signature.as_ref().unwrap().data.mac.clone();
                             let now = SystemTime::now()
                                 .duration_since(UNIX_EPOCH)
@@ -567,7 +570,7 @@ mod tests {
                     } else {
                         let query = &asked.queries[0];
                         if !query.name.to_ascii().ends_with("example.com.") {
-                            // Authoritative alone, as most primaries are: nothing outside its zone.
+                            // Authoritative only, like most primaries: nothing outside its zone.
                             answer.metadata.response_code = ResponseCode::Refused;
                         }
                         let zone = zone.lock().unwrap();
@@ -576,7 +579,7 @@ mod tests {
                             .filter(|r| r.name == query.name && r.record_type() == query.query_type)
                             .cloned()
                             .collect();
-                        // A wildcard answers for every name under its own that has nothing.
+                        // A wildcard answers for every name under it that has no records.
                         if records.is_empty() {
                             let star = Name::from_ascii("*")
                                 .unwrap()
@@ -591,7 +594,7 @@ mod tests {
                                 record.name = query.name.clone();
                             }
                         }
-                        // A set in another order at every other question, as BIND's is.
+                        // A set in a different order on every other query, as BIND does.
                         if QUESTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 2 == 1 {
                             records.reverse();
                         }
@@ -663,7 +666,7 @@ mod tests {
     async fn it_replaces_the_records_of_a_name_in_one_signed_update() {
         let zone: Zone = Arc::default();
         let server = primary(&zone, Some(signer())).await;
-        // The key's name in other letters is the same key.
+        // The key's name in a different case is the same key.
         let dns = provider(&server, Some(("Live-Key", SECRET)));
         let name: Fqdn = "nas.example.com".parse().unwrap();
         dns.set(&name, &addresses(&["2001:db8::1", "192.0.2.1"]))
@@ -679,7 +682,7 @@ mod tests {
         dns.set(&name, &addresses(&["2001:db8::2"])).await.unwrap();
         assert_eq!(stored(&zone), ["nas.example.com. AAAA 300 2001:db8::2"]);
 
-        // A text, beside the addresses, and then none of either.
+        // A text alongside the addresses, and then none of either.
         let text = Values::Text(["token".to_string()].into());
         dns.set(&name, &text).await.unwrap();
         assert_eq!(
@@ -729,7 +732,7 @@ mod tests {
         dns.set(&name, &wanted).await.unwrap();
         assert_eq!(*updates.lock().unwrap(), 1, "once right, no update");
 
-        // Another TTL is a change.
+        // A different TTL is a change.
         let settings: Settings =
             serde_json::from_value(json!({"server": server, "zone": "example.com", "ttl": "10m"}))
                 .unwrap();
@@ -764,7 +767,7 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "after the update, the provider has none for ignored.example.com AAAA, not 2001:db8::1, 5 seconds after {server} took it: is it the zone's primary?"
+                "after the update, the provider has none for ignored.example.com AAAA, not 2001:db8::1, 5 seconds after {server} accepted it: is it the zone's primary?"
             )
         );
     }
@@ -781,7 +784,7 @@ mod tests {
         let server = primary(&zone, None).await;
         let dns = provider(&server, None);
         let name: Fqdn = "_acme-challenge.example.com".parse().unwrap();
-        // The name has no text of its own: there is nothing to remove, and nothing is.
+        // The name has no text of its own: there's nothing to remove, and nothing is removed.
         dns.set(&name, &Values::Text(Default::default()))
             .await
             .unwrap();
@@ -811,8 +814,8 @@ mod tests {
             "*.example.com. A 300 192.0.2.9",
             "*.example.com. AAAA 300 2001:db8::9",
         ];
-        // The name has no addresses of its own: the delete changes nothing, and what is
-        // read back after it, the wildcard's, is taken for none.
+        // The name has no addresses of its own: the delete changes nothing, and what is read back
+        // afterwards, the wildcard's records, is treated as none.
         dns.set(&name, &addresses(&[])).await.unwrap();
         dns.set(&name, &addresses(&[])).await.unwrap();
         assert_eq!(*updates.lock().unwrap(), 2);
@@ -919,7 +922,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.starts_with("writing the records of nas.example.com: the server doesn't take the key, or is not the zone's primary"), "{error}");
+        assert!(error.starts_with("writing the records of nas.example.com: the server doesn't accept the key, or isn't the zone's primary"), "{error}");
         assert!(!error.contains(&other));
         let unsigned = provider(&server, None)
             .set(&name, &addresses(&["2001:db8::1"]))
@@ -930,7 +933,7 @@ mod tests {
             unsigned.contains("the server is not the zone's primary"),
             "{unsigned}"
         );
-        // Refused for the time, the clock is named and not the key.
+        // Refused over the time: the error names the clock, not the key.
         let late: Fqdn = "late.example.com".parse().unwrap();
         let error = provider(&server, Some(("live-key", SECRET)))
             .set(&late, &addresses(&["2001:db8::1"]))
@@ -939,9 +942,9 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "writing the records of late.example.com: the server refuses the update for its time: this machine's clock and the server's are more than 5 minutes apart. Set the clock right, as with NTP"
+            "writing the records of late.example.com: the server refused the update because of its time: this machine's clock and the server's are more than 5 minutes apart. Set the clock right, as with NTP"
         );
-        // Refused by the server's policy: unsigned, of this address; signed, of the key.
+        // Refused by the server's policy: unsigned, it names this address; signed, the key.
         let refused: Fqdn = "refused.example.com".parse().unwrap();
         let unsigned = primary(&zone, None).await;
         let error = provider(&unsigned, None)
@@ -951,7 +954,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "writing the records of refused.example.com: the server refuses the update: it takes none from this machine's address. Let it, or write tsig_key and tsig_secret"
+            "writing the records of refused.example.com: the server refused the update: it accepts none from this machine's address. Allow it, or write tsig_key and tsig_secret"
         );
         let error = provider(&server, Some(("live-key", SECRET)))
             .set(&refused, &addresses(&["2001:db8::1"]))
@@ -960,7 +963,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "writing the records of refused.example.com: the server refuses the update: its policy doesn't let the key change this name"
+            "writing the records of refused.example.com: the server refused the update: its policy doesn't let the key change this name"
         );
         let nobody = provider("127.0.0.1:1", None)
             .set(&name, &addresses(&[]))
@@ -969,7 +972,7 @@ mod tests {
             .to_string();
         assert!(
             nobody.starts_with(
-                "reading the A records of nas.example.com: 127.0.0.1:1 can't be asked over TCP"
+                "reading the A records of nas.example.com: 127.0.0.1:1 can't be reached over TCP"
             ),
             "{nobody}"
         );
@@ -991,13 +994,13 @@ mod tests {
             settings(json!({"tsig_key": "k", "tsig_secret": "not base64!"}))
                 .err()
                 .unwrap()
-                .starts_with("tsig_secret: it is not base64")
+                .starts_with("tsig_secret: it isn't base64")
         );
         assert!(
             settings(json!({"tsig_key": "k", "tsig_secret": SECRET, "tsig_algorithm": "hmac-md5"}))
                 .err()
                 .unwrap()
-                .starts_with("tsig_algorithm: \"hmac-md5\" is none of")
+                .starts_with("tsig_algorithm: \"hmac-md5\" isn't one of")
         );
         assert_eq!(with_port("fd00::1"), "[fd00::1]:53");
         assert_eq!(with_port("ns.example.com:5353"), "ns.example.com:5353");

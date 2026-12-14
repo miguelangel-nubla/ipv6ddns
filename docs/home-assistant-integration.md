@@ -1,15 +1,11 @@
 # Home Assistant integration
 
-A `homeassistant` block makes ipv6ddns a device in Home Assistant. It uses the ESPHome integration, which every Home Assistant already has, so there's no custom integration to install. It works wherever ipv6ddns runs on the network: as the [app](../homeassistant/addon/DOCS.md), in Docker, or as a plain binary.
+A `homeassistant` block makes ipv6ddns a device in Home Assistant. It uses the ESPHome integration, which every Home Assistant already has, so there is no custom integration to install. It works however ipv6ddns runs: as the [app](../homeassistant/addon/DOCS.md), in Docker, or as a plain binary.
 
-- **Home Assistant gets** each name's addresses, when the name was last updated, and whether that update has a problem. It also gets the number of hosts discovered, and a button that updates every name now.
-- **ipv6ddns gets** the state of any entity, through a [`homeassistant` source](sources.md#types). For example, a router's WAN address sensor can give a name its A record, and the record follows the sensor as it changes.
+- **Home Assistant gets** each name's addresses, when the name was last updated, and whether that update failed. It also gets the number of hosts discovered, the [alarms](alerts.md), and a button that updates every name now.
+- **ipv6ddns gets** the state of any entity, through a [`homeassistant` source](sources.md#types). For example, a router's WAN address sensor can give a name its A record.
 
 ## Setting it up
-
-The block says two things: where the device listens, and how it gets its encryption key. Without either, ipv6ddns doesn't start.
-
-With a key of your own:
 
 ```yaml
 listeners:
@@ -19,101 +15,67 @@ listeners:
 homeassistant:
   listeners:
     - homeassistant
-  key: ${file:homeassistant.key}      # your own: openssl rand -base64 32 > homeassistant.key
+  key: ${file:homeassistant.key}      # made with: openssl rand -base64 32 > homeassistant.key
 ```
 
-Or with a key that Home Assistant gives the device:
+The block needs two things, or ipv6ddns doesn't start:
 
-```yaml
-listeners:
-  homeassistant:
-    listen:
-      - esphome://192.168.1.0/24
-homeassistant:
-  listeners:
-    - homeassistant
-  key_provisioning: true              # Home Assistant gives the key, kept in homeassistant.state
-```
+- **Where the device listens:** one or more [listeners](listeners.md) with `esphome://` entries. See [where it listens](#where-it-listens).
+- **Its encryption key:** your own `key`, as above, or `key_provisioning: true` to let Home Assistant make one. See [the key](#the-key).
 
-- **`listeners`** are where Home Assistant connects: [listeners](resolver.md#listeners) whose entries are of the scheme `esphome://`. Give the network Home Assistant is on, as in the examples, or the machine's address on that network. The device then listens on the machine's addresses in that network, at port 6053, and announces itself on those interfaces alone. A port alone, `esphome://6053`, is every address of the machine, a public one too, if the machine is a router or has one. There's no default, because no address suits everyone: see [where it listens](#where-it-listens).
-- **The key** is your own, or one that Home Assistant gives the device: see [the key](#the-key).
+Then add the device in Home Assistant. It finds the device by mDNS, as `ipv6ddns` under *Settings → Devices & services → Discovered*. When you add it, Home Assistant asks for your key, or, with `key_provisioning`, gives the device a new one.
 
-Home Assistant finds the device by mDNS. It appears as `ipv6ddns` under *Settings → Devices & services → Discovered*. When you add it, Home Assistant asks for your key. With `key_provisioning`, Home Assistant makes a key and gives it to the device instead, as it does for ESPHome devices.
-
-Add the device by hand where mDNS doesn't reach, as across VLANs, or with `announce: false`: add the ESPHome integration with the address of ipv6ddns and its port, 6053 by default. On Windows, FreeBSD and NetBSD the device isn't announced, and is always added so.
-
-The device is announced on the interfaces of the addresses it listens on, as they are: they are read again every 10 seconds, so a network that comes up after ipv6ddns starts, or an address that changes, is announced too.
+Where mDNS doesn't reach, such as across VLANs, or with `announce: false`, add the device by hand: add the ESPHome integration with the address of ipv6ddns and its port, 6053 by default. On Windows, FreeBSD and NetBSD the device is never announced, so you always add it this way.
 
 Every key of the block is in the [reference](reference/configuration.md#homeassistant).
 
+### Where it listens
+
+The device listens only on the `esphome://` entries of `homeassistant.listeners`, and announces itself only on the interfaces that have those addresses, so Home Assistant connects to an address it can reach. There is no default, because no address suits everyone. An entry is one of:
+
+- **A network**, such as `esphome://192.168.1.0/24`: the machine's addresses in that network, followed as they change. Use this on a router, and on any machine that has a public address or is on networks Home Assistant isn't on, such as a container attached to several networks.
+- **An address**, such as `esphome://192.168.1.4`, or a host name: just that address.
+- **A port alone**, such as `esphome://6053`: every address of the machine. That is fine on a machine with a single network, such as the app's. On a router it includes the internet side, and with `key_provisioning: true` anyone who reaches the port before Home Assistant adds the device could give it a key first.
+
+Details:
+
+- An entry without a port uses 6053. The device announces the port it listens on, so with `esphome://192.168.1.4:7000` Home Assistant finds it at 7000. It can announce only one port: with several, it announces the lowest and logs that once.
+- The interfaces are read again every 10 seconds, so a network that comes up later, or an address that changes, is announced too.
+- If two networks share one wire, such as two macvlan networks on one bridge, an announcement on either reaches Home Assistant. List only the network Home Assistant can connect to.
+
 ### The key
+
+Give exactly one of `key` and `key_provisioning: true`; neither, or both, is an error at start. Without a `homeassistant` block there is no device, and no error.
 
 #### Your own: `key`
 
-```yaml
-listeners:
-  homeassistant:
-    listen:
-      - esphome://192.168.1.0/24
-homeassistant:
-  listeners:
-    - homeassistant
-  key: ${file:homeassistant.key}
-```
+Make a key with `openssl rand -base64 32`, and put it in the configuration like [any secret](configuration.md#secrets): written there, read from a file as in the example above, or from the environment with `key: ${HOMEASSISTANT_KEY}`. Paste the same key when Home Assistant asks for it.
 
-Make a key with `openssl rand -base64 32`, and put it in the configuration like [any secret](configuration.md#secrets): written there, read from a file as above, or read from the environment with `key: ${HOMEASSISTANT_KEY}`.
-
-- **When you add the device**, Home Assistant asks for the key. Paste it.
-- **The key is fixed.** From the start, the device only accepts connections that use it, and Home Assistant can't change it.
-- **Nothing is written to disk**: no state file, and no lock file. That makes `key` the right choice in a container, which then needs no data volume, and for a configuration on a read-only file system.
-- **The device's MAC comes from the key.** Home Assistant knows the device by that MAC for good, so a different key in the configuration is a different device to Home Assistant.
+- **The key is fixed.** The device only accepts connections that use it, and Home Assistant can't change it.
+- **Nothing is written to disk.** So `key` is the right choice in a container, which then needs no data volume, and with a read-only configuration.
+- **The device's MAC comes from the key.** Home Assistant knows the device by that MAC for good, so a different key makes it a different device.
 
 #### Given by Home Assistant: `key_provisioning: true`
 
+<!-- part -->
 ```yaml
-listeners:
-  homeassistant:
-    listen:
-      - esphome://192.168.1.0/24
 homeassistant:
   listeners:
     - homeassistant
   key_provisioning: true
 ```
 
-**When you add the device**, Home Assistant makes a key and gives it to the device. The device keeps the key, and from then on only accepts connections that use it. Only a client that has the key can change it. Home Assistant does so when you delete the device there: the device is left without a key, ready to be added again.
+When you add the device, Home Assistant makes a key and gives it to the device, as it does for ESPHome devices. The device keeps it in its state file, and from then on only accepts connections that use it. Home Assistant clears the key when you delete the device there, so the device is ready to be added again.
 
-**The state file** is what's written to disk: `homeassistant.state`, in the [state folder](configuration.md#state), which is `state`, beside the configuration, unless `state_dir` gives another.
-
-- It holds the device's identity, which is made at the first start and which the device's MAC comes from. It also holds the key, once Home Assistant has given it.
-- It's written when the identity or the key changes, and only its owner can read it.
-- Beside it is an empty lock file, `homeassistant.state.lock`. The instance holds the lock while it runs, because each instance needs [a state file of its own](#several-devices).
-- ipv6ddns must be able to write the state file. If it can't make the file, it doesn't start, and says why.
-- In a container, the file goes with the container unless its folder is a volume. The device is then a new one every time. Give the device a `key` instead.
-
-**Before it has its key**, the device accepts connections without one, so that Home Assistant can give it one. Those connections see the device's entities, but the device ignores their button presses and the states they send. So nobody can give a `homeassistant` source an address that way. These connections also don't count as Home Assistant being connected, which is what the sources wait for. When Home Assistant gives the key, the device ends the connection without it, and Home Assistant connects again with the key.
-
-If someone else gives the device a key first, Home Assistant asks you for the key when you add the device. Delete the state file, restart ipv6ddns, and add the device again.
-
-**Deleting the state file**, with ipv6ddns stopped, makes the device a new one at the next start, with another MAC and no key. Home Assistant discovers it as a new device. The old device stays in Home Assistant, unavailable, until you delete it.
-
-#### Neither, or both
-
-Give exactly one of `key` and `key_provisioning: true`. Each of the two others is an error at the start:
-
-```
-homeassistant.key: it is missing, and so is key_provisioning: the device needs its key in one of two ways. key: your own, made with openssl rand -base64 32, written here or read from a file or the environment, as ${file:homeassistant.key}. Or key_provisioning: true: Home Assistant gives the key when it adds the device, and it is kept in homeassistant.state of the state folder
-```
-
-```
-homeassistant.key: it is there, and so is key_provisioning: write one of the two: your own key, or the one Home Assistant gives the device
-```
-
-Without the `homeassistant` block there's no device, and no error.
+- **Before it has a key**, the device accepts connections without one, so that Home Assistant can give it one. Such a connection can see the entities, but its button presses and the states it sends are ignored, so nobody can feed an address to a `homeassistant` source that way. Once the key is given, the device closes that connection and Home Assistant reconnects with the key.
+- **If someone else gives the key first**, Home Assistant asks you for a key when you add the device. Delete the state file, restart ipv6ddns, and add the device again.
+- **The state file** is `homeassistant.state` in the [state folder](configuration.md#state). It holds the device's identity, made at the first start, from which its MAC comes, and later the key. ipv6ddns must be able to write it, or it doesn't start. Beside it is a lock file, `homeassistant.state.lock`, as each instance needs [its own state file](#several-devices).
+- **Deleting the state file**, with ipv6ddns stopped, makes the device a new one, with another MAC and no key. The old device stays in Home Assistant, unavailable, until you delete it.
+- **In a container**, the state file is lost with the container unless its folder is a volume, and the device is then a new one every time. Use a `key` there.
 
 ### Several devices
 
-Each instance with a `homeassistant` block is a device of its own. Two instances are two devices to Home Assistant, each with its own entities and key, whether they run on one machine or on two machines of the same network. Each instance needs settings of its own:
+Each instance with a `homeassistant` block is a separate device in Home Assistant, on one machine or on several. Each needs its own name, port and identity:
 
 ```yaml
 listeners:
@@ -128,50 +90,11 @@ homeassistant:
 state_dir: guests                        # its own state folder, when both are in one folder (or its own key)
 ```
 
-**Its own name.** Every instance is called `ipv6ddns` by default, and Home Assistant knows a device on the network by its name. Two instances that announce the same name would look like one device, at the port of whichever answered last, and that device would vanish when either instance stops.
+- **Its own name.** Every instance is called `ipv6ddns` by default, and Home Assistant tells devices apart by name: two with the same name look like one device that moves between them. So before announcing itself, ipv6ddns looks for a second and a half for a device already announced with its name, or with its MAC under another name. If it finds one, it logs an error and doesn't announce itself; it still updates names, and you can still add it by address. This check runs only at start, and misses instances started at the same moment or that mDNS doesn't carry between.
+- **Its own port**, on one machine. The second instance on a port doesn't start.
+- **Its own identity**: its own `key`, or its own state file. The state file is always `homeassistant.state` in the [`state_dir`](configuration.md#state), so two configurations in one folder each need their own `state_dir`. An instance whose state file is locked by another doesn't start, and names the file.
 
-So before it announces itself, ipv6ddns looks for a second and a half for a device that is already announced with its name, or with its MAC under another name. If it finds one, it logs an error and doesn't announce itself, and the first device is left as it was. The instance still runs and updates names. It also accepts Home Assistant's connections, if you add it by address.
-
-**Its own port**, on one machine. When two instances have the same port, the one started second doesn't start.
-
-**Its own identity.** The device's MAC, by which Home Assistant knows it for good, comes from the `key`, or from the state file with `key_provisioning: true`. So each instance needs its own `key`, or its own state file: the file is always `homeassistant.state` in the [`state_dir`](configuration.md#state), so two configurations in one folder each need a `state_dir` of their own. While it runs, an instance holds its state file, with a lock file beside it. Another instance with the same file doesn't start, and says which file.
-
-Each instance announces itself separately, under its own name. An instance that stops only withdraws its own announcement.
-
-The check for another device has limits. It happens at start, on the interfaces the device announces itself on. So two instances started at the same moment don't see each other. Neither do two instances that mDNS doesn't reach between.
-
-A configuration copied whole to a second machine, with its `key` or its state file, has the same name, MAC and port there. Nothing tells the two apart, and Home Assistant sees one device at two addresses. Give the copy its own name and key.
-
-### Where it listens
-
-`homeassistant.listeners` is required. The device listens only on the `esphome://` entries of those listeners, and announces itself on the interfaces that have their addresses. That way Home Assistant connects to an address it can reach.
-
-```yaml
-listeners:
-  homeassistant:
-    listen:
-      - esphome://10.2.3.0/24
-homeassistant:
-  listeners:
-    - homeassistant
-  key: ${file:homeassistant.key}
-```
-
-An entry is one of these, as every listener's is (see [listeners](resolver.md#listeners)):
-
-- **A network**, as above. The device listens on the machine's addresses in that network, and follows them as they change. Use a network on a router, and on any machine that has a public address or is on networks Home Assistant isn't on, such as a container attached to several networks.
-- **An address**, such as `esphome://10.2.3.4`, or a host name. The device listens on just that one.
-- **A port alone**, such as `esphome://6053`. The device listens on every address of the machine. That's fine for a machine on a single network, like the app's, whose machine is Home Assistant's own. On a router, though, every address includes the internet side. With `key_provisioning: true`, anyone who reaches the port before Home Assistant adds the device could give it a key first.
-
-Without `listeners`, ipv6ddns doesn't start:
-
-```
-homeassistant.listeners: it is missing: write the listeners where Home Assistant connects to the device, each one of listeners:, whose entries are as esphome://192.168.1.0/24, the network Home Assistant is on
-```
-
-An entry without a port is at 6053. The device announces the port it listens on: with `esphome://10.2.3.4:7000`, Home Assistant finds it at 7000. The device can announce only one port: with entries of several, it announces the lowest, and the log says so once.
-
-If two networks share one wire, such as two macvlan networks on one bridge, an announcement on either reaches Home Assistant's mDNS. List only the network Home Assistant can connect to.
+A configuration copied whole to a second machine, with its `key` or state file, has the same name, MAC and port there, and Home Assistant sees one device at two addresses. Give the copy its own name and key.
 
 ## The entities
 
@@ -181,29 +104,41 @@ If two networks share one wire, such as two macvlan networks on one bridge, an a
 | *name* last update | When the name's records were last updated |
 | *name* update | A problem, when the name's last update failed |
 | Discovered hosts | How many hosts discovery knows |
-| Rogue router advertisement, Rogue DHCP server, Spoofed address, Address conflict | A problem of each kind of [alarm](alerts.md), on while one of it goes on |
-| Last alarm | The last alarm's kind and what was seen, with `(ended)` once it did, or `none` |
-| Update now | A button that sends every name's addresses to its provider again, now, whether or not they changed. A zone that is updating a name when it is pressed sends them once that update is over. A name that has had no address since ipv6ddns started is left as it is |
+| Rogue router advertisement, Rogue DHCP server, Spoofed address, Address conflict | One problem entity per kind of [alarm](alerts.md), on while an alarm of that kind lasts |
+| Last alarm | The last alarm's kind and what was seen, with `(ended)` once it has ended, or `none` |
+| Update now | A button that sends every name's addresses to its provider again, now, whether or not they changed |
+
+*name* is the name's domain, such as `www.example.com`. A name's entities are added turned off: turn on the ones you want.
 
 *name* last update, *name* update and Discovered hosts are in the Diagnostic category, so Home Assistant shows them apart from the addresses.
 
-Discovered hosts, the alarms and Update now are of the device itself. The alarms' entities are there while the [guard](alerts.md) runs. A zone's names are of a device of the zone's, which Home Assistant shows linked to it ("via ipv6ddns"): of a zone `lan`, a device "ipv6ddns lan", or, if you set `friendly_name`, that name and the zone. Home Assistant knows an entity by its device and its name, so a name that is in two zones is two entities, one on each zone's device.
+If you press **Update now** while a zone is in the middle of updating a name, the zone sends the addresses again once that update is over. The button leaves alone a name that has had no address since ipv6ddns started.
 
-A Home Assistant state holds 255 characters, about six full IPv6 addresses. When a name has more addresses than fit, the state has the first ones, and then a count of the rest, such as `+3 more`.
+A Home Assistant state holds 255 characters, about six full IPv6 addresses. If a name has more addresses than fit, the state lists the first ones and then a count of the rest, such as `+3 more`.
 
-*name* is the name's domain, such as `www.example.com`. Home Assistant builds an entity's id from its device's name and the entity's name: of a zone `lan`, `sensor.ipv6ddns_lan_www_example_com_addresses`, `binary_sensor.ipv6ddns_lan_www_example_com_update`.
+### Devices and entity ids
 
-So when a name's domain changes, because you changed its host name or its zone in the configuration, Home Assistant sees new entities. The old ones stay unavailable until you delete them.
+Discovered hosts, the alarms and Update now belong to the ipv6ddns device itself. The alarm entities exist while the [guard](alerts.md) runs.
 
-A zone whose provider tells its name, as Route 53 does, has its names' entities once ipv6ddns has asked it.
+Each zone has its own device, which Home Assistant shows linked to the main one ("via ipv6ddns"). For a zone `lan` it is "ipv6ddns lan", or, if you set `friendly_name`, that name and the zone. A name's entities are on its zone's device, so a name in two zones gives two sets of entities, one on each zone's device.
 
-Home Assistant reads the list of entities only when it connects. So that it is never let go for a new one, the list doesn't grow while Home Assistant is connected: a name that appears meanwhile, such as one a template or a DHCP server gives, gets its entities at Home Assistant's next connection, as after a restart of Home Assistant or of ipv6ddns, or a reload of the integration. The exception is the first minute after ipv6ddns starts: Home Assistant connects again within seconds of it, before the names are known, so then the list grows as they come, at most once every 10 seconds, and Home Assistant connects again each time. A zone's device is there from the start, with names or not, so that Home Assistant never removes it, or the entities on it that you turned on. A name's entities are added turned off: turn on those you want. An entity is never taken away while ipv6ddns runs. When its name goes, its state is unknown until the name comes back.
+Home Assistant builds an entity's id from its device's name and the entity's name. For a zone `lan`: `sensor.ipv6ddns_lan_www_example_com_addresses`, `binary_sensor.ipv6ddns_lan_www_example_com_update`. So if a name's domain changes, because you changed its host name or its zone in the configuration, Home Assistant sees new entities. The old ones stay unavailable until you delete them.
 
-Inside, the device knows an entity by the zone, as the configuration calls it, and the name in full, such as `cloudflare_www_example_com_addresses`. Two names can give the same id, like `a-b.example.com` and `a.b.example.com` of one zone. Each then gets a hash added, such as `cloudflare_a_b_example_com_1f0c2a9e_addresses`. They stay two entities.
+Inside, the device identifies an entity by the zone, as the configuration calls it, and the full name, such as `cloudflare_www_example_com_addresses`. Two names can give the same id, like `a-b.example.com` and `a.b.example.com` in one zone. Each then gets a hash added, such as `cloudflare_a_b_example_com_1f0c2a9e_addresses`, and they stay two entities.
+
+### When new entities appear
+
+Home Assistant reads the list of entities only when it connects. Adding an entity would mean dropping Home Assistant's connection so it reads the list again, so the list doesn't grow while Home Assistant is connected. A name that appears meanwhile, such as one from a template or a DHCP server, gets its entities at Home Assistant's next connection: after a restart of Home Assistant or ipv6ddns, or a reload of the integration.
+
+The exception is the first minute after ipv6ddns starts. Home Assistant reconnects within seconds of the start, before the names are known, so during that minute the list grows as names come in, at most once every 10 seconds, and Home Assistant reconnects each time.
+
+A zone whose domain comes from its provider, as with Route 53, gets its names' entities once ipv6ddns has queried the provider.
+
+A zone's device exists from the start, whether or not it has names, so Home Assistant never removes it or the entities on it that you turned on. An entity is never removed while ipv6ddns runs: when its name goes away, its state is unknown until the name comes back.
 
 ## An entity's addresses
 
-A `homeassistant` source takes its addresses from the state of an entity, or from one of the entity's attributes. A task that lists the source gives those addresses to its names:
+A `homeassistant` source takes its addresses from an entity's state, or from one of its attributes. A task that lists the source gives those addresses to its names:
 
 ```yaml
 listeners:
@@ -233,26 +168,26 @@ zones:
     ttl: 5m
 ```
 
-The state is one or more addresses, separated by commas, semicolons or spaces. When the state changes, the source has the new addresses at once, in place of the old ones. An empty state means the source has no addresses, and the old ones go at once, as they do for a [command](sources.md#runs) that prints nothing.
+The state is one or more addresses, separated by commas, semicolons or spaces. When the state changes, the new addresses replace the old ones at once. An empty state means no addresses: the old ones go at once, as they do when another source's [run](sources.md#runs) gives none.
 
-Nothing else takes the addresses away. Home Assistant sends a state only when it changes, so one that stays the same for weeks is kept for weeks. The source has no `lifetime`.
+Nothing else removes the addresses. The source has no `lifetime`: Home Assistant sends a state only when it changes, so a state that stays the same for weeks is kept for weeks.
 
-While Home Assistant restarts, the source waits. The source waits in each of these cases:
+The source waits, keeping its addresses, while:
 
-- Home Assistant isn't connected. The report shows the source waiting for Home Assistant, and for how long.
+- Home Assistant isn't connected, as while it restarts. The report shows the source waiting for Home Assistant, and for how long.
 - The entity is `unknown` or `unavailable`, or its attribute is `None`. Entities are in that state until their integration is up.
 
-Waiting isn't a failure. The addresses stay, however long it lasts, and the log says when the wait starts and when it ends, at info level. Home Assistant sends every state again each time it connects, so a state that changed while it was away arrives then.
+Waiting isn't a failure. The addresses stay however long it lasts, and the log notes, at info level, when the wait starts and ends. Home Assistant sends every state again each time it connects, so a state that changed while it was away arrives then.
 
-It is an error when Home Assistant has been connected for 30 seconds and hasn't sent the entity's state. Home Assistant then has no entity with that id, or the entity has no such attribute. An entity that was deleted or renamed while Home Assistant restarted shows up as that error. The report shows it, and the source keeps its last addresses, until you fix the entity or the source.
+It is an error if Home Assistant has been connected for 30 seconds and still hasn't sent the entity's state. That means Home Assistant has no entity with that id, or the entity has no such attribute; an entity deleted or renamed while Home Assistant restarted shows up this way. The report shows the error, and the source keeps its last addresses until you fix the entity or the source.
 
 ## Recipes
 
-The blocks headed `# Home Assistant` go in Home Assistant's configuration: `configuration.yaml`, or a package. You can also create the helpers in Home Assistant's UI, under *Settings → Devices & services → Helpers*. The other blocks go in the configuration of ipv6ddns.
+Blocks headed `# Home Assistant` go in Home Assistant's configuration: `configuration.yaml`, or a package. You can also create the helpers in Home Assistant's UI, under *Settings → Devices & services → Helpers*. The other blocks go in ipv6ddns's configuration.
 
 ### A record you set by hand
 
-A text helper holds the address, and a name follows it. Set the helper from a dashboard, from an automation with `input_text.set_value`, or with Assist. When you clear the helper, the record goes at once. While Home Assistant restarts, the record stays.
+A text helper holds the address, and a name follows it. Set the helper from a dashboard, from an automation with `input_text.set_value`, or with Assist. Clearing the helper removes the record at once. While Home Assistant restarts, the record stays.
 
 <!-- not ipv6ddns -->
 ```yaml
@@ -295,7 +230,7 @@ The helper takes one or more addresses, separated by commas or spaces: `203.0.11
 
 ### Switching a name between servers
 
-A select helper picks the server, and a template sensor gives that server's address. You can move the name to the standby by hand, for maintenance. An automation can also move it when the primary stops answering.
+A select helper picks the server, and a template sensor gives that server's address. You can move the name to the standby by hand for maintenance, or let an automation move it when the primary stops answering.
 
 <!-- not ipv6ddns -->
 ```yaml
@@ -362,7 +297,7 @@ zones:
 
 ### Devices discovery doesn't reach
 
-Home Assistant may know a device on a network that ipv6ddns can't discover, such as a VLAN ipv6ddns isn't on. A router's integration gives each device tracker its address in the `ip` attribute, and a source can read it. That address is private, so its record goes in the local network's DNS. Here that's a zone on a Technitium server.
+Home Assistant may know a device on a network that ipv6ddns can't discover, such as a VLAN ipv6ddns isn't on. A router's integration puts each device tracker's address in its `ip` attribute, and a source can read it. The address is private, so its record goes in the local network's DNS, here a zone on a Technitium server.
 
 ```yaml
 listeners:
@@ -398,12 +333,12 @@ zones:
 
 What happens when the device leaves depends on the integration:
 
-- **If the integration removes the attribute**, Home Assistant sends nothing, so ipv6ddns keeps the last address. When Home Assistant connects again, the missing state is an error, and the address still stays.
-- **If the integration sets the attribute to none**, Home Assistant sends `None`. That is a wait, and the record stays as it is.
+- **If the integration removes the attribute**, Home Assistant sends nothing, so ipv6ddns keeps the last address. The next time Home Assistant connects, the missing state is an error, but the address still stays.
+- **If the integration sets the attribute to none**, Home Assistant sends `None`. The source waits, and the record stays as it is.
 
 ### Two WANs in one record
 
-A template sensor joins the public addresses of two internet connections, and leaves out a connection that is down. The name then only has addresses that answer.
+A template sensor joins the public addresses of two internet connections and leaves out one that is down, so the name only has addresses that answer.
 
 <!-- not ipv6ddns -->
 ```yaml
@@ -451,9 +386,9 @@ zones:
 The device's entities can drive automations. This example has two:
 
 - A notification when a name's update keeps failing.
-- An update of every name when the router comes back, instead of waiting for the next change that discovery sees. After a power cut ipv6ddns has just started too, and may not have found the hosts yet. The button leaves a name with no address found yet as it is, so pressing it then removes nothing.
+- An update of every name when the router comes back, instead of waiting for the next change discovery sees. After a power cut, ipv6ddns has just started too and may not have found the hosts yet. That's safe: the button leaves alone a name with no address found yet, so pressing it removes nothing.
 
-The entity ids come from the [zone and the names' domains](#the-entities), `cloudflare` and `home.example.com` here. Home Assistant lists them under *Settings → Devices & services → ESPHome*, a name's on its zone's device, "ipv6ddns cloudflare". A name's entities are added turned off, so turn on the one the automation watches.
+The entity ids come from the [zone and the names' domains](#the-entities), here `cloudflare` and `home.example.com`. Home Assistant lists them under *Settings → Devices & services → ESPHome*; a name's entities are on its zone's device, "ipv6ddns cloudflare". They are added turned off, so turn on the one the automation watches.
 
 <!-- not ipv6ddns -->
 ```yaml
@@ -487,6 +422,6 @@ ipv6ddns speaks the ESPHome native API, version 1.10. The connection is encrypte
 
 Home Assistant knows the device by its MAC. The MAC comes from the identity in the state file, or from a fixed key. Keep the state file or the key, and Home Assistant keeps the device.
 
-The device drops a connection that sends nothing for 3 minutes. Home Assistant asks whether the device is there more often than that, so it only happens to a connection that is gone. After a drop, Home Assistant connects again. Each listener holds 32 connections at once, and drops one past them as it comes; a connection that hasn't finished its start after 10 seconds is dropped too.
+The device drops a connection that sends nothing for 3 minutes. Home Assistant checks on the device more often than that, so this only happens to a connection that is already gone, and Home Assistant then reconnects. Each listener holds up to 32 connections at once and drops any beyond that as they arrive. A connection that hasn't finished its handshake within 10 seconds is dropped too.
 
 [`tools/live-esphome.sh`](../tools/live-esphome.sh) tests the device with `aioesphomeapi`, the library Home Assistant's integration uses.
