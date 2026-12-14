@@ -8,7 +8,7 @@ Every change, the maintainer's too, is a pull request to `main`, the only long-l
 
 1. Branch from `main`, and push the branch.
 2. Open a pull request whose title is a [conventional commit](https://www.conventionalcommits.org/): `type(scope): summary`, with a summary of 72 characters or fewer, such as `fix(providers): retry Cloudflare after a 429`. The types are `feat`, `fix`, `perf`, `build` (packaging, Nix, images), `docs`, `test`, `ci`, `refactor`, `style`, `chore` and `revert`. Mark a breaking change with `!`, as in `feat(config)!: …`, and explain it in the description.
-3. CI runs; `ci-ok` must pass, and the branch must be up to date with `main`.
+3. CI runs, and `ci-ok` must pass. The branch needn't be up to date with `main`: what reaches a release is tested together by the release pull request, and a push to `main` runs CI too.
 4. It is squash-merged: the title becomes the commit on `main`, and the description its body.
 
 The title decides the release: `feat` and `fix` are listed in the changelog and make a new version, while `docs`, `test`, `ci`, `refactor`, `style` and `chore` alone do not.
@@ -205,7 +205,7 @@ What the workflows rely on, set once in the repository's settings:
 
 - merging by squash alone, with the pull request's title and description as the commit; branches deleted after merge; auto-merge allowed;
 - *Actions*, *General*: GitHub Actions may create pull requests, for `release-pr.yaml`;
-- a ruleset on `main`: pull requests only, `ci-ok` required, branches up to date, linear history, no force push or deletion;
+- a ruleset on `main`: pull requests only, `ci-ok` required (branches not required up to date), linear history, no force push or deletion;
 - a ruleset on `v*` tags: no update and no deletion; one on `stable`: no force push and no deletion;
 - immutable releases;
 - the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` for the site.
