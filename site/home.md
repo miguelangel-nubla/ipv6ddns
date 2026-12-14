@@ -36,7 +36,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     ---
 
-    ipv6ddns finds a server, a camera or a container by its MAC, and keeps its name up to date at Cloudflare, Route 53, deSEC, Hetzner, Porkbun and others, with the network's public IPv4 next to the device's IPv6. When the ISP changes the prefix, the name follows.
+    ipv6ddns finds a server, a camera or a container by its MAC, and keeps its name up to date at Cloudflare, Route 53, deSEC, Hetzner, Porkbun and others, with the network's public IPv4 next to the device's IPv6. When the ISP changes the prefix, the name follows. [Filters](docs/filtering.md) choose which of its addresses the name gets: only the public ones, only the stable ones, or those on one line of several.
 
     [:octicons-arrow-right-24: A public name for any device](docs/guides/public-ipv6-names.md)
 

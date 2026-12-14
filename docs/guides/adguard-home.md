@@ -54,7 +54,7 @@ web:
 
 **`zones.adguard`** is your AdGuard Home, at the `url` of its web interface. `zone` is the domain the names go under. AdGuard Home has no zones, so any domain works: a subdomain of a domain you own, or `home.arpa`. Don't use `.local`.
 
-`discovery`, `tasks.lan` and `web` are the same as in [every machine on the network by name](network-wide-names.md#the-configuration), which also explains where host names come from. To give a device a name of your choice, by its MAC, use [a name that matters](network-wide-names.md#a-name-that-matters) with `adguard` as the zone.
+`discovery`, `tasks.lan` and `web` are the same as in [every machine on the network by name](network-wide-names.md#the-configuration), which also explains where host names come from. To give a device a name of your choice, by its MAC, use [a name that matters](network-wide-names.md#a-name-that-matters) with `adguard` as the zone. To name only some hosts, or only some of their addresses, see [filtering](../filtering.md).
 
 ## Check that it works
 

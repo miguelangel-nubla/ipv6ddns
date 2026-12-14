@@ -61,7 +61,7 @@ What each part does:
 - **`discovery`** finds the hosts. IPv6 is on by default; `ipv4: true` adds IPv4, by ARP, so names also work for devices and clients without IPv6. (IPv4 addresses from a router plugin are kept even without it.)
 - **`resolvers.lan`** makes ipv6ddns a DNS server, on the machine's LAN address (the `dns://` entry of the [listener](../listeners.md) `lan`). Any name it doesn't have, such as `github.com`, it asks `upstream` and caches.
 - **`zones.home`** is the zone it answers: `lan.example.com`. Use a subdomain of a domain you own, or `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. See [choosing a domain](../local-zones.md#choosing-a-domain).
-- **`tasks.lan`** names every host. Its filter takes every address of both families; link-local addresses are left out unless a filter asks for them. `{hostname}` is the name the host announces. `{n}.{hostname}` numbers hosts in MAC order, `1.printer`, `2.printer`, so each has a unique name even when two announce the same one. A host alone with its name gets both `printer` and `1.printer`.
+- **`tasks.lan`** names every host. Its [filter](../filtering.md) takes every address of both families; link-local addresses are left out unless a filter asks for them. A filter can narrow that, for example to the hosts announcing a [service](../filtering.md#service), or to their ULA addresses only. `{hostname}` is the name the host announces. `{n}.{hostname}` numbers hosts in MAC order, `1.printer`, `2.printer`, so each has a unique name even when two announce the same one. A host alone with its name gets both `printer` and `1.printer`.
 - **`web`** serves the [web report](../web-report.md): the hosts found, their names, and what the resolver answers. The report has no password: if the machine faces the internet, listen on a LAN address only, such as `http://192.168.1.2:8053`.
 
 Where host names come from:
@@ -118,7 +118,7 @@ tasks:
         - nas
 ```
 
-A written name also works for a device that announces no name at all. The web report shows the MAC address of each host found.
+A written name also works for a device that announces no name at all. To give the name only some of the device's addresses, see [filtering](../filtering.md). The web report shows the MAC address of each host found.
 
 ## Across a restart
 

@@ -33,7 +33,7 @@ tasks:
 ```
 
 - **The host names** come from [discovery](discovery.md#names): mDNS, other protocols that carry names, or a plugin that reads your router's DHCP leases.
-- **The task's filters** decide which hosts get a name, and which of each host's addresses the name gets, as for any task.
+- **The task's [filters](filtering.md)** decide which hosts get a name, and which of each host's addresses the name gets, as for any task.
 - **The zone** can be any: a [resolver](resolver.md) zone, a DNS provider, or both. Here it is a subdomain of a domain you own; if you don't own one, use `home.arpa`: see [choosing a domain](local-zones.md#choosing-a-domain).
 
 For a complete setup, see the guide [every machine on the network by name](guides/network-wide-names.md).
@@ -59,7 +59,7 @@ Any device on the network can claim to be called `nas` or `router`. So a name wr
 - **A task's fixed name** keeps only the addresses its own tasks give it. A host whose template name would collide with it is left out; at a provider, the log says so once.
 - **A resolver zone's record** stays as written. A host with the same name doesn't change its answer.
 
-For a name that matters, write it in a task with a filter by MAC, and leave templates for everything else.
+For a name that matters, write it in a task with a [filter by MAC](filtering.md#mac-and-mac_type), and leave templates for everything else.
 
 A name that isn't in the configuration has no such protection. Say you created a record `www` by hand at a provider. A `"{hostname}"` template takes it over as soon as a host on the network calls itself `www`: the record gets that host's addresses, and yours are removed. To keep host names apart from your own records, put something around the placeholder, such as `"{hostname}.lan"` or `"{hostname}.hosts"`.
 

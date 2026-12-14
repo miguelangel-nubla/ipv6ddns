@@ -178,7 +178,7 @@ tasks:
       - mac: 00:11:22:33:44:55
 ```
 
-At each query, the task admits the addresses it takes at that moment: the same addresses its names would get.
+At each query, the task admits the addresses its [filters](filtering.md) take at that moment: the same addresses its names would get.
 
 - **The task needs no `names`.** It can exist only to say whose addresses these are.
 - **The MAC is what admits.** Another device that copies the MAC is admitted too. A filter by host name is weaker still: any device can report any name.

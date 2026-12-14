@@ -57,7 +57,7 @@ What's new compared with [every machine on the network by name](network-wide-nam
 - **`zones.home`** is the router, and `zone` is the domain the names go under. RouterOS has no zones, so any domain works: a subdomain of a domain you own, or `home.arpa`. Don't use `.local`. [MikroTik as a DNS provider](../mikrotik.md#dns-provider) says which user ipv6ddns needs on the router.
 - **`remove_orphans`** cleans up after hosts that left while ipv6ddns was stopped. The router keeps every record ipv6ddns wrote, so without it such a name stays until you delete it by hand. With it, ipv6ddns keeps a list of what it wrote, in its [state folder](../configuration.md#state), and removes the leftovers an hour after starting: see [when a host leaves](../hostnames.md#when-a-host-leaves).
 
-To give a device a name of your choice, by its MAC, use [a name that matters](network-wide-names.md#a-name-that-matters) with `home` as the zone.
+To give a device a name of your choice, by its MAC, use [a name that matters](network-wide-names.md#a-name-that-matters) with `home` as the zone. To name only some hosts, or only some of their addresses, see [filtering](../filtering.md).
 
 ## Which router or DNS server
 
