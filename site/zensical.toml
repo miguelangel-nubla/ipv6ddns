@@ -65,8 +65,9 @@ nav = [
 
 [project.theme]
 language = "en"
-logo = "images/icon.png"
-favicon = "images/icon.png"
+custom_dir = "overrides"
+logo = "images/icon.svg"
+favicon = "images/icon.svg"
 features = [
   "content.action.edit",
   "content.action.view",

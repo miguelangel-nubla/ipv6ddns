@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- ipv6ddns: a name, the tag, tied to a device, the ring, wherever the device's addresses move. -->
+  <defs>
+    <linearGradient id="ipv6ddns-icon-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f6fe4"/>
+      <stop offset="1" stop-color="#0f3a8a"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#ipv6ddns-icon-bg)"/>
+  <!-- The string, under the tag, from its hole to the device. -->
+  <path d="M33 19 C46 17 52 27 50 40" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round"/>
+  <!-- The tag, and its hole. -->
+  <path d="M24 9 H38 a4 4 0 0 1 4 4 V27 l-15.2 15.2 a4.5 4.5 0 0 1 -6.36 0 L9.8 31.56 a4.5 4.5 0 0 1 0 -6.36 Z" fill="#fff"/>
+  <circle cx="33" cy="18" r="4" fill="#1f56c0"/>
+  <!-- The device. -->
+  <circle cx="49" cy="46" r="7" fill="#0f3a8a" stroke="#fff" stroke-width="3.8"/>
+</svg>
