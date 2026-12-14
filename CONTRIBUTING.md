@@ -78,11 +78,7 @@ A change to the service's limits must pass this test, and a new limit that disco
 
 `tools/nix-test.sh` checks it with Docker, as CI does: the package builds, and a NixOS virtual machine runs the module's service, which must discover a second machine on its network.
 
-The package pins a hash of the crates in `Cargo.lock`, which goes stale after any change to it. CI then fails and says so. Run this, and commit what it writes:
-
-```bash
-tools/nix-test.sh --update
-```
+The package takes the crates from `Cargo.lock`, each by its checksum there, so a change of the lock file needs nothing else. After one, CI builds the package; `tools/nix-test.sh --build` does the same.
 
 ### The Homebrew formula
 
@@ -175,15 +171,20 @@ It runs from `main`, so a change to it takes effect only once merged there.
 
 ## Releases
 
-A tag makes a release. Work goes to `dev`, where CI runs on every push, and reaches `main` when it is released.
+A tag makes a release, and is all it takes. Work goes to `dev`, where CI runs on every push, and reaches `main` when it is released.
 
-- **The version is in the source.** Set it in `Cargo.toml`'s `[workspace.package]`, and tag that commit with `v` and the version, such as `v0.32.0`. The release fails when the tag and `Cargo.toml` differ, so a build from source reports the same version as the release.
+- **Tag a commit of `dev`** with `v` and the version, such as `v0.36.0`, and push the tag. The release's first job, [`tools/release-prepare.sh`](tools/release-prepare.sh), makes it what a release is:
+  - it sets the version in `Cargo.toml`'s `[workspace.package]` and in `Cargo.lock`, in a commit of its own that goes to `dev` too, so a build from source reports the same version as the release;
+  - it merges a release into `main`;
+  - when either made a new commit, it moves the tag onto it and starts the release again there, along with the site's deploy for `main`. The moved tag is the workflow's, not signed by you.
+
+  A tag already on `main` with its version, as before, is released as it is.
 - **The tag runs all of CI, once**, and publishes exactly the binaries and packages it tested. Nothing is published when a job fails: rerun a chance failure with *Re-run failed jobs*; a real failure needs a fix and the next patch version's tag. `main` has no CI run of its own.
 - **Scripts build it.** [`tools/build.sh`](tools/build.sh) builds every target with cargo-zigbuild, and [`tools/release.sh`](tools/release.sh) turns them into the archives, the packages, `checksums.txt` and the images. `SNAPSHOT=1 tools/release.sh files` makes a release's files without releasing. It needs GNU tar.
 - **A prerelease** is a tag on `dev` with a prerelease suffix: `v0.33.0-rc.1`, `-rc.2`, `-beta.1`.
   - GitHub marks it as a prerelease, not as the latest release.
   - Its images get only its own tags. `latest`, `vX` and `vX.Y` stay on the last release, so nobody gets a prerelease without asking for it.
   - The app repository is notified only of releases, so Home Assistant users never get a prerelease.
-- **A release** is `dev` merged into `main`, and tagged there: `v0.32.0`.
+- **A release** is `dev` merged into `main`, and tagged there: `v0.32.0`. The release does the merge.
 
 A tag whose commit message contains `[skip ci]` starts no release: GitHub skips every workflow for that push, the tag's included. Either tag a commit without it, or run the release on the tag by hand: *Actions*, *release*, *Run workflow*, with the tag under *Use workflow from*.

@@ -11,8 +11,16 @@ permissions:
   contents: read
 
 jobs:
-  version:
+  # Tagging is all a release takes: the tag is made what a release is, its version in Cargo.toml
+  # and, for a release, merged into main, by tools/release-prepare.sh. When that moves the tag,
+  # the release starts again on it, and this run ends here.
+  prepare:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: write
+    outputs:
+      ready: ${{ steps.prepare.outputs.ready }}
     steps:
       -
         name: A tag
@@ -21,24 +29,22 @@ jobs:
           echo "::error::Run it on a tag: Use workflow from, Tags, the version to release."
           exit 1
       -
+        # With the token's credentials, to push what it makes.
         name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          persist-credentials: false
+          fetch-depth: 0
       -
-        # The version is in the source, so that a build from it says it too, as Homebrew's and
-        # Nix's: the tag is to be the same.
-        name: The tag is Cargo.toml's version
-        run: |
-          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME, and Cargo.toml's version $version: tag v$version, or set the version in Cargo.toml and tag that commit."
-            exit 1
-          fi
+        name: The tag is a release
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/release-prepare.sh "$GITHUB_REF_NAME" | tee -a "$GITHUB_OUTPUT"
   # All of CI, once, on the tag: nothing is published unless it passes. A job that failed by
   # chance, as a server that did not answer, can be run again alone: Re-run failed jobs.
   ci:
-    needs: version
+    needs: prepare
+    if: needs.prepare.outputs.ready == 'true'
     uses: ./.github/workflows/ci.yaml
   release:
     needs: ci

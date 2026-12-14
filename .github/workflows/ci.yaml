@@ -27,7 +27,7 @@ jobs:
     outputs:
       full: ${{ steps.plan.outputs.full }}
       targets: ${{ steps.plan.outputs.targets }}
-      hash: ${{ steps.plan.outputs.hash }}
+      package: ${{ steps.plan.outputs.package }}
       nix: ${{ steps.plan.outputs.nix }}
       addon: ${{ steps.plan.outputs.addon }}
     steps:
@@ -345,12 +345,12 @@ jobs:
         env:
           PACKAGES_BUILT: 1
 
-  # The flake: the package for Nix builds, with the hash of the crates it has, and the service
+  # The flake: the package for Nix builds, from the crates Cargo.lock lists, and the service
   # of the NixOS module runs in a virtual machine, and discovers another, and one behind a NixOS
   # router, by the router module.
   nix:
     needs: plan
-    if: needs.plan.outputs.hash == 'true'
+    if: needs.plan.outputs.package == 'true'
     runs-on: ubuntu-latest
     steps:
       -
@@ -359,14 +359,9 @@ jobs:
         with:
           persist-credentials: false
       -
-        # Behind Cargo.lock after a change of the crates: told, with what to run.
-        name: The hash of the crates
-        run: |
-          tools/nix-test.sh --update
-          if ! git diff --quiet -- nix/package.nix; then
-            echo "::error::The hash of the crates in nix/package.nix is behind Cargo.lock: run tools/nix-test.sh --update, and commit it."
-            exit 1
-          fi
+        name: The package builds
+        if: needs.plan.outputs.nix != 'true'
+        run: tools/nix-test.sh --build
       -
         name: Test
         if: needs.plan.outputs.nix == 'true'

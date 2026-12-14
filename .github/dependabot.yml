@@ -1,8 +1,6 @@
 version: 2
 # Work goes to dev, and reaches main when it is released: so do the updates.
 updates:
-  # A change of Cargo.lock makes the Nix package's hash behind, which CI says: write it with
-  # tools/nix-test.sh --update on the pull request's branch.
   - package-ecosystem: cargo
     directory: /
     target-branch: dev
