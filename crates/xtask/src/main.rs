@@ -281,7 +281,7 @@ mod tests {
             ("docs/how-it-works.md", "images/"),
             (
                 "homeassistant/addon/DOCS.md",
-                "https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/images/",
+                "https://ipv6ddns.com/images/",
             ),
         ] {
             let shown = std::fs::read_to_string(root().join(page)).unwrap();

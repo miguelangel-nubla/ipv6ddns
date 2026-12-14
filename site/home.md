@@ -126,7 +126,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
 === "NixOS"
 
-    The repository is a flake, with a NixOS module, `services.ipv6ddns`, which runs it as a systemd service: add `github:miguelangel-nubla/ipv6ddns` to your system's inputs, and `ipv6ddns.nixosModules.default` to its modules.
+    The repository is a flake, with a NixOS module, `services.ipv6ddns`, which runs it as a systemd service: add `github:miguelangel-nubla/ipv6ddns/stable` to your system's inputs, and `ipv6ddns.nixosModules.default` to its modules.
 
     [On NixOS](docs/installation.md#on-nixos).
 
