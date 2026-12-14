@@ -355,6 +355,10 @@ fn zones(state: &State, now: Instant) -> Line {
                 (false, Some(due), Some(Why::Retry), _) => {
                     format!("retry in {}, after an error", in_(due))
                 }
+                (false, Some(due), Some(Why::Orphan), _) => format!(
+                    "removed in {}, unless a host has it again: written before the start, and nothing has had it since",
+                    in_(due)
+                ),
                 (false, Some(due), _, _) => format!("next update in {}, after a change", in_(due)),
                 (false, None, _, Some(updated)) => format!(
                     "last update {} ago",

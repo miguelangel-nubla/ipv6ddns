@@ -525,6 +525,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "url": {
                 "description": "Where its web interface is, as `http://192.168.1.2:3000`.",
                 "type": "string"
@@ -598,6 +603,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "token": {
                 "description": "An API token that can edit the zone's DNS: *My Profile*, *API Tokens*, with the template\n*Edit zone DNS*.",
                 "$ref": "#/$defs/Secret"
@@ -660,6 +670,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "token": {
                 "description": "A token of the account, that can write the domain's records.",
                 "$ref": "#/$defs/Secret"
@@ -716,6 +731,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "token": {
                 "description": "A personal access token that can write: *API*, *Tokens*, with the scope of the\ndomains.",
@@ -774,6 +794,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "token": {
                 "description": "The token of the account, as its page shows it.",
                 "$ref": "#/$defs/Secret"
@@ -814,6 +839,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "token": {
                 "description": "A personal access token that can manage the domain's technical configuration.",
@@ -871,6 +901,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "url": {
                 "description": "Where Gravity is, as `http://192.168.1.2:8008`.",
@@ -942,6 +977,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "token": {
                 "description": "A token of the project that has the zone, that can read and write.",
                 "$ref": "#/$defs/Secret"
@@ -998,6 +1038,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "address": {
                 "description": "The router: a name or an address, with a port or without. The API's port is 8728, or\n8729 with TLS.",
@@ -1078,6 +1123,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "address": {
                 "description": "The router: a name or an address, with a port or without, as `192.168.1.1`.",
@@ -1160,6 +1210,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "url": {
                 "description": "Where its web interface is, as `https://192.168.1.1`.",
                 "type": "string"
@@ -1234,6 +1289,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "endpoint": {
                 "description": "Which OVH: `ovh-eu`, `ovh-ca` or `ovh-us`, or the URL of an API. `ovh-eu` without it.",
@@ -1310,6 +1370,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "url": {
                 "description": "Where its web interface is, as `https://192.168.1.1`.",
                 "type": "string"
@@ -1368,6 +1433,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "url": {
                 "description": "Where its web interface is, as `http://192.168.1.2`.",
@@ -1434,6 +1504,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "api_key": {
                 "description": "The API key of the account, as `pk1_...`.",
                 "$ref": "#/$defs/Secret"
@@ -1495,6 +1570,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "server": {
                 "description": "The zone's primary server: a name or an address, with a port or without, as\n`192.168.1.2` or `ns1.example.com:5353`.",
@@ -1580,6 +1660,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "access_key_id": {
                 "description": "The access key of a user that may read the zone and change its records.",
                 "type": "string"
@@ -1650,6 +1735,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "url": {
                 "description": "Where the server's web console is, as `http://192.168.1.2:5380`.",
                 "type": "string"
@@ -1719,6 +1809,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "url": {
                 "description": "The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`.",
@@ -1822,6 +1917,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "zone": {
                 "description": "The zone the names are of, as `corp.example.com`.",
@@ -2500,6 +2600,11 @@
             }
           ],
           "description": "How long after an update that failed it is tried again. Default: 1m."
+        },
+        "remove_orphans": {
+          "type": "boolean",
+          "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+          "default": false
         }
       },
       "description": "What every zone at a provider takes, beside its provider's settings."

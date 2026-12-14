@@ -112,6 +112,9 @@ pub struct Zone {
     pub debounce: Duration,
     /// How long after an update that failed the next one is tried.
     pub retry: Duration,
+    /// Whether the names written are kept in the state folder, and those that nothing has a
+    /// lifetime of the discovery after a start are removed.
+    pub remove_orphans: bool,
 }
 
 /// A task: which addresses of which hosts, and the names that get them.
