@@ -1,0 +1,55 @@
+# git-cliff: the changelog and the next version, from the conventional commits since the last
+# release. release-pr.yaml runs it; locally: git cliff --unreleased, git cliff --bumped-version.
+
+[changelog]
+header = """
+# Changelog
+
+What changed in each release of ipv6ddns. Releases up to v0.35.0 are described in their
+[GitHub releases](https://github.com/miguelangel-nubla/ipv6ddns/releases).
+
+"""
+body = """
+{% if version %}\
+## [{{ version | trim_start_matches(pat="v") }}](https://github.com/miguelangel-nubla/ipv6ddns/releases/tag/{{ version }}) - {{ timestamp | date(format="%Y-%m-%d") }}
+{% else %}\
+## Unreleased
+{% endif %}\
+{% for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- {% if commit.breaking %}**Breaking:** {% endif %}\
+{% if commit.scope %}**{{ commit.scope }}:** {% endif %}\
+{{ commit.message | upper_first }} \
+([{{ commit.id | truncate(length=7, end="") }}](https://github.com/miguelangel-nubla/ipv6ddns/commit/{{ commit.id }}))\
+{% endfor %}
+{% endfor %}
+"""
+trim = true
+
+[git]
+conventional_commits = true
+# The commits from before conventional commits are not in it.
+filter_unconventional = true
+commit_parsers = [
+  { message = "^chore\\(release\\)", skip = true },
+  { message = "^feat", group = "<!-- 0 -->Features" },
+  { message = "^fix\\(deps\\)", group = "<!-- 4 -->Dependencies" },
+  { message = "^fix", group = "<!-- 1 -->Fixes" },
+  { message = "^perf", group = "<!-- 2 -->Performance" },
+  { message = "^build", group = "<!-- 3 -->Packaging" },
+  { message = "^revert", group = "<!-- 5 -->Reverted" },
+  # What does not change the program or its packages, unless it breaks something.
+  { message = "^(docs|test|ci|chore|refactor|style)", skip = true },
+]
+# A breaking change is listed, whatever its type.
+protect_breaking_commits = true
+# Releases only: not the prereleases, nor the -dev tags of before.
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
+sort_commits = "oldest"
+
+[bump]
+# Before 1.0, a feature or a breaking change makes the next minor version, and a fix the next
+# patch, as the releases have been numbered.
+features_always_bump_minor = true
+breaking_always_bump_major = false
