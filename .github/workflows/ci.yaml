@@ -482,7 +482,8 @@ jobs:
           subjectPatternError: The summary after the type is the commit subject on main; keep it to 72 characters or fewer.
 
   # The one check main requires: every job above passed or was skipped. A job skipped for what
-  # did not change counts as passed; one failed or cancelled does not.
+  # did not change counts as passed; one failed or cancelled does not. The run's own record of its
+  # jobs is read too: a job GitHub cancelled for want of a runner reached needs as no failure.
   ci-ok:
     if: always()
     needs:
@@ -504,12 +505,19 @@ jobs:
       - unifi-os
       - pr-title
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     steps:
       -
         env:
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          NEEDS: ${{ toJSON(needs) }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ "$FAILED" = true ]; then
-            echo "::error::A job failed or was cancelled: see the jobs above."
+          printf '%s\n' "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          bad=$(printf '%s\n' "$NEEDS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | .key')
+          ran=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.status == "completed" and .conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral") | .name')
+          if [ -n "$bad" ] || [ -n "$ran" ]; then
+            echo "::error::Not passed: $(printf '%s\n%s\n' "$bad" "$ran" | grep . | sort -u | paste -sd, -)"
             exit 1
           fi
