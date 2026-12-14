@@ -78,10 +78,10 @@ A change to the service's limits must pass this test, and a new limit that disco
 
 `tools/nix-test.sh` checks it with Docker, as CI does: the package builds, and a NixOS virtual machine runs the module's service, which must discover a second machine on its network.
 
-The package pins a hash of the crates in `Cargo.lock`, which goes stale after any change to it. CI then fails and says so. Run this, and commit what it writes:
+The package reads the crates from `Cargo.lock`, each by its checksum there, so a change to the lock file needs no hash written. CI builds the package after any change to `Cargo.lock`; to build it alone:
 
 ```bash
-tools/nix-test.sh --update
+tools/nix-test.sh --build
 ```
 
 ### The Homebrew formula
