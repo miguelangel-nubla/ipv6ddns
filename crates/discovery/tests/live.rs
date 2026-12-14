@@ -1628,6 +1628,38 @@ async fn it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks
     .await
     .expect("the status counts the host that asked");
 
+    // A router of the link says its hosts take DHCPv6, M and O: what is sent after says it
+    // too, as a host takes the flags of the last advertisement it heard. The kernel's own,
+    // the hosts' answers, are sent at least 3 seconds apart: each is asked for again.
+    let IpAddr::V6(network) = lan.address(0) else {
+        unreachable!()
+    };
+    let mut managed = router_advertisement(&lan, network, 3600, 3600);
+    managed[5] = 0xc0;
+    let all_nodes = "ff02::1".parse().unwrap();
+    let flagged = timeout(Duration::from_secs(20), async {
+        loop {
+            host.send(&managed, all_nodes, index, host_from)
+                .await
+                .unwrap();
+            host.send(&solicitation, all_routers, index, host_from)
+                .await
+                .unwrap();
+            if let Ok(answer) = advertisement(Duration::from_secs(4)).await
+                && answer.data[5] == 0xc0
+            {
+                return answer;
+            }
+        }
+    })
+    .await
+    .expect("the flags of DHCPv6 of the link's router are said");
+    assert_eq!(
+        flagged.data[6..8],
+        [0, 0],
+        "still of no default router: {flagged:?}"
+    );
+
     // At its stop, it withdraws what it told.
     stop.cancel();
     let last = advertisement(SOON)
@@ -1637,6 +1669,7 @@ async fn it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks
         dnr_options(&last.data),
         [(0, "dns.lan.example.com".to_string(), vec![ula])]
     );
+    assert_eq!(last.data[5], 0xc0, "with the link's flags: {last:?}");
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
 

@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::Mac;
 use crate::links::Link;
-use crate::wire::icmp6::{Dnr, dnr_option, router_advertisement};
+use crate::wire::icmp6::{Dnr, Flags, dnr_option, router_advertisement};
 
 /// How long a host uses a resolver after the last advertisement of it.
 pub const LIFETIME: Duration = Duration::from_secs(600);
@@ -33,6 +33,10 @@ const LEAST_INTERVAL: Duration = Duration::from_secs(60);
 const MOST_INTERVAL: Duration = Duration::from_secs(180);
 /// No two advertisements of one interface are nearer.
 const LEAST_APART: Duration = Duration::from_secs(3);
+/// How long the first advertisement of an interface waits for its routers' flags of DHCPv6,
+/// which the discovery asks them for as it starts: sent without them, it would turn off the
+/// DHCPv6 of the clients of a network that uses it, as they take the flags of the last.
+const ROUTERS_WAIT: Duration = Duration::from_secs(4);
 
 /// What a listener tells, as ipv6ddns has it of its encrypted entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +232,8 @@ struct LinkState {
     /// Those told no longer, sent once with a lifetime of zero.
     withdrawn: Vec<Dnr>,
     next: Instant,
+    /// Until when nothing is sent, as its routers' flags are not heard yet.
+    hold: Option<Instant>,
     initial: u8,
     last: Option<(Instant, SystemTime)>,
     sent: u64,
@@ -242,6 +248,8 @@ pub(crate) struct Advertiser {
     problems: Vec<Planned>,
     /// Whether it can send at all: not without a raw socket.
     unable: Option<String>,
+    /// The flags of DHCPv6 the routers of each interface said last, by its index.
+    flags: BTreeMap<u32, Flags>,
 }
 
 /// A time between the two, at random.
@@ -258,6 +266,19 @@ impl Advertiser {
         Self {
             unable: Some(why),
             ..Self::default()
+        }
+    }
+
+    /// Takes in a router's advertisement heard on the interface: what is sent there says its
+    /// flags of DHCPv6. Only a router's that is one, a default router or one that tells a
+    /// network: another of ipv6ddns's, or this one's, says neither.
+    pub fn heard(&mut self, index: u32, flags: Flags, now: Instant) {
+        self.flags.insert(index, flags);
+        // What waited for them goes now.
+        if let Some(state) = self.links.get_mut(&index)
+            && state.hold.take().is_some()
+        {
+            state.next = state.next.min(now);
         }
     }
 
@@ -300,6 +321,7 @@ impl Advertiser {
             match self.links.get_mut(&link.index) {
                 None if told.is_empty() => {}
                 None => {
+                    let hold = (!self.flags.contains_key(&link.index)).then(|| now + ROUTERS_WAIT);
                     self.links.insert(
                         link.index,
                         LinkState {
@@ -308,7 +330,8 @@ impl Advertiser {
                             from,
                             told,
                             withdrawn: Vec::new(),
-                            next: now,
+                            next: hold.unwrap_or(now),
+                            hold,
                             initial: INITIAL,
                             last: None,
                             sent: 0,
@@ -345,7 +368,10 @@ impl Advertiser {
             && !state.told.is_empty()
         {
             state.solicited += 1;
-            state.next = state.next.min(soon(state, now));
+            state.next = state
+                .next
+                .min(soon(state, now))
+                .max(state.hold.unwrap_or(now));
         }
     }
 
@@ -366,6 +392,14 @@ impl Advertiser {
         for (index, state) in &mut self.links {
             if state.next > now {
                 continue;
+            }
+            match state.hold {
+                Some(hold) if hold > now => {
+                    state.next = hold;
+                    continue;
+                }
+                Some(_) => state.hold = None,
+                None => {}
             }
             let Some(from) = state.from else {
                 // Every interface of IPv6 has one, which it may still be checking: it is sent
@@ -390,7 +424,11 @@ impl Advertiser {
                 sends.push(Send {
                     index: *index,
                     from,
-                    packet: router_advertisement(&options, state.mac),
+                    packet: router_advertisement(
+                        &options,
+                        state.mac,
+                        self.flags.get(index).copied().unwrap_or_default(),
+                    ),
                 });
                 state.sent += 1;
                 state.last = Some((now, SystemTime::now()));
@@ -428,7 +466,11 @@ impl Advertiser {
                 sends.push(Send {
                     index,
                     from,
-                    packet: router_advertisement(&options, state.mac),
+                    packet: router_advertisement(
+                        &options,
+                        state.mac,
+                        self.flags.get(&index).copied().unwrap_or_default(),
+                    ),
                 });
             }
         }
@@ -629,6 +671,8 @@ mod tests {
         let links = [link(2, "eth0", &["fe80::1", "fd00::53"])];
         let announcements = [announcement(vec![Place::Every])];
         let mut advertiser = Advertiser::default();
+        // Its routers were heard: nothing waits for them.
+        advertiser.heard(2, Flags::default(), start);
         advertiser.update(&announcements, &links, start);
         assert_eq!(advertiser.due(), Some(start));
         let sent = advertiser.take(start);
@@ -659,11 +703,45 @@ mod tests {
     }
 
     #[test]
+    fn what_is_sent_has_the_flags_of_dhcpv6_of_the_links_routers() {
+        let start = Instant::now();
+        let links = [link(2, "eth0", &["fe80::1", "fd00::53"])];
+        let announcements = vec![announcement(vec![Place::Every])];
+        let managed = Flags {
+            managed: true,
+            other: true,
+        };
+        // The first waits for the routers' flags, and goes once they are heard.
+        let mut advertiser = Advertiser::default();
+        advertiser.update(&announcements, &links, start);
+        assert!(advertiser.take(start).is_empty());
+        assert_eq!(advertiser.due(), Some(start + ROUTERS_WAIT));
+        let heard = start + Duration::from_secs(1);
+        advertiser.heard(2, managed, heard);
+        assert_eq!(advertiser.due(), Some(heard));
+        assert_eq!(advertiser.take(heard)[0].packet[5], 0xc0);
+        // The withdrawal at the stop has them too.
+        assert_eq!(advertiser.stop()[0].packet[5], 0xc0);
+
+        // Of a link whose routers say nothing, after the wait: none said.
+        let mut advertiser = Advertiser::default();
+        advertiser.update(&announcements, &links, start);
+        assert_eq!(advertiser.take(start + ROUTERS_WAIT)[0].packet[5], 0);
+        // A link heard before has them at once.
+        let mut advertiser = Advertiser::default();
+        advertiser.heard(2, managed, start);
+        advertiser.update(&announcements, &links, start);
+        assert_eq!(advertiser.take(start)[0].packet[5], 0xc0);
+    }
+
+    #[test]
     fn a_resolver_no_longer_told_is_withdrawn_once_and_an_interface_told_nothing_is_let_go() {
         let start = Instant::now();
         let links = [link(2, "eth0", &["fe80::1", "fd00::53"])];
         let mut announcements = vec![announcement(vec![Place::Every])];
         let mut advertiser = Advertiser::default();
+        // Its routers were heard: nothing waits for them.
+        advertiser.heard(2, Flags::default(), start);
         advertiser.update(&announcements, &links, start);
         advertiser.take(start);
         // Its certificate is for another name now.
@@ -695,6 +773,8 @@ mod tests {
         let start = Instant::now();
         let announcements = [announcement(vec![Place::Every])];
         let mut advertiser = Advertiser::default();
+        // Its routers were heard: nothing waits for them.
+        advertiser.heard(2, Flags::default(), start);
         advertiser.update(&announcements, &[link(2, "eth0", &["fd00::53"])], start);
         assert!(advertiser.take(start).is_empty());
         assert_eq!(
