@@ -15,7 +15,7 @@ use serde::Deserialize;
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, check, kinds, quoted, unquoted};
+use crate::records::{canonical_set, check, kinds, unquoted, written};
 use crate::{Error, Provider, Values};
 
 const VERSION: &str = "2013-04-01";
@@ -383,12 +383,7 @@ impl Provider for Route53 {
                 )));
             }
             let current = sets.first();
-            let mut has = BTreeSet::new();
-            for value in current.iter().flat_map(|set| &set.values) {
-                has.insert(canonical(kind, value).ok_or_else(|| {
-                    Error::new(format!("{name} has a {kind} record whose value, {value:?}, isn't valid for its type"))
-                })?);
-            }
+            let has = canonical_set(name, kind, current.iter().flat_map(|set| &set.values))?;
             let before = changes.len();
             match current {
                 // An alias belongs to a user, since ipv6ddns writes none, and Route 53 deletes one
@@ -408,16 +403,8 @@ impl Provider for Route53 {
                 None if wanted.is_empty() => {}
                 _ if has == wanted && current.is_some_and(|set| set.ttl == ttl) => {}
                 _ => {
-                    let values: Vec<String> = wanted
-                        .iter()
-                        .map(|value| {
-                            if kind == "TXT" {
-                                quoted(value)
-                            } else {
-                                value.clone()
-                            }
-                        })
-                        .collect();
+                    let values: Vec<String> =
+                        wanted.iter().map(|value| written(kind, value)).collect();
                     changes.push_str(&change("UPSERT", &owner, kind, ttl, &values));
                 }
             }

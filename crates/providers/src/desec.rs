@@ -11,7 +11,7 @@ use tracing::warn;
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, kinds, quoted, relative, unquoted, verify};
+use crate::records::{canonical_set, kinds, relative, unquoted, verify, written};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://desec.io/api/v1";
@@ -163,26 +163,13 @@ impl Provider for Desec {
             let current = has
                 .iter()
                 .find(|set| set.kind == kind && set.subname == sub);
-            let mut values = BTreeSet::new();
-            for value in current.into_iter().flat_map(|set| &set.records) {
-                values.insert(canonical(kind, value).ok_or_else(|| {
-                    Error::new(format!("{name} has a {kind} record whose value, {value:?}, isn't valid for its type"))
-                })?);
-            }
+            let values =
+                canonical_set(name, kind, current.into_iter().flat_map(|set| &set.records))?;
             let same_ttl = wanted.is_empty() || current.is_some_and(|set| set.ttl == ttl);
             if values == wanted && same_ttl {
                 continue;
             }
-            let records: Vec<String> = wanted
-                .iter()
-                .map(|value| {
-                    if kind == "TXT" {
-                        quoted(value)
-                    } else {
-                        value.clone()
-                    }
-                })
-                .collect();
+            let records: Vec<String> = wanted.iter().map(|value| written(kind, value)).collect();
             changes.push(json!({"subname": sub, "type": kind, "ttl": ttl, "records": records}));
         }
         if changes.is_empty() {

@@ -94,7 +94,8 @@ pub fn isc(text: &str) -> Vec<Lease> {
 /// Kea's leases: CSV, with a header naming its columns, rewritten whenever the file starts over.
 /// The last row for an address wins, and state 0 is a lease, unless its valid lifetime is 0: Kea
 /// deletes a lease, such as on release, by writing it again with a lifetime of 0 and its state
-/// unchanged, and its own loader drops such a row.
+/// unchanged, and its own loader drops such a row. A delegated prefix (`lease_type` 2) is a
+/// router's network, not an address of a host, and is left out.
 pub fn kea(text: &str) -> Vec<Lease> {
     let mut leases: BTreeMap<std::net::IpAddr, Option<Lease>> = BTreeMap::new();
     let mut columns: Vec<&str> = Vec::new();
@@ -115,6 +116,9 @@ pub fn kea(text: &str) -> Vec<Lease> {
         let Some(ip) = address(get("address")) else {
             continue;
         };
+        if get("lease_type") == "2" {
+            continue;
+        }
         let lease = Lease {
             mac: mac(get("hwaddr")),
             ip: Some(ip),
@@ -204,6 +208,7 @@ address,hwaddr,client_id,valid_lifetime,expire,subnet_id,fqdn_fwd,fqdn_rev,hostn
 192.168.1.22,00:11:22:33:44:79,,0,1700000000,1,0,0,released,0,,0
 address,duid,valid_lifetime,expire,subnet_id,pref_lifetime,lease_type,iaid,prefix_len,fqdn_fwd,fqdn_rev,hostname,hwaddr,state,user_context,hwtype,hwaddr_source,pool_id
 fd00::20,00:01:00:01,3600,1700000000,1,1800,0,1,128,0,0,tv6,,0,,,,0
+2001:db8:0:100::,00:01:00:01:aa,3600,1700000000,1,1800,2,1,56,0,0,cpe,00:11:22:33:44:55,0,,1,4,0
 ";
         assert_eq!(
             told(kea(text)),

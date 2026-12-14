@@ -44,6 +44,17 @@ pub struct Output {
     pub fingerprint: String,
 }
 
+/// Checks the setting `host_key`, a key's fingerprint as `ssh-keygen -lf` prints it. The error is
+/// reported at the key.
+pub fn check_host_key(host_key: &str) -> Result<(), String> {
+    if !host_key.starts_with("SHA256:") || host_key.len() < 20 {
+        return Err(format!(
+            "host_key: {host_key:?} is not a key fingerprint: write it as ssh-keygen -lf prints it, such as SHA256:..."
+        ));
+    }
+    Ok(())
+}
+
 /// The key types a host is asked for, in turn. A host shows one key, of the first asked type it
 /// has, and a fingerprint doesn't reveal its type. So when the first key shown is not the pinned
 /// one, each type is asked for on its own.
@@ -156,7 +167,14 @@ impl Ssh {
                     return Ok((session, fingerprint));
                 }
                 // The host showed a key that isn't the pinned one; it may have another type.
-                (_, Some(fingerprint)) if self.host_key.is_some() => {
+                // A host that showed the pinned key and then failed goes on to the arms below, so
+                // its error is told and not taken for a wrong key.
+                (_, Some(fingerprint))
+                    if self
+                        .host_key
+                        .as_deref()
+                        .is_some_and(|pinned| pinned != fingerprint) =>
+                {
                     if !seen.contains(&fingerprint) {
                         seen.push(fingerprint);
                     }

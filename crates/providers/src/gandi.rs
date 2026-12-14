@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Answer, Http, send};
-use crate::records::{canonical, check, kinds, quoted, relative, unquoted};
+use crate::records::{canonical_set, check, kinds, relative, unquoted, written};
 use crate::{Error, Provider, Values};
 
 const API: &str = "https://api.gandi.net/v5";
@@ -134,12 +134,7 @@ impl Provider for Gandi {
                 .rrset(&sub, kind)
                 .await
                 .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?;
-            let mut has = BTreeSet::new();
-            for value in current.iter().flat_map(|set| &set.rrset_values) {
-                has.insert(canonical(kind, value).ok_or_else(|| {
-                    Error::new(format!("{name} has a {kind} record whose value, {value:?}, isn't valid for its type"))
-                })?);
-            }
+            let has = canonical_set(name, kind, current.iter().flat_map(|set| &set.rrset_values))?;
             let writing =
                 |e: Error| e.while_doing(format_args!("writing the {kind} records of {name}"));
             let changes = if wanted.is_empty() {
@@ -155,16 +150,7 @@ impl Provider for Gandi {
                     .await
                     .map_err(writing)?;
             } else {
-                let values: Vec<String> = wanted
-                    .iter()
-                    .map(|value| {
-                        if kind == "TXT" {
-                            quoted(value)
-                        } else {
-                            value.clone()
-                        }
-                    })
-                    .collect();
+                let values: Vec<String> = wanted.iter().map(|value| written(kind, value)).collect();
                 let set = json!({"rrset_ttl": ttl, "rrset_values": values});
                 self.call(Method::PUT, &sub, kind, Some(set))
                     .await

@@ -21,7 +21,7 @@ use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::{HomeAssistant, Outcome, Remembered, Status, Waiting};
+use crate::{HomeAssistant, Outcome, Remembered, Status, Waiting, seconds_now};
 
 /// How long Home Assistant may be connected without sending the entity's state before that is an
 /// error: it has no such entity, or the entity has no such attribute.
@@ -61,12 +61,6 @@ fn read(state: &str) -> Read {
         addresses,
         error: None,
     })
-}
-
-fn seconds_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }
 
 /// A source from a Home Assistant entity.

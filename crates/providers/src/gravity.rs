@@ -139,9 +139,11 @@ impl PerRecord for Gravity {
         Ok(())
     }
 
-    async fn delete(&self, _: &Self::Id) -> Result<(), Error> {
-        // A record is also deleted by its name, which this doesn't have: see `set`.
-        Err(Error::new("a record of Gravity is deleted with its name"))
+    async fn delete(&self, name: &Fqdn, (kind, uid): &Self::Id) -> Result<(), Error> {
+        // A record is deleted by its name, type and ID.
+        let which = [("type", kind.clone()), ("uid", uid.clone())];
+        self.call(Method::DELETE, name, &which, None).await?;
+        Ok(())
     }
 
     async fn retime(
@@ -164,43 +166,6 @@ impl PerRecord for Gravity {
     }
 }
 
-/// Gravity, with the name its records are deleted by.
-struct Named<'a> {
-    gravity: &'a Gravity,
-    name: &'a Fqdn,
-}
-
-#[async_trait]
-impl PerRecord for Named<'_> {
-    type Id = (String, String);
-
-    async fn list(&self, name: &Fqdn, kind: &str) -> Result<Vec<Kept<Self::Id>>, Error> {
-        self.gravity.list(name, kind).await
-    }
-
-    async fn create(&self, name: &Fqdn, kind: &str, value: &str, ttl: u64) -> Result<(), Error> {
-        self.gravity.create(name, kind, value, ttl).await
-    }
-
-    async fn delete(&self, (kind, uid): &Self::Id) -> Result<(), Error> {
-        let which = [("type", kind.clone()), ("uid", uid.clone())];
-        self.gravity
-            .call(Method::DELETE, self.name, &which, None)
-            .await?;
-        Ok(())
-    }
-
-    async fn retime(
-        &self,
-        name: &Fqdn,
-        kind: &str,
-        record: &Kept<Self::Id>,
-        ttl: u64,
-    ) -> Result<(), Error> {
-        self.gravity.retime(name, kind, record, ttl).await
-    }
-}
-
 #[async_trait]
 impl Provider for Gravity {
     async fn zone(&self) -> Result<Fqdn, Error> {
@@ -214,11 +179,7 @@ impl Provider for Gravity {
             ));
         }
         self.host(name)?;
-        let named = Named {
-            gravity: self,
-            name,
-        };
-        apply(&named, name, values, self.ttl).await.map(|_| ())
+        apply(self, name, values, self.ttl).await.map(|_| ())
     }
 }
 

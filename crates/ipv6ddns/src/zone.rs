@@ -152,7 +152,7 @@ impl Kept {
         };
         let text = serde_json::to_string(&published).unwrap_or_default();
         let file = self.file.clone();
-        let written = tokio::task::spawn_blocking(move || crate::acme::write_whole(&file, &text))
+        let written = tokio::task::spawn_blocking(move || crate::files::write_whole(&file, &text))
             .await
             .unwrap_or_else(|error| Err(std::io::Error::other(error)));
         match written {

@@ -344,6 +344,13 @@ impl Source for Fixed {
     }
 }
 
+/// The wall clock, in seconds since 1970: 0 for a clock before it.
+pub(crate) fn seconds_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 /// How long each remaining try may take: an equal share of the time left, so one that hangs leaves
 /// the next its turn, and one that fails at once gives its time away.
 pub(crate) fn share(left: Duration, tries_left: usize) -> Duration {

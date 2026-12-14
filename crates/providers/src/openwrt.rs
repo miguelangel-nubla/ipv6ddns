@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use routers::host_and_port;
-use routers::ssh::Ssh;
+use routers::ssh::{Ssh, check_host_key};
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
 use tokio::sync::Mutex;
@@ -230,12 +230,8 @@ impl OpenWrt {
                     .into(),
             );
         }
-        if let Some(host_key) = &settings.host_key
-            && (!host_key.starts_with("SHA256:") || host_key.len() < 20)
-        {
-            return Err(format!(
-                "host_key: {host_key:?} is not a key fingerprint: write it as ssh-keygen -lf prints it, such as SHA256:..."
-            ));
+        if let Some(host_key) = &settings.host_key {
+            check_host_key(host_key)?;
         }
         if settings.address.trim().is_empty() || settings.username.trim().is_empty() {
             return Err("address: it and username can't be empty".into());

@@ -49,12 +49,8 @@ impl Settings {
                     .into(),
             );
         }
-        if let Some(host_key) = &self.host_key
-            && (!host_key.starts_with("SHA256:") || host_key.len() < 20)
-        {
-            return Err(format!(
-                "host_key: {host_key:?} is not a key fingerprint: write it as ssh-keygen -lf prints it, such as SHA256:..."
-            ));
+        if let Some(host_key) = &self.host_key {
+            routers::ssh::check_host_key(host_key)?;
         }
         if self.address.trim().is_empty() || self.username.trim().is_empty() {
             return Err("address: it and username can't be empty".into());

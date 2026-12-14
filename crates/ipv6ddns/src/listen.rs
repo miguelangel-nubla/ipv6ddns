@@ -45,7 +45,6 @@ pub struct Local {
 /// The machine's current addresses.
 #[cfg(unix)]
 pub fn machine() -> Vec<Local> {
-    use nix::sys::socket::SockaddrLike;
     let Ok(all) = nix::ifaddrs::getifaddrs() else {
         return Vec::new();
     };
@@ -70,7 +69,7 @@ pub fn machine() -> Vec<Local> {
             (address.as_sockaddr_in6(), mask.as_sockaddr_in6())
         {
             let mut bits = address.ip().to_bits();
-            let local = address.ip().segments()[0] & 0xffc0 == 0xfe80;
+            let local = address.ip().is_unicast_link_local();
             let scope = if local {
                 // Some systems embed the interface in the address itself: it is removed.
                 bits &= !(0xffff_u128 << 96);
@@ -82,7 +81,6 @@ pub fn machine() -> Vec<Local> {
             } else {
                 0
             };
-            let _ = address.family();
             let ip = IpAddr::V6(bits.into());
             let length = mask.ip().to_bits().leading_ones() as u8;
             if let Some(network) = Prefix::new(ip, length) {
@@ -110,7 +108,7 @@ pub fn machine() -> Vec<Local> {
                 if_addrs::IfAddr::V4(v4) => (IpAddr::V4(v4.ip), v4.prefixlen),
                 if_addrs::IfAddr::V6(v6) => (IpAddr::V6(v6.ip), v6.prefixlen),
             };
-            let local = matches!(ip, IpAddr::V6(v6) if v6.segments()[0] & 0xffc0 == 0xfe80);
+            let local = matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local());
             Some(Local {
                 ip,
                 network: Prefix::new(ip, length)?,
@@ -763,60 +761,12 @@ impl Bound {
                         }
                         // The open sockets, for the report, and how many each resolver has: one
                         // with none serves no one.
-                        let mut open = Vec::new();
-                        for (key, want) in wanted.iter().filter(|(key, _)| serving.contains_key(key)) {
-                            let named: Vec<crate::encrypted::Named> = want
-                                .plans
-                                .iter()
-                                .map(|plan| crate::encrypted::Named {
-                                    server_name: plan.server_name.clone(),
-                                    certificate: plan.certificate.as_ref().map(|cert| cert.names()).unwrap_or_default(),
-                                })
-                                .collect();
-                            for (at, plan) in want.plans.iter().enumerate() {
-                                // DNS has a UDP socket and a TCP socket: listed once.
-                                if want.scheme == Scheme::Dns && key.0 == Proto::Tcp {
-                                    continue;
-                                }
-                                let encrypted = want.scheme.encrypted();
-                                open.push(crate::app::Socket {
-                                    listener: plan.listener.clone(),
-                                    names: if encrypted { crate::encrypted::reaching(&named, at) } else { Vec::new() },
-                                    default: encrypted && at == 0,
-                                    resolver: plan.resolver.as_ref().map(|runtime| runtime.name.clone()),
-                                    scheme: want.scheme.name(),
-                                    at: key.1,
-                                });
-                            }
-                        }
+                        let open = sockets(&wanted, &serving);
                         for runtime in state.resolvers.values() {
                             runtime.set_sockets(open.iter().filter(|socket| socket.resolver.as_deref() == Some(runtime.name.as_str())).count());
+                            runtime.set_encrypted(encrypted_of(runtime, &wanted, &serving, &state.admitted));
                         }
                         *state.sockets.write().unwrap_or_else(std::sync::PoisonError::into_inner) = open;
-                        // What each resolver reports about its encrypted entries, as currently
-                        // served.
-                        for runtime in state.resolvers.values() {
-                            let mut entries = Vec::new();
-                            for (key, want) in wanted.iter().filter(|(key, want)| want.scheme.encrypted() && serving.contains_key(key)) {
-                                for plan in want.plans.iter().filter(|plan| plan.resolver.as_ref().is_some_and(|of| Arc::ptr_eq(of, runtime))) {
-                                    let Some(certificate) = plan.certificate.clone() else { continue };
-                                    entries.push(crate::dns::Encrypted {
-                                        entry: format!("{} {}", plan.listener, plan.entry.written),
-                                        protocol: match want.scheme {
-                                            Scheme::Https => resolver::ddr::Protocol::Https,
-                                            Scheme::Quic => resolver::ddr::Protocol::Quic,
-                                            _ => resolver::ddr::Protocol::Tls,
-                                        },
-                                        at: key.1,
-                                        every: matches!(plan.entry.at, At::Every),
-                                        allow: dns_allow(plan, &state.admitted),
-                                        certificate,
-                                        server_name: plan.server_name.clone(),
-                                    });
-                                }
-                            }
-                            runtime.set_encrypted(entries);
-                        }
                         // What router advertisements say about the encrypted entries now served:
                         // only a change is sent, since each one is advertised again at once.
                         let told = announced(&wanted, &serving);
@@ -836,6 +786,87 @@ impl Bound {
             }
         });
     }
+}
+
+/// The sockets served, for the report: each with each of its listeners, a DNS one once for its UDP
+/// and TCP sockets.
+fn sockets(
+    wanted: &BTreeMap<Key, Want<'_>>,
+    serving: &BTreeMap<Key, CancellationToken>,
+) -> Vec<crate::app::Socket> {
+    let mut open = Vec::new();
+    for (key, want) in wanted.iter().filter(|(key, _)| serving.contains_key(key)) {
+        // DNS has a UDP socket and a TCP socket: listed once.
+        if want.scheme == Scheme::Dns && key.0 == Proto::Tcp {
+            continue;
+        }
+        let named: Vec<crate::encrypted::Named> = want
+            .plans
+            .iter()
+            .map(|plan| crate::encrypted::Named {
+                server_name: plan.server_name.clone(),
+                certificate: plan
+                    .certificate
+                    .as_ref()
+                    .map(|cert| cert.names())
+                    .unwrap_or_default(),
+            })
+            .collect();
+        let encrypted = want.scheme.encrypted();
+        for (at, plan) in want.plans.iter().enumerate() {
+            open.push(crate::app::Socket {
+                listener: plan.listener.clone(),
+                names: if encrypted {
+                    crate::encrypted::reaching(&named, at)
+                } else {
+                    Vec::new()
+                },
+                default: encrypted && at == 0,
+                resolver: plan.resolver.as_ref().map(|runtime| runtime.name.clone()),
+                scheme: want.scheme.name(),
+                at: key.1,
+            });
+        }
+    }
+    open
+}
+
+/// What a resolver tells its clients about its encrypted entries, as currently served.
+fn encrypted_of(
+    runtime: &Arc<Runtime>,
+    wanted: &BTreeMap<Key, Want<'_>>,
+    serving: &BTreeMap<Key, CancellationToken>,
+    admitted: &Admitted,
+) -> Vec<crate::dns::Encrypted> {
+    let mut entries = Vec::new();
+    for (key, want) in wanted
+        .iter()
+        .filter(|(key, want)| want.scheme.encrypted() && serving.contains_key(key))
+    {
+        for plan in want.plans.iter().filter(|plan| {
+            plan.resolver
+                .as_ref()
+                .is_some_and(|of| Arc::ptr_eq(of, runtime))
+        }) {
+            let Some(certificate) = plan.certificate.clone() else {
+                continue;
+            };
+            entries.push(crate::dns::Encrypted {
+                entry: format!("{} {}", plan.listener, plan.entry.written),
+                protocol: match want.scheme {
+                    Scheme::Https => resolver::ddr::Protocol::Https,
+                    Scheme::Quic => resolver::ddr::Protocol::Quic,
+                    _ => resolver::ddr::Protocol::Tls,
+                },
+                at: key.1,
+                every: matches!(plan.entry.at, At::Every),
+                allow: dns_allow(plan, admitted),
+                certificate,
+                server_name: plan.server_name.clone(),
+            });
+        }
+    }
+    entries
 }
 
 /// The standard ports of DNS over TLS, DNS over QUIC and DNS over HTTPS: a client uses these
@@ -1415,9 +1446,10 @@ mod tests {
             .expect("no loopback address");
         assert_eq!(loopback.network.to_string(), "127.0.0.0/8");
         // A link-local address has its interface index, and no zone in the address itself.
-        for local in machine.iter().filter(
-            |local| matches!(local.ip, IpAddr::V6(v6) if v6.segments()[0] & 0xffc0 == 0xfe80),
-        ) {
+        for local in machine
+            .iter()
+            .filter(|local| matches!(local.ip, IpAddr::V6(v6) if v6.is_unicast_link_local()))
+        {
             assert!(local.scope != 0, "{local:?}");
             assert!(
                 matches!(local.ip, IpAddr::V6(v6) if v6.segments()[1] == 0),

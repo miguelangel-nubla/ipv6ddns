@@ -45,9 +45,7 @@ impl Waiting {
     pub fn home_assistant() -> Self {
         Self {
             what: "Home Assistant to connect".into(),
-            since: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_secs()),
+            since: crate::seconds_now(),
         }
     }
 }
@@ -113,11 +111,7 @@ pub async fn run(
         }
         now.failed += u64::from(outcome.error.is_some());
         if outcome.error.is_none() {
-            now.last_success = Some(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |since| since.as_secs()),
-            );
+            now.last_success = Some(crate::seconds_now());
         }
         failing.clone_from(&outcome.error);
         now.error = outcome.error;

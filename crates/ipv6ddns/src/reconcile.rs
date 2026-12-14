@@ -100,6 +100,8 @@ pub enum Warning {
 impl Warning {
     /// For warnings that start with a name, the words after it.
     pub const WRITTEN: &str = " is a fixed name in the configuration, so it keeps its own addresses: hosts a template would give that name are left out";
+    /// For a template's name of the zone itself, the words after it.
+    pub const THE_ZONE: &str = ", which is the zone itself: the host is left out, and the zone's own records stay as they are. Only a fixed name in a task can be the zone itself";
 }
 
 impl std::fmt::Display for Warning {
@@ -108,7 +110,8 @@ impl std::fmt::Display for Warning {
             Self::LeftOut { text, why } => write!(f, "the name {text:?} is left out: {why}"),
             Self::TheZone { name } => write!(
                 f,
-                "a template gives a host the name {name}, which is the zone itself: the host is left out, and the zone's own records stay as they are. Only a fixed name in a task can be the zone itself"
+                "a template gives a host the name {name}{}",
+                Self::THE_ZONE
             ),
             Self::Written { name } => write!(f, "{name}{}", Self::WRITTEN),
         }

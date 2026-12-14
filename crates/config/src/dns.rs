@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use values::{Fqdn, Prefix, Span};
 
-use crate::load::{Problem, named, typed};
+use crate::load::{Problem, named, no_such, typed};
 
 /// What a listener entry serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -445,11 +445,7 @@ struct OneOrMany(Vec<Value>);
 
 impl<'de> Deserialize<'de> for OneOrMany {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(match Value::deserialize(deserializer)? {
-            Value::Array(many) => Self(many),
-            Value::Null => Self(Vec::new()),
-            one => Self(vec![one]),
-        })
+        Value::deserialize(deserializer).map(Self::of)
     }
 }
 
@@ -1071,14 +1067,9 @@ fn clients(
                         // the intended task doesn't get a second problem for it.
                         clients.tasks.push(task.to_string());
                         if !tasks.iter().any(|known| known == task) {
-                            let which = if tasks.is_empty() {
-                                "there are no tasks: write one under tasks:".to_string()
-                            } else {
-                                format!("the tasks are {}", tasks.join(", "))
-                            };
                             problems.push(Problem::at(
                                 &format!("{at}.task"),
-                                format!("there is no task {task}: {which}"),
+                                no_such("tasks", "task", task, tasks),
                             ));
                         }
                     }
@@ -1412,15 +1403,10 @@ pub(crate) fn resolvers(
         }
         for (i, listener) in section.listeners.iter().enumerate() {
             if !listeners.contains_key(listener) {
-                let all: Vec<&str> = listeners.keys().map(String::as_str).collect();
-                let which = if all.is_empty() {
-                    "there are no listeners: write one under listeners:".to_string()
-                } else {
-                    format!("the listeners are {}", all.join(", "))
-                };
+                let all: Vec<&String> = listeners.keys().collect();
                 problems.push(Problem::at(
                     &format!("{path}.listeners[{i}]"),
-                    format!("there is no listener {listener}: {which}"),
+                    no_such("listeners", "listener", listener, &all),
                 ));
             }
         }
@@ -1483,9 +1469,8 @@ pub(crate) fn resolvers(
             }
             for (i, list) in block.lists.iter().enumerate() {
                 if !blocklists.contains_key(list) {
-                    let all: Vec<&str> = blocklists.keys().map(String::as_str).collect();
-                    let which = if all.is_empty() { "there are no blocklists: write one under blocklists:".to_string() } else { format!("the blocklists are {}", all.join(", ")) };
-                    problems.push(Problem::at(&format!("{at}.lists[{i}]"), format!("there is no blocklist {list}: {which}")));
+                    let all: Vec<&String> = blocklists.keys().collect();
+                    problems.push(Problem::at(&format!("{at}.lists[{i}]"), no_such("blocklists", "blocklist", list, &all)));
                 }
             }
             let mut never = Vec::new();
@@ -1564,7 +1549,9 @@ pub(crate) fn resolvers(
             .chain(forward.iter().flat_map(|forward| &forward.upstream))
             .filter(|server| matches!(server.host, UpstreamHost::Name(_)))
             .collect();
-        match (by_name.first(), given.is_some()) {
+        // An empty bootstrap, as `bootstrap: []`, looks up nothing.
+        let has_bootstrap = given.as_ref().is_some_and(|given| !given.is_empty());
+        match (by_name.first(), has_bootstrap) {
             (Some(server), false) => problems.push(Problem::at(
                 &format!("{path}.upstream"),
                 format!("{:?} is a host name, and there is no bootstrap to look it up: add bootstrap, the servers used only for that, such as bootstrap: 9.9.9.9. The system's resolver isn't used, since it may be this one", server.written),
@@ -1991,8 +1978,7 @@ pub(crate) fn check(
             (None, true) => problems.push(Problem::at(&format!("listeners.{name}.tls"), "it is missing: an entry of listen is encrypted (tls://, quic:// or https://), and its clients must be shown a certificate: write the name of one of certificates:, such as tls: home")),
             (Some(_), false) => problems.push(Problem::at(&format!("listeners.{name}.tls"), "it is for encrypted entries of listen, and there are none: add one, such as - https://192.168.1.2, or leave tls out")),
             (Some(certificate), true) if !written.contains(certificate) => {
-                let which = if written.is_empty() { "there are no certificates: write one under certificates:".to_string() } else { format!("the certificates are {}", written.join(", ")) };
-                problems.push(Problem::at(&format!("listeners.{name}.tls"), format!("there is no certificate {certificate}: {which}")));
+                problems.push(Problem::at(&format!("listeners.{name}.tls"), no_such("certificates", "certificate", certificate, written)));
             }
             _ => {}
         }
