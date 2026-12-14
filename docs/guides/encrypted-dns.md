@@ -7,8 +7,8 @@ This guide adds to [every machine on the network by name](network-wide-names.md)
 ## What you need
 
 - **ipv6ddns as the DNS server of the LAN**, as in [every machine on the network by name](network-wide-names.md).
-- **A domain of your own, at a DNS provider that writes TXT records**, for the challenge that proves the name is yours: `cloudflare`, `desec`, `digitalocean`, `gandi`, `hetzner`, `ovh`, `porkbun`, `rfc2136` or `route53`. The examples use Cloudflare, with `example.com`, and an API token that may edit the zone's DNS.
-- **Ports 853 and 443 free** on the machine that runs ipv6ddns: 853 over TCP for TLS and over UDP for QUIC, 443 for HTTPS. If something else has 443, as a reverse proxy, see [port 443 is taken](#common-problems).
+- **A domain of your own, at a DNS provider where ipv6ddns can write TXT records**, for the challenge that proves the name is yours: `cloudflare`, `desec`, `digitalocean`, `gandi`, `hetzner`, `ovh`, `porkbun`, `rfc2136` or `route53`. The examples use Cloudflare, with `example.com`, and an API token that may edit the zone's DNS.
+- **Ports 853 and 443 free** on the machine that runs ipv6ddns: 853 over TCP for TLS and over UDP for QUIC, 443 for HTTPS. If something else has 443, such as a reverse proxy, see [port 443 is taken](#common-problems).
 
 The examples use `192.168.1.0/24` for the LAN, `192.168.1.1` for the router, and `192.168.1.2` for the machine that runs ipv6ddns. Use your own.
 
@@ -27,7 +27,7 @@ listeners:
       - tls://192.168.1.0/24   # DNS over TLS, port 853
       - https://192.168.1.0/24 # DNS over HTTPS, port 443, at /dns-query
       - quic://192.168.1.0/24  # DNS over QUIC, port 853 over UDP
-    tls: home                  # the certificate they show, of certificates
+    tls: home                  # the certificate they present, from certificates
   web:
     listen:
       - http://8053
@@ -76,18 +76,18 @@ web:
 
 What changes from the network-wide guide:
 
-- **The listener `lan`** has the three encrypted transports beside plain DNS, on the same address. Their answers are the same as plain DNS's. `tls` names the certificate they show.
-- **`certificates.home`** is got from Let's Encrypt, for `dns.lan.example.com`. ipv6ddns proves the name is yours by the DNS challenge: it writes a TXT record at Cloudflare, through the zone `public`, and removes it once Let's Encrypt has read it. It renews the certificate 30 days before it ends, and the servers take the new one without a restart. See [a certificate from Let's Encrypt](../resolver.md#a-certificate-from-lets-encrypt).
+- **The listener `lan`** has the three encrypted transports beside plain DNS, on the same address. They give the same answers as plain DNS. `tls` names the certificate they present.
+- **`certificates.home`** is a certificate from Let's Encrypt for `dns.lan.example.com`. ipv6ddns proves the name is yours with the DNS challenge: it writes a TXT record at Cloudflare, through the zone `public`, and removes it once Let's Encrypt has read it. It renews the certificate 30 days before it expires, and the servers pick up the new one without a restart. See [a certificate from Let's Encrypt](../resolver.md#a-certificate-from-lets-encrypt).
 - **`zones.public`** is only there for the challenge here: no task writes to it.
-- **The record `dns A 192.168.1.2`** gives the certificate's name this machine's address. A client is given the name, looks it up through the resolver, connects to the address, and checks that the certificate is for the name.
+- **The record `dns A 192.168.1.2`** points the certificate's name at this machine. A client given the name looks it up through the resolver, connects to the address, and checks that the certificate is for that name.
 
-Restart ipv6ddns. Plain DNS answers at once. The encrypted transports refuse their connections for the minute or so it takes to get the certificate.
+Restart ipv6ddns. Plain DNS answers at once. The encrypted transports refuse connections for the minute or so it takes to get the certificate.
 
-The certificate, its key and the account's key are kept in `tls/home/` of the [state folder](../configuration.md#state). Keep that folder across restarts and updates, on a volume in Docker, so that the certificate is got again only when it is due.
+The certificate, its key and the account key are kept in `tls/home/` in the [state folder](../configuration.md#state). Keep that folder across restarts and updates, on a volume in Docker, so that a new certificate is requested only when one is due.
 
 ## Set up the devices
 
-A device that is given the plain address alone keeps using plain DNS. Give each device the name, or the URL:
+A device given only the plain address keeps using plain DNS. Give each device the name or the URL:
 
 | Device | Transport | Where |
 |---|---|---|
@@ -98,19 +98,19 @@ A device that is given the plain address alone keeps using plain DNS. Give each 
 | Linux with systemd-resolved | TLS | `DNS=192.168.1.2#dns.lan.example.com` and `DNSOverTLS=yes` |
 | AdGuard's apps, dnsproxy | QUIC | `quic://dns.lan.example.com` |
 
-A device set this way uses the resolver wherever it is. Away from home, it can't reach `192.168.1.2`, unless over a VPN to the LAN: Android's Private DNS then fails every name, and a browser falls back to the system's DNS or not, by its settings. Set it on the devices that stay home, or that have a VPN home.
+A device set up this way uses the resolver wherever it is. Away from home, it can't reach `192.168.1.2` unless it has a VPN to the LAN. Without one, Android's Private DNS fails every name, and a browser falls back to the system's DNS or not, depending on its settings. Set it on devices that stay home, or that have a VPN home.
 
 ## Let the network tell the devices
 
 Some devices find the encrypted transports by themselves, without a setting:
 
-- **From the plain address, by DDR.** Windows 11 and Apple's systems ask the resolver what it has besides plain DNS, and the resolver tells them, with nothing more to write. Most of them use it only when the certificate holds the address they asked, which a certificate from Let's Encrypt doesn't for a private address: see [discovery by the clients](../resolver.md#discovery-by-the-clients).
-- **From DHCP, by DNR.** The DHCP server gives the name with the address, in option 162 of DHCPv4, and the device checks the certificate for that name. macOS takes it, and Windows 11 too. The option's bytes, and how to give them on RouterOS, are in [discovery by the network](../resolver.md#discovery-by-the-network).
-- **From ipv6ddns's own router advertisements.** With `announce: true` on the listener, ipv6ddns tells the encrypted transports at its IPv6 addresses on the LAN, and systemd-networkd, since version 257, takes them. The listener then needs IPv6 entries too, of a ULA network, which the ISP doesn't change: see [announced by ipv6ddns](../resolver.md#announced-by-ipv6ddns).
+- **From the plain address, by DDR.** Windows 11 and Apple's systems ask the resolver what it offers besides plain DNS, and the resolver tells them; there is nothing to configure. Most of them use it only when the certificate includes the address they asked, which a Let's Encrypt certificate doesn't for a private address: see [discovery by the clients](../resolver.md#discovery-by-the-clients).
+- **From DHCP, by DNR.** The DHCP server gives the name along with the address, in DHCPv4 option 162, and the device checks the certificate for that name. macOS and Windows 11 support it. The option's bytes, and how to give them on RouterOS, are in [discovery by the network](../resolver.md#discovery-by-the-network).
+- **From ipv6ddns's own router advertisements.** With `announce: true` on the listener, ipv6ddns advertises its encrypted transports at its IPv6 addresses on the LAN, and systemd-networkd 257 and later picks them up. The listener then also needs IPv6 entries, in a ULA network, which the ISP doesn't change: see [announced by ipv6ddns](../resolver.md#announced-by-ipv6ddns).
 
 <!-- part -->
 ```yaml
-# The listener above, told in router advertisements too.
+# The listener above, also announced in router advertisements.
 listeners:
   lan:
     listen:
@@ -125,9 +125,9 @@ listeners:
 
 ## Check that it works
 
-Open the web report, at `http://192.168.1.2:8053`. Its `Certificates:` section has the certificate, for `dns.lan.example.com`, and until when it lasts. While there is none yet, it says so, and why when an attempt failed.
+Open the web report, at `http://192.168.1.2:8053`. Its `Certificates:` section shows the certificate for `dns.lan.example.com` and when it expires. Until there is one, it says so, and says why if an attempt failed.
 
-Then ask over each transport, with `kdig`, of Knot's `knot-dnsutils`, which checks the certificate for the name:
+Then ask over each transport with `kdig`, from Knot's `knot-dnsutils`, which checks that the certificate is for the name:
 
 ```
 kdig @192.168.1.2 +tls-ca +tls-hostname=dns.lan.example.com printer.lan.example.com
@@ -135,15 +135,15 @@ kdig @192.168.1.2 +https +tls-ca +tls-hostname=dns.lan.example.com printer.lan.e
 kdig @192.168.1.2 +quic +tls-ca +tls-hostname=dns.lan.example.com printer.lan.example.com
 ```
 
-Each gives the printer's address. On a device you set up, its own settings say whether the encrypted resolver is in use: Android's Private DNS says `Connected` or `Couldn't connect`.
+Each gives the printer's address. On a device you set up, its settings show whether the encrypted resolver is in use: Android's Private DNS says `Connected` or `Couldn't connect`.
 
 ## Common problems
 
-- **The report says the certificate isn't got.** It says why. With Cloudflare, check that the token may edit DNS in `example.com`, and that `zone` is the zone's own name. A failed attempt is tried again an hour later; a restart tries at once.
-- **`address already in use`, of port 443.** Something else has 443, as a reverse proxy or a router's web interface. Give DNS over HTTPS another port, as `https://192.168.1.2:8443`, and write it in the clients' URL, as `https://dns.lan.example.com:8443/dns-query`. ipv6ddns's own web report can [share the port](../resolver.md#sharing-an-https-port) with DNS over HTTPS.
-- **A device refuses the certificate.** It was given the address, and not the name. Give it the name, `dns.lan.example.com`, or the URL with the name.
+- **The report shows no certificate.** It says why. With Cloudflare, check that the token may edit DNS in `example.com`, and that `zone` is the zone's own name. A failed attempt is retried an hour later; a restart retries at once.
+- **`address already in use`, of port 443.** Something else has 443, such as a reverse proxy or a router's web interface. Give DNS over HTTPS another port, such as `https://192.168.1.2:8443`, and put it in the clients' URL: `https://dns.lan.example.com:8443/dns-query`. ipv6ddns's own web report can [share the port](../resolver.md#sharing-an-https-port) with DNS over HTTPS.
+- **A device refuses the certificate.** It was given the address, not the name. Give it the name, `dns.lan.example.com`, or the URL with the name.
 - **Android's Private DNS says `Couldn't connect`.** The phone looks the name up through the network's DNS first: check that the network gives it ipv6ddns, and that `dig dns.lan.example.com @192.168.1.2` answers. Away from home, see [set up the devices](#set-up-the-devices).
-- **A device away from the LAN's DNS can't find the name.** Publish it at your provider too, with a private address, as [setting up the clients](../resolver.md#setting-up-the-clients) shows. Some routers' DNS refuse a public name of a private address, as a protection against DNS rebinding: allow the name there.
+- **A device away from the LAN's DNS can't find the name.** Publish it at your provider too, with its private address, as [setting up the clients](../resolver.md#setting-up-the-clients) shows. Some routers' DNS servers refuse a public name that resolves to a private address, to protect against DNS rebinding: allow the name there.
 
 ## More
 
