@@ -193,7 +193,7 @@ Run it with Docker, on the host's network and with `CLOUDFLARE_TOKEN` in its env
 
 The devices of the LAN get `localonly.example.com` once they ask this machine: give them its address as their DNS server, in the router's DHCP settings. The [resolver](docs/resolver.md) has the rest, and [network-wide names](docs/guides/network-wide-names.md) names every device this way. A machine that already runs a DNS server, as systemd-resolved does on most Linux systems, has port 53 taken on some address: write the listener the machine's network in its place, as `dns://192.168.1.0/24`. For the public name alone, leave out `resolvers`, the `dns://53` line, the `webserver-lan` task and the `lan` zone.
 
-For a complete setup, pick a [guide](docs/guides/README.md) instead. Upgrading from 0.31, whose configuration 0.32 doesn't read: see [upgrading to 0.32](docs/migration.md).
+For a complete setup, pick a [guide](docs/guides/README.md) instead. Updating from an earlier version: see [upgrading](docs/migration.md).
 
 ## Install
 
@@ -235,6 +235,6 @@ The full index is in [docs](docs/README.md), and the same on [ipv6ddns.com](http
 | [Providers reference](docs/reference/providers.md) | Every provider's settings |
 | **Background** | |
 | [How it works](docs/how-it-works.md) | The problem, and the design |
-| [Upgrading to 0.32](docs/migration.md) | The configuration of 0.31, key by key, in 0.32's words |
+| [Upgrading](docs/migration.md) | What to change when you update, newest version first |
 
 To contribute, for example by adding a DNS provider, see [CONTRIBUTING.md](CONTRIBUTING.md). To report a security issue, see [SECURITY.md](SECURITY.md).

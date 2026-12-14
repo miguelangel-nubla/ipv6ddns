@@ -175,8 +175,8 @@ The web report, or `--live` in a terminal, shows every name with its addresses a
 
     Every key of the configuration, made of the code, and [every provider's settings](docs/reference/providers.md).
 
--   **[Upgrading to 0.32](docs/migration.md)**
+-   **[Upgrading](docs/migration.md)**
 
-    The configuration of 0.31, key by key, in 0.32's words.
+    What to change when you update, newest version first.
 
 </div>

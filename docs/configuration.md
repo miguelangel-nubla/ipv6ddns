@@ -5,7 +5,7 @@ The configuration is a single file, in YAML, which you pass with `--config`. JSO
 - Every key is in the [configuration reference](reference/configuration.md).
 - The [example configuration](../packaging/example.config.yaml) shows every part in use.
 - The [guides](guides/README.md) have complete setups to start from.
-- Coming from 0.31: [upgrading to 0.32](migration.md) says what each key is now.
+- Updating from an earlier version: [upgrading](migration.md) says what each key is now.
 
 `ipv6ddns --check --config FILE` reads a configuration and says what is wrong with it, without starting.
 
