@@ -116,7 +116,7 @@ impl Ssh {
             .await
             .unwrap_or_else(|_| {
                 Err(format!(
-                    "{}: the command did not end within {} seconds",
+                    "{}: the command didn't finish within {} seconds",
                     self.address,
                     self.run_timeout.as_secs()
                 ))
@@ -165,16 +165,16 @@ impl Ssh {
                 (Ok(Err(russh::Error::NoCommonAlgo { .. })), _) if at != 0 => {}
                 (Ok(Err(error)), _) => {
                     return Err(format!(
-                        "{} can't be spoken with over SSH: {error}",
+                        "{}: the SSH connection failed: {error}",
                         self.address
                     ));
                 }
                 (Ok(Ok(_)), None) => {
-                    return Err(format!("{} showed no key", self.address));
+                    return Err(format!("{} offered no host key", self.address));
                 }
                 (Err(_), _) => {
                     return Err(format!(
-                        "{} did not answer within {} seconds",
+                        "{} didn't answer within {} seconds",
                         self.address,
                         self.connect_timeout.as_secs()
                     ));
@@ -182,9 +182,9 @@ impl Ssh {
             }
         }
         Err(match seen.as_slice() {
-            [] => format!("{} has no key of a kind that is known", self.address),
+            [] => format!("{} has no host key of a supported type", self.address),
             seen => format!(
-                "{} is not the host of host_key: its keys are {}. Write one of them as host_key if the host is the right one",
+                "{} doesn't have the key of host_key: its keys are {}. If this is the right host, write one of them as host_key",
                 self.address,
                 seen.join(" and ")
             ),
@@ -201,7 +201,7 @@ impl Ssh {
                 .map_err(|error| format!("identity_file: {error}"))?;
             let key = russh::keys::decode_secret_key(text.expose(), None).map_err(|error| {
                 format!(
-                    "the key of identity_file, {}, can't be read: {error}",
+                    "identity_file {} can't be read: {error}",
                     file.path.display()
                 )
             })?;
@@ -238,11 +238,11 @@ impl Ssh {
         let mut channel = session
             .channel_open_session()
             .await
-            .map_err(|error| failed("no command can be run", error))?;
+            .map_err(|error| failed("no command could be run", error))?;
         channel
             .exec(true, command)
             .await
-            .map_err(|error| failed("the command was not run", error))?;
+            .map_err(|error| failed("the command couldn't be run", error))?;
         let mut output = Vec::new();
         // The channel closes the same way when the command ends and when the connection is cut, as
         // by a rebooting router. Only a command that ended reports how it ended.
@@ -257,7 +257,7 @@ impl Ssh {
             if let ChannelMsg::Data { data } = message {
                 if output.len() + data.len() > LONGEST {
                     return Err(format!(
-                        "{} printed more than {} MiB: that is no list of hosts",
+                        "{} printed more than {} MiB, which can't be a list of hosts",
                         self.address,
                         LONGEST >> 20
                     ));
@@ -267,7 +267,7 @@ impl Ssh {
         }
         if !ended {
             return Err(format!(
-                "{}: the connection was cut before the command ended",
+                "{}: the connection closed before the command finished",
                 self.address
             ));
         }
@@ -325,7 +325,10 @@ mod tests {
             .run("uptime")
             .await
             .unwrap_err();
-        assert!(error.contains("is not the host of host_key"), "{error}");
+        assert!(
+            error.contains("doesn't have the key of host_key"),
+            "{error}"
+        );
         for host_key in &server.host_keys {
             assert!(error.contains(host_key.as_str()), "{error}");
         }
@@ -356,7 +359,7 @@ mod tests {
         assert_eq!(
             ssh.run("uci -X show dhcp").await.unwrap_err(),
             format!(
-                "{}: the connection was cut before the command ended",
+                "{}: the connection closed before the command finished",
                 server.address
             )
         );
@@ -369,7 +372,7 @@ mod tests {
         ssh.connect_timeout = Duration::from_millis(300);
         let started = std::time::Instant::now();
         let error = ssh.run("uptime").await.unwrap_err();
-        assert!(error.contains("did not answer within"), "{error}");
+        assert!(error.contains("didn't answer within"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
 
         let server = ssh_server::start("root", "secret", Arc::new(|_: &str| None)).await;
@@ -377,7 +380,10 @@ mod tests {
         ssh.run_timeout = Duration::from_millis(300);
         let started = std::time::Instant::now();
         let error = ssh.run("sleep forever").await.unwrap_err();
-        assert!(error.contains("the command did not end within"), "{error}");
+        assert!(
+            error.contains("the command didn't finish within"),
+            "{error}"
+        );
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(server.seen.lock().unwrap().commands, ["sleep forever"]);
     }

@@ -91,7 +91,7 @@ The Supervisor's own DNS is at `172.30.32.3`, so the two don't get in each other
 
 Restart the app. Its *Log* says `the resolver lan listens` for each of the two addresses, `192.168.1.2:53` and `172.30.32.1:53`.
 
-Home Assistant also announces itself as `homeassistant` over mDNS, so the `lan` task may find a host with that name. The name written in the `homeassistant` task wins, and the log says so once: `homeassistant.lan.example.com is written in the configuration, so it keeps its own addresses`. That is expected.
+Home Assistant also announces itself as `homeassistant` over mDNS, so the `lan` task may find a host with that name. The name written in the `homeassistant` task wins, and the log says so once: `homeassistant.lan.example.com is a fixed name in the configuration, so it keeps its own addresses`. That is expected.
 
 ## Point the network at it
 

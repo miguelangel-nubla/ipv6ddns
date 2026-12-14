@@ -26,7 +26,7 @@ pub fn fingerprint(text: &str) -> Result<Fingerprint, String> {
     let mut bytes = [0u8; 32];
     if digits.len() != 64 {
         return Err(format!(
-            "{text:?} is not the fingerprint of a certificate: write its SHA-256, 64 hex digits, as openssl x509 -noout -fingerprint -sha256 prints it"
+            "{text:?} is not the fingerprint of a certificate: write its SHA-256, 64 hex digits, as printed by openssl x509 -noout -fingerprint -sha256"
         ));
     }
     for (byte, pair) in bytes.iter_mut().zip(digits.chunks_exact(2)) {
@@ -68,7 +68,7 @@ impl ServerCertVerifier for Pinned {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(rustls::Error::General(format!(
-                "its certificate is not the one of tls_fingerprint: its fingerprint is {}",
+                "its certificate doesn't match tls_fingerprint: its fingerprint is {}",
                 hex(&shown)
             )))
         }
@@ -112,7 +112,7 @@ pub fn trusted() -> Arc<ClientConfig> {
     Arc::clone(TRUSTED.get_or_init(|| match client(None) {
         Ok(config) => config,
         Err(error) => {
-            tracing::warn!("{error}: this machine trusts no certificate, so no server of HTTPS is believed, and each request to one fails. Install its certificates of authorities, as the package ca-certificates");
+            tracing::warn!("{error}: this machine trusts no certificates, so every HTTPS request fails. Install the system's certificate authorities, such as the package ca-certificates");
             let provider = Arc::new(rustls::crypto::ring::default_provider());
             let config = ClientConfig::builder_with_provider(provider)
                 .with_safe_default_protocol_versions()

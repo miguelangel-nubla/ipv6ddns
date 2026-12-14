@@ -254,15 +254,16 @@ fn wants<'a>(plans: &'a [Plan], machine: &[Local]) -> Result<BTreeMap<Key, Want<
                         other.plans.push(plan);
                     }
                 } else if other.scheme != scheme || !first.same_server(plan) {
-                    let why =
-                        if other.scheme != scheme && other.scheme.encrypted() && scheme.encrypted()
-                        {
-                            "Only encrypted entries of one scheme share an address and port"
-                        } else {
-                            "An address and port is one server's"
-                        };
+                    let why = if other.scheme != scheme
+                        && other.scheme.encrypted()
+                        && scheme.encrypted()
+                    {
+                        "Only encrypted entries of the same scheme can share an address and port"
+                    } else {
+                        "An address and port belongs to one server"
+                    };
                     return Err(format!(
-                        "{} and {} both listen on {at}: the first as {}, the second as {}. {why}: write another port or another address for one of them",
+                        "{} and {} both listen on {at}, the first as {} and the second as {}. {why}: give one of them another port or address",
                         first.told(),
                         plan.told(),
                         first.entry.written,
@@ -286,7 +287,7 @@ fn told_apart(want: &Want<'_>) -> Result<(), String> {
     for (i, plan) in want.plans.iter().enumerate() {
         let Some(certificate) = &plan.certificate else {
             return Err(format!(
-                "listeners.{}: {} is encrypted, and the listener has no certificate",
+                "listeners.{}: {} is encrypted, but the listener has no certificate",
                 plan.listener, plan.entry.written
             ));
         };
@@ -298,7 +299,7 @@ fn told_apart(want: &Want<'_>) -> Result<(), String> {
                 .any(|name| crate::certs::is_for(name, server_name))
         {
             return Err(format!(
-                "listeners.{}.server_name: {server_name} is no name of the certificate {}, which is for {}: its clients would refuse it. Write a name of the certificate",
+                "listeners.{}.server_name: {server_name} isn't covered by the certificate {}, which is for {}, so its clients would refuse it. Write a name the certificate covers",
                 plan.listener,
                 certificate.name,
                 names.join(", ")
@@ -320,7 +321,7 @@ fn told_apart(want: &Want<'_>) -> Result<(), String> {
                 .find(|name| theirs.iter().any(|other| for_one_name(name, other)))
             {
                 return Err(format!(
-                    "listeners.{}.server_name: it is missing: the listener shares {} with the listener {}, and the certificates of both are for {both}, so every client that asks that name is the first's. Write the name the clients of {} ask, as server_name: kids.dns.example.com",
+                    "listeners.{}.server_name: it is missing: the listener shares {} with the listener {}, and both certificates cover {both}, so every client asking for that name goes to the first. Write the name the clients of {} ask for, such as server_name: kids.dns.example.com",
                     plan.listener, want.at, before.listener, plan.listener
                 ));
             }
@@ -430,7 +431,7 @@ pub async fn bind(
             if let At::Host(name) = &entry.at {
                 host = look_up(name.clone()).await.map_err(|error| {
                     format!(
-                        "listeners: {} can't be listened on: the name {name} is not found: {error}",
+                        "listeners: can't listen on {}: the name {name} isn't found: {error}",
                         entry.written
                     )
                 })?;
@@ -481,13 +482,13 @@ pub async fn bind(
         let any = !here(plan, &machine).is_empty();
         if !any && matches!(plan.entry.at, At::Address(_) | At::Host(_)) {
             return Err(format!(
-                "listeners: {} can't be listened on: the machine has no such address",
+                "listeners: can't listen on {}: the machine has no such address",
                 plan.entry.written
             ));
         }
         if !any {
             warn!(
-                "{} has no address of the machine yet: it is listened on when one comes",
+                "{} matches none of the machine's addresses yet: listening once one appears",
                 plan.entry.written
             );
         }
@@ -503,20 +504,20 @@ pub async fn bind(
                 if error.kind() == std::io::ErrorKind::AddrNotAvailable
                     && !matches!(written.at, At::Address(_)) =>
             {
-                debug!(at = %want.at, "an address is not ready to be listened on yet");
+                debug!(at = %want.at, "an address isn't ready to listen on yet");
             }
             Err(error) => {
                 let hint = match error.kind() {
                     std::io::ErrorKind::PermissionDenied => {
-                        ". A port under 1024 needs root, or the capability to take one"
+                        ". A port under 1024 needs root, or the CAP_NET_BIND_SERVICE capability"
                     }
                     std::io::ErrorKind::AddrInUse => {
-                        ". Another program has it: on port 53 that is often the system's own resolver, or another DNS server"
+                        ". Another program is using it: on port 53, often the system's own resolver or another DNS server"
                     }
                     _ => "",
                 };
                 return Err(format!(
-                    "listeners: {} can't be listened on, at {}: {error}{hint}",
+                    "listeners: can't listen on {} at {}: {error}{hint}",
                     written.written, want.at
                 ));
             }
@@ -567,7 +568,7 @@ where
         match &found[name] {
             Ok(addresses) => {
                 if plan.lost.take().is_some() {
-                    info!("{}: the name {name} is found again", plan.entry.written);
+                    info!("{}: the name {name} resolves again", plan.entry.written);
                 }
                 if *addresses != plan.host {
                     info!(
@@ -585,7 +586,7 @@ where
             Err(error) => {
                 if plan.lost.is_none() {
                     warn!(
-                        "{}: the name {name} is not found: {error}. It keeps the addresses it had, and is looked up again every {} seconds",
+                        "{}: the name {name} isn't found: {error}. Keeping the addresses it had, and looking it up again every {} seconds",
                         plan.entry.written,
                         AGAIN.as_secs()
                     );
@@ -655,7 +656,7 @@ fn serve(want: &Want<'_>, open: Open, state: &State, stop: CancellationToken) {
                 .iter()
                 .map(|member| member.listener.as_str())
                 .collect();
-            info!(at = %want.at, "{}://{} is listened on, for the listener {}", want.scheme.name(), want.at, listeners.join(", "));
+            info!(at = %want.at, "listening on {}://{}, for the listener {}", want.scheme.name(), want.at, listeners.join(", "));
             tokio::spawn(crate::encrypted::serve(
                 listener,
                 want.scheme,
@@ -680,11 +681,11 @@ fn serve(want: &Want<'_>, open: Open, state: &State, stop: CancellationToken) {
                 let socket = match socket.into_std() {
                     Ok(socket) => socket,
                     Err(error) => {
-                        return warn!(%at, "DNS over QUIC can't be served at {at}: {error}");
+                        return warn!(%at, "can't serve DNS over QUIC at {at}: {error}");
                     }
                 };
                 if let Err(error) = crate::encrypted::serve_quic(socket, members, stop).await {
-                    warn!(%at, "DNS over QUIC can't be served at {at}: {error}");
+                    warn!(%at, "can't serve DNS over QUIC at {at}: {error}");
                 }
             });
         }
@@ -726,7 +727,7 @@ impl Bound {
                         serving.retain(|key, token| {
                             let stays = wanted.contains_key(key);
                             if !stays {
-                                info!(at = %key.1, "an address of the machine, or of a host name, went: it is no longer listened on");
+                                info!(at = %key.1, "an address of the machine or of a host name is gone: no longer listening on it");
                                 token.cancel();
                             }
                             stays
@@ -739,7 +740,7 @@ impl Bound {
                             // later resolve to another entry's address.
                             if want.scheme.encrypted() && let Err(error) = told_apart(want) {
                                 if refused.get(key) != Some(&error) {
-                                    warn!(at = %want.at, "{} is not listened on: {error}", want.at);
+                                    warn!(at = %want.at, "not listening on {}: {error}", want.at);
                                     refused.insert(*key, error);
                                 }
                                 continue;
@@ -751,7 +752,7 @@ impl Bound {
                                     Ok(socket) => socket,
                                     Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable => continue,
                                     Err(error) => {
-                                        warn!(at = %want.at, "{} can't be listened on, at {}: {error}", want.plans[0].entry.written, want.at);
+                                        warn!(at = %want.at, "can't listen on {} at {}: {error}", want.plans[0].entry.written, want.at);
                                         continue;
                                     }
                                 },
@@ -1267,7 +1268,7 @@ mod tests {
         ];
         assert_eq!(
             wants(&plans, &machine).err().unwrap(),
-            "the resolver lab and the resolver lan both listen on 192.168.1.2:53: the first as dns://192.168.1.0/24, the second as dns://53. An address and port is one server's: write another port or another address for one of them"
+            "the resolver lab and the resolver lan both listen on 192.168.1.2:53, the first as dns://192.168.1.0/24 and the second as dns://53. An address and port belongs to one server: give one of them another port or address"
         );
         let plans = [
             plan("a", "dns://8053", At::Every, Some(&lan)),
@@ -1296,10 +1297,9 @@ mod tests {
             plan("b", "https://443", At::Every, Some(&lab)),
         ];
         assert!(
-            wants(&plans, &machine)
-                .err()
-                .unwrap()
-                .contains("Only encrypted entries of one scheme share an address and port")
+            wants(&plans, &machine).err().unwrap().contains(
+                "Only encrypted entries of the same scheme can share an address and port"
+            )
         );
     }
 
@@ -1345,7 +1345,7 @@ mod tests {
             (&["kids.dns.example.com"], None),
         )
         .unwrap_err();
-        assert!(error.starts_with("listeners.kids.server_name: it is missing: the listener shares 192.168.1.2:853 with the listener lan, and the certificates of both are for kids.dns.example.com"), "{error}");
+        assert!(error.starts_with("listeners.kids.server_name: it is missing: the listener shares 192.168.1.2:853 with the listener lan, and both certificates cover kids.dns.example.com"), "{error}");
         assert_eq!(
             shared(
                 (&["dns.example.com", "*.dns.example.com"], None),
@@ -1359,7 +1359,7 @@ mod tests {
             (&["kids.example.com"], None),
         )
         .unwrap_err();
-        assert!(error.starts_with("listeners.lan.server_name: other.example.com is no name of the certificate lan, which is for dns.example.com"), "{error}");
+        assert!(error.starts_with("listeners.lan.server_name: other.example.com isn't covered by the certificate lan, which is for dns.example.com"), "{error}");
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -1462,11 +1462,11 @@ mod tests {
         let error = bind(&config, &IndexMap::new()).await.err().unwrap();
         assert!(
             error.starts_with(&format!(
-                "listeners: http://127.0.0.1:{taken} can't be listened on, at 127.0.0.1:{taken}"
+                "listeners: can't listen on http://127.0.0.1:{taken} at 127.0.0.1:{taken}"
             )),
             "{error}"
         );
-        assert!(error.ends_with(". Another program has it: on port 53 that is often the system's own resolver, or another DNS server"), "{error}");
+        assert!(error.ends_with(". Another program is using it: on port 53, often the system's own resolver or another DNS server"), "{error}");
         drop(held);
         std::net::TcpListener::bind(("127.0.0.1", free))
             .expect("the socket opened before is let go");
@@ -1509,7 +1509,7 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "listeners: http://192.0.2.77:{port} can't be listened on: the machine has no such address"
+                "listeners: can't listen on http://192.0.2.77:{port}: the machine has no such address"
             )
         );
         let config = config::load(&web("198.51.100.0/24"), &config::Sources::none()).unwrap();

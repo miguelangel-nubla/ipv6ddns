@@ -1,5 +1,5 @@
-# The packages of Linux, by nfpm: tools/release.sh makes each of an architecture and a
-# format, with ARCH, VERSION and BINARY written in for each.
+# The Linux packages, by nfpm: tools/release.sh makes one per architecture and format, with
+# ARCH, VERSION and BINARY filled in for each.
 name: ipv6ddns
 arch: ${ARCH}
 platform: linux
@@ -13,8 +13,8 @@ description: |-
   IPv6 and IPv4, in the records of a DNS provider, or answers them from its own DNS server.
 license: Apache-2.0
 section: net
-# The certificates of authorities, which every server of HTTPS is checked against: each
-# system's package has this name.
+# The certificate authorities that every HTTPS server is checked against: the package has this
+# name on every system.
 depends:
   - ca-certificates
 contents:
@@ -31,7 +31,7 @@ contents:
   - src: packaging/ipv6ddns.service
     dst: /usr/lib/systemd/system/ipv6ddns.service
     packager: archlinux
-  # The user it runs as, which systemd-sysusers makes: and on Alpine, apk-user.sh.
+  # The user it runs as, which systemd-sysusers creates, or apk-user.sh on Alpine.
   - src: packaging/ipv6ddns.sysusers
     dst: /usr/lib/sysusers.d/ipv6ddns.conf
     packager: deb
@@ -46,7 +46,7 @@ contents:
     packager: apk
     file_info:
       mode: 0755
-  # The credentials are in it: root's alone to read. Written once, and never replaced.
+  # It holds the credentials: only root may read it. Written once, and never replaced.
   - src: packaging/config.yaml
     dst: /etc/ipv6ddns/config.yaml
     type: config|noreplace

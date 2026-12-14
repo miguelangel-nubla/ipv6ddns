@@ -205,14 +205,14 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     )
     .await;
     let Ok(accepted) = accepted else {
-        return debug!("a connection to the device did not begin in time");
+        return debug!("a connection to the device didn't start in time");
     };
     let (mut mode, trusted) = match accepted {
         Ok(taken) => taken,
         Err(Refused::Broken(error)) => {
-            return debug!(%error, "a connection to the device ended before it began");
+            return debug!(%error, "a connection to the device closed before it started");
         }
-        Err(refused) => return debug!(?refused, "a connection to the device is refused"),
+        Err(refused) => return debug!(?refused, "a connection to the device was refused"),
     };
     let plain = matches!(mode, Mode::Plain);
     let (mut reader, mut writer) = tokio::io::split(stream);

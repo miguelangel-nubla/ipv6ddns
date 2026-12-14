@@ -1,7 +1,6 @@
 #!/bin/sh
-# The device of crates/esphome, and then ipv6ddns's own, against aioesphomeapi, the library
-# Home Assistant itself speaks to ESPHome devices with: in a container that is removed at the
-# end.
+# Tests the device of crates/esphome, and then ipv6ddns itself, against aioesphomeapi, the
+# library Home Assistant uses to talk to ESPHome devices: in a container removed at the end.
 #
 #   tools/live-esphome.sh
 #
@@ -12,13 +11,13 @@ cd "$(dirname "$0")/.."
 PYTHON_IMAGE=${PYTHON_IMAGE:-python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7}
 AIOESPHOMEAPI=${AIOESPHOMEAPI:-aioesphomeapi==46.33.0}
 work=$(mktemp -d)
-# On Linux, ipv6ddns starts as root and gives it up for its user, 65532: a user's run starts it
-# with sudo, and reads and removes with it what became that user's.
+# On Linux, ipv6ddns starts as root and gives it up for its user, 65532: run as another user,
+# this starts it with sudo, and uses sudo to read and remove what that user came to own.
 root=""
 if [ "$(uname -s)" = Linux ] && [ "$(id -u)" != 0 ]; then
 	root=sudo
 fi
-# The user it runs as goes through it to its state folder, and reads nothing else there.
+# The user it runs as may pass through to its state folder, and reads nothing else there.
 chmod 711 "$work"
 keyed=0
 bare=0
@@ -41,8 +40,8 @@ target/debug/examples/device 16054 none >"$work/bare.log" 2>&1 &
 bare=$!
 sleep 1
 
-# ipv6ddns itself: its device waits for its key, and a source reads an entity of Home
-# Assistant's, whose addresses a name of its resolver gets.
+# ipv6ddns itself: its device waits for its key, and a source reads a Home Assistant entity,
+# whose addresses go to a name of its resolver.
 mkdir -p "$work/state"
 cat >"$work/config.yaml" <<CONF
 state_dir: state
@@ -110,9 +109,9 @@ grep -q 'the key was taken away' "$work/bare.log" || fail "the device was not to
 if grep -q 'Pressed' "$work/bare.log"; then fail "a client without the key pressed the button"; fi
 echo "live-esphome: the devices were told what their clients did, and nothing by one without the key"
 
-# What ipv6ddns did of it: the key kept, the name answered, and every name asked to be written.
+# What ipv6ddns did with it: the key kept, the name answered, and every name it was asked to write.
 $root grep -q '"key"' "$work/state/homeassistant.state" || fail "the key Home Assistant gave is not in the state file"
 answer=$(dig +short -p 5360 @127.0.0.1 vpn.lan.example.com A)
 [ "$answer" = 203.0.113.7 ] || fail "the name does not have the entity's address: it answers ${answer:-nothing}"
-grep -q 'Home Assistant asks for every name to be written again now' "$work/program.log" || fail "the button did not reach ipv6ddns"
+grep -q 'Home Assistant asked to write every name again now' "$work/program.log" || fail "the button did not reach ipv6ddns"
 echo "live-esphome: ipv6ddns kept its key, gave the entity's address to a name, and took the press of its button"

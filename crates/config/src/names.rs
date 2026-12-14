@@ -55,7 +55,7 @@ impl NameSpec {
                 "hostname" => Part::Hostname,
                 "mac" => Part::Mac,
                 "n" => Part::Number,
-                other => return Err(NameSpecError(format!("{text:?} has {{{other}}}, which is nothing a name is made of: write {{hostname}}, {{mac}} or {{n}}"))),
+                other => return Err(NameSpecError(format!("{text:?} has {{{other}}}, which is not a placeholder: write {{hostname}}, {{mac}} or {{n}}"))),
             });
             rest = &rest[open + close + 1..];
         }
@@ -68,7 +68,7 @@ impl NameSpec {
         };
         if spec.parts.contains(&Part::Number) && !spec.parts.contains(&Part::Hostname) {
             return Err(NameSpecError(format!(
-                "{text:?} has {{n}} without {{hostname}}: {{n}} tells apart the hosts of one name, as {{n}}.{{hostname}}"
+                "{text:?} has {{n}} without {{hostname}}: {{n}} numbers the hosts that share a name, such as {{n}}.{{hostname}}"
             )));
         }
         // Check that it makes a valid name, using the shortest host name and number. A real host
@@ -133,7 +133,7 @@ pub fn in_zone(text: &str, zone: &Fqdn) -> Result<Fqdn, String> {
     }
     if text.ends_with('.') {
         return Err(format!(
-            "{text} is not of the zone {zone}: write a name of the zone, as nas or nas.{zone}"
+            "{text} is not in the zone {zone}: write a name in the zone, such as nas or nas.{zone}"
         ));
     }
     zone.child(text).map_err(|error| error.to_string())
@@ -258,7 +258,7 @@ mod tests {
         let error = in_zone("nas.example.org.", &zone()).unwrap_err();
         assert_eq!(
             error,
-            "nas.example.org. is not of the zone example.com: write a name of the zone, as nas or nas.example.com"
+            "nas.example.org. is not in the zone example.com: write a name in the zone, such as nas or nas.example.com"
         );
     }
 }

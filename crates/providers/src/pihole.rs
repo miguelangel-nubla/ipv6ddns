@@ -57,7 +57,7 @@ impl PiHole {
     /// The URL of the record list, or of one entry in it, encoded as a path segment.
     fn hosts(&self, entry: Option<&str>) -> Result<reqwest::Url, Error> {
         let mut url = reqwest::Url::parse(&format!("{}/api/config/dns/hosts", self.url))
-            .map_err(|error| Error::new(format!("the URL is no URL: {error}")))?;
+            .map_err(|error| Error::new(format!("the URL is not valid: {error}")))?;
         if let Some(entry) = entry
             && let Ok(mut path) = url.path_segments_mut()
         {
@@ -98,7 +98,7 @@ impl PiHole {
         match session["sid"].as_str() {
             Some(sid) if answer.status.is_success() && session["valid"] == true => Ok(sid.to_string()),
             _ => Err(answer.refused(&format!(
-                "Pi-hole refuses the password. With two-factor login on, write an application password. It said: {}",
+                "Pi-hole refused the password. With two-factor login on, write an application password. It said: {}",
                 self.said(&answer)
             ))),
         }
@@ -111,7 +111,7 @@ impl PiHole {
             answer.field(&["error", "hint"]),
         );
         match (message.is_empty(), hint.is_empty()) {
-            (true, _) => "not an answer of the API of Pi-hole 6: check the URL, and that it is not an older Pi-hole".to_string(),
+            (true, _) => "not an answer from Pi-hole 6's API: check the URL, and that it isn't an older Pi-hole".to_string(),
             (false, true) => message,
             (false, false) => format!("{message}: {hint}"),
         }
@@ -128,7 +128,7 @@ impl PiHole {
             *session = Some(new);
             if answer.status.as_u16() == 401 {
                 *session = None;
-                return Err(answer.refused("Pi-hole refuses the session it just gave"));
+                return Err(answer.refused("Pi-hole refused the session it just granted"));
             }
         }
         // An entry that isn't there is as good as deleted.
@@ -198,7 +198,7 @@ impl Provider for PiHole {
             changed = true;
             self.call(Method::PUT, &self.hosts(Some(&format!("{ip} {name}")))?)
                 .await
-                .map_err(|e| e.while_doing(format_args!("making the record {ip} of {name}")))?;
+                .map_err(|e| e.while_doing(format_args!("creating the record {ip} of {name}")))?;
         }
         for (entry, ip) in gone {
             self.call(Method::DELETE, &self.hosts(Some(entry))?)
@@ -383,7 +383,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.starts_with("reading the records of nas.lan: HTTP 401: Pi-hole refuses the password. With two-factor login on, write an application password"), "{error}");
+        assert!(error.starts_with("reading the records of nas.lan: HTTP 401: Pi-hole refused the password. With two-factor login on, write an application password"), "{error}");
         assert!(!error.contains("guess"));
         // An API at another path on the server belongs to something else.
         let elsewhere = provider(&format!("{}/elsewhere", fake.url()), "secret")
@@ -405,7 +405,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "reading the records of nas.lan: HTTP 404: not an answer of the API of Pi-hole 6: check the URL, and that it is not an older Pi-hole"
+            "reading the records of nas.lan: HTTP 404: not an answer from Pi-hole 6's API: check the URL, and that it isn't an older Pi-hole"
         );
     }
 }

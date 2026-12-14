@@ -1,5 +1,5 @@
 #!/bin/sh
-# What CI runs beside its quick jobs, as lines of a job's outputs, by the files that changed:
+# What CI runs besides its quick jobs, decided by the files that changed, as job output lines:
 #
 #	tools/ci-plan.sh <full: true or false> [commit before]
 #
@@ -9,7 +9,7 @@
 #	nix        whether the flake is built and its machines run
 #	addon      whether Home Assistant's app is linted
 #
-# Without a commit before that is known, as for a new branch, everything counts as changed.
+# Without a known previous commit, as for a new branch, everything counts as changed.
 set -eu
 cd "$(dirname "$0")/.."
 full=$1 before=${2:-}
@@ -19,12 +19,12 @@ if [ "$full" = true ] || ! changed=$(git diff --name-only "$before...HEAD" 2>/de
 	every=true
 else
 	every=false
-	# The crates' hash alone, which follows each change of Cargo.lock, is no change of the package.
+	# Only the crates hash changed: it follows every change to Cargo.lock, and is no package change.
 	if [ -z "$(git diff -I '^  cargoHash = ' "$before...HEAD" -- nix/package.nix)" ]; then
 		changed=$(printf '%s\n' "$changed" | sed '/^nix\/package\.nix$/d')
 	fi
 fi
-# touched <pattern>: whether a file that changed is of it.
+# touched <pattern>: whether a changed file matches it.
 touched() {
 	if [ "$every" = true ] || printf '%s\n' "$changed" | grep -Eq "$1"; then echo true; else echo false; fi
 }

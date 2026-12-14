@@ -60,27 +60,27 @@ pub enum ParseFqdnError {
 impl fmt::Display for ParseFqdnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Empty => f.write_str("the name is empty: write a DNS name, as nas.example.com"),
+            Self::Empty => f.write_str("the name is empty: write a DNS name, such as nas.example.com"),
             Self::EmptyLabel => f.write_str(
-                "the name has an empty part, as two dots together: write it as nas.example.com",
+                "the name has an empty part, such as two dots in a row: write it as nas.example.com",
             ),
             Self::LabelTooLong(label) => write!(
                 f,
-                "the part {label:?} is longer than 63 characters, the most a part of a DNS name can be"
+                "the part {label:?} is longer than 63 characters, the limit for a part of a DNS name"
             ),
             Self::TooLong => {
-                f.write_str("the name is longer than 253 characters, the most a DNS name can be")
+                f.write_str("the name is longer than 253 characters, the limit for a DNS name")
             }
             Self::Character(c) => write!(
                 f,
-                "the character {c:?} can't be in a DNS name: a name has letters, digits, hyphens and underscores, with dots between its parts"
+                "the character {c:?} isn't allowed in a DNS name: use letters, digits, hyphens and underscores, with dots between the parts"
             ),
             Self::Wildcard => {
-                f.write_str("a * can only be the whole first part of a name, as *.nas.example.com")
+                f.write_str("a * can only be the whole first part of a name, such as *.nas.example.com")
             }
             Self::Hyphen(label) => write!(
                 f,
-                "the part {label:?} starts or ends with a hyphen, which no part of a DNS name can"
+                "the part {label:?} starts or ends with a hyphen, which a DNS name doesn't allow"
             ),
         }
     }

@@ -43,7 +43,7 @@ impl DuckDns {
     pub fn new(settings: Settings, http: Http) -> Result<Self, String> {
         let zone = ZONE
             .parse()
-            .map_err(|_| "the zone of Duck DNS is no name".to_string())?;
+            .map_err(|_| "the Duck DNS zone is not a valid name".to_string())?;
         Ok(Self {
             settings,
             zone,
@@ -60,7 +60,7 @@ impl DuckDns {
             .map(str::to_string)
             .ok_or_else(|| {
                 Error::new(format!(
-                    "{name} is not a name of Duck DNS: write one as nas.duckdns.org"
+                    "{name} is not a Duck DNS name: write one such as nas.duckdns.org"
                 ))
             })
     }
@@ -110,7 +110,7 @@ impl Provider for DuckDns {
                     [text] => vec![("txt", (*text).clone())],
                     _ => {
                         return Err(Error::new(format!(
-                            "{name} is to have {} TXT records, and Duck DNS keeps one: only one challenge at a time can be answered there",
+                            "{name} needs {} TXT records, but Duck DNS keeps only one: only one challenge at a time can be answered there",
                             texts.len()
                         )));
                     }
@@ -142,7 +142,7 @@ impl Provider for DuckDns {
             let has = self.update(&subdomain, &wanted).await.map_err(writing)?;
             if (v4.is_some() && has.v4 != v4) || (v6.is_some() && has.v6 != v6) {
                 return Err(Error::new(format!(
-                    "{name} is not what Duck DNS was told: it has {has:?}"
+                    "{name} doesn't have what Duck DNS was sent: it has {has:?}"
                 )));
             }
         }
@@ -315,7 +315,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string()
-                .contains("Duck DNS keeps one")
+                .contains("Duck DNS keeps only one")
         );
     }
 
@@ -343,7 +343,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string()
-                .starts_with("nas.example.com is not a name of Duck DNS")
+                .starts_with("nas.example.com is not a Duck DNS name")
         );
 
         // Unreachable: the error has neither the token nor the URL, which contains it.

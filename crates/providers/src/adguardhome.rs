@@ -80,8 +80,8 @@ impl AdGuardHome {
             return Ok(answer);
         }
         let said = match answer.status.as_u16() {
-            401 | 403 if user.is_none() && password.is_none() => "AdGuard Home asks for a user: write username and password".to_string(),
-            401 | 403 => "AdGuard Home refuses the user: check username and password. After several refusals it takes nothing from this address for 15 minutes".to_string(),
+            401 | 403 if user.is_none() && password.is_none() => "AdGuard Home requires a login: write username and password".to_string(),
+            401 | 403 => "AdGuard Home refused the login: check username and password. After several failures, it blocks this address for 15 minutes".to_string(),
             _ if text.trim().is_empty() || text.trim_start().starts_with('<') => "not an answer of AdGuard Home's API: check that the URL is that of its web interface".to_string(),
             _ => text.trim().to_string(),
         };
@@ -374,7 +374,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "reading the rewrites of nas.lan: HTTP 401: AdGuard Home asks for a user: write username and password"
+            "reading the rewrites of nas.lan: HTTP 401: AdGuard Home requires a login: write username and password"
         );
         let error = provider(&fake.url(), Some("guess"))
             .set(&name, &addresses(&[]))
@@ -382,7 +382,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("refuses the user") && !error.contains("guess"),
+            error.contains("refused the login") && !error.contains("guess"),
             "{error}"
         );
         let error = provider(&format!("{}/elsewhere", fake.url()), Some("secret"))
@@ -420,7 +420,7 @@ mod tests {
         assert!(make(settings("192.168.1.2:3000", None)).starts_with("url: "));
         assert!(
             make(settings("http://192.168.1.2", Some(&"ab".repeat(32))))
-                .starts_with("tls_fingerprint: it is of a certificate")
+                .starts_with("tls_fingerprint: it checks a certificate")
         );
         assert!(
             make(settings("https://192.168.1.2", Some("xx")))

@@ -100,7 +100,7 @@ impl Gravity {
         }
         let said = answer.field(&["error"]);
         let hint = match answer.status.as_u16() {
-            401 | 403 => ". The token is refused",
+            401 | 403 => ". The token was refused",
             _ => "",
         };
         Err(answer.refused(&format!("{said}{hint}")))
@@ -209,7 +209,9 @@ impl Provider for Gravity {
 
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         if matches!(values, Values::Text(_)) {
-            return Err(Error::new("the TXT records of Gravity are not written yet"));
+            return Err(Error::new(
+                "ipv6ddns doesn't write TXT records at Gravity yet",
+            ));
         }
         self.host(name)?;
         let named = Named {
@@ -433,7 +435,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "reading the A records of nas.home.lan: HTTP 401: unauthenticated. The token is refused"
+            "reading the A records of nas.home.lan: HTTP 401: unauthenticated. The token was refused"
         );
     }
 

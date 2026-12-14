@@ -242,7 +242,7 @@ impl Settings {
             }
             if let Some(other) = families.iter().find(|family| ![4, 6].contains(family)) {
                 return Err(format!(
-                    "family: {other} is no family of addresses: write 4 or 6"
+                    "family: {other} is not an address family: write 4 or 6"
                 ));
             }
         }
@@ -259,7 +259,7 @@ impl Settings {
                     .find(|address| address.trim().parse::<IpAddr>().is_err())
                 {
                     return Err(format!(
-                        "addresses: {other:?} is not an address: write it as 203.0.113.5 or 2001:db8::1"
+                        "addresses: {other:?} is not an address: write it such as 203.0.113.5 or 2001:db8::1"
                     ));
                 }
             }
@@ -286,7 +286,7 @@ impl Settings {
             if s.lifetime
                 .is_some_and(|span| span.0 < Duration::from_secs(60))
             {
-                return Err("lifetime: less than a minute is shorter than any router sends its address again: write a minute at the least, or leave it out for the addresses to stay until the next update".into());
+                return Err("lifetime: less than a minute is shorter than any router's update interval: write at least a minute, or leave it out to keep the addresses until the next update".into());
             }
             return Ok(());
         }
@@ -300,14 +300,14 @@ impl Settings {
             };
             if !valid(domain) || !valid(object) {
                 return Err(format!(
-                    "entity: {:?} is not the id of an entity of Home Assistant's: write it as sensor.router_wan_ip",
+                    "entity: {:?} is not a Home Assistant entity ID: write it such as sensor.router_wan_ip",
                     s.entity
                 ));
             }
             return Ok(());
         }
         if self.every() < Duration::from_secs(1) {
-            return Err("every: less than a second asks without a pause: write a second at the least, as every: 5m".into());
+            return Err("every: less than a second would ask without a pause: write at least a second, such as every: 5m".into());
         }
         Ok(())
     }
@@ -325,7 +325,7 @@ impl Settings {
             Self::Http(s) => Box::new(http::Http::new(s)?),
             Self::Dns(s) => Box::new(dns::Dns::new(&s.family)),
             Self::Push(_) | Self::HomeAssistant(_) => {
-                return Err("this source is not asked: it is given its addresses".into());
+                return Err("this source isn't polled: its addresses are sent to it".into());
             }
         })
     }
@@ -410,7 +410,7 @@ mod tests {
             (
                 "http",
                 serde_json::json!({"family": [5]}),
-                "family: 5 is no family",
+                "family: 5 is not an address family",
             ),
             (
                 "dns",

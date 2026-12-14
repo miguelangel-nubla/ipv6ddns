@@ -1,15 +1,15 @@
 #!/bin/sh
-# A certificate got by ACME, against Pebble, Let's Encrypt's own test server, with BIND as the
-# zone's provider and as the server Pebble asks: each in a container that is removed at the
-# end, so the whole of it runs with no account anywhere.
+# Gets a certificate over ACME against Pebble, the test server of Let's Encrypt, with BIND as the
+# provider of the zone and as the server Pebble queries: each in a container removed at the end,
+# so the whole test runs without any account.
 #
-#   tools/live-acme.sh [the arguments of the test binary]
+#   tools/live-acme.sh [arguments for the test binary]
 #
 # It needs Docker and cargo.
 set -eu
 cd "$(dirname "$0")/.."
 
-# ISC's image is of amd64 alone.
+# The ISC image is amd64 only.
 BIND_IMAGE=${BIND_IMAGE:-internetsystemsconsortium/bind9:9.20@sha256:978201d91548ec63c3b1c1befd5e6a3c9fa127f79f9058fd82d8e3493fe90ce1}
 PEBBLE_IMAGE=${PEBBLE_IMAGE:-ghcr.io/letsencrypt/pebble:2.8.0@sha256:d9080f68f6cb6af8d82134ab26de0aaaf312ac9cba42aecc6d3aede6cb63007b}
 
@@ -23,12 +23,12 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# port <server> <port/protocol>: where this machine has that port of the server's.
+# port <server> <port/protocol>: the port on this machine that maps to that port of the server.
 port() {
 	docker port "$prefix-$1" "$2" | sed -n 's/.*:\([0-9]*\)$/\1/p' | head -n 1
 }
 
-# wait_for <what> <command...>: until the command succeeds, for two minutes at the most.
+# wait_for <what> <command...>: retries the command until it succeeds, for two minutes at most.
 wait_for() {
 	what=$1
 	shift
@@ -45,7 +45,7 @@ wait_for() {
 	done
 }
 
-# BIND: the primary of the zone, which takes the updates a TSIG key signs.
+# BIND: the primary of the zone, which accepts updates signed by a TSIG key.
 bind_secret=$(head -c 32 /dev/urandom | base64)
 mkdir -p "$work/bind"
 cat >"$work/bind/named.conf" <<CONF
@@ -80,8 +80,8 @@ docker run -d --name "$prefix-bind" --platform linux/amd64 -p 127.0.0.1::53/udp 
 wait_for BIND docker exec "$prefix-bind" dig +short +tcp @127.0.0.1 "$zone" SOA
 bind_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$prefix-bind")
 
-# Pebble: it asks BIND for the challenges' records, and checks them as Let's Encrypt does.
-# Its own certificate is of an authority of its own, which the test is told to believe.
+# Pebble: it asks BIND for the challenge records, and checks them as Let's Encrypt does.
+# Its own certificate is from an authority of its own, which the test is told to trust.
 docker run -d --name "$prefix-pebble" -p 127.0.0.1::14000/tcp -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 \
 	"$PEBBLE_IMAGE" -config /test/config/pebble-config.json -dnsserver "$bind_address:53" >/dev/null
 directory="https://127.0.0.1:$(port pebble 14000/tcp)/dir"

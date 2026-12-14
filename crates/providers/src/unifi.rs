@@ -85,7 +85,7 @@ async fn records(client: &mut Client, name: &Fqdn) -> Result<Vec<(IpAddr, Record
         .await
         .map_err(Error::new)?;
     let all: Vec<Record> = serde_json::from_slice(&listed)
-        .map_err(|error| Error::new(format!("{} answered what is not the list of its DNS records: {error}. A UniFi Network older than 8.2.93 has none", client.base())))?;
+        .map_err(|error| Error::new(format!("{}'s answer is not a list of DNS records: {error}. UniFi Network before 8.2.93 has no DNS records", client.base())))?;
     Ok(all
         .into_iter()
         .filter(|record| {
@@ -113,7 +113,7 @@ impl Unifi {
         let ttl = settings.ttl.map_or(0, |span| span.0.as_secs());
         if ttl > LONGEST_TTL {
             return Err(format!(
-                "ttl: {ttl}s is a TTL UniFi refuses: write a day at the most, as ttl: 5m"
+                "ttl: {ttl}s is a TTL UniFi doesn't accept: write at most a day, such as ttl: 5m"
             ));
         }
         Ok(Self {
@@ -132,7 +132,7 @@ impl Provider for Unifi {
 
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let Values::Addresses(wanted) = values else {
-            return Err(Error::new("the TXT records of UniFi are not written"));
+            return Err(Error::new("ipv6ddns doesn't write TXT records at UniFi"));
         };
         let mut client = self.client.lock().await;
         let all = records(&mut client, name)
@@ -157,7 +157,7 @@ impl Provider for Unifi {
                 .call(Method::POST, "/static-dns", Some(&body(ip)))
                 .await
                 .map_err(|e| {
-                    Error::new(e).while_doing(format_args!("making the record {ip} of {name}"))
+                    Error::new(e).while_doing(format_args!("creating the record {ip} of {name}"))
                 })?;
         }
         let mut again = Vec::new();
@@ -206,7 +206,7 @@ impl Provider for Unifi {
                 .call(Method::POST, "/static-dns", Some(&body(&ip)))
                 .await
                 .map_err(|e| {
-                    Error::new(e).while_doing(format_args!("making the record {ip} of {name}"))
+                    Error::new(e).while_doing(format_args!("creating the record {ip} of {name}"))
                 })?;
         }
         if !changed {
@@ -444,7 +444,7 @@ mod tests {
             settings(json!({"api_key": "k", "ttl": "2d"}))
                 .err()
                 .unwrap()
-                .starts_with("ttl: 172800s is a TTL UniFi refuses")
+                .starts_with("ttl: 172800s is a TTL UniFi doesn't accept")
         );
     }
 }

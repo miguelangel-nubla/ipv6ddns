@@ -97,11 +97,11 @@ fn read_key(text: &str) -> Result<(PrivatePkcs8KeyDer<'static>, bool), String> {
 fn account_key(folder: &Path) -> Result<PrivatePkcs8KeyDer<'static>, String> {
     let file = folder.join(ACCOUNT);
     let keep = |key: &PrivatePkcs8KeyDer<'_>| {
-        std::fs::create_dir_all(folder).and_then(|()| write_whole(&file, &pem(key.secret_pkcs8_der()))).map_err(|error| format!("the account's key can't be kept in {}: {error}. Is state_dir a folder ipv6ddns can write?", file.display()))
+        std::fs::create_dir_all(folder).and_then(|()| write_whole(&file, &pem(key.secret_pkcs8_der()))).map_err(|error| format!("can't save the account's key in {}: {error}. Is state_dir a folder ipv6ddns can write?", file.display()))
     };
     match std::fs::read_to_string(&file) {
         Ok(text) => {
-            let (key, older) = read_key(&text).map_err(|error| format!("{} is not the account's key as ipv6ddns writes it: {error}. Remove it, and a new account is made", file.display()))?;
+            let (key, older) = read_key(&text).map_err(|error| format!("{} isn't an account key written by ipv6ddns: {error}. Remove it, and a new account is created", file.display()))?;
             if older {
                 keep(&key)?;
             }
@@ -109,11 +109,11 @@ fn account_key(folder: &Path) -> Result<PrivatePkcs8KeyDer<'static>, String> {
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let (_, key) = Key::generate_pkcs8()
-                .map_err(|error| format!("no key could be made for the account: {error}"))?;
+                .map_err(|error| format!("can't create a key for the account: {error}"))?;
             keep(&key)?;
             Ok(key)
         }
-        Err(error) => Err(format!("{} can't be read: {error}", file.display())),
+        Err(error) => Err(format!("can't read {}: {error}", file.display())),
     }
 }
 
@@ -122,19 +122,15 @@ fn account_key(folder: &Path) -> Result<PrivatePkcs8KeyDer<'static>, String> {
 async fn account(settings: &config::Acme, folder: &Path) -> Result<Account, String> {
     let builder = match &settings.root {
         Some(root) => Account::builder_with_root(root).map_err(|error| {
-            format!(
-                "root: {} is not read as a certificate in PEM: {error}",
-                root.display()
-            )
+            format!("root: {} isn't a PEM certificate: {error}", root.display())
         })?,
-        None => Account::builder().map_err(|error| {
-            format!("the certificates the system trusts can't be read: {error}")
-        })?,
+        None => Account::builder()
+            .map_err(|error| format!("can't read the system's trusted certificates: {error}"))?,
     };
     let der = account_key(folder)?;
     let key = Key::from_pkcs8_der(der.clone_key()).map_err(|error| {
         format!(
-            "{} is no key of an account, of ECDSA P-256: {error}. Remove it, and a new account is made",
+            "{} isn't an ECDSA P-256 account key: {error}. Remove it, and a new account is created",
             folder.join(ACCOUNT).display()
         )
     })?;
@@ -143,7 +139,7 @@ async fn account(settings: &config::Acme, folder: &Path) -> Result<Account, Stri
         .await
         .map_err(|error| {
             format!(
-                "the account could not be found or made at {}: {error}",
+                "can't find or create the account at {}: {error}",
                 settings.directory
             )
         })?;
@@ -155,7 +151,7 @@ async fn account(settings: &config::Acme, folder: &Path) -> Result<Account, Stri
     let contact: Vec<&str> = contact.iter().map(String::as_str).collect();
     if let Err(error) = account.update_contacts(&contact).await {
         warn!(
-            "the account at {}: its address could not be made that of acme.email: {error}. The certificate is asked for anyway",
+            "the account at {}: can't set its email to acme.email: {error}. Requesting the certificate anyway",
             settings.directory
         );
     }
@@ -296,7 +292,7 @@ async fn names_of(
     let zone = provider
         .zone()
         .await
-        .map_err(|error| format!("the zone {} did not tell its name: {error}", settings.zone))?;
+        .map_err(|error| format!("the zone {} didn't report its name: {error}", settings.zone))?;
     let mut names = Vec::new();
     for spelled in &settings.names {
         names.push(
@@ -339,7 +335,7 @@ async fn remove(
         if let Err(error) =
             crate::updates::change_texts(provider.as_ref(), at, &none, &none, values).await
         {
-            warn!(certificate = %name, "certificate {name}: the challenge of {at} could not be removed: {error}. It is tried again at the next attempt, and at the next start");
+            warn!(certificate = %name, "certificate {name}: can't remove the challenge for {at}: {error}. It is retried at the next attempt and at the next start");
             removed = false;
         }
     }
@@ -347,7 +343,7 @@ async fn remove(
         && let Err(error) = std::fs::remove_file(file)
         && error.kind() != std::io::ErrorKind::NotFound
     {
-        warn!(certificate = %name, "certificate {name}: {} can't be removed: {error}. Is state_dir a folder ipv6ddns can write?", file.display());
+        warn!(certificate = %name, "certificate {name}: can't remove {}: {error}. Is state_dir a folder ipv6ddns can write?", file.display());
     }
     removed
 }
@@ -374,18 +370,18 @@ async fn remove_left(
             })
             .ok_or_else(|| {
                 format!(
-                    "{} is not the challenges as ipv6ddns writes them: remove it, and the TXT records of _acme-challenge of acme.names at the zone",
+                    "{} isn't a challenge file written by ipv6ddns: remove it, and the _acme-challenge TXT records of acme.names from the zone",
                     file.display()
                 )
             })?;
     let told: Vec<String> = records.keys().map(ToString::to_string).collect();
     if !remove(name, &file, &records, provider).await {
         return Err(format!(
-            "the challenges an attempt before left at the zone, of {}, could not be removed",
+            "can't remove the challenges a previous attempt left in the zone, for {}",
             told.join(", ")
         ));
     }
-    info!(certificate = %name, "certificate {name}: the challenges an attempt before left at the zone are removed: {}", told.join(", "));
+    info!(certificate = %name, "certificate {name}: removed the challenges a previous attempt left in the zone: {}", told.join(", "));
     Ok(())
 }
 
@@ -413,7 +409,7 @@ async fn get(
     let new_order = NewOrder::new(&identifiers);
     let mut order = tokio::select! {
         () = stop.cancelled() => return Err(stopped()),
-        order = account.new_order(&new_order) => order.map_err(|error| format!("the authority did not take the order: {error}"))?,
+        order = account.new_order(&new_order) => order.map_err(|error| format!("the authority refused the order: {error}"))?,
     };
 
     // What each challenge name must hold: a name and its wildcard share one challenge name, with
@@ -423,17 +419,17 @@ async fn get(
         let mut authorizations = order.authorizations();
         while let Some(authorization) = authorizations.next().await {
             let mut authorization = authorization
-                .map_err(|error| format!("the authority did not tell what it asks: {error}"))?;
+                .map_err(|error| format!("the authority didn't say what it requires: {error}"))?;
             if authorization.status != AuthorizationStatus::Pending {
                 continue;
             }
             let challenge = authorization
                 .challenge(ChallengeType::Dns01)
-                .ok_or("the authority offers no DNS challenge for a name")?;
+                .ok_or("the authority offers no DNS challenge for one of the names")?;
             let of = challenge.identifier().to_string();
             let at: Fqdn = format!("_acme-challenge.{}", of.trim_start_matches("*."))
                 .parse()
-                .map_err(|_| format!("{of} is no name a challenge can be written for"))?;
+                .map_err(|_| format!("{of} isn't a name a challenge can be written for"))?;
             records
                 .entry(at)
                 .or_default()
@@ -454,7 +450,7 @@ async fn get(
             .map(|(at, values)| (at.to_string(), values))
             .collect();
         let text = serde_json::to_string(&kept).map_err(|error| error.to_string())?;
-        std::fs::create_dir_all(folder).and_then(|()| write_whole(&file, &text)).map_err(|error| format!("the challenges can't be kept in {}: {error}. Is state_dir a folder ipv6ddns can write?", file.display()))?;
+        std::fs::create_dir_all(folder).and_then(|()| write_whole(&file, &text)).map_err(|error| format!("can't save the challenges in {}: {error}. Is state_dir a folder ipv6ddns can write?", file.display()))?;
     }
     let written = async {
         // Each value is added to what the name has: a key's client may write the same name.
@@ -464,47 +460,47 @@ async fn get(
                 .await
                 .map_err(|error| {
                     format!(
-                        "the challenge of {at} could not be written at the zone {}: {error}",
+                        "can't write the challenge for {at} to the zone {}: {error}",
                         settings.zone
                     )
                 })?;
         }
         if !records.is_empty() {
-            info!(certificate = %name, "certificate {name}: the challenges are written, and the zone's servers are asked until they answer them");
+            info!(certificate = %name, "certificate {name}: challenges written; waiting until the zone's servers answer them");
             settled(&zone, &records).await;
         }
         let mut authorizations = order.authorizations();
         while let Some(authorization) = authorizations.next().await {
             let mut authorization = authorization
-                .map_err(|error| format!("the authority did not tell what it asks: {error}"))?;
+                .map_err(|error| format!("the authority didn't say what it requires: {error}"))?;
             if authorization.status != AuthorizationStatus::Pending {
                 continue;
             }
             let mut challenge = authorization
                 .challenge(ChallengeType::Dns01)
-                .ok_or("the authority offers no DNS challenge for a name")?;
+                .ok_or("the authority offers no DNS challenge for one of the names")?;
             challenge.set_ready().await.map_err(|error| {
-                format!("the authority did not take that a challenge is ready: {error}")
+                format!("the authority refused to mark a challenge ready: {error}")
             })?;
         }
         let status = order
             .poll_ready(&RetryPolicy::default())
             .await
-            .map_err(|error| format!("the authority did not check the challenges: {error}"))?;
+            .map_err(|error| format!("the authority didn't check the challenges: {error}"))?;
         if status != OrderStatus::Ready {
             return Err(format!(
-                "the authority did not find the challenges' records: the order is {status:?}. Does the zone {} serve what its provider is told?",
+                "the authority didn't find the challenge records: the order is {status:?}. Does the zone {} serve what its provider is sent?",
                 settings.zone
             ));
         }
         let key = order
             .finalize()
             .await
-            .map_err(|error| format!("the authority did not take the request: {error}"))?;
+            .map_err(|error| format!("the authority refused the request: {error}"))?;
         let chain = order
             .poll_certificate(&RetryPolicy::default())
             .await
-            .map_err(|error| format!("the authority did not give the certificate: {error}"))?;
+            .map_err(|error| format!("the authority didn't issue the certificate: {error}"))?;
         Ok::<_, String>((key, chain))
     };
     let written = tokio::select! {
@@ -523,7 +519,7 @@ async fn get(
         .and_then(|()| write_whole(&files.key, &key))
         .and_then(|()| write_whole(&files.certificate, &chain))
         .and_then(|()| write_whole(&directory_file(files), &settings.directory))
-        .map_err(|error| format!("the certificate can't be written to {}: {error}. Is state_dir a folder ipv6ddns can write?", files.certificate.display()))
+        .map_err(|error| format!("can't write the certificate to {}: {error}. Is state_dir a folder ipv6ddns can write?", files.certificate.display()))
 }
 
 /// When a certificate is renewed: once two thirds of its lifetime have passed.
@@ -553,7 +549,7 @@ pub async fn run(
     let name = certificate.name.clone();
     // Whatever a previous run left in the zone, whether or not a renewal is due.
     if let Err(error) = remove_left(&name, &files, &provider).await {
-        warn!(certificate = %name, "certificate {name}: {error}. It is tried again at the next attempt");
+        warn!(certificate = %name, "certificate {name}: {error}. It is retried at the next attempt");
     }
     // Whether the existing one was compared with acme.names and acme.directory. Done once, since
     // they change only with the configuration, which a restart reads.
@@ -573,7 +569,7 @@ pub async fn run(
             // One from another directory, such as staging, is not the one configured.
             (Some(_), None) if !compared && !got_from(&files, &settings.directory) => {
                 compared = true;
-                info!(certificate = %name, "certificate {name}: the one there was not got from {}, as acme.directory says, or from a directory not known: it is asked for again now", settings.directory);
+                info!(certificate = %name, "certificate {name}: the current one wasn't issued by {}, the acme.directory, or its directory is unknown: requesting a new one now", settings.directory);
                 now
             }
             (Some(shown), None) if !compared => match names_of(&settings, &provider).await {
@@ -581,14 +577,14 @@ pub async fn run(
                     compared = true;
                     match not_for(&shown.names, &names) {
                         Some(missing) => {
-                            info!(certificate = %name, "certificate {name}: the one there is not for {missing}, of acme.names: it is asked for again now");
+                            info!(certificate = %name, "certificate {name}: the current one doesn't cover {missing}, from acme.names: requesting a new one now");
                             now
                         }
                         None => due(shown.not_before, shown.not_after),
                     }
                 }
                 Err(error) => {
-                    warn!(certificate = %name, "certificate {name}: whether the one there is for every name of acme.names can't be told: {error}. It is looked at again in a minute");
+                    warn!(certificate = %name, "certificate {name}: can't tell whether the current one covers every name in acme.names: {error}. Checking again in a minute");
                     tokio::select! {
                         () = stop.cancelled() => return,
                         () = tokio::time::sleep(AGAIN_NAMES) => {}
@@ -604,7 +600,7 @@ pub async fn run(
             () = stop.cancelled() => return,
             () = tokio::time::sleep(Duration::from_secs(at.saturating_sub(now))) => {}
         }
-        info!(certificate = %name, "certificate {name}: it is asked for at {}", settings.directory);
+        info!(certificate = %name, "certificate {name}: requesting it from {}", settings.directory);
         // A stop ends the attempt, once its challenges are removed.
         let got = get(&name, &settings, &files, &provider, &stop).await;
         if stop.is_cancelled() {
@@ -624,23 +620,23 @@ pub async fn run(
                 certificate.renew();
                 match certificate.shown() {
                     Some(shown) => {
-                        info!(certificate = %name, "certificate {name}: it is got, for {}, until {}", shown.names.join(", "), crate::report::date(shown.not_after))
+                        info!(certificate = %name, "certificate {name}: obtained, for {}, valid until {}", shown.names.join(", "), crate::report::date(shown.not_after))
                     }
                     // Doesn't happen in practice: the authority's chain and rcgen's key read back.
                     // The previous certificate is due when it was, and no sooner than an hour from
                     // now.
                     None => {
-                        warn!(certificate = %name, "certificate {name}: it was got, and its files don't read")
+                        warn!(certificate = %name, "certificate {name}: obtained, but its files can't be read")
                     }
                 }
             }
             Err(error) => {
                 let kept = if certificate.shown().is_some() {
-                    "the one it has is shown meanwhile"
+                    "the current one is shown meanwhile"
                 } else {
-                    "its encrypted entries refuse their connections meanwhile"
+                    "its encrypted entries refuse connections meanwhile"
                 };
-                warn!(certificate = %name, "certificate {name}: it could not be got: {error}. It is tried again in an hour, and {kept}");
+                warn!(certificate = %name, "certificate {name}: can't obtain it: {error}. Retrying in an hour; {kept}");
                 getting.error = Some(error);
                 getting.next_attempt = Some(seconds_now() + AGAIN.as_secs());
             }
@@ -781,7 +777,7 @@ mod tests {
         std::fs::write(&file, "not a key").unwrap();
         let error = account_key(&folder).unwrap_err();
         assert!(
-            error.contains("is not the account's key as ipv6ddns writes it"),
+            error.contains("isn't an account key written by ipv6ddns"),
             "{error}"
         );
     }
@@ -847,7 +843,7 @@ mod tests {
             remove_left("left", &files, &provider)
                 .await
                 .unwrap_err()
-                .contains("could not be removed")
+                .contains("can't remove the challenges")
         );
         assert!(file.exists());
         *kept.fails.lock().unwrap() = false;

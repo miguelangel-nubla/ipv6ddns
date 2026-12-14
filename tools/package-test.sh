@@ -1,36 +1,36 @@
 #!/bin/sh
-# The packages, built as a release builds them and installed where they are for, from any system
-# with Docker: the deb in Debian, the rpm in Fedora and Arch's package in Arch, each with its
-# systemd, and the apk in Alpine, with its OpenRC. Each in a container that boots its init and
-# is thrown away. In each:
+# Tests the packages as a release builds them, each installed on its own system, from any
+# machine with Docker: the deb on Debian, the rpm on Fedora and the Arch package on Arch, each
+# with systemd, and the apk on Alpine, with OpenRC. Each runs in a throwaway container that boots
+# its init. In each:
 #
 # - an install starts nothing;
-# - the service runs with the configuration the package brings, and discovers, as the package
-#   lets it, a host that is on a link with it: its addresses by NDP and by ping, its IPv4, and
-#   its names, the one it announces by mDNS and the one of its DHCP requests;
+# - the service runs with the configuration the package ships, and discovers a host on its link,
+#   as far as the package allows: its addresses by NDP and ping, its IPv4, and its names, from
+#   mDNS and from its DHCP requests;
 # - an upgrade keeps the configuration and restarts the service;
 # - a removal stops it and leaves the configuration.
 #
-# And the packages of 32-bit ARM, on a processor as a Raspberry Pi Zero's, which Docker emulates:
-# the one deb there is of them, which Debian's name for it, armhf, lets a Pi Zero install, and
-# the apk of ARMv6, run there.
+# It also tests the 32-bit ARM packages, on the emulated processor of a Raspberry Pi Zero: the
+# single deb, whose Debian architecture name, armhf, lets a Pi Zero install it, and the ARMv6 apk.
 #
-# The build takes minutes, for every system of a release. PACKAGES_BUILT=1 tests those dist/ has.
+# The build takes minutes, for every system of a release. PACKAGES_BUILT=1 tests the packages
+# already in dist/.
 set -eu
-# An interruption ends it by its EXIT traps, which dash does not run of a signal by itself: a
-# privileged container would stay.
+# An interruption ends it through its EXIT traps, which dash does not run on a signal by itself:
+# otherwise a privileged container would be left behind.
 trap 'exit 1' INT TERM
 cd "$(dirname "$0")/.."
 
 if [ -z "${PACKAGES_BUILT:-}" ]; then
-	# The binaries of the packages' processors, and the packages, as a release makes them.
+	# The binaries for every processor that has packages, and the packages, as a release makes them.
 	docker run --rm -v "$PWD":/src -w /src -v ipv6ddns-zig-target:/target -v ipv6ddns-zig-registry:/usr/local/cargo/registry \
 		-e CARGO_TARGET_DIR=/target "${ZIGBUILD_IMAGE:-ghcr.io/rust-cross/cargo-zigbuild:0.24.1@sha256:3abe26afb5537ea225c223c6790c1bf056271ef51ea52d2c4e343c569c8f129a}" \
 		sh -euc 'tools/build.sh $(tools/build.sh --list packages)'
 	SNAPSHOT=1 tools/release.sh files
 fi
 
-# package_of is the one package of an architecture and a format that dist/ has.
+# package_of: the single package in dist/ for an architecture and a format.
 package_of() {
 	set -- dist/ipv6ddns_*_linux_"$1.$2"
 	[ $# -eq 1 ] && [ -f "$1" ] || {
@@ -39,12 +39,12 @@ package_of() {
 	}
 	basename "$1"
 }
-# The packages of the architecture Docker runs. Every container names its platform: an image
-# is kept for one alone, and the one for ARMv6 below would be the one found here the next time.
+# The packages for the architecture Docker runs. Every container names its platform: Docker keeps
+# an image for one platform only, so the ARMv6 one below would otherwise be found here next time.
 arch=$(docker version --format '{{.Server.Arch}}')
 package() { package_of "$arch" "$1"; }
 
-# The service, as each init has it.
+# How to manage the service under each init.
 systemd='
 	service_file=/usr/lib/systemd/system/ipv6ddns.service
 	service_enabled() { systemctl -q is-enabled ipv6ddns.service 2>/dev/null; }
@@ -52,12 +52,12 @@ systemd='
 	service_start() { systemctl enable -q --now ipv6ddns.service; }
 	service_pid() { systemctl show -P MainPID ipv6ddns.service; }
 	service_log() { journalctl -u ipv6ddns.service --no-pager; }
-	# The unit has nothing systemd would warn of.
+	# systemd has no warnings about the unit.
 	service_limits() {
 		verified=$(systemd-analyze verify --man=no "$service_file" 2>&1) || fail "the unit: $verified"
 		[ -z "$verified" ] || fail "the unit: $verified"
 	}
-	# Debian starts the one it installs, which would be the one of this machine, not the host'"'"'s.
+	# Debian starts the avahi it installs, which would answer for this machine, not for the host.
 	systemctl disable -q --now avahi-daemon.socket avahi-daemon.service 2>/dev/null || true
 '
 openrc='
@@ -68,8 +68,8 @@ openrc='
 	service_pid() { pidof ipv6ddns; }
 	service_log() { grep " ipv6ddns: " /var/log/messages; }
 	service_limits() { :; }
-	# apk upgrades to another version only: the one installed is made an older one, in its
-	# database, by its version and by its checksum, which is what apk tells packages apart by.
+	# apk only upgrades to a different version, so the installed package is made older in its
+	# database, in both its version and its checksum, which is how apk tells packages apart.
 	older() {
 		awk '"'"'
 			/^C:/ { checksum = $0; next }
@@ -88,8 +88,8 @@ inside='
 	}
 	config=/etc/ipv6ddns/config.yaml
 	status() { curl -fsS http://127.0.0.1:8053/status.json; }
-	# The process gave root up for the user of the package, with raw sockets alone: the configuration
-	# listens on no port under 1024. Nothing can give it more, nor back.
+	# The process gave up root for the package user, keeping only raw sockets: the configuration
+	# listens on no port under 1024. Nothing can give it more, or give root back.
 	runs_as_its_user() {
 		process=/proc/$(service_pid)/status
 		uid=$(id -u ipv6ddns) gid=$(id -g ipv6ddns)
@@ -109,7 +109,7 @@ inside='
 		return 1
 	}
 
-	# An install: the files, and nothing started.
+	# An install: the files are in place, and nothing has started.
 	eval "$INSTALL" >/dev/null
 	ipv6ddns --version | grep -q "^ipv6ddns " || fail "the command does not say its version"
 	[ "$(stat -c "%a %U" "$config")" = "600 root" ] || fail "the configuration is not of root alone: $(stat -c "%a %U" "$config")"
@@ -118,9 +118,9 @@ inside='
 	! service_active || fail "the install started the service"
 	[ "$(id -u ipv6ddns)" -gt 0 ] || fail "the install made no user ipv6ddns"
 
-	# A host on a link with this machine, in a network namespace: with an address of each
-	# family, which are not checked for duplicates, so that they are there at once, and an mDNS
-	# responder, which says it is pkgpeer.local. Docker leaves IPv6 off where its network has none.
+	# A host on a link with this machine, in a network namespace, with an address of each family
+	# (exempt from duplicate detection, so they are usable at once) and an mDNS responder that
+	# announces pkgpeer.local. Docker leaves IPv6 off where its network has none.
 	echo 0 >/proc/sys/net/ipv6/conf/all/disable_ipv6
 	echo 0 >/proc/sys/net/ipv6/conf/default/disable_ipv6
 	ip netns add peer
@@ -138,11 +138,11 @@ inside='
 	printf "[server]\nhost-name=pkgpeer\nuse-ipv4=yes\nuse-ipv6=yes\nenable-dbus=no\nallow-interfaces=eth0\n[publish]\npublish-workstation=no\n" >/tmp/avahi/avahi-daemon.conf
 	ip netns exec peer avahi-daemon -f /tmp/avahi/avahi-daemon.conf -D
 
-	# The service, with the configuration the package brings, and IPv4, which it leaves off. Its
-	# state folder is the default, /etc/ipv6ddns/state, which the service makes and gives its
-	# user: the upgrade starts it again, as root without the right to read what its user owns.
-	# A sweep of IPv4 is spread over a tenth of rediscover: of 30s, the /24 of the peer is asked in 3s,
-	# where of the default it takes two minutes, past the wait below.
+	# The service, with the configuration the package ships, plus IPv4, which that configuration
+	# leaves off. Its state folder is the default, /etc/ipv6ddns/state, which the service creates
+	# and hands to its user: the upgrade then restarts it as a root that cannot read what its user
+	# owns. An IPv4 sweep is spread over a tenth of rediscover: with 30s, the /24 of the peer is
+	# covered in 3s, where the default would take two minutes, longer than the wait below.
 	printf "\ndiscovery:\n  ipv4: true\n  rediscover: 30s\n" >>"$config"
 	service_start
 	healthy || fail "the service does not answer"
@@ -150,8 +150,8 @@ inside='
 	runs_as_its_user
 	pid=$(service_pid)
 
-	# It discovers the host as it would anywhere: nothing of the service is in the way of its
-	# sockets. The host asks for an address by DHCP, with its name, until it is found so.
+	# It discovers the host as it would anywhere: nothing in the service blocks its sockets.
+	# The host keeps asking for an address by DHCP, with its name, until it is found by that name.
 	found="
 		.hosts[] | select(.mac == \$mac)
 		| ([.addresses[] | select(.address == \"fd00:db8::2\") | .seen[]] | any(test(\"^ndp[: ]\")) and any(test(\"^ping[: ]\")))
@@ -171,7 +171,7 @@ inside='
 	[ "$discovered" = yes ] || fail "the host $mac is not discovered with its two addresses, by NDP and by ping, and its two names, by mDNS and by DHCP: $(status | jq -c --arg mac "$mac" ".hosts[] | select(.mac == \$mac)")"
 	! service_log | grep -Ei "not permitted|permission denied|read-only file system|\"level\":\"(error|fatal)\"" || fail "the log has errors"
 
-	# An upgrade: the configuration stays as it was left, and the service runs the new one.
+	# An upgrade: the configuration stays as it was, and the service runs the new version.
 	echo "# mine" >>"$config"
 	eval "$UPGRADE" >/dev/null
 	grep -q "^# mine$" "$config" || fail "the upgrade replaced the configuration"
@@ -180,7 +180,7 @@ inside='
 	runs_as_its_user
 	service_enabled || fail "the upgrade disabled the service"
 
-	# A removal: stopped and gone, but for the configuration.
+	# A removal: the service is stopped and gone, but the configuration stays.
 	eval "$REMOVE" >/dev/null
 	! service_active || fail "the removal left the service running"
 	! service_enabled || fail "the removal left the service enabled"
@@ -188,9 +188,9 @@ inside='
 	grep -qs "^# mine$" "$config" "$config.rpmsave" "$config.pacsave" || fail "the removal took the configuration"
 '
 
-# check tests a package in a container of the image given: prepare installs what the test needs
-# and ends as the init of the system, which has started once ready says so. The container is of
-# the architecture Docker runs, or of the one given last, for an image that has no other.
+# check tests a package in a container of the given image: prepare installs what the test needs
+# and then runs the init system, which has started once ready says so. The container uses the
+# architecture Docker runs, or the one given last, for an image that has no other.
 check() {
 	image=$1 service=$2 prepare=$3 ready=$4 file=$5 install=$6 upgrade=$7 remove=$8 platform=${9:-$arch}
 	name=ipv6ddns-package-test-$$
@@ -217,9 +217,9 @@ check() {
 	trap - EXIT
 }
 
-# The systems are of their latest release, by tag and not by digest, unlike the servers of
-# tools/live-providers.sh: a package is installed on what is released, and a release that breaks
-# it is what this is to find.
+# Each system is its latest release, by tag rather than by digest, unlike the servers in
+# tools/live-providers.sh: a package is installed on what is released, and finding a release
+# that breaks it is the point.
 apt='DEBIAN_FRONTEND=noninteractive apt-get install -yqq'
 check debian:stable "$systemd" '
 	export DEBIAN_FRONTEND=noninteractive
@@ -235,10 +235,10 @@ check fedora:latest "$systemd" '
 ' 'systemctl is-system-running | grep -Eq "running|degraded"' \
 	"$(package rpm)" 'dnf install -yq' 'dnf reinstall -yq' 'dnf remove -yq ipv6ddns'
 
-# Arch is of amd64 alone. Where Docker runs another architecture it is emulated, and its systemd
-# doesn't start so: there the package is installed, upgraded and removed without a service to
-# tell, and it says so. pacman's own sandbox doesn't start emulated either, and is left out.
-# The image leaves the manual pages of every package out, which the test looks for: not so here.
+# Arch is amd64 only. Where Docker runs another architecture, Arch is emulated and its systemd
+# does not start: the package is installed, upgraded and removed with no service to manage, and
+# the test says so. The pacman sandbox does not start emulated either, so it is turned off.
+# The image leaves out the manual pages of every package, which the test looks for: not here.
 pacman='pacman --disable-sandbox --noconfirm'
 extract='sed -i "/^NoExtract/d" /etc/pacman.conf'
 pkg=$(package_of amd64 pkg.tar.zst)
@@ -279,17 +279,17 @@ check alpine:latest "$openrc" '
 ' '[ "$(rc-status -r)" = default ]' \
 	"$(package apk)" 'apk add -q --allow-untrusted' 'older && apk add -q --allow-untrusted' 'apk del -q ipv6ddns'
 
-# The 32-bit ARM packages. A deb is armhf for ARMv6 as for ARMv7, so there is one, of the binary
-# that runs on both: with one of each, a Raspberry Pi Zero would install either, and not run the
-# one for ARMv7.
+# The 32-bit ARM packages. A deb is armhf for ARMv6 and ARMv7 alike, so there is a single deb,
+# of the binary that runs on both: with one of each, a Raspberry Pi Zero could install either,
+# and could not run the ARMv7 one.
 deb=$(package_of armv6 deb)
 echo "package-test: $deb, on ARMv6"
 if ls dist/ipv6ddns_*_linux_armv7.deb >/dev/null 2>&1; then
 	echo "package-test: a deb for ARMv7, which a machine of ARMv6 would install too" >&2
 	exit 1
 fi
-# Its files, for the container of ARMv6 to run: in a volume of Docker's, as they are root's, and
-# no file of this machine's for its user to remove.
+# Its files, for the ARMv6 container to run: in a Docker volume, since they belong to root, so
+# no file on this machine is left for its user to remove.
 out=ipv6ddns-package-test-$$
 docker volume create "$out" >/dev/null
 trap 'docker volume rm -f "$out" >/dev/null 2>&1' EXIT
@@ -300,7 +300,7 @@ docker run --rm --platform "linux/$arch" -v "$PWD/dist":/dist:ro -v "$out":/out 
 	}
 	dpkg-deb -x "/dist/$1" /out
 ' sh "$deb"
-# As a Pi Zero: the processor of the first Raspberry Pis, which has no instruction of ARMv7.
+# As a Pi Zero: the processor of the first Raspberry Pis, which has no ARMv7 instructions.
 armv6() {
 	docker run --rm --platform linux/arm/v6 -e QEMU_CPU=arm1176 -v "$PWD/dist":/dist:ro -v "$out":/out:ro alpine:latest sh -euc "$1"
 }

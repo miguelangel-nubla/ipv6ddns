@@ -70,7 +70,7 @@ struct Row {
 /// The name as an override stores it: its first label, and the rest.
 fn split(name: &Fqdn) -> Result<(&str, &str), Error> {
     name.as_str().split_once('.').ok_or_else(|| {
-        Error::new(format!("{name} has one part alone, and an override of OPNsense is a host and a domain: write a name with both, as nas.lan"))
+        Error::new(format!("{name} has only one part, but an OPNsense override needs a host and a domain: write a name with both, such as nas.lan"))
     })
 }
 
@@ -102,8 +102,8 @@ impl Opnsense {
             return Ok(answer);
         }
         let said = match answer.status.as_u16() {
-            401 | 403 => "OPNsense refuses the key: check key and secret, and that their user may change Unbound's overrides".to_string(),
-            _ if json.is_null() => "not an answer of OPNsense's API: check the URL".to_string(),
+            401 | 403 => "OPNsense refused the key: check key and secret, and that their user may change Unbound's overrides".to_string(),
+            _ if json.is_null() => "not an answer from OPNsense's API: check the URL".to_string(),
             _ => json.to_string(),
         };
         Err(answer.refused(&said))
@@ -113,7 +113,7 @@ impl Opnsense {
     async fn apply(&self) -> Result<(), Error> {
         self.call("service/reconfigure", Some(json!({})))
             .await
-            .map_err(|e| e.while_doing("telling Unbound to take in its overrides"))?;
+            .map_err(|e| e.while_doing("telling Unbound to apply its overrides"))?;
         self.unapplied.store(false, Ordering::Relaxed);
         Ok(())
     }
@@ -234,7 +234,7 @@ impl Provider for Opnsense {
 
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let Values::Addresses(wanted) = values else {
-            return Err(Error::new("the overrides of OPNsense have no TXT records"));
+            return Err(Error::new("OPNsense's overrides have no TXT records"));
         };
         let changed = self.reconcile(name, wanted).await;
         // Changes are applied even when the update failed after making them.
@@ -428,7 +428,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.starts_with("telling Unbound to take in its overrides: HTTP 200"),
+            error.starts_with("telling Unbound to apply its overrides: HTTP 200"),
             "{error}"
         );
         server.lock().unwrap().refuse_reconfigure = false;
@@ -445,7 +445,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("OPNsense refuses the key") && !error.contains("guess"),
+            error.contains("OPNsense refused the key") && !error.contains("guess"),
             "{error}"
         );
         let apex: Fqdn = "lan".parse().unwrap();
@@ -455,7 +455,7 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string()
-                .starts_with("lan has one part alone")
+                .starts_with("lan has only one part")
         );
     }
 }

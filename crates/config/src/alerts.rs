@@ -112,11 +112,11 @@ fn decode(text: &str) -> String {
 pub fn notify(url: &Secret) -> Result<Notify, String> {
     let written = url.expose().trim();
     let parsed = url::Url::parse(written)
-        .map_err(|error| format!("it is no URL ({error}): write one as apprises://apprise.example.com/KEY or https://example.com/hook"))?;
+        .map_err(|error| format!("it is not a URL ({error}): write one such as apprises://apprise.example.com/KEY or https://example.com/hook"))?;
     let host = parsed
         .host_str()
         .filter(|host| !host.is_empty())
-        .ok_or("it has no host: write one as apprises://apprise.example.com/KEY")?
+        .ok_or("it has no host: write one such as apprises://apprise.example.com/KEY")?
         .to_string();
     let login = (!parsed.username().is_empty()).then(|| {
         (
@@ -135,7 +135,7 @@ pub fn notify(url: &Secret) -> Result<Notify, String> {
                 .unwrap_or_default();
             let key = path
                 .pop()
-                .ok_or("it has no key: write the key of the Apprise server's configuration after the host, as apprises://apprise.example.com/KEY")?;
+                .ok_or("it has no key: write the Apprise server's configuration key after the host, such as apprises://apprise.example.com/KEY")?;
             let tags = parsed
                 .query_pairs()
                 .find(|(name, _)| name == "tags" || name == "tag")
@@ -166,7 +166,7 @@ pub fn notify(url: &Secret) -> Result<Notify, String> {
             })
         }
         other => Err(format!(
-            "{other}:// is not sent to: write apprise:// or apprises://, of an Apprise API server, which sends to any of its services, or https:// to post the alarm as JSON"
+            "{other}:// is not supported: write apprise:// or apprises:// for an Apprise API server, which sends to any of its services, or https:// to post the alarm as JSON"
         )),
     }
 }
@@ -186,7 +186,7 @@ impl AlertsSection {
                     Some(one) => all.push(one),
                     None => problems.push(Problem::at(
                         &format!("alerts.{key}[{i}]"),
-                        format!("{text:?} is no MAC and no address: write {what}"),
+                        format!("{text:?} is neither a MAC nor an address: write {what}"),
                     )),
                 }
             }
@@ -195,18 +195,18 @@ impl AlertsSection {
         guarding.routers = sources(
             self.routers,
             "routers",
-            "the router's MAC, as 02:11:22:33:44:55, or the address it advertises from, as fe80::1",
+            "the router's MAC, such as 02:11:22:33:44:55, or the address it advertises from, such as fe80::1",
         );
         guarding.dhcp_servers = sources(
             self.dhcp_servers,
             "dhcp_servers",
-            "the server's MAC, as 02:11:22:33:44:55, or its address, as 192.168.1.1",
+            "the server's MAC, such as 02:11:22:33:44:55, or its address, such as 192.168.1.1",
         );
         for (i, text) in self.protected.iter().enumerate() {
             let at = format!("alerts.protected[{i}]");
             let mut words = text.split_whitespace();
             let Some(ip) = words.next().and_then(|ip| ip.parse::<IpAddr>().ok()) else {
-                problems.push(Problem::at(&at, format!("{text:?} is no address: write one, and the MACs that may have it after it if you know them, as 192.168.1.1 00:00:5e:00:01:01")));
+                problems.push(Problem::at(&at, format!("{text:?} is not an address: write one, followed by the MACs that may have it if you know them, such as 192.168.1.1 00:00:5e:00:01:01")));
                 continue;
             };
             let mut macs = Vec::new();
@@ -215,7 +215,7 @@ impl AlertsSection {
                     Ok(mac) => macs.push(mac),
                     Err(_) => problems.push(Problem::at(
                         &at,
-                        format!("{word:?} is no MAC: write the MACs that may have {ip} as 02:11:22:33:44:55"),
+                        format!("{word:?} is not a MAC: write the MACs that may have {ip}, such as 02:11:22:33:44:55"),
                     )),
                 }
             }
@@ -225,7 +225,7 @@ impl AlertsSection {
             if quiet.0 < QUIET_LEAST {
                 problems.push(Problem::at(
                     "alerts.quiet",
-                    "it is shorter than 10 minutes: an alarm would end and begin again as it goes on, as an address that goes back and forth is said once in 10 minutes; write 10m or more",
+                    "it is shorter than 10 minutes: an ongoing alarm would end and start again, since an address that flips back and forth is reported once every 10 minutes. Write 10m or more",
                 ));
             } else {
                 guarding.quiet = quiet.0;

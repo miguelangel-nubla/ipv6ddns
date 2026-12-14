@@ -244,7 +244,7 @@ pub use network::run;
 pub async fn run(state: crate::app::State, _stop: tokio_util::sync::CancellationToken) {
     if state.device.is_some() {
         tracing::warn!(
-            "the device of Home Assistant is not announced on this system: add it in Home Assistant by its address, with the ESPHome integration"
+            "the Home Assistant device isn't announced on this system: add it in Home Assistant by its address, with the ESPHome integration"
         );
     }
 }
@@ -344,12 +344,12 @@ mod network {
 
         fn join(&self, index: u32) {
             if let Err(error) = self.v4.join(IpAddr::V4(GROUP_V4), index) {
-                debug!(index, %error, "the group of mDNS is not joined on an interface, over IPv4");
+                debug!(index, %error, "can't join the mDNS group on an interface, over IPv4");
             }
             if let Some(v6) = &self.v6
                 && let Err(error) = v6.join(IpAddr::V6(GROUP_V6), index)
             {
-                debug!(index, %error, "the group of mDNS is not joined on an interface, over IPv6");
+                debug!(index, %error, "can't join the mDNS group on an interface, over IPv6");
             }
         }
 
@@ -404,7 +404,7 @@ mod network {
                 // Logged once, where the port is chosen: it isn't checked again.
                 if ports.len() > 1 {
                     warn!(
-                        "the device listens on several ports, and only one is announced: the lowest, {port}"
+                        "the device listens on several ports, but only the lowest, {port}, is announced"
                     );
                 }
                 break (interfaces, port);
@@ -418,7 +418,7 @@ mod network {
             Ok(sockets) => Arc::new(sockets),
             Err(error) => {
                 return error!(
-                    "the device can't be announced: mDNS's port can't be had: {error}. Add it in Home Assistant by its address"
+                    "can't announce the device: can't open the mDNS port: {error}. Add it in Home Assistant by its address"
                 );
             }
         };
@@ -447,7 +447,7 @@ mod network {
             let Ok(datagram) = got else { continue };
             if Message::from_vec(&datagram.data).is_ok_and(|message| device.conflicts(&message)) {
                 return error!(
-                    "a device named {} is announced already on the network by {}, or one of the MAC {} under another name: this one is not announced, and the other is left as it is. Give this one another homeassistant.name, or add it in Home Assistant by its address",
+                    "a device named {} is already announced on the network by {}, or one with the MAC {} under another name: this one isn't announced, and the other is left alone. Give this one another homeassistant.name, or add it in Home Assistant by its address",
                     device.name, datagram.from, device.mac
                 );
             }
@@ -471,7 +471,7 @@ mod network {
             device.clone(),
             interfaces.clone().into_iter().collect(),
         ));
-        info!(name = %device.name, port, "the device is announced, as {}.{SERVICE}", device.name);
+        info!(name = %device.name, port, "the device is announced as {}.{SERVICE}", device.name);
         let mut next = Instant::now() + AGAIN;
         loop {
             let got = tokio::select! {

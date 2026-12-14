@@ -198,12 +198,12 @@ fn body(change: Change, alarm: &Alarm, held: u64) -> String {
         .map_or_else(String::new, |on| format!(" on {on}"));
     let held = match held {
         0 => String::new(),
-        n => format!(" ({n} more of this kind, too many to send each, are in the report.)"),
+        n => format!(" ({n} more of this kind, too many to send one by one, are in the report.)"),
     };
     let said = match change {
         Change::Began => format!("{}.", alarm.text),
         Change::Ended => format!(
-            "{}{on}: not seen again since {} ({} times in all, the first at {}).",
+            "{}{on}: not seen since {} ({} times in total, first at {}).",
             alarm.subject,
             rfc3339(alarm.last),
             alarm.count,
@@ -304,11 +304,11 @@ async fn deliver(
                 Err(error) => {
                     deliveries.with(at, |delivery| delivery.error = Some(error.clone()));
                     let Some(wait) = waits.next() else {
-                        warn!(to = %target.told, "alerts: an alarm can't be sent to {}, and is given up: {error}", target.told);
+                        warn!(to = %target.told, "alerts: can't send an alarm to {}, giving up: {error}", target.told);
                         deliveries.with(at, |delivery| delivery.failed += 1);
                         break;
                     };
-                    info!(to = %target.told, "alerts: an alarm can't be sent to {} yet, tried again in {}s: {error}", target.told, wait.as_secs());
+                    info!(to = %target.told, "alerts: can't send an alarm to {} yet, retrying in {}s: {error}", target.told, wait.as_secs());
                     tokio::select! {
                         () = stop.cancelled() => return,
                         () = tokio::time::sleep(*wait) => {}
@@ -374,7 +374,7 @@ pub async fn run(
                 heard.iter().filter(|heard| heard.allowed).count()
             };
             info!(
-                "alerts: the guard learned {} routers and {} DHCP servers: those heard from now on that aren't them are alarms",
+                "alerts: the guard learned {} routers and {} DHCP servers: any others heard from now on raise an alarm",
                 allowed(&now.routers),
                 allowed(&now.dhcp_servers)
             );
@@ -414,7 +414,7 @@ pub async fn run(
                             if budget.held == 1 {
                                 warn!(
                                     kind = alarm.kind.name(),
-                                    "alerts: too many alarms of {} to send each: the next are in the log and the report, and the next sent says how many",
+                                    "alerts: too many {} alarms to send one by one: further ones go to the log and the report, and the next one sent says how many",
                                     alarm.kind.title()
                                 );
                             }
@@ -433,7 +433,7 @@ pub async fn run(
                     NotifyKind::Webhook => webhook(change, &alarm, held, &host),
                 };
                 if send.try_send(message).is_err() {
-                    warn!(to = %target.told, "alerts: {} waits for {WAITING} alarms already: this one is not sent to it", target.told);
+                    warn!(to = %target.told, "alerts: {} already has {WAITING} alarms waiting: this one isn't sent to it", target.told);
                 }
             }
         }

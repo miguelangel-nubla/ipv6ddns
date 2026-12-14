@@ -96,7 +96,7 @@ impl Hetzner {
         );
         let hint = match answer.status.as_u16() {
             401 | 403 => {
-                ". The token is refused: it must be one of the project that has the zone, that can read and write"
+                ". The token was refused: it must belong to the project that has the zone, with read and write access"
             }
             _ => "",
         };
@@ -122,7 +122,7 @@ impl Hetzner {
                 other => other.to_string(),
             })
             .ok_or_else(|| {
-                Error::new(format!("the token's project has no zone {zone}: make it in Hetzner's console, under DNS, or give the token of the project that has it"))
+                Error::new(format!("the token's project has no zone {zone}: create it in Hetzner's console, under DNS, or use a token of the project that has it"))
             })?;
         Ok(id)
     }
@@ -181,7 +181,7 @@ impl Hetzner {
             action = asked["action"].clone();
         }
         Err(Error::new(format!(
-            "the change is not done after {WAITS} seconds"
+            "the change isn't done after {WAITS} seconds"
         )))
     }
 }
@@ -207,7 +207,10 @@ impl Provider for Hetzner {
             let mut has = BTreeSet::new();
             for record in current.iter().flat_map(|set| &set.records) {
                 has.insert(canonical(kind, &record.value).ok_or_else(|| {
-                    Error::new(format!("{name} has a record of the type {kind} that is {:?}, which is not of its type", record.value))
+                    Error::new(format!(
+                        "{name} has a {kind} record whose value, {:?}, isn't valid for its type",
+                        record.value
+                    ))
                 })?);
             }
             let records: Vec<Value> = wanted
@@ -527,7 +530,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.starts_with("asking for the zone example.com: HTTP 401: unauthorized: unable to authenticate. The token is refused"), "{error}");
+        assert!(error.starts_with("asking for the zone example.com: HTTP 401: unauthorized: unable to authenticate. The token was refused"), "{error}");
         let other: Fqdn = "nas.example.org".parse().unwrap();
         let error = provider(&fake, "project-token", "example.org", None)
             .set(&other, &addresses(&[]))
@@ -536,7 +539,7 @@ mod tests {
             .to_string();
         assert!(
             error.starts_with(
-                "the token's project has no zone example.org: make it in Hetzner's console"
+                "the token's project has no zone example.org: create it in Hetzner's console"
             ),
             "{error}"
         );

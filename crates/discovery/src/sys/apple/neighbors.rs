@@ -25,7 +25,7 @@ pub async fn neighbors(v6: bool) -> io::Result<Vec<Entry>> {
     });
     let output = timeout(TIMEOUT, run)
         .await
-        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, format!("{program} did not end")))?
+        .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, format!("{program} didn't finish")))?
         .map_err(io::Error::other)??;
     let text = String::from_utf8_lossy(&output.stdout);
     Ok(if v6 {

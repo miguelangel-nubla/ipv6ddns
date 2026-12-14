@@ -52,7 +52,7 @@ fn read(state: &str) -> Read {
             }
             Err(_) => {
                 return Read::Told(Outcome::failed(format!(
-                    "its state has {part:?}, which is not an address: the state is to be addresses alone, with commas or spaces between"
+                    "its state has {part:?}, which is not an address: the state must hold only addresses, separated by commas or spaces"
                 )));
             }
         }
@@ -128,7 +128,7 @@ impl Entity {
         *self.told.lock().unwrap_or_else(PoisonError::into_inner) = true;
         let outcome = match read(state) {
             Read::Waiting => {
-                info!(source = %self.name, "source {}: {} is {state:?}, which is no value: it waits, and what it had stays", self.name, self.what());
+                info!(source = %self.name, "source {}: {} is {state:?}, which has no value: the source waits, and keeps the addresses it had", self.name, self.what());
                 return;
             }
             Read::Told(outcome) => outcome,
@@ -191,14 +191,14 @@ impl Entity {
                         self.status.send_modify(|status| {
                             status.waiting = Some(Waiting::home_assistant());
                         });
-                        info!(source = %self.name, "source {}: Home Assistant is not connected: the source waits for it, and what it had stays", self.name);
+                        info!(source = %self.name, "source {}: Home Assistant is not connected: the source waits for it, and keeps the addresses it had", self.name);
                     }
                 }
                 () = async { match unsent { Some(at) => sleep_until(at).await, None => std::future::pending().await } } => {
                     said = true;
                     if !*self.told.lock().unwrap_or_else(PoisonError::into_inner) {
                         let error = format!(
-                            "Home Assistant has been connected {} seconds, and sent no state of {}: it has no such entity, or the entity no such attribute",
+                            "Home Assistant has been connected {} seconds without sending a state for {}: the entity, or its attribute, doesn't exist",
                             UNSENT.as_secs(),
                             self.what()
                         );
@@ -405,7 +405,7 @@ mod tests {
                 .error
                 .as_ref()
                 .unwrap()
-                .contains("sent no state of sensor.router_wan_ip")
+                .contains("without sending a state for sensor.router_wan_ip")
         );
         assert_eq!(running.addresses(), ["203.0.113.7"]);
 

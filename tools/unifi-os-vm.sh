@@ -1,16 +1,17 @@
 #!/bin/sh
 # A Debian VM with UniFi OS Server, for the live tests of the unifi provider and plugin on a
-# machine that can't run it itself, as macOS: QEMU, of the machine's own architecture, with HVF or
-# KVM. tools/unifi-os-server.sh sets the server up in it.
+# machine that cannot run it itself, such as macOS: QEMU, for the architecture of the machine,
+# with HVF or KVM. tools/unifi-os-server.sh sets the server up inside it.
 #
 #	tools/unifi-os-vm.sh up [dir]     make the VM, or start it, and set the server up: the tests'
 #	                                  variables are in dir/env, for the console at 127.0.0.1:18444
 #	tools/unifi-os-vm.sh stop [dir]   power it off
 #	tools/unifi-os-vm.sh ssh [dir]    a shell in it
 #
-# dir is ~/.cache/ipv6ddns-unifi-os-vm unless given. The VM is of Debian 13, or of the cloud image
-# that UNIFI_OS_VM_IMAGE has the URL of, as Ubuntu's, of CI's runners, when it's made. It needs QEMU,
-# curl, OpenSSL, OpenSSH, and an ISO maker: hdiutil on macOS, or xorriso, genisoimage or mkisofs.
+# dir is ~/.cache/ipv6ddns-unifi-os-vm unless given. The VM runs Debian 13, or the cloud image at
+# the URL in UNIFI_OS_VM_IMAGE, such as the Ubuntu one of the CI runners, when it is created. It
+# needs QEMU, curl, OpenSSL, OpenSSH, and an ISO maker: hdiutil on macOS, or xorriso, genisoimage
+# or mkisofs.
 set -eu
 cd "$(dirname "$0")/.."
 tools=$(pwd)/tools
@@ -94,7 +95,7 @@ EOF
 		fi
 	fi
 	start
-	# Ten minutes for it to boot: a machine that never does is told, not waited for.
+	# Ten minutes to boot: a machine that never does is reported, not waited for.
 	booted=no
 	for _ in $(seq 120); do
 		if ssh_vm true 2>/dev/null; then
@@ -109,11 +110,11 @@ EOF
 	}
 	ssh_vm 'cloud-init status --wait >/dev/null'
 	scp -q -i key -P 2223 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "$tools/unifi-os-server.sh" debian@127.0.0.1:
-	# The variables of the console as the host reaches it, through the forwarded port.
-	# An empty one is none: sent, it would take the admin's password from the machine's.
+	# The console variables as the host reaches it, through the forwarded port.
+	# An empty one is left out: if sent, it would take the admin password from the machine.
 	[ -s env ] && sed 's/127\.0\.0\.1:18444/127.0.0.1:11443/g' env | ssh_vm 'cat > unifi-os.env'
-	# Not through a pipe, whose status is its last command's: a setup that failed would leave
-	# an empty file here in place of the variables, as if it had passed.
+	# Not through a pipe, whose status is that of its last command: a failed setup would leave an
+	# empty file here instead of the variables, as if it had passed.
 	ssh_vm 'sh unifi-os-server.sh unifi-os.env && cat unifi-os.env' >env.vm
 	sed 's/127\.0\.0\.1:11443/127.0.0.1:18444/g' env.vm >env.new
 	rm -f env.vm

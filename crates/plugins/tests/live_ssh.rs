@@ -133,7 +133,7 @@ async fn it_reads_the_routers_own_addresses_at_their_macs() {
     assert_eq!(
         report.notes,
         [
-            "interface wan0 has no MAC, so its addresses are left out (198.51.100.7): give it one in own_addresses.virtual_macs to tell them"
+            "interface wan0 has no MAC, so its addresses are left out (198.51.100.7): give it one in own_addresses.virtual_macs to report them"
         ]
     );
 }
@@ -155,7 +155,10 @@ async fn it_speaks_with_the_host_of_any_of_its_pinned_keys_and_with_no_other() {
         ..settings(&server)
     };
     let error = read(&other).await.unwrap_err();
-    assert!(error.contains("is not the host of host_key"), "{error}");
+    assert!(
+        error.contains("doesn't have the key of host_key"),
+        "{error}"
+    );
     for kind in ["ed25519", "rsa", "ecdsa"] {
         assert!(
             error.contains(server[kind].as_str().unwrap()),

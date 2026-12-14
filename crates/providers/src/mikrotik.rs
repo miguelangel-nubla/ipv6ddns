@@ -126,14 +126,14 @@ impl Mikrotik {
                 let pinned = tls::fingerprint(fingerprint)
                     .map_err(|error| format!("tls_fingerprint: {error}"))?;
                 if !settings.tls {
-                    return Err("tls_fingerprint: it is of a certificate, and tls is not on: write tls: true too, or the password is sent as it is".into());
+                    return Err("tls_fingerprint: it checks a certificate, but tls is off: write tls: true too, or the password is sent unencrypted".into());
                 }
                 Some(pinned)
             }
             None => None,
         };
         if settings.address.trim().is_empty() || settings.username.trim().is_empty() {
-            return Err("address: it and username must not be empty".into());
+            return Err("address: it and username can't be empty".into());
         }
         let (host, address) =
             host_and_port(&settings.address, if settings.tls { 8729 } else { 8728 });
@@ -181,7 +181,7 @@ impl Mikrotik {
             ];
             let words: Vec<&str> = words.iter().map(String::as_str).collect();
             router.ask(&words).await.map_err(|e| {
-                Error::new(e).while_doing(format_args!("making the record {ip} of {name}"))
+                Error::new(e).while_doing(format_args!("creating the record {ip} of {name}"))
             })?;
         }
         for (ip, rows) in &has {
@@ -248,12 +248,12 @@ impl Provider for Mikrotik {
 
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let Values::Addresses(wanted) = values else {
-            return Err(Error::new("the TXT records of RouterOS are not written"));
+            return Err(Error::new("ipv6ddns doesn't write TXT records at RouterOS"));
         };
         match timeout(TIMEOUT, self.reconcile(name, wanted)).await {
             Ok(result) => result,
             Err(_) => Err(Error::new(format!(
-                "{} did not finish within {} seconds",
+                "{} didn't finish within {} seconds",
                 self.client.address,
                 TIMEOUT.as_secs()
             ))),
@@ -512,7 +512,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            format!("{at} refused the login of api: invalid user name or password (6)")
+            format!("{at} refused the login for api: invalid user name or password (6)")
         );
         let settings = |more: serde_json::Value| -> Result<Mikrotik, String> {
             let mut all = json!({"address": "192.168.88.1", "username": "api", "password": "x", "zone": "lan"});
@@ -525,7 +525,7 @@ mod tests {
             settings(json!({"tls_fingerprint": "ab".repeat(32)}))
                 .err()
                 .unwrap()
-                .starts_with("tls_fingerprint: it is of a certificate")
+                .starts_with("tls_fingerprint: it checks a certificate")
         );
         assert_eq!(
             settings(json!({"tls": true})).unwrap().client.address,

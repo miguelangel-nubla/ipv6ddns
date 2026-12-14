@@ -345,7 +345,7 @@ impl PacketSocket {
                     let length = match read {
                         Ok(length) => length,
                         Err(error) => {
-                            warn!(%error, interface = %device.name, "discovery: reading a packet filter device failed: it is attached again at the next look at the interfaces");
+                            warn!(%error, interface = %device.name, "discovery: reading a packet filter device failed: it is reattached at the next interface scan");
                             device.dead.store(true, Ordering::Relaxed);
                             return;
                         }

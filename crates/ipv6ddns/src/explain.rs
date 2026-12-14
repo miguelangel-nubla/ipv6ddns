@@ -79,10 +79,10 @@ pub fn urls(config: &Config) -> Vec<String> {
 pub async fn fetch(config: &Config) -> Result<Value, String> {
     let urls = urls(config);
     if urls.is_empty() && config.web.is_some() {
-        return Err("the configuration's web server has no entry to ask the running ipv6ddns at: its http:// and https:// entries are written as networks, of no address of this machine. --explain reads its hosts from /status.json: add an entry of an address, as http://127.0.0.1:8053".to_string());
+        return Err("the configuration's web server has no address to reach the running ipv6ddns at: its http:// and https:// entries are networks that hold none of this machine's addresses. --explain reads the hosts from /status.json: add an entry with an address, such as http://127.0.0.1:8053".to_string());
     }
     if urls.is_empty() {
-        return Err("the configuration has no web server to ask the running ipv6ddns at: --explain reads its hosts from /status.json, so write the web: block, with a listener of an http:// entry".to_string());
+        return Err("the configuration has no web server to reach the running ipv6ddns at: --explain reads the hosts from /status.json, so add the web: block, with a listener that has an http:// entry".to_string());
     }
     let _ = rustls::crypto::ring::default_provider().install_default();
     // Its certificate is for a name and we connect to an address. That is acceptable here: we only
@@ -105,7 +105,7 @@ pub async fn fetch(config: &Config) -> Result<Value, String> {
         }
     }
     Err(format!(
-        "the running ipv6ddns can't be asked for its hosts: {}",
+        "can't get the hosts from the running ipv6ddns: {}",
         failed.join("; ")
     ))
 }
@@ -169,7 +169,9 @@ fn origin(text: &str, config: &Config) -> Option<Origin> {
 /// now.
 pub fn read(status: &Value, config: &Config) -> Result<(Snapshot, Given), String> {
     let wrong = |what: &str| {
-        format!("the running ipv6ddns's /status.json is not as this one reads it: {what}")
+        format!(
+            "the running ipv6ddns's /status.json isn't in the format this version reads: {what}"
+        )
     };
     let now = Instant::now();
     let later = now + Duration::from_secs(3600);
@@ -392,7 +394,7 @@ pub fn explain(
     };
     if wanted.is_empty() {
         return Err(format!(
-            "no host is {query} among the {} the running ipv6ddns knows: give a MAC, an address, or a name of a host",
+            "none of the {} hosts the running ipv6ddns knows is {query}: give a host's MAC, address or name",
             snapshot.hosts.len()
         ));
     }
@@ -558,7 +560,7 @@ tasks:
         }
         let error = fetch(&of("http://192.0.2.0/24:8080")).await.unwrap_err();
         assert!(
-            error.contains("written as networks, of no address of this machine"),
+            error.contains("are networks that hold none of this machine's addresses"),
             "{error}"
         );
     }
@@ -693,7 +695,7 @@ tasks:
         assert!(
             explain(&config, &snapshot, &given, "printer")
                 .unwrap_err()
-                .starts_with("no host is printer among the 2")
+                .starts_with("none of the 2 hosts the running ipv6ddns knows is printer")
         );
     }
 
@@ -716,9 +718,7 @@ tasks:
         .unwrap();
         let error = run(&closed, "macmini").await.unwrap_err();
         assert!(
-            error.starts_with(
-                "the running ipv6ddns can't be asked for its hosts: http://127.0.0.1:"
-            ),
+            error.starts_with("can't get the hosts from the running ipv6ddns: http://127.0.0.1:"),
             "{error}"
         );
     }

@@ -335,7 +335,7 @@ pub async fn run_with(
     }
     if !pushes.is_empty() && !bound.has_web() {
         let warning =
-            "there is a push source, and no web server: nothing takes its router's updates";
+            "there is a push source but no web server, so nothing receives its router's updates";
         warn!("{warning}");
         events.warn(warning);
     }
@@ -571,7 +571,7 @@ pub async fn run_with(
         stop.clone(),
     ));
     if state.zones.is_empty() && state.resolvers.is_empty() {
-        info!("there are no zones: ipv6ddns discovers the hosts, and writes no name");
+        info!("there are no zones: ipv6ddns discovers hosts, but writes no names");
     }
 
     stop.cancelled().await;
@@ -580,7 +580,7 @@ pub async fn run_with(
         while tasks.join_next().await.is_some() {}
     };
     if timeout(STOP, all).await.is_err() {
-        warn!("not everything stopped within {STOP:?}: ipv6ddns ends all the same");
+        warn!("not everything stopped within {STOP:?}: exiting anyway");
     }
     Ok(())
 }

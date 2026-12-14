@@ -37,7 +37,7 @@ pub async fn serve(
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
                 Err(error) => {
-                    debug!(%error, "a connection to the web server was not accepted");
+                    debug!(%error, "accepting a connection to the web server failed");
                     if !crate::dns::after_failed_accept(&stop).await {
                         return;
                     }
@@ -88,7 +88,7 @@ pub async fn respond(
 ) -> Response<Full<Bytes>> {
     if refused {
         let mut response = Response::new(Full::new(Bytes::from(
-            "this address is none the web server answers\n",
+            "the web server doesn't answer on this address\n",
         )));
         *response.status_mut() = StatusCode::FORBIDDEN;
         return response;
@@ -165,7 +165,7 @@ async fn put(
     if !deleting && request.method() != Method::PUT {
         return error(
             405,
-            "only PUT, with the addresses, and DELETE are answered here",
+            "only PUT, with the addresses, and DELETE are accepted here",
         );
     }
     let family = match crate::push::Family::of_query(request.uri().query()) {
@@ -184,10 +184,10 @@ async fn put(
         Ok(Err(_)) => {
             return error(
                 413,
-                "the body is too long: it is the addresses, one per line",
+                "the body is too long: send the addresses, one per line",
             );
         }
-        Err(_) => return error(408, "the body did not come in time"),
+        Err(_) => return error(408, "the body didn't arrive in time"),
     };
     let text = if deleting {
         String::new()
@@ -195,10 +195,7 @@ async fn put(
         match String::from_utf8(body.to_vec()) {
             Ok(text) => text,
             Err(_) => {
-                return error(
-                    400,
-                    "the body is not text: it is the addresses, one per line",
-                );
+                return error(400, "the body isn't text: send the addresses, one per line");
             }
         }
     };
@@ -289,7 +286,7 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
         return reply(
             StatusCode::METHOD_NOT_ALLOWED,
             "text/plain; charset=utf-8",
-            "only GET is answered here\n".into(),
+            "only GET is accepted here\n".into(),
         );
     }
     match request.uri().path() {
@@ -306,7 +303,7 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
                 .filter(|(_, runtime)| runtime.sockets() == 0)
                 .map(|(name, _)| {
                     format!(
-                        "the resolver {name} is not serving: none of its addresses is listened on\n"
+                        "the resolver {name} isn't serving: it listens on none of its addresses\n"
                     )
                 })
                 .collect();
@@ -355,7 +352,7 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
         _ => reply(
             StatusCode::NOT_FOUND,
             "text/plain; charset=utf-8",
-            "there is /, /status.txt, /status.json, /metrics and /healthz\n".into(),
+            "not found: the pages are /, /status.txt, /status.json, /metrics and /healthz\n".into(),
         ),
     }
 }
@@ -1041,7 +1038,7 @@ mod tests {
         let response = answer(&get("/healthz", None), &state);
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         let said = body(response).await;
-        assert!(said.contains("the resolver lan is not serving"), "{said}");
+        assert!(said.contains("the resolver lan isn't serving"), "{said}");
         runtime.set_sockets(1);
         let response = answer(&get("/healthz", None), &state);
         assert_eq!(response.status(), StatusCode::OK);
@@ -1140,9 +1137,8 @@ tasks:
         let answer = health().await;
         assert!(answer.starts_with("HTTP/1.1 503"), "{answer}");
         assert!(
-            answer.ends_with(
-                "the resolver lan is not serving: none of its addresses is listened on\n"
-            ),
+            answer
+                .ends_with("the resolver lan isn't serving: it listens on none of its addresses\n"),
             "{answer}"
         );
         runtime.set_sockets(1);

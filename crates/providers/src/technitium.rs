@@ -575,7 +575,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.starts_with("reading the records of nas.lan: HTTP 502 Bad Gateway: not an answer of Technitium's API"), "{error}");
+        assert!(error.starts_with("reading the records of nas.lan: HTTP 502 Bad Gateway: not an answer from Technitium's API"), "{error}");
         // Refused without a message: the API's answer is still reported.
         let refused = Fake::start(|_| Reply::json(200, json!({"status": "error"})));
         let error = provider(&refused, None)
@@ -627,7 +627,7 @@ mod tests {
         let fingerprint = "AB:".repeat(31) + "AB";
         assert!(pinned("https://192.168.1.2:53443", &fingerprint).is_ok());
         let error = pinned("http://192.168.1.2:5380", &fingerprint).unwrap_err();
-        assert!(error.contains("the URL is not https"), "{error}");
+        assert!(error.contains("the URL isn't https"), "{error}");
         let error = pinned("https://192.168.1.2:53443", "xx").unwrap_err();
         assert!(error.starts_with("tls_fingerprint: "), "{error}");
         let unknown = serde_json::from_value::<Settings>(

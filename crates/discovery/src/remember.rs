@@ -301,7 +301,7 @@ impl Memory {
         let file: File = serde_json::from_str(text).map_err(|error| error.to_string())?;
         if file.version != VERSION {
             return Err(format!(
-                "it is of version {}, and this ipv6ddns reads version {VERSION}",
+                "it is version {}, and this ipv6ddns reads version {VERSION}",
                 file.version
             ));
         }

@@ -32,22 +32,22 @@ impl OwnAddresses {
             let at = format!("own_addresses.virtual_macs.{interface}");
             let Some(virtual_mac) = mac(text).filter(|m| !m.is_zero()) else {
                 return Err(format!(
-                    "{at}: {text:?} is no MAC of a host: write six bytes, as 02:00:00:00:00:01"
+                    "{at}: {text:?} is not a host's MAC: write six bytes, such as 02:00:00:00:00:01"
                 ));
             };
             if !virtual_mac.is_local() {
                 return Err(format!(
-                    "{at}: {virtual_mac} is a MAC a maker gives, which a device may have: write a locally administered one, whose first byte has the bit 0x02, as 02:00:00:00:00:01"
+                    "{at}: {virtual_mac} is a manufacturer's MAC, which a real device may have: write a locally administered one, with the bit 0x02 set in its first byte, such as 02:00:00:00:00:01"
                 ));
             }
             if let Some(other) = seen.insert(virtual_mac, interface) {
                 return Err(format!(
-                    "{at}: {virtual_mac} is the MAC of {other} too: give each interface its own"
+                    "{at}: {virtual_mac} is also the MAC of {other}: give each interface its own"
                 ));
             }
         }
         if !self.enabled && !self.virtual_macs.is_empty() {
-            return Err("own_addresses.enabled: it is false, so virtual_macs are of nothing: write enabled: true, or leave virtual_macs out".into());
+            return Err("own_addresses.enabled: it is false, so virtual_macs has no effect: write enabled: true, or leave virtual_macs out".into());
         }
         Ok(())
     }
@@ -127,7 +127,7 @@ pub fn assign(listed: Vec<Listed>, settings: &OwnAddresses) -> Assigned {
             (Some(mac), given) => {
                 if given.is_some() {
                     needless.insert(format!(
-                        "own_addresses.virtual_macs.{interface}: the interface has a MAC of its own, {mac}, which is used: leave it out"
+                        "own_addresses.virtual_macs.{interface}: the interface has its own MAC, {mac}, which is used instead: leave it out"
                     ));
                 }
                 mac
@@ -149,7 +149,7 @@ pub fn assign(listed: Vec<Listed>, settings: &OwnAddresses) -> Assigned {
     for (interface, ips) in without {
         let ips: Vec<String> = ips.iter().map(ToString::to_string).collect();
         notes.push(format!(
-            "interface {interface} has no MAC, so its addresses are left out ({}): give it one in own_addresses.virtual_macs to tell them",
+            "interface {interface} has no MAC, so its addresses are left out ({}): give it one in own_addresses.virtual_macs to report them",
             ips.join(", ")
         ));
     }
@@ -188,9 +188,9 @@ mod tests {
     fn virtual_macs_are_local_unicast_and_each_its_own() {
         assert!(settings(&[("wg0", "02:00:00:00:00:01")]).check().is_ok());
         for (bad, says) in [
-            ("nonsense", "is no MAC"),
+            ("nonsense", "is not a host's MAC"),
             ("00:11:22:33:44:55", "locally administered"),
-            ("03:00:00:00:00:01", "is no MAC"),
+            ("03:00:00:00:00:01", "is not a host's MAC"),
         ] {
             let error = settings(&[("wg0", bad)]).check().unwrap_err();
             assert!(
@@ -200,7 +200,12 @@ mod tests {
             assert!(error.contains(says), "{error}");
         }
         let twice = settings(&[("wg0", "02:00:00:00:00:01"), ("wg1", "02:00:00:00:00:01")]);
-        assert!(twice.check().unwrap_err().contains("is the MAC of wg0 too"));
+        assert!(
+            twice
+                .check()
+                .unwrap_err()
+                .contains("is also the MAC of wg0")
+        );
         let mut off = settings(&[("wg0", "02:00:00:00:00:01")]);
         off.enabled = false;
         assert!(
@@ -289,8 +294,8 @@ mod tests {
         assert_eq!(
             notes,
             [
-                "own_addresses.virtual_macs.ether1: the interface has a MAC of its own, 00:11:22:33:44:56, which is used: leave it out",
-                "interface pppoe has no MAC, so its addresses are left out (2001:db8:ff::1, 198.51.100.7): give it one in own_addresses.virtual_macs to tell them",
+                "own_addresses.virtual_macs.ether1: the interface has its own MAC, 00:11:22:33:44:56, which is used instead: leave it out",
+                "interface pppoe has no MAC, so its addresses are left out (2001:db8:ff::1, 198.51.100.7): give it one in own_addresses.virtual_macs to report them",
             ]
         );
     }

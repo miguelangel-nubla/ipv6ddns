@@ -48,7 +48,7 @@ impl DigitalOcean {
         let ttl = settings.ttl.map_or(DEFAULT_TTL, |span| span.0.as_secs());
         if ttl < LEAST_TTL {
             return Err(format!(
-                "ttl: {ttl}s is a TTL DigitalOcean refuses: write {LEAST_TTL} seconds at the least, as ttl: 5m"
+                "ttl: {ttl}s is a TTL DigitalOcean doesn't accept: write at least {LEAST_TTL} seconds, such as ttl: 5m"
             ));
         }
         Ok(Self {
@@ -82,10 +82,8 @@ impl DigitalOcean {
         }
         let said = answer.field(&["message"]);
         let hint = match answer.status.as_u16() {
-            401 | 403 => {
-                ". The token is refused: it must be one that can write the domain's records"
-            }
-            404 => ". The domain is not one of the token's account",
+            401 | 403 => ". The token was refused: it needs write access to the domain's records",
+            404 => ". The domain isn't in the token's account",
             _ => "",
         };
         Err(answer.refused(&format!("{said}{hint}")))
@@ -430,7 +428,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "reading the A records of nas.example.com: HTTP 401: Unable to authenticate you. The token is refused: it must be one that can write the domain's records"
+            "reading the A records of nas.example.com: HTTP 401: Unable to authenticate you. The token was refused: it needs write access to the domain's records"
         );
         assert!(!error.contains("wrong-token"));
         let other = provider(&fake, TOKEN)
@@ -439,7 +437,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             other.to_string(),
-            "nas.other.org is not of the zone example.com"
+            "nas.other.org is not in the zone example.com"
         );
         // A domain not in the token's account.
         let mut settings: Settings =
@@ -452,7 +450,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.ends_with("HTTP 404: The resource you requested could not be found.. The domain is not one of the token's account"),
+            error.ends_with("HTTP 404: The resource you requested could not be found.. The domain isn't in the token's account"),
             "{error}"
         );
         let settings: Settings =
@@ -462,7 +460,7 @@ mod tests {
             .err()
             .unwrap();
         assert!(
-            refused.starts_with("ttl: 10s is a TTL DigitalOcean refuses"),
+            refused.starts_with("ttl: 10s is a TTL DigitalOcean doesn't accept"),
             "{refused}"
         );
     }

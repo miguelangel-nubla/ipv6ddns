@@ -234,11 +234,11 @@ impl OpenWrt {
             && (!host_key.starts_with("SHA256:") || host_key.len() < 20)
         {
             return Err(format!(
-                "host_key: {host_key:?} is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:..."
+                "host_key: {host_key:?} is not a key fingerprint: write it as ssh-keygen -lf prints it, such as SHA256:..."
             ));
         }
         if settings.address.trim().is_empty() || settings.username.trim().is_empty() {
-            return Err("address: it and username must not be empty".into());
+            return Err("address: it and username can't be empty".into());
         }
         let (_, address) = host_and_port(&settings.address, 22);
         Ok(Self {
@@ -265,7 +265,7 @@ impl OpenWrt {
         let output = self.ssh.run(command).await.map_err(Error::new)?;
         if self.ssh.host_key.is_none() && !self.told.swap(true, Ordering::Relaxed) {
             warn!(
-                "the zone of OpenWrt at {} has no host_key, so any host there is believed. Its key is {}: write host_key: {} to speak with that host alone",
+                "the OpenWrt zone at {} has no host_key, so any host there is trusted. Its key is {}: write host_key: {} to trust only that host",
                 self.ssh.address, output.fingerprint, output.fingerprint
             );
         }
@@ -295,7 +295,7 @@ impl OpenWrt {
             .map_err(|e| e.while_doing(format_args!("writing the sections of {name}")))?;
         let Some((_, committed)) = output.split_once(DONE) else {
             return Err(Error::new(format!(
-                "writing the sections of {name}: a command of uci failed on the router: logread tells why"
+                "writing the sections of {name}: a uci command failed on the router: see logread for why"
             )));
         };
         committed_is(name, wanted, committed)?;
@@ -326,13 +326,13 @@ impl OpenWrt {
                         .map(IpAddr::to_string)
                         .collect();
                     debug!(
-                        "dnsmasq still serves {} for {name}, of a lease or another source than its domain sections",
+                        "dnsmasq still serves {} for {name}, from a lease or a source other than its domain sections",
                         still.join(", ")
                     );
                     break;
                 }
                 return Err(Error::new(format!(
-                    "dnsmasq doesn't serve {name} as it was written, {} seconds after its reload: is the reload failing? logread tells",
+                    "dnsmasq doesn't serve {name} as written, {} seconds after its reload: is the reload failing? See logread",
                     SERVED.as_secs()
                 )));
             }
@@ -351,7 +351,7 @@ impl Provider for OpenWrt {
 
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let Values::Addresses(wanted) = values else {
-            return Err(Error::new("the TXT records of OpenWrt are not written"));
+            return Err(Error::new("ipv6ddns doesn't write TXT records at OpenWrt"));
         };
         let _one = ONE_AT_A_TIME.lock().await;
         self.reconcile(name, wanted).await
@@ -664,7 +664,7 @@ dhcp.cfg0df37d.ip='it's broken'
         let name: Fqdn = "nas.lan".parse().unwrap();
         let wanted = addresses(&["2001:db8::1"]);
         let error = openwrt.set(&name, &wanted).await.unwrap_err().to_string();
-        assert!(error.contains("a command of uci failed"), "{error}");
+        assert!(error.contains("a uci command failed"), "{error}");
         // uci shows pending changes as committed: nothing to change, and it commits.
         ran(&router);
         openwrt.set(&name, &wanted).await.unwrap();
@@ -675,7 +675,7 @@ dhcp.cfg0df37d.ip='it's broken'
         router.lock().unwrap().fail_commit = 1;
         let other = addresses(&["2001:db8::2"]);
         let error = openwrt.set(&name, &other).await.unwrap_err().to_string();
-        assert!(error.contains("a command of uci failed"), "{error}");
+        assert!(error.contains("a uci command failed"), "{error}");
         ran(&router);
         provider(&router).set(&name, &other).await.unwrap();
         assert_eq!(ran(&router), ["commit", "reload"]);
@@ -854,7 +854,7 @@ dhcp.cfg0df37d.ip='it's broken'
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("did not answer within"),
+            error.to_string().contains("didn't answer within"),
             "{error}"
         );
 
@@ -866,7 +866,9 @@ dhcp.cfg0df37d.ip='it's broken'
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("the command did not end within"),
+            error
+                .to_string()
+                .contains("the command didn't finish within"),
             "{error}"
         );
     }

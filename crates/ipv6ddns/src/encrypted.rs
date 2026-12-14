@@ -208,7 +208,7 @@ async fn over_https(
         let Some(encoded) = encoded else {
             return plain(
                 StatusCode::BAD_REQUEST,
-                "a query by GET is in dns= of the URL, in base64url",
+                "a GET query goes in the URL's dns= parameter, in base64url",
             );
         };
         match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded.trim_end_matches('='))
@@ -225,7 +225,7 @@ async fn over_https(
         if !kind.eq_ignore_ascii_case(MESSAGE) {
             return plain(
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                "a query by POST is of the type application/dns-message",
+                "a POST query must have the type application/dns-message",
             );
         }
         // A body is at most one message; a longer one is answered 413.
@@ -239,20 +239,20 @@ async fn over_https(
             Err(_) => {
                 return plain(
                     StatusCode::REQUEST_TIMEOUT,
-                    "the body of the query did not come in time",
+                    "the query's body didn't arrive in time",
                 );
             }
             Ok(Err(_)) => {
                 return plain(
                     StatusCode::PAYLOAD_TOO_LARGE,
-                    "a query is 65535 bytes at the most",
+                    "a query is at most 65535 bytes",
                 );
             }
         }
     } else {
         return plain(
             StatusCode::METHOD_NOT_ALLOWED,
-            "a query is by GET or by POST",
+            "a query must be a GET or a POST",
         );
     };
     match runtime.answer_to(&query, allowed, false, who).await {
@@ -264,7 +264,7 @@ async fn over_https(
             );
             response
         }
-        None => plain(StatusCode::BAD_REQUEST, "what was sent is no DNS message"),
+        None => plain(StatusCode::BAD_REQUEST, "the request isn't a DNS message"),
     }
 }
 
@@ -284,7 +284,7 @@ pub async fn serve(
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
                 Err(error) => {
-                    debug!(%error, "an encrypted connection was not accepted");
+                    debug!(%error, "accepting an encrypted connection failed");
                     if !crate::dns::after_failed_accept(&stop).await {
                         return;
                     }
