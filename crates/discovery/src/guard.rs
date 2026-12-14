@@ -590,21 +590,19 @@ impl Guard {
     ) {
         let wall = SystemTime::now();
         let on = on.map(|on| on.name().to_string());
-        let alarm = self
-            .alarms
-            .entry((kind, subject.clone()))
-            .or_insert_with(|| Alarm {
-                kind,
-                subject,
-                on: on.clone(),
-                text: String::new(),
-                first: wall,
-                last: wall,
-                count: 0,
-                active: false,
-                raised: 0,
-                seen: now,
-            });
+        let raised = (kind, subject.clone());
+        let alarm = self.alarms.entry(raised.clone()).or_insert_with(|| Alarm {
+            kind,
+            subject,
+            on: on.clone(),
+            text: String::new(),
+            first: wall,
+            last: wall,
+            count: 0,
+            active: false,
+            raised: 0,
+            seen: now,
+        });
         if !alarm.active {
             alarm.active = true;
             alarm.raised += 1;
@@ -617,12 +615,15 @@ impl Guard {
         alarm.text = text;
         alarm.on = on;
         self.changed = true;
-        // The oldest that ended go first, then the oldest of all.
+        // The oldest that ended go first, then the oldest of this kind, and then of any. A
+        // flood of one kind, as of made-up routers, never ends an alarm of another that goes
+        // on: its end would be sent.
         while self.alarms.len() > KEPT {
             let oldest = self
                 .alarms
                 .iter()
-                .min_by_key(|(_, alarm)| (alarm.active, alarm.seen))
+                .filter(|(key, _)| **key != raised)
+                .min_by_key(|(key, alarm)| (alarm.active, key.0 != kind, alarm.seen))
                 .map(|(key, _)| key.clone());
             if let Some(key) = oldest {
                 self.alarms.remove(&key);
@@ -961,6 +962,29 @@ mod tests {
         assert!(!guard.take_changed(later + Duration::from_millis(500)));
         assert_eq!(guard.next_deadline(), Some(later + PUBLISH));
         assert!(guard.take_changed(later + PUBLISH));
+    }
+
+    #[test]
+    fn a_flood_of_made_up_routers_ends_no_alarm_of_another_kind() {
+        let start = Instant::now();
+        let mut guard = Guard::new(Guarding::on(), start);
+        guard.event(&advertisement(1, 1), start);
+        let later = start + LEARN;
+        guard.expire(later);
+        guard.notice(&moved("fe80::1", mac(1), mac(66), false), later);
+        for i in 2..=255u8 {
+            guard.event(
+                &advertisement(i, i),
+                later + Duration::from_millis(u64::from(i)),
+            );
+        }
+        let now = later + Duration::from_secs(1);
+        let alarms = active(&guard, now);
+        assert!(alarms.len() > 100, "the flood is seen: {}", alarms.len());
+        assert!(
+            alarms.contains(&(Kind::Spoofed, "fe80::1".to_string())),
+            "the spoofing goes on, and its alarm with it"
+        );
     }
 
     #[test]
