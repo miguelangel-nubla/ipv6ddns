@@ -1299,6 +1299,7 @@ The configuration is checked at the start. A mistake stops the start, and the er
 | A zone with an empty `resolvers` | `zones.home.resolvers: it is empty: write the resolvers that answer the zone, of lan, or leave it out for all of them` |
 | A zone of the resolvers, when there is no resolver at all | `zones.home: the provider resolver is a zone that the resolvers answer, and there are none: write one under resolvers:, with its listeners and its upstream` |
 | A zone of the resolvers with `debounce` or `retry` | `zones.home.debounce: a zone of a resolver has none: a change is answered at once, and nothing can fail. Leave it out` |
+| A zone of the resolvers with `remove_orphans` | `zones.home.remove_orphans: a zone of a resolver has none: its names are in memory, and a restart leaves none behind. Leave it out` |
 | Two zones of the same name on one resolver | `zones.office: it is the zone home.arpa of the resolver lan, as zones.home is: a zone of a resolver is written once` |
 | A zone's record for a name outside the zone | `zones.home.records: "printer.example.com. A 192.168.1.20": printer.example.com. is not of the zone home.arpa.: a zone's records are of its names, relative to it or in full within it` |
 | A resolver's record without its dot at the end | `resolvers.lan.records: "www.example.com CNAME nas.home.arpa.": the name www.example.com must be in full, with a dot at its end, as www.example.com.: these records are of no zone` |

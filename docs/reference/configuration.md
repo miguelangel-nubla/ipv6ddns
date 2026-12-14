@@ -219,6 +219,7 @@ Each zone's `provider` is one of [the providers](providers.md), with that provid
 |---|---|---|
 | `debounce` | duration | How long a change waits for others, to send them to the provider together. Default: 10s. |
 | `retry` | duration | How long after an update that failed it is tried again. Default: 1m. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 
 ## listeners
 

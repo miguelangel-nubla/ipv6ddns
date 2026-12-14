@@ -203,6 +203,17 @@ pub async fn run_with(
         .cloned()
         .zip(providers.iter().cloned())
         .collect();
+    // A name written before the start is an orphan once the discovery would have found its
+    // host again: after its lifetime.
+    let orphans_after = [
+        config.discovery.table.ipv6,
+        config.discovery.table.ipv4,
+        config.discovery.table.names,
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or(Duration::from_secs(3600));
     for ((name, zone), provider) in config.zones.iter().zip(providers) {
         let (status_tx, status_rx) = watch::channel(Arc::new(ZoneStatus::default()));
         zones.insert(name.clone(), (zone.settings.provider(), status_rx));
@@ -215,6 +226,10 @@ pub async fn run_with(
             status: status_tx,
             update_now: update_now.subscribe(),
             events: events.clone(),
+            orphans: zone.remove_orphans.then(|| crate::zone::Orphans {
+                file: crate::zone::published_file(&config.state_dir, name),
+                after: orphans_after,
+            }),
         };
         tasks.spawn(crate::zone::run(zone, stop.clone()));
     }
