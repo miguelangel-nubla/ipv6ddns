@@ -2773,7 +2773,9 @@ sources:
 "#,
     );
     assert!(
-        found.iter().any(|p| p.contains("sources.office/wan") && p.contains("no / or")),
+        found
+            .iter()
+            .any(|p| p.contains("sources.office/wan") && p.contains("no / or")),
         "{found:#?}"
     );
 }
