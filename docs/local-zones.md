@@ -1,23 +1,23 @@
 # Local zones
 
-A zone with the provider `resolver` is answered by ipv6ddns's own [resolver](resolver.md), with the names your tasks publish, records you write, and names that clients such as a DHCP server or certbot send in dynamic updates. Every key is in the [reference](reference/providers.md#resolver).
+A zone with the provider `resolver` is answered by ipv6ddns's own [resolver](resolver.md). It holds the names your tasks publish, records you write, and changes that other machines, such as a DHCP server or certbot, send as dynamic updates. Every key is in the [reference](reference/providers.md#resolver).
 
 ## A zone
 
-An entry of `zones` with the provider `resolver` is a zone that the resolvers answer. Its keys:
+Write the zone under `zones`, with `provider: resolver`. Its keys:
 
 - **`zone`** is the zone's name.
 - **`resolvers`** lists the resolvers that answer it, by name. Without it, every resolver does.
 - **`records`** are records for the zone's other names, the ones no task publishes. Write each name relative to the zone, or in full within it, such as `printer.lan.example.com.`.
-- **`ttl`** is the TTL of a name's addresses, and of the zone's records that don't set their own. `1m` by default. An answer never outlasts its addresses: when one of them expires sooner than `ttl`, the answer gets the time it has left, so clients drop it when the resolver does.
+- **`ttl`** is the TTL of the tasks' names, and of records that don't set their own: `1m` by default. When an address expires sooner, its answer gets the time the address has left, so clients drop it when the resolver does.
 
 The names in the zone come from the tasks' `names`, as for any provider: `nas` is `nas.lan.example.com`, `@` is `lan.example.com` itself, and `"*.nas"` is a wildcard.
 
-Changes are answered at once and nothing can fail, so a resolver zone has no `debounce` or `retry`; writing either is an error.
+A zone with no task still serves its records. Changes take effect at once and nothing can fail, so a resolver zone has no `debounce` or `retry`.
 
-A zone with no task still serves its records.
+### Several resolvers
 
-One zone can be answered by several resolvers that differ in their upstream servers or `allow`: for example, one resolver for the whole network and one for the children's devices with a filtering upstream. Without `resolvers`, every resolver answers the zone; to choose, list them:
+One zone can be answered by several resolvers that differ in their upstream servers or `allow`: for example, one for the whole network and one for the children's devices, with a filtering upstream. Every resolver answers the zone unless `resolvers` lists some:
 
 ```yaml
 listeners:
@@ -51,9 +51,9 @@ zones:
       - kids
 ```
 
-Both resolvers then answer the same zone: its records, the tasks' names with their current addresses, its wildcards, and the reverse names of those addresses. The zone is held once, so a changed address, including one changed by a dynamic update, is answered by both at once. Neither asks its upstream servers for a name the zone has. A [dynamic update](#dynamic-updates) key still belongs to one resolver, which receives its updates, and what it changes is seen by every resolver of the zone.
+Both resolvers answer the same zone, which is held once: a changed address, including one from a dynamic update, is answered by both at once. Neither asks upstream for a name the zone has. A [dynamic update](#dynamic-updates) key belongs to one resolver, which receives its updates, but what it changes is seen by every resolver of the zone.
 
-Two resolvers can also each have their own zone with the same name, as two separate entries of `zones`, each with its own `resolvers`. The same name then has a different answer on each network, which is called a split horizon. For example, `nas.lan.example.com` can have the LAN addresses on one resolver and the VPN addresses on the other.
+For a **split horizon**, where the same name has a different answer on each network, write two zones with the same `zone`, each with its own `resolvers`. For example, `nas.lan.example.com` can have the LAN addresses on one resolver and the VPN addresses on the other.
 
 ## Choosing a domain
 
@@ -80,9 +80,9 @@ Two things to know with a domain of your own:
 
 ## Records
 
-Write each record as a zone-file line: a name, an optional TTL, an optional class `IN`, a type, and its data.
+Write each record as a zone-file line: a name, an optional TTL, an optional class `IN`, a type, and its data. Any type works except SOA, which the resolver makes itself, and types that belong to a message rather than a name, such as OPT.
 
-Only resolver zones have records. A zone at a provider has none: a name with fixed addresses there belongs to a task with a [static source](sources.md#a-name-with-fixed-addresses), which can also give the same name to a resolver zone.
+Only resolver zones have records. For a name with fixed addresses at a provider, use a task with a [static source](sources.md#a-name-with-fixed-addresses), which can give the same name to a resolver zone too.
 
 ```yaml
 listeners:
@@ -112,11 +112,9 @@ zones:
 
 Several records with the same name and type are answered together, like the two addresses of `printer` above.
 
-Any type works, with two exceptions: SOA, which the resolver makes itself, and types that belong to a message rather than a name, such as OPT.
-
 ## Dynamic updates
 
-Other machines can change some records through the resolver, with RFC 2136 dynamic updates signed with a TSIG key. ipv6ddns writes each change where it belongs: at a zone's provider, to a source, or to discovery. Each key may only change what its permissions allow.
+Other machines can change some records through the resolver, with RFC 2136 dynamic updates signed with a TSIG key. Each key may change only what its permissions allow, and ipv6ddns writes each change where it belongs: at a zone's provider, to a source, or to discovery.
 
 ```yaml
 zones:
@@ -167,7 +165,7 @@ Each permission is one of these kinds:
 
 ### Where updates may come from
 
-A key is only accepted from its `allow`. Without one, it falls back to `updates.allow`, then to the clients the resolver answers: its own `allow`, else its listener's, else everyone that reaches it. Each level replaces the one above, wider or narrower, as described under [`allow`](resolver.md#allow). So a key for a machine on the internet can be limited to that machine's network:
+A key is accepted only from the clients in its `allow`. Without one, it uses `updates.allow`, and without that, the clients the resolver answers. Each level replaces the one above, wider or narrower: see [which `allow` applies](listeners.md#which-allow-applies). So a key for a machine on the internet can be limited to that machine's network:
 
 <!-- part -->
 ```yaml
@@ -202,13 +200,13 @@ resolvers:
 
 The VPS sends its own addresses to the source `vps`, as in [a key's updates](sources.md#a-keys-updates), and gets its certificate too.
 
-The resolver's own `allow` still decides whom it answers queries for. A resolver listening on a public address, as here, needs one, or it is an open resolver.
+The resolver's own `allow` still decides whose queries it answers. A resolver on a public address, as here, needs one, or it is an open resolver.
 
 ### How the clients find the zone
 
-Before an update, certbot and nsupdate look for the name's zone with SOA queries signed with the key. The resolver answers these with authority for the names in the key's permissions and the names between them and the zone: the zone's SOA at the zone itself, and "no data" with the SOA below it.
+Before an update, certbot and nsupdate find the name's zone with SOA queries signed with the key. For the names the key may change, and the names between them and the zone, the resolver answers with authority: the zone's SOA at the zone itself, and "no data" with that SOA below it.
 
-- A signed query of another type is answered with authority only for a name the key may change. For the names in between, it is answered like any other query, since those names belong to the outside world.
+- A signed query of another type gets an authoritative answer only for a name the key may change. The names in between belong to the outside world, so they are answered like any other query.
 - The same query unsigned, or signed with another key, is answered like any other, so nothing changes for the rest of the network.
 
 ### The answers

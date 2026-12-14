@@ -4,25 +4,25 @@ What to change when you update ipv6ddns, newest version first. If you skip versi
 
 ## Upgrading to 0.35
 
-ipv6ddns 0.35 runs nothing it doesn't need: no program of yours, and none of its work as root. `ipv6ddns --check` tells you what to change in an older configuration, and the first start moves the files ipv6ddns kept by itself.
+ipv6ddns 0.35 no longer runs programs of yours, and no longer does its work as root. `ipv6ddns --check` tells you what to change in an older configuration, and the first start moves ipv6ddns's own files into place.
 
-### It gives root up at its start
+### It drops root at start
 
-On Linux, ipv6ddns now starts as root, reads what it needs, and then runs as its own user: uid and gid 65532 unless `--user` names another, with `CAP_NET_RAW`, plus `CAP_NET_BIND_SERVICE` for a port under 1024, and nothing else. See [what it runs as](installation.md#what-it-runs-as). What changes:
+On Linux, ipv6ddns now starts as root, reads what it needs, and then switches to its own user: uid and gid 65532 unless `--user` names another, with `CAP_NET_RAW`, plus `CAP_NET_BIND_SERVICE` for a port under 1024, and nothing else. See [what it runs as](installation.md#what-it-runs-as). What changes:
 
 - **It no longer starts without root.** If you gave the binary `CAP_NET_RAW` with `setcap` and started it as another user, start it as root now, and name that user in `--user`.
-- **A certificate you provide** must be readable by its user, or its group, because ipv6ddns reads it again when it is renewed. The log says which file it can't read.
+- **A certificate you provide** must be readable by that user, or its group, because ipv6ddns reads it again when it is renewed. The log says which file it can't read.
 - **Each `identity_file`** is read once, at start, as root, so it can stay readable by root only. A relative path is now relative to the configuration's folder, as for `${file:}`, and no longer to the folder ipv6ddns was started in.
 
-### The state folder is state, beside the configuration
+### The state folder is `state`, beside the configuration
 
-Without `state_dir`, ipv6ddns now writes to a folder named `state` beside the configuration, instead of directly beside the configuration. Its user owns what is in the state folder, and must not be able to replace the configuration. On the first start, ipv6ddns moves the files it kept beside the configuration into `state`, and logs each one. A `state_dir` that contains the configuration is refused.
+Without `state_dir`, ipv6ddns now keeps its files in a folder named `state` beside the configuration, instead of beside the configuration itself. On the first start, it moves the old files into `state`, and logs each one. The reason: ipv6ddns's user owns the state folder, and must not be able to replace the configuration. So a `state_dir` that contains the configuration is refused.
 
-A `state_dir` you set stays where it is. On the first start, ipv6ddns hands it and its contents to its user, if the folder is private (mode `0700`) or empty. A folder that holds older files and has another mode is refused, so that a folder others use doesn't become the user's: `chmod 700` it once. A `${file:}` or an `identity_file` inside it is refused too: move the file out.
+A `state_dir` you set stays where it is. On the first start, ipv6ddns hands it and its contents to its user, if the folder is private (mode `0700`) or empty. A non-empty folder with another mode is refused, so that a folder others use doesn't become the user's: `chmod 700` it once. A `${file:}` or an `identity_file` inside it is refused too: move the file out.
 
 ### Command sources are gone
 
-A `command` source ran a program of yours, with ipv6ddns's rights and secrets. ipv6ddns no longer runs programs: run the script where its tools are, from cron or a timer, and send what it prints to a push source's [`/push/<source>`](sources.md#a-scripts-updates). A configuration with a `command` source is refused, with a message that says so.
+A `command` source ran a program of yours, with ipv6ddns's rights and secrets. ipv6ddns no longer runs programs: run the script yourself, from cron or a timer, and send what it prints to a push source's [`/push/<source>`](sources.md#a-scripts-updates). A configuration with a `command` source is refused, with a message that says so.
 
 <!-- part -->
 ```yaml
@@ -44,18 +44,19 @@ Then, wherever the script runs, every 5 minutes:
 ```sh
 #!/bin/sh
 set -eu
-./wan_address.sh | curl --fail --silent --show-error -X PUT \
+addresses=$(./wan_address.sh)          # stops here if the script fails: nothing is sent
+printf '%s\n' "$addresses" | curl --fail --silent --show-error -X PUT \
   -H "Authorization: Bearer $(cat /etc/ipv6ddns-wan-token)" \
   --data-binary @- http://192.168.1.2:8053/push/wan
 ```
 
 - **The web server must listen where the script can reach it**, as for a router's [dyndns2 updates](sources.md#a-routers-updates).
 - **Set `lifetime` a little longer than the interval.** Addresses the script stops sending then go away, and the source shows as failing in the report, as a failing command did.
-- **The script prints the same as before**: the addresses, one per line. A line that isn't an address rejects the update, as it made a command's run fail; empty output removes the addresses.
+- **The script's output is the same as before**: the addresses, one per line. A line that isn't an address rejects the update, as it failed a command's run; empty output removes the addresses.
 
 ## Upgrading to 0.32
 
-ipv6ddns 0.32 is a rewrite in Rust. It does what 0.31 does, but its configuration uses different words: 0.32 can't read a 0.31 configuration, nor the files 0.31 kept in its state folder. Rewrite the configuration before you upgrade, following this page.
+ipv6ddns 0.32 is a rewrite in Rust. It does what 0.31 does, but its configuration is written differently: 0.32 can't read a 0.31 configuration, nor the files 0.31 kept in its state folder. Rewrite the configuration before you upgrade, following this page.
 
 `ipv6ddns --check --config new.yaml` reads a configuration and reports what is wrong with it, without starting. Run it with 0.32 while 0.31 is still running: each problem says where it is and what to write instead.
 
@@ -69,7 +70,7 @@ One-time changes:
 
 #### Credentials are zones
 
-A credential was a zone at a provider, and is now called a zone. The provider's settings are the zone's own keys, with no `settings:` level:
+`credentials` are now `zones`. The provider's settings are the zone's own keys, with no `settings:` level:
 
 <!-- part -->
 ```yaml
@@ -212,8 +213,10 @@ A web server's `allow` is now its listener's `allow`.
 | a permission of `challenges`: `credential` | `zone` |
 | a blocklist's `interval` | `every` |
 
-- **A DHCP server's names** are still kept in `state_dir`, but in a file with a different name and format, `names-<key>,<zone>.json`. 0.31's file isn't read, so after the upgrade the names come back when the server sends them again. A name now lasts one lease after the server last sent it, three times its TTL, unless the server removes it first; 0.31 kept it until the server removed it. Kea only sends a name again at renewal with `"ddns-update-on-renew": true`, and ISC dhcpd only with `update-optimization false;`: set it, or names disappear mid-lease. See [names from your DHCP server](guides/dhcp-server-names.md#how-names-are-kept).
-- **The challenge values a key added** are kept in a file with a different name and format, `challenges-<resolver>,<key>,<zone>,<hash>.json`. 0.31's file isn't read, and is removed on the first start: a challenge a client left behind under 0.31 stays at the provider until you remove it. A challenge no longer replaces all of the name's TXT records, as in 0.31: each value is added to, or removed from, what the provider has, so values from other writers of the name stay.
+- **A DHCP server's names** are kept in a new file, `names-<key>,<zone>.json`. 0.31's file isn't read, so after the upgrade the names come back when the server sends them again.
+- **A DHCP server's name now expires**: it lasts three times its TTL (one lease) after the server last sent it, unless the server removes it first; 0.31 kept it until the server removed it. Kea sends a name again at renewal only with `"ddns-update-on-renew": true`, and ISC dhcpd only with `update-optimization false;`: set it, or names disappear mid-lease. See [names from your DHCP server](guides/dhcp-server-names.md#how-names-are-kept).
+- **The challenge values a key added** are kept in a new file, `challenges-<resolver>,<key>,<zone>,<hash>.json`. 0.31's file isn't read, and is removed on the first start: a challenge a client left behind under 0.31 stays at the provider until you remove it.
+- **A challenge no longer replaces all of the name's TXT records**, as in 0.31: each value is added or removed on its own, so other writers' values stay.
 - **The blocklist copies** are now named after a hash of their `url`: the first start after the upgrade downloads each list again, and removes the old copies.
 
 #### Certificates

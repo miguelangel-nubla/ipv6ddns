@@ -19,12 +19,12 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 - [Configuration](configuration.md): the file's structure, its parts, secrets and validation.
 - [Discovery](discovery.md): how hosts are found over IPv6 and IPv4, the hosts' names, the IPv6 networks and their routers, the plugins that read your routers, interfaces, and lifetimes.
 - [Filtering](filtering.md): which addresses of which hosts a name gets.
-- [Names by the hosts' names](hostnames.md): a name for every host, from the name the host gives itself, with `{hostname}`, `{n}` and `{mac}`.
+- [Names from host names](hostnames.md): a name for every host, from the name the host gives itself, with `{hostname}`, `{n}` and `{mac}`.
 - [Sources](sources.md): addresses without a MAC, such as the network's public IPv4.
 - [Alerts](alerts.md): alarms for rogue routers and DHCP servers, spoofed addresses and address conflicts, sent to Apprise or a webhook.
-- [Listeners](listeners.md): the addresses and ports where the resolver, the web server and Home Assistant's device answer.
+- [Listeners](listeners.md): the addresses and ports where the resolver, the web server and Home Assistant's device answer, and which clients they answer (`allow`).
 - [Certificates](certificates.md): the certificates of the encrypted listeners, from your files or from Let's Encrypt.
-- [The resolver](resolver.md): ipv6ddns as the LAN's DNS server, with its upstream servers, reverse names and cache.
+- [The resolver](resolver.md): ipv6ddns as the LAN's DNS server: how it answers, upstream and forwarded domains, reverse names and the cache.
 - [Local zones](local-zones.md): the resolver's zones, records you write, and dynamic updates.
 - [Encrypted DNS](dns-encryption.md): DNS over TLS, HTTPS and QUIC, upstream and for the clients.
 - [Blocking](blocking.md): blocking ads, trackers and malware from lists.
