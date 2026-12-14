@@ -37,6 +37,7 @@ nav = [
     "hostnames.md",
     "sources.md",
     "resolver.md",
+    "alerts.md",
   ] },
   { "Platforms" = [
     "mikrotik.md",
