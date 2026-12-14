@@ -46,7 +46,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -509,6 +508,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "caps"
+version = "0.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd1ddba47aba30b6a889298ad0109c3b8dcb0e8fc993b459daa7067d46f865e0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "cbc"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -663,7 +671,7 @@ dependencies = [
 
 [[package]]
 name = "config"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "base64 0.23.1",
  "discovery",
@@ -678,6 +686,7 @@ dependencies = [
  "serde_path_to_error",
  "sources",
  "tokio",
+ "url",
  "values",
 ]
 
@@ -954,7 +963,7 @@ dependencies = [
 
 [[package]]
 name = "discovery"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "etherparse",
  "futures",
@@ -968,6 +977,8 @@ dependencies = [
  "nix 0.32.0",
  "quick-xml",
  "rtnetlink",
+ "serde",
+ "serde_json",
  "socket2",
  "tokio",
  "tokio-util",
@@ -1133,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "esphome"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "base64 0.23.1",
  "prost",
@@ -1788,10 +1799,11 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "ipv6ddns"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "caps",
  "clap",
  "config",
  "crossterm",
@@ -2538,7 +2550,7 @@ dependencies = [
 
 [[package]]
 name = "plugins"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "async-trait",
  "discovery",
@@ -2662,7 +2674,7 @@ dependencies = [
 
 [[package]]
 name = "providers"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "async-trait",
  "aws-credential-types",
@@ -2929,7 +2941,7 @@ dependencies = [
 
 [[package]]
 name = "resolver"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "hickory-proto",
 ]
@@ -2966,7 +2978,7 @@ checksum = "323c417e1d9665a65b263ec744ba09030cfb277e9daa0b018a4ab62e57bc8189"
 
 [[package]]
 name = "routers"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "rcgen",
  "reqwest",
@@ -3612,11 +3624,10 @@ dependencies = [
 
 [[package]]
 name = "sources"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "async-trait",
  "hickory-proto",
- "nix 0.32.0",
  "reqwest",
  "routers",
  "rustls",
@@ -4127,7 +4138,7 @@ checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
 name = "values"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "schemars",
  "serde",
@@ -4531,7 +4542,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.34.1"
+version = "0.35.0"
 dependencies = [
  "clap",
  "clap_mangen",

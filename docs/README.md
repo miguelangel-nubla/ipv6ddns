@@ -6,9 +6,11 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 
 ## Getting started
 
+- [Quick start](quick-start.md): one server's name, at Cloudflare and on the LAN, in one configuration.
+- [Features](features.md): everything ipv6ddns does, each with a link to where it is told.
 - [Installation and running](installation.md): binaries, Docker, what discovery needs, flags, the web report, health and metrics, several instances at once.
-- [Upgrading to 0.32](migration.md): the rewrite's configuration, key by key, for a configuration of 0.31.
-- [Guides](guides/README.md): complete common setups, such as [every machine on the network by name](guides/network-wide-names.md) and [a public name for any device, over IPv6](guides/public-ipv6-names.md). With [AdGuard Home](guides/adguard-home.md) or [Pi-hole](guides/pi-hole.md), ipv6ddns writes the names into the one you already run.
+- [Upgrading](migration.md): what to change when you update, newest version first, with the configuration of 0.31 key by key in 0.32's words.
+- [Guides](guides/README.md): complete common setups, such as [every machine on the network by name](guides/network-wide-names.md) and [a public name for any device, over IPv6](guides/public-ipv6-names.md). With [your router's DNS](guides/router-dns.md), [AdGuard Home](guides/adguard-home.md) or [Pi-hole](guides/pi-hole.md), ipv6ddns writes the names into the one you already run.
 - [Guides for the Home Assistant app](guides/home-assistant/README.md): what changes in each guide when ipv6ddns runs as the app.
 
 ## Configuring
@@ -18,6 +20,7 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 - [Filtering](filtering.md): which addresses of which hosts a name gets.
 - [Names by the hosts' names](hostnames.md): a name for every host, from what the host calls itself, with `{hostname}`, `{n}` and `{mac}`.
 - [Sources](sources.md): addresses without a MAC, such as the network's public IPv4.
+- [Alerts](alerts.md): alarms of rogue routers and DHCP servers, spoofed addresses and address conflicts, sent to Apprise or a webhook.
 - [The resolver](resolver.md): ipv6ddns as the LAN's DNS server, with its zones, records, reverse names, cache and upstream servers.
 
 ## Home Assistant

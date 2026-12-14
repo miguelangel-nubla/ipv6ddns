@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/reference/config.schema.json",
+  "$id": "https://ipv6ddns.com/reference/config.schema.json",
   "title": "ipv6ddns",
   "description": "The configuration of ipv6ddns.",
   "type": "object",
@@ -57,12 +57,15 @@
                 ]
               },
               "identity_file": {
-                "description": "The file of a private key of the user, tried before the password.",
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
+                "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/KeyFile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "host_key": {
                 "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
@@ -130,12 +133,15 @@
                 ]
               },
               "identity_file": {
-                "description": "The file of a private key of the user, tried before the password.",
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
+                "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/KeyFile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "host_key": {
                 "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
@@ -373,6 +379,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remember": {
+                "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+                "type": "boolean",
+                "default": false
               }
             },
             "additionalProperties": false,
@@ -411,6 +422,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remember": {
+                "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+                "type": "boolean",
+                "default": false
               }
             },
             "additionalProperties": false,
@@ -419,53 +435,15 @@
             ]
           },
           {
-            "title": "command",
-            "description": "The addresses a program prints, one on each line. What it printed stays while it fails,\nhowever long.",
-            "type": "object",
-            "properties": {
-              "type": {
-                "const": "command"
-              },
-              "command": {
-                "description": "The program that prints the addresses, one on each line. It is run as it is, with no\nshell, in the folder of the configuration.",
-                "type": "string"
-              },
-              "args": {
-                "description": "Its arguments, each as the program gets it.",
-                "type": "array",
-                "items": {
-                  "type": "string"
-                },
-                "default": []
-              },
-              "every": {
-                "description": "How often it is run. Default: 5m.",
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/Duration"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ]
-              }
-            },
-            "additionalProperties": false,
-            "required": [
-              "type",
-              "command"
-            ]
-          },
-          {
             "title": "push",
-            "description": "The addresses a router sends, as it would to a DynDNS service, to the web server's\n`/nic/update`, or by a dynamic update of a resolver: the name it sends is the source's.",
+            "description": "The addresses a router sends, as it would to a DynDNS service, to the web server's\n`/nic/update`, a script puts at `/push/<source>`, or a dynamic update of a resolver sends:\nthe name it sends is the source's.",
             "type": "object",
             "properties": {
               "type": {
                 "const": "push"
               },
               "password": {
-                "description": "What the router sends as its password: the name it sends is the source's. Without it,\nthe source takes the updates of a key alone, and none at the web server.",
+                "description": "What the router sends as its password, or a script as its token: the name it sends is\nthe source's. Without it, the source takes the updates of a key alone, and none at the\nweb server.",
                 "anyOf": [
                   {
                     "$ref": "#/$defs/Secret"
@@ -511,6 +489,11 @@
                   "null"
                 ],
                 "default": null
+              },
+              "remember": {
+                "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+                "type": "boolean",
+                "default": false
               }
             },
             "additionalProperties": false,
@@ -556,6 +539,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "url": {
                 "description": "Where its web interface is, as `http://192.168.1.2:3000`.",
@@ -630,6 +618,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "token": {
                 "description": "An API token that can edit the zone's DNS: *My Profile*, *API Tokens*, with the template\n*Edit zone DNS*.",
                 "$ref": "#/$defs/Secret"
@@ -692,6 +685,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "token": {
                 "description": "A token of the account, that can write the domain's records.",
                 "$ref": "#/$defs/Secret"
@@ -748,6 +746,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "token": {
                 "description": "A personal access token that can write: *API*, *Tokens*, with the scope of the\ndomains.",
@@ -806,6 +809,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "token": {
                 "description": "The token of the account, as its page shows it.",
                 "$ref": "#/$defs/Secret"
@@ -846,6 +854,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "token": {
                 "description": "A personal access token that can manage the domain's technical configuration.",
@@ -903,6 +916,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "url": {
                 "description": "Where Gravity is, as `http://192.168.1.2:8008`.",
@@ -974,6 +992,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "token": {
                 "description": "A token of the project that has the zone, that can read and write.",
                 "$ref": "#/$defs/Secret"
@@ -1030,6 +1053,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "address": {
                 "description": "The router: a name or an address, with a port or without. The API's port is 8728, or\n8729 with TLS.",
@@ -1111,6 +1139,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "address": {
                 "description": "The router: a name or an address, with a port or without, as `192.168.1.1`.",
                 "type": "string"
@@ -1131,12 +1164,15 @@
                 ]
               },
               "identity_file": {
-                "description": "The file of a private key of the user, tried before the password.",
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
+                "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/KeyFile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "host_key": {
                 "description": "The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
@@ -1188,6 +1224,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "url": {
                 "description": "Where its web interface is, as `https://192.168.1.1`.",
@@ -1264,6 +1305,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "endpoint": {
                 "description": "Which OVH: `ovh-eu`, `ovh-ca` or `ovh-us`, or the URL of an API. `ovh-eu` without it.",
                 "type": [
@@ -1339,6 +1385,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "url": {
                 "description": "Where its web interface is, as `https://192.168.1.1`.",
                 "type": "string"
@@ -1397,6 +1448,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "url": {
                 "description": "Where its web interface is, as `http://192.168.1.2`.",
@@ -1463,6 +1519,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "api_key": {
                 "description": "The API key of the account, as `pk1_...`.",
                 "$ref": "#/$defs/Secret"
@@ -1524,6 +1585,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "server": {
                 "description": "The zone's primary server: a name or an address, with a port or without, as\n`192.168.1.2` or `ns1.example.com:5353`.",
@@ -1609,6 +1675,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "access_key_id": {
                 "description": "The access key of a user that may read the zone and change its records.",
                 "type": "string"
@@ -1679,6 +1750,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "url": {
                 "description": "Where the server's web console is, as `http://192.168.1.2:5380`.",
                 "type": "string"
@@ -1748,6 +1824,11 @@
                     "type": "null"
                   }
                 ]
+              },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
               },
               "url": {
                 "description": "The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`.",
@@ -1852,6 +1933,11 @@
                   }
                 ]
               },
+              "remove_orphans": {
+                "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+                "type": "boolean",
+                "default": false
+              },
               "zone": {
                 "description": "The zone the names are of, as `corp.example.com`.",
                 "$ref": "#/$defs/Name"
@@ -1884,12 +1970,15 @@
                 ]
               },
               "identity_file": {
-                "description": "The file of a private key of the user, tried before the password.",
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "default": null
+                "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute.",
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/KeyFile"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               },
               "host_key": {
                 "description": "The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host\nthat shows none with it. Without it any host is believed, and the log tells the\nfingerprint to write here.",
@@ -2007,15 +2096,19 @@
     },
     "web": {
       "$ref": "#/$defs/WebSection",
-      "description": "The web server: the report, /status.json, /metrics, and /nic/update for the push sources."
+      "description": "The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources."
     },
     "homeassistant": {
       "$ref": "#/$defs/HomeAssistantSection",
       "description": "Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems."
     },
+    "alerts": {
+      "$ref": "#/$defs/AlertsSection",
+      "description": "The guard of the network, which the discovery runs: alarms of a rogue router advertisement, a rogue DHCP server, an address answered for from a MAC that isn't its own, as ARP and NDP spoofing do, and two hosts that claim one address. What it allows, and where its alarms are sent besides the log, the report and Home Assistant."
+    },
     "state_dir": {
       "type": "string",
-      "description": "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: the configuration's folder."
+      "description": "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as: it must be private, of mode 700, or empty, and hold no file root reads at the start, as the configuration."
     }
   },
   "$defs": {
@@ -2116,6 +2209,11 @@
         "solicit": {
           "$ref": "#/$defs/SolicitSection",
           "description": "Asking for addresses that no traffic shows."
+        },
+        "remember": {
+          "type": "boolean",
+          "description": "Whether the hosts found are kept in `discovery.json` of `state_dir`, so that a restart\nfinds them again at once, each for what is left of its lifetime. Off by default: it\nwrites the file every five minutes, and at the stop.",
+          "default": false
         }
       }
     },
@@ -2185,12 +2283,15 @@
           "description": "The password of the user: not needed with `identity_file`."
         },
         "identity_file": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyFile"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "description": "The file of a private key of the user, tried before the password.",
-          "default": null
+          "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute."
         },
         "host_key": {
           "type": [
@@ -2220,6 +2321,10 @@
     },
     "Secret": {
       "description": "A secret, never shown: best as `${NAME}`, of the environment, or `${file:PATH}`, of a file.",
+      "type": "string"
+    },
+    "KeyFile": {
+      "description": "The path of a file of a private key, relative to the configuration's folder unless absolute: read once, at the start.",
       "type": "string"
     },
     "OwnAddresses": {
@@ -2404,6 +2509,11 @@
             }
           ],
           "description": "How often it is asked. Default: 5m."
+        },
+        "remember": {
+          "type": "boolean",
+          "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+          "default": false
         }
       },
       "description": "The network's public address, as a service of the web tells it: asked over each family.\nWhat it told of a family stays while it can't tell it, however long."
@@ -2435,42 +2545,14 @@
             }
           ],
           "description": "How often it is asked. Default: 5m."
+        },
+        "remember": {
+          "type": "boolean",
+          "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+          "default": false
         }
       },
       "description": "The network's public address, as a public resolver tells it: asked directly, over each\nfamily. What it told of a family stays while it can't tell it, however long."
-    },
-    "Command": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "command": {
-          "type": "string",
-          "description": "The program that prints the addresses, one on each line. It is run as it is, with no\nshell, in the folder of the configuration."
-        },
-        "args": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Its arguments, each as the program gets it.",
-          "default": []
-        },
-        "every": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/Duration"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "How often it is run. Default: 5m."
-        }
-      },
-      "required": [
-        "command"
-      ],
-      "description": "The addresses a program prints, one on each line. What it printed stays while it fails,\nhowever long."
     },
     "Settings4": {
       "type": "object",
@@ -2485,7 +2567,7 @@
               "type": "null"
             }
           ],
-          "description": "What the router sends as its password: the name it sends is the source's. Without it,\nthe source takes the updates of a key alone, and none at the web server."
+          "description": "What the router sends as its password, or a script as its token: the name it sends is\nthe source's. Without it, the source takes the updates of a key alone, and none at the\nweb server."
         },
         "lifetime": {
           "anyOf": [
@@ -2499,7 +2581,7 @@
           "description": "How long an address stays without being sent again: until the next update, without it,\nas some routers send only when the address changes."
         }
       },
-      "description": "The addresses a router sends, as it would to a DynDNS service, to the web server's\n`/nic/update`, or by a dynamic update of a resolver: the name it sends is the source's."
+      "description": "The addresses a router sends, as it would to a DynDNS service, to the web server's\n`/nic/update`, a script puts at `/push/<source>`, or a dynamic update of a resolver sends:\nthe name it sends is the source's."
     },
     "HomeAssistant": {
       "type": "object",
@@ -2516,6 +2598,11 @@
           ],
           "description": "Its attribute that has the addresses: its state, without it.",
           "default": null
+        },
+        "remember": {
+          "type": "boolean",
+          "description": "Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart\nhas it at once, before it tells it again. Off by default: the file is written when the\naddresses change.",
+          "default": false
         }
       },
       "required": [
@@ -2547,6 +2634,11 @@
             }
           ],
           "description": "How long after an update that failed it is tried again. Default: 1m."
+        },
+        "remove_orphans": {
+          "type": "boolean",
+          "description": "Whether the names this instance wrote addresses for are kept in `state_dir`, so that a\nstart removes the records of those that nothing has any more, once the discovery's\nlifetime has passed without a host having them again. Off by default. Not for a zone\nwhose names another instance of ipv6ddns keeps too: it would remove that one's records.",
+          "default": false
         }
       },
       "description": "What every zone at a provider takes, beside its provider's settings."
@@ -2890,12 +2982,15 @@
           "description": "The password of the user: not needed with `identity_file`."
         },
         "identity_file": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyFile"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "description": "The file of a private key of the user, tried before the password.",
-          "default": null
+          "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute."
         },
         "host_key": {
           "type": [
@@ -3373,12 +3468,15 @@
           "description": "The user's password: not needed with `identity_file`."
         },
         "identity_file": {
-          "type": [
-            "string",
-            "null"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KeyFile"
+            },
+            {
+              "type": "null"
+            }
           ],
-          "description": "The file of a private key of the user, tried before the password.",
-          "default": null
+          "description": "The file of a private key of the user, tried before the password: read once, at the\nstart, relative to the configuration's folder unless absolute."
         },
         "host_key": {
           "type": [
@@ -3460,13 +3558,14 @@
         "allow": {
           "anyOf": [
             {
-              "$ref": "#/$defs/OneOrMany"
+              "$ref": "#/$defs/ListenerAllow"
             },
             {
               "type": "null"
             }
           ],
-          "description": "The clients its servers answer, each a network, as `192.168.1.0/24`: the web server's,\nHome Assistant's device's and the resolver's. A resolver's own `allow` replaces it for\nDNS. Without any, every client that reaches it: `listen` says where that is."
+          "description": "The clients its servers answer: the web server's, Home Assistant's device's and the\nresolver's. Each a network, as `192.168.1.0/24`, an address, or `task:` and a task's name,\nfor the addresses it takes now. Or the clients of each server apart, by `dns`, `web` and\n`homeassistant`, one for each server that uses the listener. A resolver's own `allow`\nreplaces it for DNS. Without any, every client that reaches it: `listen` says where that\nis.",
+          "default": null
         },
         "tls": {
           "type": [
@@ -3486,6 +3585,18 @@
             }
           ],
           "description": "The name its clients ask for in the TLS handshake, which tells it from the other\nlisteners on the same address and port.",
+          "default": null
+        },
+        "announce": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Announce"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Tell the devices of the network the resolver's encrypted DNS of this listener, in router\nadvertisements, by Discovery of Network-designated Resolvers (DNR, RFC 9463): `true`,\nwith the interfaces of the listener's IPv6 addresses and its own addresses there, or\n`interfaces` and `addresses` written. Its name, protocols, ports and the path of DNS over\nHTTPS are those of its entries and its certificate. A device takes it as a router's, and\nchecks the certificate for that name: on Linux and macOS, as ipv6ddns's discovery sends\nit, with the capability CAP_NET_RAW.",
           "default": null
         }
       },
@@ -3513,6 +3624,138 @@
         }
       ]
     },
+    "ListenerAllow": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Clients"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "dns": {
+              "description": "The clients the resolver answers on the listener, DNS over HTTPS included. Written when a resolver uses the listener and has no `allow` of its own.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/Clients"
+                }
+              ]
+            },
+            "web": {
+              "description": "The clients the web server answers on the listener. Written when the web server uses it.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/Clients"
+                }
+              ]
+            },
+            "homeassistant": {
+              "description": "The clients Home Assistant's device answers on the listener. Written when the device uses it.",
+              "allOf": [
+                {
+                  "$ref": "#/$defs/Clients"
+                }
+              ]
+            }
+          },
+          "minProperties": 1,
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Clients": {
+      "anyOf": [
+        {
+          "anyOf": [
+            {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "task": {
+                  "type": "string",
+                  "description": "A task, one of `tasks`: the addresses it takes now, of its hosts and its sources. While it takes none, as after a start until the discovery finds its hosts, it admits no one."
+                }
+              },
+              "required": [
+                "task"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": [
+                  "string",
+                  "number"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "task": {
+                    "type": "string",
+                    "description": "A task, one of `tasks`: the addresses it takes now, of its hosts and its sources. While it takes none, as after a start until the discovery finds its hosts, it admits no one."
+                  }
+                },
+                "required": [
+                  "task"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "Announce": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "interfaces": {
+              "description": "The interfaces it is told on, by name, each one discovery runs on. Without them, each interface where the listener has an IPv6 address.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            },
+            "addresses": {
+              "description": "The IPv6 addresses told, where the clients reach the resolver, as an address several machines share. Without them, the listener's own on each interface: its ULA, or else its global one, never a temporary or link-local one.",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
     "ResolverSection": {
       "type": "object",
       "additionalProperties": false,
@@ -3528,13 +3771,13 @@
         "allow": {
           "anyOf": [
             {
-              "$ref": "#/$defs/OneOrMany"
+              "$ref": "#/$defs/Clients"
             },
             {
               "type": "null"
             }
           ],
-          "description": "The clients it answers with DNS, on all its listeners, each a network, as\n`192.168.1.0/24`: without it, each listener's. It replaces theirs, wider or narrower; the\nweb server keeps the listener's."
+          "description": "The clients it answers with DNS, on all its listeners: each a network, as\n`192.168.1.0/24`, an address, or `task:` and a task's name, for the addresses it takes\nnow. Without it, each listener's. It replaces theirs, wider or narrower; the web server\nkeeps the listener's."
         },
         "upstream": {
           "anyOf": [
@@ -3794,13 +4037,13 @@
         "allow": {
           "anyOf": [
             {
-              "$ref": "#/$defs/OneOrMany"
+              "$ref": "#/$defs/Clients"
             },
             {
               "type": "null"
             }
           ],
-          "description": "Where the keys may be used from, each a network: a key's own replaces it. Without\neither, the clients the resolver answers. It may be wider than those: a client outside\nthem can use a key, and is refused every other query."
+          "description": "Where the keys may be used from, each a network, an address, or `task:` and a task's\nname: a key's own replaces it. Without either, the clients the resolver answers. It may\nbe wider than those: a client outside them can use a key, and is refused every other\nquery."
         },
         "keys": {
           "type": "object",
@@ -3823,13 +4066,13 @@
         "allow": {
           "anyOf": [
             {
-              "$ref": "#/$defs/OneOrMany"
+              "$ref": "#/$defs/Clients"
             },
             {
               "type": "null"
             }
           ],
-          "description": "Where it may be used from, each a network, wider or narrower than that of `updates`:\nwithout it, that of `updates`."
+          "description": "Where it may be used from, each a network, an address, or `task:` and a task's name,\nwider or narrower than that of `updates`: without it, that of `updates`."
         },
         "permissions": {
           "type": "array",
@@ -4068,12 +4311,9 @@
               "$ref": "#/$defs/NameOfTask"
             }
           },
-          "description": "The names that get them, by zone."
+          "description": "The names that get them, by zone. A task that an `allow` names may have none: it then\nonly says whose addresses those are."
         }
-      },
-      "required": [
-        "names"
-      ]
+      }
     },
     "Filter": {
       "type": "object",
@@ -4558,6 +4798,63 @@
           "default": null
         }
       }
+    },
+    "AlertsSection": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the guard runs. On by default, wherever the discovery runs.",
+          "default": null
+        },
+        "notify": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Secret"
+          },
+          "description": "Where each alarm is sent, as it begins and as it ends, besides the log, the report,\n`/status.json`, the metrics and Home Assistant's device. Each a URL: `apprise://` or\n`apprises://`, of an Apprise API server, which sends it on to any of its services, as\n`apprises://apprise.example.com/KEY?tags=security`; or `https://` and `http://`, where\nit is posted as JSON."
+        },
+        "routers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The routers that may advertise themselves, each a MAC or the address they advertise\nfrom, as `fe80::1`. Without them, those heard in the guard's first 10 minutes, which it\nasks for at once.",
+          "default": []
+        },
+        "dhcp_servers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The DHCP servers that may answer, each a MAC or the server's address, as `192.168.1.1`.\nWithout them, those heard in the guard's first 10 minutes.",
+          "default": []
+        },
+        "protected": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The addresses no other MAC may answer for, besides each router's: each an address, and\nthe MACs that may have it after it, as `192.168.1.1 00:00:5e:00:01:01`. Without MACs,\nthe first it is seen at. A VRRP group's virtual MACs may have any of them.",
+          "default": []
+        },
+        "quiet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Duration"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How long an alarm lasts without another of it. Default: 1h."
+        }
+      },
+      "description": "The guard's settings, as they are written."
     }
   }
 }

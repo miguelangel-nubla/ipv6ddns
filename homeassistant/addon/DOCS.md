@@ -7,12 +7,22 @@ a new public IPv4 for the network. It finds the hosts on the network. It then
 keeps their names at your DNS provider or your router, or answers them itself
 as the LAN's DNS server.
 
+All of its documentation is at [ipv6ddns.com](https://ipv6ddns.com).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/images/architecture-dark.svg">
   <img src="https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/images/architecture-light.svg" alt="ipv6ddns, a single instance anywhere on the LAN, finds the devices on your network, such as a server, a camera, a laptop or a printer, with no software on them, and keeps a DNS name pointing at each: at your DNS provider, in your router, or in its own DNS server. When a device's address changes, its name follows: server.mydomain.com has its AAAA record move from 2001:db8:1::a to 2001:db8:2::a, and its A record from 203.0.113.7 to 203.0.113.9; and a name on the LAN too: printer.mydomain.com keeps its AAAA record, of the ULA address fd12:3456:789a::20, and has its A record move from 192.168.1.20 to 192.168.1.35.">
 </picture>
 
 Home Assistant used to call apps add-ons. This is the same thing.
+
+**Already running ipv6ddns?** You don't need the app. If ipv6ddns runs
+anywhere else on your network, such as in Docker, on a NAS or router, or as a
+plain binary, add a `homeassistant` block to its `config.yaml`. Home Assistant
+then adds it as a device of the ESPHome integration, which every Home
+Assistant already has, so there's nothing to install. See the
+[integration](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/home-assistant-integration.md).
+Use the app only to run ipv6ddns on the Home Assistant machine itself.
 
 ## Installation
 
@@ -56,14 +66,12 @@ web:
     - app
 ```
 
-## Upgrading from 0.31
+## Upgrading
 
-Version 0.32 is a rewrite, and doesn't read a configuration of 0.31: the app
-doesn't start with one, and its log says what is wrong. Write `config.yaml`
-again before you update the app, with
-[upgrading to 0.32](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/migration.md)
-beside you, or remove it, and the app writes the starting one at its next
-start. Home Assistant then finds a new device: add it, and remove the old one.
+Before you update the app, read
+[upgrading](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/migration.md)
+for what to change, newest version first. From 0.31, the app doesn't start
+until `config.yaml` is written again, or removed for the starting one.
 
 ## Publishing Home Assistant itself
 
@@ -141,8 +149,8 @@ The starting configuration makes ipv6ddns a device of Home Assistant's ESPHome
 integration, with `key_provisioning: true`. Home Assistant finds the device
 under *Settings → Devices & services → Discovered*. When you add it, Home
 Assistant makes its encryption key and gives the key to the device, as it does
-for ESPHome devices. The app keeps the key in `homeassistant.state` in its
-folder, where it survives restarts and updates.
+for ESPHome devices. The app keeps the key in `homeassistant.state`, in the
+folder `state` of its folder, where it survives restarts and updates.
 
 The device shows each name's addresses, its last update and any problem with
 the update. It also shows the number of hosts discovered, and has a button to
@@ -199,6 +207,11 @@ certificates:
     certificate: /ssl/fullchain.pem
     key: /ssl/privkey.pem
 ```
+
+The app reads the two files as its user, uid 65532, as it reads them again
+when they are renewed: see
+[what it runs as](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/installation.md#what-it-runs-as).
+A key readable by root alone stops its start, and the log says which file.
 
 The certificate must be for the name the clients use, such as
 `dns.lan.example.com`: ask the Let's Encrypt app for it with its DNS

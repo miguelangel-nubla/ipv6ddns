@@ -5,7 +5,7 @@ The configuration is a single file, in YAML, which you pass with `--config`. JSO
 - Every key is in the [configuration reference](reference/configuration.md).
 - The [example configuration](../packaging/example.config.yaml) shows every part in use.
 - The [guides](guides/README.md) have complete setups to start from.
-- Coming from 0.31: [upgrading to 0.32](migration.md) says what each key is now.
+- Updating from an earlier version: [upgrading](migration.md) says what each key is now.
 
 `ipv6ddns --check --config FILE` reads a configuration and says what is wrong with it, without starting.
 
@@ -47,6 +47,7 @@ discovery:      # how hosts are found: IPv6, and IPv4 when asked
 - **A zone** is a DNS zone at a provider, with the provider's keys beside `provider`. Each provider's keys are in the [providers reference](reference/providers.md). A zone also has two timings:
   - `debounce` is a short wait that gathers several changes into one update.
   - `retry` is how long to wait after a failed update. Until then, ipv6ddns leaves the provider alone. Addresses that change in the meantime are sent with the retry, not before it.
+  - `remove_orphans`, off by default, removes at a start the records of names it wrote before that nothing has any more: see [when a host leaves](hostnames.md#when-a-host-leaves).
   - After an update, ipv6ddns reads the name's records back from the provider. Records other than those it wrote make the update a failed one, whose error says what the provider has, as `after the update, the provider has 2001:db8::1, 2001:db8::2 for nas.example.com AAAA, not 2001:db8::1`, and the retry runs it again. So a provider that answers a change as made and doesn't make it shows up. Duck DNS has no way to read a name but the answer of an update, which is checked in its place, and its TXT record is not read back.
 - **Sources** and **discovery** are where the addresses come from.
 - **A resolver**, under `resolvers`, is ipv6ddns's own DNS server for the clients on the network. It answers the zones of the provider `resolver`: see the [resolver](resolver.md).
@@ -76,6 +77,9 @@ ipv6ddns writes a few files of its own, and reads them back at start, so that a 
 | What | File |
 |---|---|
 | The addresses a [push source](sources.md#a-routers-updates) was sent last | `push-<source>.json` |
+| The hosts the discovery found, with [`discovery.remember`](discovery.md#after-a-start) | `discovery.json` |
+| The addresses an `http`, `dns` or `homeassistant` [source](sources.md#runs) told last, with its `remember` | `source-<source>.json` |
+| The names a zone wrote addresses for, with its [`remove_orphans`](hostnames.md#when-a-host-leaves) | `published-<zone>.json` |
 | The certificates of [ACME](resolver.md#a-certificate-from-lets-encrypt), their keys, the account's key, `acme-account.key`, and the directory each certificate was got from, `<certificate>.directory`, beside them | `tls/<certificate>/`, or its `certificate` and `key` |
 | The [blocklists](resolver.md#blocking), and what their servers said of them, each named after a hash of its `url` | `blocklists/<hash>.txt` and `blocklists/<hash>.json` |
 | The names a DHCP server sent a key of a resolver's [dynamic updates](guides/dhcp-server-names.md) | `names-<key>,<zone>.json` |
@@ -85,11 +89,18 @@ ipv6ddns writes a few files of its own, and reads them back at start, so that a 
 
 The addresses a key of a resolver's [dynamic updates](resolver.md) changed are kept in the push source's file, `push-<source>.json`, as a router's.
 
-The files are in the configuration's folder, unless `state_dir` gives another, relative to that folder or absolute. Give one when the configuration is read-only, as a mounted secret is:
+The files are in the folder `state`, beside the configuration, unless `state_dir` gives another, relative to the configuration's folder or absolute. ipv6ddns makes the folder at its start, readable by its owner alone. Give another when the configuration's folder is read-only, as a mounted secret's is:
 
 ```yaml
 state_dir: /var/lib/ipv6ddns
 ```
+
+- **On Linux, the folder is the user's ipv6ddns runs as.** At its start, as root, ipv6ddns makes it and what is in it that user's, unless it already is: see [what it runs as](installation.md#what-it-runs-as). A link in it is left as it is, and so is a file of more than one name, so that nothing outside the folder becomes the user's.
+- **It must not hold a file root reads at the start**: the configuration, as the configuration's own folder would, a file a [`${file:}`](#secrets) names, or an `identity_file`. The user owns what is in it, and could put another file in its place, or a link to one of root's. ipv6ddns refuses such a `state_dir`, and says which file.
+- **A folder becomes the user's only when it is private, or empty**: one of mode `0700`, as ipv6ddns, systemd's `StateDirectory` and the packages' OpenRC service make it, or a new, empty volume. A `state_dir` that is not private and has files in it, as a folder others use, is refused before anything in it changes: if it is ipv6ddns's own, `chmod 700` it. A folder of the system, as `/var` or `/etc`, is refused always.
+- **What is mounted in it**, and what can't be made the user's, is left as it is, and the log says which.
+- **Each folder above it must let the user through**: a folder above it that is closed to the user, as one of mode `0700`, stops the start, and the log says which. Open it with `chmod o+x`, which lets the user through and read nothing there.
+- **Before 0.35 the files were beside the configuration.** Where `state_dir` is not written and `state` is not there yet, ipv6ddns moves them into `state` at its start, and the log says each.
 
 The `certificate` and `key` of an ACME certificate are then relative to `state_dir` too. The files of a certificate you give, without ACME, are yours, and stay relative to the configuration's folder.
 
@@ -137,7 +148,7 @@ The configuration is checked as it loads, and every problem is told, not only th
 - a zone with a key its provider doesn't take, a plugin with a key of another plugin type, or a source with a key of another type of source, such as `addresses` in an `http` one;
 - a name of something that doesn't exist, as a task's zone or a resolver's listener.
 
-The [schema](reference/config.schema.json) is the same keys, for an editor: put `# yaml-language-server: $schema=https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/reference/config.schema.json` at the top of the file.
+The [schema](reference/config.schema.json) is the same keys, for an editor: put `# yaml-language-server: $schema=https://ipv6ddns.com/reference/config.schema.json` at the top of the file.
 
 In YAML, a key written twice in one block is an error too, instead of the last one silently winning. Typical cases are two tasks with the same name after a copy and paste, or two `zones:` blocks. A key that a merge (`<<:`) brought in, and the block then writes itself, is not written twice: the block's own wins.
 

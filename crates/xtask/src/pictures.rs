@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 /// The pictures, each with the page that shows it and how the page names its files.
 pub const PICTURES: &[(&str, &str, &str)] = &[
-    ("report", "README.md", "docs/images/"),
+    ("report", "docs/installation.md", "images/"),
     ("resolvers", "docs/resolver.md", "images/"),
 ];
 

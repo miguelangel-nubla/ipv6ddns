@@ -1,0 +1,21 @@
+// The website, served by Cloudflare Workers as static assets alone, with no script.
+// The workflow site.yaml deploys it from main, and uploads dev as a preview.
+{
+  "$schema": "https://unpkg.com/wrangler@4.173.1/config-schema.json",
+  "name": "ipv6ddns-site",
+  "compatibility_date": "2026-12-14",
+  "assets": {
+    "directory": ".build/site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "404-page"
+  },
+  "routes": [
+    {
+      "pattern": "ipv6ddns.com",
+      "custom_domain": true
+    }
+  ],
+  // The site is at ipv6ddns.com alone; dev's preview is at dev-ipv6ddns-site.<account>.workers.dev.
+  "workers_dev": false,
+  "preview_urls": true
+}

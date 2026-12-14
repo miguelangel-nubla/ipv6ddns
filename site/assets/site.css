@@ -1,0 +1,45 @@
+/* The home page's top: the name, the line under it, and the buttons. */
+.hero {
+  text-align: center;
+  padding: 1.5rem 0 1rem;
+}
+.hero h1 {
+  font-weight: 700;
+  font-size: 2.6rem;
+  margin-bottom: 0.4rem;
+  color: var(--md-default-fg-color);
+}
+.hero .hero-tagline {
+  font-size: 1.25rem;
+  line-height: 1.5;
+  max-width: 38rem;
+  margin: 0 auto 1rem;
+}
+.hero p {
+  max-width: 42rem;
+  margin-left: auto;
+  margin-right: auto;
+}
+.hero .md-button {
+  margin: 0.3rem 0.2rem;
+}
+
+/* The report's pictures and the diagrams: never wider than the page. */
+.md-typeset img {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Wide tables, as the reference's, scroll instead of squeezing. */
+.md-typeset table:not([class]) {
+  font-size: 0.72rem;
+}
+
+/* On the home page: the pictures centered, and no edit or view buttons, since it isn't
+   a page of docs/. */
+.md-typeset:has(.hero) p:has(> img) {
+  text-align: center;
+}
+.md-content:has(.hero) .md-content__button {
+  display: none;
+}

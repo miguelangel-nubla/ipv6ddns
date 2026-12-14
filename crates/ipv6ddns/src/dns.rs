@@ -116,12 +116,83 @@ const KINDS: [(Kind, &str); 7] = [
     (Kind::ServFail, "servfail"),
 ];
 
-/// The clients a socket answers.
-pub type Allow = Arc<Vec<Prefix>>;
+/// The addresses each task that an `allow` names takes now, by the task's name.
+pub type TaskAddresses = BTreeMap<String, std::collections::BTreeSet<IpAddr>>;
 
-pub fn allows(allow: &[Prefix], client: IpAddr) -> bool {
+/// The addresses of the tasks, as they change.
+pub type Admitted = tokio::sync::watch::Receiver<Arc<TaskAddresses>>;
+
+/// The clients an `allow` admits: its networks, and the addresses its tasks take at the moment
+/// of each question. A task that takes no address now admits no one.
+#[derive(Debug)]
+pub struct Clients {
+    networks: Vec<Prefix>,
+    tasks: Vec<String>,
+    admitted: Option<Admitted>,
+}
+
+impl Clients {
+    /// Those written, whose tasks' addresses `admitted` follows.
+    pub fn of(written: &config::Clients, admitted: &Admitted) -> Self {
+        Self {
+            networks: written.networks.clone(),
+            tasks: written.tasks.clone(),
+            admitted: (!written.tasks.is_empty()).then(|| admitted.clone()),
+        }
+    }
+
+    /// Every client: those of a server without an `allow`, which its `listen` alone limits.
+    pub fn everyone() -> Self {
+        vec![
+            Prefix::new(std::net::Ipv4Addr::UNSPECIFIED.into(), 0).expect("a prefix of no bits"),
+            Prefix::new(std::net::Ipv6Addr::UNSPECIFIED.into(), 0).expect("a prefix of no bits"),
+        ]
+        .into()
+    }
+}
+
+/// Of networks alone.
+impl From<Vec<Prefix>> for Clients {
+    fn from(networks: Vec<Prefix>) -> Self {
+        Self {
+            networks,
+            tasks: Vec::new(),
+            admitted: None,
+        }
+    }
+}
+
+impl FromIterator<Prefix> for Clients {
+    fn from_iter<I: IntoIterator<Item = Prefix>>(networks: I) -> Self {
+        networks.into_iter().collect::<Vec<_>>().into()
+    }
+}
+
+/// The clients a socket answers.
+pub type Allow = Arc<Clients>;
+
+/// Those written, as a server reads them: none, everyone.
+pub fn allow_of(written: Option<&config::Clients>, admitted: &Admitted) -> Option<Allow> {
+    written.map(|written| Arc::new(Clients::of(written, admitted)))
+}
+
+pub fn allows(allow: &Clients, client: IpAddr) -> bool {
     let client = client.to_canonical();
-    allow.iter().any(|network| network.contains(client))
+    if allow
+        .networks
+        .iter()
+        .any(|network| network.contains(client))
+    {
+        return true;
+    }
+    let Some(admitted) = &allow.admitted else {
+        return false;
+    };
+    let now = admitted.borrow();
+    allow.tasks.iter().any(|task| {
+        now.get(task)
+            .is_some_and(|addresses| addresses.contains(&client))
+    })
 }
 
 /// Who asks, and at which of the machine's addresses.
@@ -148,6 +219,21 @@ pub struct Encrypted {
     pub allow: Allow,
     pub certificate: Arc<crate::certs::Cert>,
     pub server_name: Option<String>,
+}
+
+/// The name a client of an encrypted entry is told to check its certificate for: the
+/// listener's own, if the certificate is for it, or else the first of the certificate that is
+/// no wildcard and no address. None, of a certificate of wildcards alone.
+pub fn designated_name(server_name: Option<&str>, certificate: &[String]) -> Option<String> {
+    server_name
+        .filter(|name| certificate.iter().any(|of| crate::certs::is_for(of, name)))
+        .map(str::to_string)
+        .or_else(|| {
+            certificate
+                .iter()
+                .find(|name| !name.starts_with("*.") && name.parse::<IpAddr>().is_err())
+                .cloned()
+        })
 }
 
 /// A name a task publishes in a resolver's zone, with the addresses it has now.
@@ -296,20 +382,7 @@ impl Runtime {
             let Some(shown) = entry.certificate.shown() else {
                 continue;
             };
-            // The listener's own name, or else the first of the certificate that is no
-            // wildcard: one of wildcards alone is not told.
-            let Some(name) = entry
-                .server_name
-                .clone()
-                .filter(|name| shown.names.iter().any(|of| crate::certs::is_for(of, name)))
-                .or_else(|| {
-                    shown
-                        .names
-                        .iter()
-                        .find(|name| !name.starts_with("*.") && name.parse::<IpAddr>().is_err())
-                        .cloned()
-                })
-            else {
+            let Some(name) = designated_name(entry.server_name.as_deref(), &shown.names) else {
                 continue;
             };
             // An address of a link would need its interface: it is never told. Of an entry
@@ -822,6 +895,41 @@ mod tests {
     use hickory_proto::rr::RecordType;
 
     use super::*;
+
+    #[test]
+    fn an_allow_of_a_task_admits_its_addresses_as_they_are_at_each_question() {
+        let written = config::Clients {
+            networks: vec!["10.0.0.0/8".parse().unwrap()],
+            tasks: vec!["laptop".into()],
+        };
+        let (tx, admitted) = tokio::sync::watch::channel(Arc::new(TaskAddresses::new()));
+        let allow = Clients::of(&written, &admitted);
+        let laptop: IpAddr = "192.168.1.9".parse().unwrap();
+        // Before the discovery found it, the task admits no one; its networks do.
+        assert!(!allows(&allow, laptop));
+        assert!(allows(&allow, "10.1.2.3".parse().unwrap()));
+        let with = |ips: &[&str]| {
+            Arc::new(TaskAddresses::from([(
+                "laptop".to_string(),
+                ips.iter().map(|ip| ip.parse().unwrap()).collect(),
+            )]))
+        };
+        tx.send_replace(with(&["192.168.1.9", "fd00::9"]));
+        assert!(allows(&allow, laptop));
+        assert!(allows(&allow, "fd00::9".parse().unwrap()));
+        // An IPv4 client of a socket of both families comes as an IPv6 address.
+        assert!(allows(&allow, "::ffff:192.168.1.9".parse().unwrap()));
+        assert!(!allows(&allow, "192.168.1.10".parse().unwrap()));
+        // An address the task no longer takes is refused at once.
+        tx.send_replace(with(&["fd00::9"]));
+        assert!(!allows(&allow, laptop));
+        // A task of no allow is nobody's: another task's addresses admit no one here.
+        tx.send_replace(Arc::new(TaskAddresses::from([(
+            "phone".to_string(),
+            [laptop].into(),
+        )])));
+        assert!(!allows(&allow, laptop));
+    }
     use crate::forward::testing::{question, serve, upstream};
 
     #[tokio::test(start_paused = true)]
@@ -1167,7 +1275,7 @@ zones:
         let runtime = runtime(server);
         let stop = CancellationToken::new();
         let (udp, tcp, at) = crate::forward::testing::udp_and_tcp().await;
-        let allow: Allow = Arc::new(vec!["127.0.0.0/8".parse().unwrap()]);
+        let allow: Allow = Arc::new(vec!["127.0.0.0/8".parse().unwrap()].into());
         tokio::spawn(serve_udp(
             udp,
             Arc::clone(&runtime),
@@ -1196,7 +1304,7 @@ zones:
         tokio::spawn(serve_udp(
             closed,
             Arc::clone(&runtime),
-            Arc::new(Vec::new()),
+            Arc::new(Vec::new().into()),
             stop.clone(),
         ));
         let answer = Forwarder::new(&[upstream(closed_at)], &[])
@@ -1218,7 +1326,7 @@ zones:
         let server = tokio::spawn(serve_udp(
             udp,
             runtime,
-            Arc::new(vec!["127.0.0.0/8".parse().unwrap()]),
+            Arc::new(vec!["127.0.0.0/8".parse().unwrap()].into()),
             stop.clone(),
         ));
         let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -1299,10 +1407,13 @@ zones:
         let wild =
             crate::certs::Cert::new("wild", &write(&folder, "wild", &["*.kids.example.com"]))
                 .unwrap();
-        let lan: Allow = Arc::new(vec![
-            "192.168.1.0/24".parse().unwrap(),
-            "fd00::/64".parse().unwrap(),
-        ]);
+        let lan: Allow = Arc::new(
+            vec![
+                "192.168.1.0/24".parse().unwrap(),
+                "fd00::/64".parse().unwrap(),
+            ]
+            .into(),
+        );
         let entry = |entry: &str,
                      protocol: Protocol,
                      at: &str,
@@ -1728,7 +1839,7 @@ zones:
             protocol: Protocol::Tls,
             at: std::net::SocketAddr::new("192.168.1.2".parse().unwrap(), port),
             every: false,
-            allow: Arc::new(vec!["192.168.1.0/24".parse().unwrap()]),
+            allow: Arc::new(vec!["192.168.1.0/24".parse().unwrap()].into()),
             certificate: Arc::clone(certificate),
             server_name: server_name.map(str::to_string),
         };

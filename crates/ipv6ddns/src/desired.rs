@@ -164,6 +164,41 @@ fn build(
     desired
 }
 
+/// The tasks some `allow` names, each once.
+pub fn admitted_tasks(config: &Config) -> BTreeSet<String> {
+    config::dns::admitted_tasks(config.listeners.values(), config.resolvers.values())
+}
+
+/// The addresses each of `tasks` takes now: those its filters match, of every host, and those
+/// of its sources. The same that the names of a task written as it is get.
+pub fn task_addresses(
+    config: &Config,
+    tasks: &BTreeSet<String>,
+    hosts: &Snapshot,
+    given: &Given,
+) -> crate::dns::TaskAddresses {
+    tasks
+        .iter()
+        .filter_map(|name| Some((name, config.tasks.get(name)?)))
+        .map(|(name, task)| {
+            let addresses = hosts
+                .hosts
+                .values()
+                .flat_map(|host| matched(task, host, hosts, given))
+                .chain(
+                    task.sources
+                        .iter()
+                        .filter_map(|source| given.addresses.get(source))
+                        .flatten()
+                        .copied(),
+                )
+                .map(|ip| ip.to_canonical())
+                .collect();
+            (name.clone(), addresses)
+        })
+        .collect()
+}
+
 /// The addresses of the host that any filter of the task matches.
 fn matched(task: &Task, host: &Host, hosts: &Snapshot, given: &Given) -> BTreeSet<IpAddr> {
     host.addresses
@@ -913,6 +948,42 @@ tasks:
             desired(&config(), &hosts(&seen, &[(0x01, "a")]), &Given::default()),
             desired(&config(), &hosts(&seen, &[(0x01, "a")]), &Given::default())
         );
+    }
+
+    #[test]
+    fn a_task_an_allow_names_admits_the_addresses_its_names_get() {
+        let text = format!(
+            "{WITH_SOURCES}listeners:\n  lan:\n    listen: dns://127.0.0.1\nresolvers:\n  lan:\n    listeners: [lan]\n    upstream: 127.0.0.1:1\n    allow:\n      - 10.0.0.0/8\n      - task: web\n      - task: only\n"
+        );
+        let config = config::load(&text, &Sources::none()).unwrap();
+        let tasks = admitted_tasks(&config);
+        assert_eq!(tasks.iter().collect::<Vec<_>>(), ["only", "web"]);
+        let seen = hosts(
+            &[(0x55, "2001:db8::55"), (0x66, "2001:db8::66")],
+            &[(0x55, "nas")],
+        );
+        let mut given = Given::default();
+        given
+            .addresses
+            .insert("wan".into(), ["203.0.113.5".parse().unwrap()].into());
+        let admitted = task_addresses(&config, &tasks, &seen, &given);
+        let of = |task: &str| -> Vec<String> {
+            admitted[task].iter().map(ToString::to_string).collect()
+        };
+        // The host its filter takes, and its source: the addresses the name www gets.
+        assert_eq!(of("web"), ["203.0.113.5", "2001:db8::55"]);
+        assert_eq!(
+            desired(&config, &seen, &given).zones["public"]["www"]
+                .addresses
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            of("web")
+        );
+        // A source that told nothing yet gives nothing: the task admits no one by it.
+        assert_eq!(of("only"), ["203.0.113.5"]);
+        let nothing = task_addresses(&config, &tasks, &hosts(&[], &[]), &Given::default());
+        assert!(nothing.values().all(BTreeSet::is_empty), "{nothing:?}");
     }
 
     #[test]

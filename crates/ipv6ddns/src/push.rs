@@ -1,5 +1,5 @@
-//! What a router sends to `/nic/update`, as to a DynDNS service of the dyndns2 protocol: the
-//! addresses of a push source.
+//! What a router sends to `/nic/update`, as to a DynDNS service of the dyndns2 protocol, and
+//! what a script puts at `/push/<source>`: the addresses of a push source.
 //!
 //! - `hostname` names the source, or several, with commas between.
 //! - `myip` has the addresses, with commas between, and `myipv6` IPv6 ones, as some routers
@@ -12,6 +12,7 @@
 //! with dyndns2's word and an HTTP status that is not 200, for the routers that read the
 //! status alone.
 
+use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
@@ -210,6 +211,132 @@ pub fn update(
         status: 200,
         body: format!("{}\n", lines.join("\n")),
     }
+}
+
+/// Where a script or a program puts the whole of a push source's addresses: `/push/<source>`.
+pub const PUT_PREFIX: &str = "/push/";
+
+/// Which addresses an update of [`put`] replaces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    /// Both: the addresses sent are all the source has.
+    Both,
+    V4,
+    V6,
+}
+
+impl Family {
+    /// Of `?family=`: none is both.
+    pub fn of_query(query: Option<&str>) -> Result<Self, String> {
+        let mut family = Self::Both;
+        for (key, value) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
+            family = match (key.as_ref(), value.as_ref()) {
+                ("family", "4") => Self::V4,
+                ("family", "6") => Self::V6,
+                ("family", other) => {
+                    return Err(format!("family={other:?}: it is 4 or 6, or none for both"));
+                }
+                (other, _) => {
+                    return Err(format!(
+                        "{other}: it is no parameter here: family is the only one"
+                    ));
+                }
+            };
+        }
+        Ok(family)
+    }
+
+    fn holds(self, ip: &IpAddr) -> bool {
+        match self {
+            Self::Both => true,
+            Self::V4 => ip.is_ipv4(),
+            Self::V6 => ip.is_ipv6(),
+        }
+    }
+}
+
+/// Puts a push source's addresses, as a script sends them with `curl -X PUT`: `body` has them
+/// one per line, and replaces all those of `family` the source has; an empty one, or a DELETE,
+/// takes them away. `token` is the password, of a Bearer or a Basic authorization: never of the
+/// URL, which logs keep. The answer is JSON. A body with a line that is no address changes
+/// nothing: a script that fails halfway takes away nothing it didn't mean to.
+pub fn put(
+    pushes: &IndexMap<String, Arc<Push>>,
+    name: &str,
+    body: &str,
+    token: Option<&str>,
+    family: Family,
+    from: IpAddr,
+) -> Reply {
+    let json = |status: u16, value: serde_json::Value| Reply {
+        status,
+        body: format!("{value}\n"),
+    };
+    let fail = |status: u16, why: String| {
+        warn!(%from, "{PUT_PREFIX}{name}: {why}");
+        json(status, serde_json::json!({ "error": why }))
+    };
+    // Said before the password is checked: the sources' names are on the report anyway.
+    let Some(push) = pushes.get(name) else {
+        return fail(
+            404,
+            format!(
+                "{name:?} is no push source: the path is {PUT_PREFIX}<source>, of a source of type push"
+            ),
+        );
+    };
+    if !token.is_some_and(|token| push.accepts(token)) {
+        return fail(
+            401,
+            format!(
+                "the source {name} takes the updates of its password alone, as a Bearer token or HTTP basic"
+            ),
+        );
+    }
+    let mut addresses = BTreeSet::new();
+    for (number, line) in body.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(ip) = line.parse::<IpAddr>().map(|ip| ip.to_canonical()) else {
+            return fail(
+                400,
+                format!(
+                    "line {}, {line:?}, is not an address: write one address on each line, and nothing else",
+                    number + 1
+                ),
+            );
+        };
+        if !family.holds(&ip) {
+            return fail(
+                400,
+                format!(
+                    "line {}, {ip}, is not of the family the update replaces",
+                    number + 1
+                ),
+            );
+        }
+        addresses.insert(ip);
+    }
+    let changed = push.change(|now| {
+        let mut after: BTreeSet<IpAddr> =
+            now.iter().filter(|ip| !family.holds(ip)).copied().collect();
+        after.extend(addresses.iter().copied());
+        Ok::<_, std::convert::Infallible>((after, addresses.clone()))
+    });
+    let changed = match changed {
+        Ok(changed) => changed,
+        Err(never) => match never {},
+    };
+    let now: Vec<String> = push.addresses().iter().map(ToString::to_string).collect();
+    if changed {
+        info!(source = %name, %from, "source {name}: put {}", if now.is_empty() { "no address".to_string() } else { now.join(", ") });
+    }
+    json(
+        200,
+        serde_json::json!({ "source": name, "changed": changed, "addresses": now }),
+    )
 }
 
 #[cfg(test)]
@@ -605,5 +732,112 @@ mod tests {
             log.contains("WARN") && log.contains("can't be kept"),
             "{log}"
         );
+    }
+
+    fn put_of(
+        pushes: &IndexMap<String, Arc<Push>>,
+        name: &str,
+        body: &str,
+        token: Option<&str>,
+        family: Family,
+    ) -> (u16, serde_json::Value) {
+        let reply = put(
+            pushes,
+            name,
+            body,
+            token,
+            family,
+            "192.168.1.9".parse().unwrap(),
+        );
+        (reply.status, serde_json::from_str(&reply.body).unwrap())
+    }
+
+    #[test]
+    fn a_put_replaces_the_addresses_of_its_family_whole() {
+        let (pushes, _) = alone("put");
+        let (status, said) = put_of(
+            &pushes,
+            "wan",
+            "198.51.100.5\n2001:db8::5\n",
+            Some("s3cret"),
+            Family::Both,
+        );
+        assert_eq!(status, 200, "{said}");
+        assert_eq!(said["changed"], true);
+        assert_eq!(
+            said["addresses"],
+            serde_json::json!(["198.51.100.5", "2001:db8::5"])
+        );
+        // The same again changes nothing; blank lines and spaces around are nothing.
+        let (_, said) = put_of(
+            &pushes,
+            "wan",
+            "\n  2001:db8::5 \n198.51.100.5",
+            Some("s3cret"),
+            Family::Both,
+        );
+        assert_eq!(said["changed"], false);
+        // One family: the other stays.
+        let (_, said) = put_of(
+            &pushes,
+            "wan",
+            "2001:db8::6\n2001:db8::7",
+            Some("s3cret"),
+            Family::V6,
+        );
+        assert_eq!(
+            said["addresses"],
+            serde_json::json!(["198.51.100.5", "2001:db8::6", "2001:db8::7"])
+        );
+        // Both, of fewer: those not sent go, which /nic/update never does of its family.
+        let (_, said) = put_of(&pushes, "wan", "2001:db8::6", Some("s3cret"), Family::Both);
+        assert_eq!(said["addresses"], serde_json::json!(["2001:db8::6"]));
+        // Empty: none, of the family.
+        let (_, said) = put_of(&pushes, "wan", "", Some("s3cret"), Family::V4);
+        assert_eq!(said["addresses"], serde_json::json!(["2001:db8::6"]));
+        let (_, said) = put_of(&pushes, "wan", "", Some("s3cret"), Family::Both);
+        assert_eq!(said["changed"], true);
+        assert!(pushes["wan"].addresses().is_empty());
+    }
+
+    #[test]
+    fn a_put_refused_changes_nothing() {
+        let (pushes, _) = alone("put-refused");
+        put_of(&pushes, "wan", "198.51.100.5", Some("s3cret"), Family::Both);
+        for (name, body, token, family, status) in [
+            ("wan", "198.51.100.6", Some("guess"), Family::Both, 401),
+            ("wan", "198.51.100.6", None, Family::Both, 401),
+            ("nas", "198.51.100.6", Some("s3cret"), Family::Both, 404),
+            // A line that is no address refuses the whole: a script's error message, printed
+            // where its address would be, takes away nothing.
+            (
+                "wan",
+                "198.51.100.6\ncurl: (6) Could not resolve host",
+                Some("s3cret"),
+                Family::Both,
+                400,
+            ),
+            ("wan", "198.51.100.6/24", Some("s3cret"), Family::Both, 400),
+            ("wan", "2001:db8::6", Some("s3cret"), Family::V4, 400),
+        ] {
+            let (got, said) = put_of(&pushes, name, body, token, family);
+            assert_eq!(got, status, "{body}: {said}");
+            assert!(said["error"].is_string(), "{said}");
+        }
+        assert_eq!(
+            pushes["wan"].addresses().into_iter().collect::<Vec<_>>(),
+            vec!["198.51.100.5".parse::<IpAddr>().unwrap()]
+        );
+    }
+
+    #[test]
+    fn the_family_is_4_or_6_or_both_and_nothing_else_is_asked() {
+        assert_eq!(Family::of_query(None), Ok(Family::Both));
+        assert_eq!(Family::of_query(Some("")), Ok(Family::Both));
+        assert_eq!(Family::of_query(Some("family=4")), Ok(Family::V4));
+        assert_eq!(Family::of_query(Some("family=6")), Ok(Family::V6));
+        assert!(Family::of_query(Some("family=both")).is_err());
+        // The password is never of the URL.
+        assert!(Family::of_query(Some("password=s3cret")).is_err());
     }
 }

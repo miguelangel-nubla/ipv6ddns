@@ -70,8 +70,8 @@ crates/
                   the RouterOS API, UniFi's API, SSH with its pinned host key
   config/         the configuration: loading, secrets, the checks across keys, the schema
   providers/      the DNS providers: the trait, and a module for each provider
-  sources/        the addresses that are not found on the network: asked of a service, a
-                  command, or written
+  sources/        the addresses that are not found on the network: asked of a service, sent,
+                  or written
   resolver/       the DNS server: zones, forwarding, the cache, blocking, DDR, updates
   esphome/        the Home Assistant device: ESPHome's native API, over Noise
   ipv6ddns/       the command: the desired records, the reconcilers, the sources, the listeners,
@@ -191,7 +191,7 @@ plugins:                     # what asks a router for the hosts it knows
     every: 1m
 sources:                     # addresses that are not found on the network
   wan:
-    type: dns                # or http, command, static, push: each with its own keys
+    type: dns                # or http, static, push: each with its own keys
     family:                  # IPv4 alone, without it
       - 4
     every: 5m                # was interval: what it told stays while it fails, however long
@@ -466,7 +466,7 @@ Settled before this design, as its first step: **every target is built whole by 
 - **The release job doesn't run the tests again**: it checks that CI passed on the commit of the tag. Run again under the release runner's load, a test once failed where CI had passed, and that tag was never released.
 - **The version is in the source**: the workspace's version, `0.0.0` now, is set in `Cargo.toml` by the commit that is tagged, so that `--version`, the report, the device and every User-Agent say it, also of a build from the source archive, as Homebrew's. The release job fails when the tag and `Cargo.toml` differ.
 - **The packages keep their files**: the systemd unit, the OpenRC script, the scripts of install and removal, `/etc/ipv6ddns/config.yaml` written once and never replaced. That configuration, and the example the archives have, are written again in the rewrite's keys. The manual page is made by `clap_mangen`, of the flags themselves, by `cargo xtask man`.
-- **The images are the Go's**: Alpine, with the tools a command source's script needs, and the app's image the same with its `run.sh` and its starting configuration. Their platforms are those that have a static binary.
+- **The images are the binary alone**: `FROM scratch`, with the certificates the system trusts, and no shell; the app's image the same with its starting configuration, which `--starter` writes. ipv6ddns starts as root in them and gives root up itself, so they name no `USER`. Their platforms are those that have a static binary.
 - **Nix**: `nix/package.nix` builds with `rustPlatform.buildRustPackage`, its `cargoHash` written in the file and kept by CI as the Go's `vendorHash` is: a pull request that changes the lock file fails its check, and the hash it should have is in the failure. The NixOS module and its VM test stay, with the configuration they write in the new keys.
 - **Homebrew**: the formula, in the tap's repository, installs the release's archive of macOS, of its processor, and no longer builds from source: building Rust there would need a toolchain of a gigabyte and minutes of compiling. The zig-built macOS binary was run on a Mac, with the system's trust of certificates, before this was decided. The new formula and the tap's `update.sh`, which reads each archive's checksum from the release's `checksums.txt`, are in `packaging/homebrew/` until the cutover, when they go to the tap.
 - **`tools/package-test.sh` and `tools/live-providers.sh`** run against the Rust: the first installs the packages in their systems and checks the service starts, discovers and stops; the second is `tools/live-providers-rust.sh`, which takes its place.

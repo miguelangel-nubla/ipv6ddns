@@ -9,7 +9,7 @@ ipv6ddns \- DNS names for every device on your network, wherever its addresses m
 .ie \n(.g .ds Aq \(aq
 .el .ds Aq '
 .SH SYNOPSIS
-\fBipv6ddns\fR [\fB\-\-config\fR] [\fB\-\-check\fR] [\fB\-\-live\fR] [\fB\-\-explain\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
+\fBipv6ddns\fR [\fB\-\-config\fR] [\fB\-\-starter\fR] [\fB\-\-user\fR] [\fB\-\-health\fR] [\fB\-\-check\fR] [\fB\-\-live\fR] [\fB\-\-explain\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] 
 .SH DESCRIPTION
 ipv6ddns discovers the hosts of the network, with their addresses and names, and keeps the addresses of those its configuration chooses, IPv6 and IPv4, in the records of a DNS provider, or answers them from its own DNS server. It updates a name when its addresses change.
 .PP
@@ -22,6 +22,15 @@ The discovery asks the hosts themselves with raw sockets. On Linux it needs them
 .TP
 \fB\-\-config\fR \fI<FILE>\fR
 The configuration file: config.yaml, or else /etc/ipv6ddns/config.yaml, without it
+.TP
+\fB\-\-starter\fR \fI<FILE>\fR
+Where \-\-config has no file yet, write this one there first, and start with it: a starting configuration, as Home Assistant\*(Aqs app has
+.TP
+\fB\-\-user\fR \fI<USER>\fR [default: 65532:65532]
+The user ipv6ddns runs as, on Linux, after its start as root: a name, or a uid with a gid after a colon. Never root
+.TP
+\fB\-\-health\fR \fI<URL>\fR
+Ask a running ipv6ddns\*(Aqs web server whether it is well, as http://127.0.0.1:8053/healthz, and end with 0 when it answers 200: a container\*(Aqs health check, which has no curl. It reads no configuration
 .TP
 \fB\-\-check\fR
 Read the configuration, tell what is wrong with it, and end without starting

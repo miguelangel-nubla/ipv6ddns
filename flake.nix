@@ -32,7 +32,8 @@
 
       # nix flake check: the package builds, which tells a hash of the crates that is behind
       # Cargo.lock, and on Linux the service of the module runs in a machine of NixOS, and discovers
-      # another on its network, and one behind a NixOS router, by the router module.
+      # another on its network, and one behind a NixOS router, by the router module; and a client
+      # of systemd-networkd takes its encrypted DNS from its router advertisements.
       checks = forEachSystem (
         pkgs:
         {
@@ -41,6 +42,7 @@
         // nixpkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           module = import ./nix/test.nix { inherit pkgs self; };
           router = import ./nix/test-router.nix { inherit pkgs self; };
+          dnr = import ./nix/test-dnr.nix { inherit pkgs self; };
         }
       );
 

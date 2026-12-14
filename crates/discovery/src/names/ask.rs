@@ -393,6 +393,7 @@ mod tests {
     fn links() -> Vec<Link> {
         vec![Link {
             index: 2,
+            temporary: Vec::new(),
             interface: Interface::new("eth0"),
             mac: Mac::new([2, 0, 0, 0, 0, 1]),
             addresses: vec![

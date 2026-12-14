@@ -3,6 +3,9 @@
 use std::io;
 use std::time::Duration;
 
+use std::sync::Arc;
+
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -28,6 +31,14 @@ pub struct Settings {
     /// The MACs whose stable IPv6 address, the one made of the MAC, is asked for in each
     /// network every minute: none, without solicitation.
     pub solicit: Vec<crate::Mac>,
+    /// The encrypted DNS resolvers that router advertisements tell, as they are at each
+    /// moment: none, without any.
+    pub announcements: Option<watch::Receiver<Arc<Vec<crate::advertise::Announcement>>>>,
+    /// What the guard allows, and whether it runs.
+    pub guard: crate::guard::Guarding,
+    /// The file the table is kept in, so that a start finds again what the one before it
+    /// found: none, without it.
+    pub remember: Option<std::path::PathBuf>,
 }
 
 impl Default for Settings {
@@ -40,6 +51,9 @@ impl Default for Settings {
             rediscover: Duration::from_secs(1200),
             name_servers: Vec::new(),
             solicit: Vec::new(),
+            announcements: None,
+            guard: crate::guard::Guarding::on(),
+            remember: None,
         }
     }
 }
@@ -52,6 +66,10 @@ pub struct Discovery {
     pub reports: Reports,
     /// What it sent and received.
     pub traffic: crate::traffic::Traffic,
+    /// What the router advertisements of the encrypted DNS tell on each interface.
+    pub advertising: watch::Receiver<Arc<Vec<crate::advertise::Advertising>>>,
+    /// What the guard has: its alarms, and the routers and DHCP servers it heard.
+    pub guarded: watch::Receiver<Arc<crate::guard::Guarded>>,
     tasks: JoinSet<()>,
 }
 
@@ -60,18 +78,33 @@ impl Discovery {
     /// it needs, as a socket it has no permission for.
     pub fn start(settings: Settings, stop: CancellationToken) -> io::Result<Self> {
         let mut tasks = JoinSet::new();
-        let (reports, hosts, requests, table) = crate::run::start(settings.table, stop.clone());
+        let (reports, hosts, requests, guarded, table) = crate::run::start_guarded(
+            settings.table,
+            settings.guard.clone(),
+            settings.remember.clone(),
+            stop.clone(),
+        );
         tasks.spawn(async move {
             let _ = table.await;
         });
         let traffic = crate::traffic::Traffic::new();
+        let (advertising_tx, advertising) = watch::channel(Arc::new(Vec::new()));
         system::start(
-            &settings, &reports, &hosts, &traffic, requests, &stop, &mut tasks,
+            &settings,
+            &reports,
+            &hosts,
+            &traffic,
+            requests,
+            advertising_tx,
+            &stop,
+            &mut tasks,
         )?;
         Ok(Self {
             hosts,
             reports,
             traffic,
+            advertising,
+            guarded,
             tasks,
         })
     }
@@ -105,12 +138,14 @@ mod system {
     /// How many requests wait for a protocol at most.
     const REQUESTS: usize = 256;
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         settings: &Settings,
         reports: &Reports,
         hosts: &Hosts,
         traffic: &Traffic,
         requests: mpsc::Receiver<Request>,
+        advertising: watch::Sender<Arc<Vec<crate::advertise::Advertising>>>,
         stop: &CancellationToken,
         tasks: &mut JoinSet<()>,
     ) -> io::Result<()> {
@@ -157,6 +192,13 @@ mod system {
             (traffic.clone(), budget.clone()),
             ndp_requests,
             settings.rediscover,
+            (
+                settings
+                    .announcements
+                    .clone()
+                    .unwrap_or_else(|| watch::channel(Arc::new(Vec::new())).1),
+                advertising,
+            ),
             stop.clone(),
         ));
         if let Some(lifetime) = settings.table.names {
@@ -261,11 +303,16 @@ mod system {
             tasks: &mut JoinSet<()>,
         ) {
             if let Some(sockets) = packets.heard {
+                let ask = listen::Ask {
+                    v4: settings.guard.enabled && settings.ipv4,
+                    v6: settings.guard.enabled,
+                };
                 tasks.spawn(listen::run(
                     sockets,
                     links.clone(),
                     reports.clone(),
                     traffic.clone(),
+                    ask,
                     stop.clone(),
                 ));
             }
@@ -415,12 +462,14 @@ mod system {
     use crate::run::{Hosts, Reports};
 
     /// Nothing of this system tells the table yet: it has what is reported to it.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         _: &Settings,
         _: &Reports,
         _: &Hosts,
         _: &crate::traffic::Traffic,
         mut requests: mpsc::Receiver<Request>,
+        _: tokio::sync::watch::Sender<std::sync::Arc<Vec<crate::advertise::Advertising>>>,
         stop: &CancellationToken,
         tasks: &mut JoinSet<()>,
     ) -> io::Result<()> {
@@ -534,6 +583,7 @@ mod tests {
 
     fn told(events: &mut mpsc::Receiver<Event>) -> Vec<String> {
         std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| !matches!(event, Event::LocalMacs(_)))
             .map(|event| match event {
                 Event::Own { ip, on, .. } => format!("own {ip} on {on}"),
                 Event::OwnGone { ip, on } => format!("gone {ip} on {on}"),

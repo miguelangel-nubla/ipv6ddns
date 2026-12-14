@@ -33,7 +33,7 @@ zones:
     zone: lan
 ```
 
-The keys are in the [providers reference](reference/providers.md#openwrt). [Every machine on the network by name](guides/network-wide-names.md#your-routers-dns-instead) is the whole setup.
+The keys are in the [providers reference](reference/providers.md#openwrt). [Every device by name, in your router's DNS](guides/router-dns.md) is the whole setup.
 
 How the names are kept:
 

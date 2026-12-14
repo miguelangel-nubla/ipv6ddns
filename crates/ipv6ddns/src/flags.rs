@@ -11,6 +11,19 @@ pub struct Flags {
     /// The configuration file: config.yaml, or else /etc/ipv6ddns/config.yaml, without it.
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
+    /// Where --config has no file yet, write this one there first, and start with it: a
+    /// starting configuration, as Home Assistant's app has.
+    #[arg(long, value_name = "FILE", requires = "config")]
+    pub starter: Option<PathBuf>,
+    /// The user ipv6ddns runs as, on Linux, after its start as root: a name, or a uid with a
+    /// gid after a colon. Never root.
+    #[arg(long, value_name = "USER", default_value = crate::privilege::DEFAULT_USER)]
+    pub user: String,
+    /// Ask a running ipv6ddns's web server whether it is well, as http://127.0.0.1:8053/healthz,
+    /// and end with 0 when it answers 200: a container's health check, which has no curl. It
+    /// reads no configuration.
+    #[arg(long, value_name = "URL", conflicts_with_all = ["config", "check", "live", "explain", "starter"])]
+    pub health: Option<String>,
     /// Read the configuration, tell what is wrong with it, and end without starting.
     #[arg(long)]
     pub check: bool,
@@ -42,6 +55,10 @@ mod tests {
         assert!(flags.check && flags.live);
         let flags = parse(&[]).unwrap();
         assert!(flags.config.is_none() && !flags.check && !flags.live);
+        let flags = parse(&["--config", "a.yaml", "--starter", "s.yaml"]).unwrap();
+        assert_eq!(flags.starter, Some(PathBuf::from("s.yaml")));
+        // A starter is written where --config says: there is no default place to write it.
+        assert!(parse(&["--starter", "s.yaml"]).is_err());
         assert!(flags.explain.is_none());
         let flags = parse(&["--explain", "nas.lan"]).unwrap();
         assert_eq!(flags.explain.as_deref(), Some("nas.lan"));

@@ -7,22 +7,22 @@
 //! source expires by time, as of a source of Home Assistant's: see [`homeassistant`]. A push
 //! source alone may have a lifetime: see [`push`].
 
-mod command;
 mod dns;
 pub mod homeassistant;
 mod http;
 pub mod push;
+mod remember;
 mod run;
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
-use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
 use values::Span;
 
 pub use push::Push;
+pub use remember::Remembered;
 pub use run::{Status, Waiting, run};
 
 /// What asking a source gave: the addresses it told, and what went wrong, if something did.
@@ -54,8 +54,7 @@ pub trait Source: Send {
 /// - **An answer without an error** is all there is: an address it no longer has goes at once.
 /// - **An answer with an error** takes the place of what it had of each family it told an
 ///   address of, and keeps what it had of the others: those are the families it could not
-///   tell, as one of two that failed, or a command's line that is no address. An answer with an
-///   error and no address keeps all it had.
+///   tell, as one of two that failed. An answer with an error and no address keeps all it had.
 #[derive(Debug, Default)]
 pub struct Kept {
     addresses: BTreeSet<IpAddr>,
@@ -103,6 +102,11 @@ pub struct Http {
     /// How often it is asked. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
+    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
+    /// has it at once, before it tells it again. Off by default: the file is written when the
+    /// addresses change.
+    #[serde(default)]
+    pub remember: bool,
 }
 
 /// The network's public address, as a public resolver tells it: asked directly, over each
@@ -116,22 +120,11 @@ pub struct Dns {
     /// How often it is asked. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
-}
-
-/// The addresses a program prints, one on each line. What it printed stays while it fails,
-/// however long.
-#[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct Command {
-    /// The program that prints the addresses, one on each line. It is run as it is, with no
-    /// shell, in the folder of the configuration.
-    pub command: String,
-    /// Its arguments, each as the program gets it.
+    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
+    /// has it at once, before it tells it again. Off by default: the file is written when the
+    /// addresses change.
     #[serde(default)]
-    pub args: Vec<String>,
-    /// How often it is run. Default: 5m.
-    #[serde(default)]
-    pub every: Option<Span>,
+    pub remember: bool,
 }
 
 /// The addresses in the state of an entity of Home Assistant's, or of its attribute. They
@@ -144,6 +137,11 @@ pub struct HomeAssistant {
     /// Its attribute that has the addresses: its state, without it.
     #[serde(default)]
     pub attribute: Option<String>,
+    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
+    /// has it at once, before it tells it again. Off by default: the file is written when the
+    /// addresses change.
+    #[serde(default)]
+    pub remember: bool,
 }
 
 /// Addresses written here: with a task that takes them, a name of fixed addresses, at a
@@ -161,13 +159,12 @@ pub enum Settings {
     Static(Static),
     Http(Http),
     Dns(Dns),
-    Command(Command),
     Push(push::Settings),
     HomeAssistant(HomeAssistant),
 }
 
 /// The types of source, as `type:` takes them.
-pub const TYPES: &[&str] = &["static", "http", "dns", "command", "push", "homeassistant"];
+pub const TYPES: &[&str] = &["static", "http", "dns", "push", "homeassistant"];
 
 const EVERY: Duration = Duration::from_secs(300);
 
@@ -181,7 +178,6 @@ impl Settings {
             "static" => Static::deserialize(settings).map(Self::Static),
             "http" => Http::deserialize(settings).map(Self::Http),
             "dns" => Dns::deserialize(settings).map(Self::Dns),
-            "command" => Command::deserialize(settings).map(Self::Command),
             "push" => push::Settings::deserialize(settings).map(Self::Push),
             "homeassistant" => HomeAssistant::deserialize(settings).map(Self::HomeAssistant),
             _ => return None,
@@ -198,7 +194,6 @@ impl Settings {
             "static" => generator.subschema_for::<Static>(),
             "http" => generator.subschema_for::<Http>(),
             "dns" => generator.subschema_for::<Dns>(),
-            "command" => generator.subschema_for::<Command>(),
             "push" => generator.subschema_for::<push::Settings>(),
             "homeassistant" => generator.subschema_for::<HomeAssistant>(),
             _ => return None,
@@ -211,7 +206,6 @@ impl Settings {
             Self::Static(_) => "static",
             Self::Http(_) => "http",
             Self::Dns(_) => "dns",
-            Self::Command(_) => "command",
             Self::Push(_) => "push",
             Self::HomeAssistant(_) => "homeassistant",
         }
@@ -223,9 +217,19 @@ impl Settings {
             Self::Static(_) | Self::Push(_) | Self::HomeAssistant(_) => None,
             Self::Http(s) => s.every,
             Self::Dns(s) => s.every,
-            Self::Command(s) => s.every,
         };
         every.map_or(EVERY, |span| span.0)
+    }
+
+    /// Whether what it told is kept across a restart, with `remember`. A push source's always
+    /// is, in a file of its own: see [`push`].
+    pub fn remember(&self) -> bool {
+        match self {
+            Self::Http(s) => s.remember,
+            Self::Dns(s) => s.remember,
+            Self::HomeAssistant(s) => s.remember,
+            Self::Static(_) | Self::Push(_) => false,
+        }
     }
 
     /// What the types can't say: said at its key.
@@ -274,9 +278,6 @@ impl Settings {
                     }
                 }
             }
-            Self::Command(s) if s.command.trim().is_empty() => {
-                return Err("command: it is empty: write the program to run".into());
-            }
             _ => {}
         }
         if let Self::Push(s) = self {
@@ -314,8 +315,8 @@ impl Settings {
         Ok(())
     }
 
-    /// What asks, of these settings. `folder` is the configuration's, where a command runs.
-    pub fn source(&self, folder: &Path) -> Result<Box<dyn Source>, String> {
+    /// What asks, of these settings.
+    pub fn source(&self) -> Result<Box<dyn Source>, String> {
         Ok(match self {
             Self::Static(s) => Box::new(Fixed(
                 s.addresses
@@ -326,7 +327,6 @@ impl Settings {
             )),
             Self::Http(s) => Box::new(http::Http::new(s)?),
             Self::Dns(s) => Box::new(dns::Dns::new(&s.family)),
-            Self::Command(s) => Box::new(command::Command::new(s, folder)),
             Self::Push(_) | Self::HomeAssistant(_) => {
                 return Err("this source is not asked: it is given its addresses".into());
             }
@@ -431,11 +431,6 @@ mod tests {
                 "addresses: it is empty",
             ),
             (
-                "command",
-                serde_json::json!({"command": " "}),
-                "command: it is empty",
-            ),
-            (
                 "dns",
                 serde_json::json!({"every": "100ms"}),
                 "every: less than a second",
@@ -445,14 +440,11 @@ mod tests {
             assert!(error.starts_with(key), "{error}");
         }
         assert!(Settings::read("ping", serde_json::json!({})).is_none());
+        assert!(Settings::read("command", serde_json::json!({})).is_none());
         // A lifetime, as one was before, is refused: nothing of these expires.
         for (kind, json) in [
             ("http", serde_json::json!({"lifetime": "15m"})),
             ("dns", serde_json::json!({"lifetime": "15m"})),
-            (
-                "command",
-                serde_json::json!({"command": "./wan.sh", "lifetime": "15m"}),
-            ),
         ] {
             let error = Settings::read(kind, json).unwrap().unwrap_err().to_string();
             assert!(error.contains("unknown field `lifetime`"), "{error}");
