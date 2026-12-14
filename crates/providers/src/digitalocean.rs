@@ -149,7 +149,7 @@ impl PerRecord for DigitalOcean {
         Ok(())
     }
 
-    async fn delete(&self, id: &u64) -> Result<(), Error> {
+    async fn delete(&self, _: &Fqdn, id: &u64) -> Result<(), Error> {
         self.call(Method::DELETE, &format!("/records/{id}"), &[], None)
             .await?;
         Ok(())

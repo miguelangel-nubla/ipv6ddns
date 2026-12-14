@@ -27,7 +27,7 @@ pub use records::parse as parse_records;
 
 /// The SOA the resolver makes for a zone.
 pub fn soa_of(origin: &Name) -> Record {
-    answer::soa(origin, 10)
+    answer::soa(origin, answer::NO_DATA)
 }
 
 /// An address of a name a task publishes, with when it expires: `None` for never.

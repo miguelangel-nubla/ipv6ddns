@@ -111,11 +111,7 @@ impl Events {
 }
 
 fn seconds_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| {
-            i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
-        })
+    i64::try_from(crate::files::seconds_now()).unwrap_or(i64::MAX)
 }
 
 /// An error on one line, cut when it is long.

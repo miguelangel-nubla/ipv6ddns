@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+use crate::files::{seconds_now, write_whole};
 
 use hickory_proto::op::{Message, MessageType, OpCode, Query};
 use hickory_proto::rr::{Name, RData, RecordType};
@@ -36,34 +38,6 @@ const UNSEEN: Duration = Duration::from_secs(5);
 const AGAIN_NAMES: Duration = Duration::from_secs(60);
 /// The account key's file, beside the certificate.
 const ACCOUNT: &str = config::ACME_ACCOUNT_KEY;
-
-fn seconds_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
-}
-
-/// Writes a file completely or not at all, readable by its owner only: first beside it, then moved
-/// into place.
-pub(crate) fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut beside = file.as_os_str().to_owned();
-    beside.push(".new");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options.open(&beside).and_then(|mut written| {
-        written.write_all(text.as_bytes())?;
-        written.sync_all()
-    });
-    let result = written.and_then(|()| std::fs::rename(&beside, file));
-    // A failure leaves nothing behind.
-    if result.is_err() {
-        let _ = std::fs::remove_file(&beside);
-    }
-    result
-}
 
 /// A private key in PEM, as `openssl` writes it.
 fn pem(der: &[u8]) -> String {
@@ -978,31 +952,5 @@ mod tests {
             assert!(attempted(&certificate).await, "{of}");
         }
         stop.cancel();
-    }
-
-    #[test]
-    fn a_file_is_written_whole_or_not_at_all() {
-        let folder = folder("acme-whole");
-        let file = folder.join("file");
-        write_whole(&file, "one").unwrap();
-        write_whole(&file, "two").unwrap();
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "two");
-
-        // Over a folder: it fails, and the folder keeps its contents.
-        let over = folder.join("over");
-        std::fs::create_dir_all(&over).unwrap();
-        std::fs::write(over.join("inside"), "kept").unwrap();
-        assert!(write_whole(&over, "text").is_err());
-        assert_eq!(
-            std::fs::read_to_string(over.join("inside")).unwrap(),
-            "kept"
-        );
-        let left: Vec<_> = std::fs::read_dir(&folder)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .filter(|name| name.to_string_lossy().ends_with(".new"))
-            .collect();
-        assert_eq!(left, Vec::<std::ffi::OsString>::new(), "nothing beside");
-        let _ = std::fs::remove_dir_all(&folder);
     }
 }

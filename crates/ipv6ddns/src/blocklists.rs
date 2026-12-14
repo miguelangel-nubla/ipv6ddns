@@ -11,7 +11,13 @@ use std::path::{Path, PathBuf};
 
 use sha1::Digest;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+
+// The copies are written with the mode the umask gives, not 0600: a copy is the public list, its
+// `.json` holds an ETag and a time, and the URL, which may hold a token, appears in the name only as
+// a hash. Each is written whole, so a power cut can't leave a truncated copy next to an ETag that
+// says it is complete.
+use crate::files::{seconds_now, write_whole_public};
 
 use resolver::Blocklist;
 use serde::{Deserialize, Serialize};
@@ -47,12 +53,6 @@ struct Told {
     /// When it was downloaded, or found unchanged.
     #[serde(default)]
     at: u64,
-}
-
-fn seconds_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }
 
 /// The file name of the copy for that URL, without its extension: a 16-hex-digit hash of the URL.
@@ -99,28 +99,6 @@ pub fn remove_unused(state_dir: &Path, urls: &[&str]) {
     }
 }
 
-/// Writes a file completely or not at all: first beside it, synced to disk, then moved into place,
-/// so a power cut can't leave a truncated copy next to an ETag that says it is complete.
-///
-/// Its mode follows the umask, not 0600: a copy is the public list, its `.json` holds an ETag and a
-/// time, and the URL, which may hold a token, appears in the name only as a hash.
-fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut beside = file.as_os_str().to_owned();
-    beside.push(".new");
-    let result = std::fs::File::create(&beside)
-        .and_then(|mut written| {
-            written.write_all(bytes)?;
-            written.sync_all()
-        })
-        .and_then(|()| std::fs::rename(&beside, file));
-    // A failure leaves nothing behind.
-    if result.is_err() {
-        let _ = std::fs::remove_file(&beside);
-    }
-    result
-}
-
 /// The result of a download.
 enum Downloaded {
     /// The server says the copy is still current.
@@ -158,17 +136,6 @@ async fn download(
     url: &str,
     told: Option<&Told>,
 ) -> Result<Downloaded, String> {
-    // A reqwest error names the URL, which may hold a token.
-    let plain = |error: reqwest::Error| {
-        let error = error.without_url();
-        let mut said = error.to_string();
-        let mut cause = std::error::Error::source(&error);
-        while let Some(inner) = cause {
-            said = format!("{said}: {inner}");
-            cause = inner.source();
-        }
-        said
-    };
     let mut request = client.get(url);
     // Whether it changed since the copy: an unchanged one isn't sent again.
     if let Some(told) = told {
@@ -179,7 +146,8 @@ async fn download(
             request = request.header("if-modified-since", modified);
         }
     }
-    let mut response = request.send().await.map_err(plain)?;
+    // A reqwest error names the URL, which may hold a token: `said` leaves it out.
+    let mut response = request.send().await.map_err(crate::forward::said)?;
     if response.status() == reqwest::StatusCode::NOT_MODIFIED {
         return Ok(Downloaded::Unchanged);
     }
@@ -213,7 +181,7 @@ async fn download(
         return Err(longer());
     }
     let mut body = Vec::with_capacity(capacity(said));
-    while let Some(chunk) = response.chunk().await.map_err(plain)? {
+    while let Some(chunk) = response.chunk().await.map_err(crate::forward::said)? {
         body.extend_from_slice(&chunk);
         if body.len() > LONGEST {
             return Err(longer());
@@ -359,7 +327,7 @@ pub async fn run(
                     let list = Blocklist::parse(&text);
                     is_a_list(&list, before)?;
                     let kept = std::fs::create_dir_all(&folder)
-                        .and_then(|()| write_whole(&copy, text.as_bytes()));
+                        .and_then(|()| write_whole_public(&copy, text.as_bytes()));
                     Ok((list, kept))
                 })
                 .await;
@@ -400,7 +368,7 @@ pub async fn run(
                     list
                 });
                 let kept = std::fs::create_dir_all(&folder).and_then(|()| {
-                    write_whole(
+                    write_whole_public(
                         &beside,
                         serde_json::to_string(told.as_ref().unwrap_or(&Told::default()))
                             .unwrap_or_default()

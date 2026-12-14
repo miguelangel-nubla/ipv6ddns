@@ -72,27 +72,6 @@ fn random() -> Vec<u8> {
     [one(), one()].concat()
 }
 
-/// Writes a file completely or not at all, readable by its owner only.
-fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut beside = file.as_os_str().to_owned();
-    beside.push(".new");
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let written = options.open(&beside).and_then(|mut written| {
-        written.write_all(text.as_bytes())?;
-        written.sync_all()
-    });
-    let result = written.and_then(|()| std::fs::rename(&beside, file));
-    // A failure leaves nothing behind.
-    if result.is_err() {
-        let _ = std::fs::remove_file(&beside);
-    }
-    result
-}
-
 /// Who the device is, and the key it uses.
 pub struct Identity {
     pub mac: String,
@@ -153,7 +132,7 @@ impl Identity {
                 key: None,
             };
             let text = serde_json::to_string(&made).map_err(|error| error.to_string())?;
-            write_whole(&file, &text).map_err(|error| {
+            crate::files::write_whole(&file, &text).map_err(|error| {
                 format!(
                     "can't write {}: {error}. Is state_dir a folder ipv6ddns can write?",
                     file.display()
@@ -202,7 +181,7 @@ impl Identity {
             mac: self.mac.clone(),
             key: key.map(|key| base64::engine::general_purpose::STANDARD.encode(key)),
         };
-        write_whole(
+        crate::files::write_whole(
             file,
             &serde_json::to_string(&kept).map_err(std::io::Error::other)?,
         )

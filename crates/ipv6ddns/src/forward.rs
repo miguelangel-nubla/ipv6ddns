@@ -133,6 +133,43 @@ fn answers(answer: &Message, question: &Message) -> bool {
         }
 }
 
+/// The answer to `question` in a server's bytes: an error for one that isn't a DNS message, or
+/// answers another question.
+fn answer_of(bytes: &[u8], question: &Message) -> Result<Message, String> {
+    match Message::from_vec(bytes) {
+        Ok(answer) if answers(&answer, question) => Ok(answer),
+        Ok(_) => Err("it answered a different question".to_string()),
+        Err(error) => Err(format!("its answer isn't a DNS message: {error}")),
+    }
+}
+
+/// A server's answer within `limit`. An answer with an extended code, such as for an unknown EDNS
+/// version, is about this resolver's own query, not the client's, so it counts as no answer.
+async fn within(
+    limit: Duration,
+    asked: impl Future<Output = Result<Message, String>>,
+) -> Result<Message, String> {
+    match timeout(limit, asked).await {
+        Ok(Ok(answer)) if u16::from(answer.metadata.response_code) > 15 => {
+            Err(format!("it answered {}", answer.metadata.response_code))
+        }
+        Ok(result) => result,
+        Err(_) => Err(format!("no answer within {} seconds", limit.as_secs())),
+    }
+}
+
+/// A reqwest error and its causes, without the URL, which may hold a token.
+pub(crate) fn said(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut said = error.to_string();
+    let mut cause = std::error::Error::source(&error);
+    while let Some(inner) = cause {
+        said = format!("{said}: {inner}");
+        cause = inner.source();
+    }
+    said
+}
+
 /// Queries one server at one address: over UDP, then again over TCP if the answer doesn't fit.
 async fn ask_at(server: SocketAddr, question: &Message) -> Result<Message, String> {
     let bytes = question.to_vec().map_err(|error| error.to_string())?;
@@ -169,43 +206,21 @@ async fn ask_at(server: SocketAddr, question: &Message) -> Result<Message, Strin
     if !answer.metadata.truncation {
         return Ok(answer);
     }
-    let mut stream = TcpStream::connect(server)
-        .await
-        .map_err(|error| format!("over TCP: {error}"))?;
-    let length = u16::try_from(bytes.len()).map_err(|_| "the question is too long".to_string())?;
-    let mut framed = length.to_be_bytes().to_vec();
-    framed.extend_from_slice(&bytes);
-    stream
-        .write_all(&framed)
-        .await
-        .map_err(|error| format!("over TCP: {error}"))?;
-    let mut length = [0u8; 2];
-    stream
-        .read_exact(&mut length)
-        .await
-        .map_err(|error| format!("over TCP: {error}"))?;
-    let mut whole = vec![0u8; usize::from(u16::from_be_bytes(length))];
-    stream
-        .read_exact(&mut whole)
-        .await
-        .map_err(|error| format!("over TCP: {error}"))?;
-    match Message::from_vec(&whole) {
-        Ok(answer) if answers(&answer, question) => Ok(answer),
-        Ok(_) => Err("over TCP: it answered a different question".into()),
-        Err(error) => Err(format!("over TCP: its answer isn't a DNS message: {error}")),
-    }
+    let over_tcp = async {
+        let mut stream = TcpStream::connect(server)
+            .await
+            .map_err(|error| error.to_string())?;
+        let whole = exchange(&mut stream, &bytes)
+            .await
+            .map_err(|error| error.to_string())?;
+        answer_of(&whole, question)
+    };
+    over_tcp.await.map_err(|error| format!("over TCP: {error}"))
 }
 
-/// Queries a server within its time limit. An answer with an extended code, such as for an unknown
-/// EDNS version, is about this resolver's own query, not the client's, so it counts as no answer.
+/// Queries a server within its time limit; an extended code is no answer, as in [`within`].
 pub(crate) async fn ask(server: SocketAddr, question: &Message) -> Result<Message, String> {
-    match timeout(EACH, ask_at(server, question)).await {
-        Ok(Ok(answer)) if u16::from(answer.metadata.response_code) > 15 => {
-            Err(format!("it answered {}", answer.metadata.response_code))
-        }
-        Ok(result) => result,
-        Err(_) => Err(format!("no answer within {} seconds", EACH.as_secs())),
-    }
+    within(EACH, ask_at(server, question)).await
 }
 
 impl Forwarder {
@@ -251,11 +266,6 @@ impl Forwarder {
         question: &Message,
     ) -> Result<Message, String> {
         let bytes = padded(question)?;
-        let read = |whole: Vec<u8>| match Message::from_vec(&whole) {
-            Ok(answer) if answers(&answer, question) => Ok(answer),
-            Ok(_) => Err("it answered a different question".to_string()),
-            Err(error) => Err(format!("its answer isn't a DNS message: {error}")),
-        };
         // At most as many connections are kept as there were concurrent queries at the peak, and
         // those older than KEPT_OPEN are dropped at the server's next query.
         let kept = {
@@ -271,7 +281,7 @@ impl Forwarder {
         {
             // Kept again only if what it read was this query's answer: one out of step would give
             // every later query the previous one's answer.
-            let answer = read(whole)?;
+            let answer = answer_of(&whole, question)?;
             server
                 .idle
                 .lock()
@@ -304,7 +314,7 @@ impl Forwarder {
         let (stream, whole) = timeout(EACH, new)
             .await
             .map_err(|_| format!("no answer within {} seconds", EACH.as_secs()))??;
-        let answer = read(whole)?;
+        let answer = answer_of(&whole, question)?;
         server
             .idle
             .lock()
@@ -359,16 +369,6 @@ impl Forwarder {
         let mut zero = question.clone();
         zero.metadata.id = 0;
         let url = format!("https://{host}:{}{path}", server.upstream.port);
-        let plain = |error: reqwest::Error| {
-            let error = error.without_url();
-            let mut said = error.to_string();
-            let mut cause = std::error::Error::source(&error);
-            while let Some(inner) = cause {
-                said = format!("{said}: {inner}");
-                cause = inner.source();
-            }
-            said
-        };
         let mut response = client
             .post(url)
             .header("content-type", "application/dns-message")
@@ -376,13 +376,13 @@ impl Forwarder {
             .body(padded(&zero)?)
             .send()
             .await
-            .map_err(plain)?;
+            .map_err(said)?;
         if response.status() != reqwest::StatusCode::OK {
             return Err(format!("it answered HTTP {}", response.status().as_u16()));
         }
         // A message is at most 65535 bytes: a longer body is not read truncated.
         let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(plain)? {
+        while let Some(chunk) = response.chunk().await.map_err(said)? {
             body.extend_from_slice(&chunk);
             if body.len() > usize::from(u16::MAX) {
                 return Err("it answered with more than one message".to_string());
@@ -390,11 +390,7 @@ impl Forwarder {
         }
         // Over HTTPS the id is 0, but the answer must still match the query's name and type, as on
         // the other transports.
-        match Message::from_vec(&body) {
-            Ok(answer) if answers(&answer, &zero) => Ok(answer),
-            Ok(_) => Err("it answered a different question".to_string()),
-            Err(error) => Err(format!("its answer isn't a DNS message: {error}")),
-        }
+        answer_of(&body, &zero)
     }
 
     /// Queries a server at one of its addresses, over its written transport, within its time limit.
@@ -415,17 +411,11 @@ impl Forwarder {
             }
         };
         // Over TLS, a kept connection and a new one each get their own time limit.
-        let within = match server.upstream.transport {
+        let limit = match server.upstream.transport {
             Transport::Tls => EACH * 2,
             _ => EACH,
         };
-        match timeout(within, asked).await {
-            Ok(Ok(answer)) if u16::from(answer.metadata.response_code) > 15 => {
-                Err(format!("it answered {}", answer.metadata.response_code))
-            }
-            Ok(result) => result,
-            Err(_) => Err(format!("no answer within {} seconds", within.as_secs())),
-        }
+        within(limit, asked).await
     }
 
     /// A host name's addresses, from the bootstrap servers: IPv4 and IPv6, with how long the

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use values::{Fqdn, Secret, Span};
 
 use crate::http::{Http, send};
-use crate::records::{unquoted, verify};
+use crate::records::{quoted, unquoted, verify};
 use crate::{Error, Provider, Values, parse_address, record_type};
 
 const API: &str = "https://api.cloudflare.com/client/v4";
@@ -295,9 +295,10 @@ impl Cloudflare {
             .map_err(|e| e.while_doing(format_args!("reading the TXT records of {name}")))?;
         let mut has = BTreeSet::new();
         for record in &current {
-            // Cloudflare returns a TXT record's text with or without quotes.
-            let text = record.content.trim_matches('"');
-            if wanted.contains(text) && has.insert(text.to_string()) {
+            // Cloudflare returns a TXT record's text with or without quotes, and in quotes with
+            // the quotes and backslashes inside escaped.
+            let text = unquoted(&record.content);
+            if wanted.contains(&text) && has.insert(text) {
                 continue;
             }
             self.delete(zone_id, record)
@@ -305,7 +306,7 @@ impl Cloudflare {
                 .map_err(|e| e.while_doing(format_args!("removing a TXT record of {name}")))?;
         }
         for text in wanted.difference(&has) {
-            let body = json!({"type": "TXT", "name": name.as_str(), "content": format!("\"{text}\""), "ttl": TEXT_TTL});
+            let body = json!({"type": "TXT", "name": name.as_str(), "content": quoted(text), "ttl": TEXT_TTL});
             self.call(
                 Method::POST,
                 &format!("/zones/{zone_id}/dns_records"),
@@ -771,6 +772,30 @@ mod tests {
             stored(&server),
             ["_acme-challenge.nas.example.com AAAA 2001:db8::1 300"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_text_with_quotes_is_written_escaped_and_read_as_the_same() {
+        let server = Arc::new(Mutex::new(Server::default()));
+        let challenge = "_acme-challenge.nas.example.com";
+        put(&server, "TXT", challenge, r#""say \"hi\"""#, 60);
+        let fake = serve(&server);
+        let cloudflare = provider(&fake, settings());
+        let challenge: Fqdn = challenge.parse().unwrap();
+        let wanted = |texts: &[&str]| Values::Text(texts.iter().map(ToString::to_string).collect());
+        cloudflare
+            .set(&challenge, &wanted(&[r#"say "hi""#]))
+            .await
+            .unwrap();
+        assert!(
+            server.lock().unwrap().calls.is_empty(),
+            "the text it has is the one wanted"
+        );
+        cloudflare
+            .set(&challenge, &wanted(&[r#"say "hi""#, r"a \ b"]))
+            .await
+            .unwrap();
+        assert_eq!(server.lock().unwrap().calls, [r#"POST "a \\ b""#]);
     }
 
     #[tokio::test]

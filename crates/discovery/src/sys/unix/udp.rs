@@ -153,7 +153,7 @@ impl LinkUdp {
 }
 
 fn receive(socket: &UdpSocket) -> io::Result<Option<Datagram>> {
-    let mut buffer = vec![0u8; LONGEST];
+    let mut buffer = [0u8; LONGEST];
     let mut control = nix::cmsg_space!(libc::in6_pktinfo);
     let (length, from, index) = {
         let mut iov = [IoSliceMut::new(&mut buffer)];
@@ -190,9 +190,9 @@ fn receive(socket: &UdpSocket) -> io::Result<Option<Datagram>> {
     let (Some(from), Some(index)) = (from, index) else {
         return Ok(None);
     };
-    buffer.truncate(length.min(LONGEST));
+    // Copied out, so a datagram waiting for the worker holds its own length, not the longest's.
     Ok(Some(Datagram {
-        data: buffer,
+        data: buffer[..length.min(LONGEST)].to_vec(),
         from,
         index,
     }))

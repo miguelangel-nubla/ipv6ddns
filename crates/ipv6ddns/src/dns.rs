@@ -370,7 +370,7 @@ impl Runtime {
         let mut told: Vec<(String, resolver::ddr::Designated)> = Vec::new();
         let link_local = |ip: &IpAddr| match ip {
             IpAddr::V4(v4) => v4.is_link_local(),
-            IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 == 0xfe80,
+            IpAddr::V6(v6) => v6.is_unicast_link_local(),
         };
         for entry in entries
             .iter()
@@ -411,7 +411,7 @@ impl Runtime {
         }
     }
 
-    /// Answers a client's message. `limit` says whether the answer goes over UDP, which has a size
+    /// Answers a client's message. `udp` says whether the answer goes over UDP, which has a size
     /// limit. None for something that isn't a DNS message: nothing is answered.
     pub async fn answer(&self, bytes: &[u8], allowed: bool, udp: bool) -> Option<Vec<u8>> {
         self.answer_to(bytes, allowed, udp, None).await
@@ -600,12 +600,13 @@ impl Runtime {
                 )
             })
             .collect();
-        let upstream: Vec<Value> = self
-            .forwarder
-            .status()
-            .into_iter()
-            .map(|(written, failures, addresses)| json!({"server": written, "failures": failures, "addresses": addresses}))
-            .collect();
+        let servers = |forwarder: &Forwarder| -> Vec<Value> {
+            forwarder
+                .status()
+                .into_iter()
+                .map(|(written, failures, addresses)| json!({"server": written, "failures": failures, "addresses": addresses}))
+                .collect()
+        };
         let view = Arc::clone(&self.view.read().unwrap_or_else(PoisonError::into_inner));
         let now = std::time::Instant::now();
         let zones: Vec<Value> = view
@@ -640,10 +641,7 @@ impl Runtime {
         let forwards: Vec<Value> = self
             .forwards
             .iter()
-            .map(|(domain, forwarder)| {
-                let servers: Vec<Value> = forwarder.status().into_iter().map(|(written, failures, addresses)| json!({"server": written, "failures": failures, "addresses": addresses})).collect();
-                json!({"domain": domain, "upstream": servers})
-            })
+            .map(|(domain, forwarder)| json!({"domain": domain, "upstream": servers(forwarder)}))
             .collect();
         let block = self.block.as_ref().map(|block| {
             json!({
@@ -655,7 +653,7 @@ impl Runtime {
         });
         json!({
             "queries": queries,
-            "upstream": upstream,
+            "upstream": servers(&self.forwarder),
             "forward": forwards,
             "keys": self.updates.get().map(crate::updates::Updates::status),
             "block": block,

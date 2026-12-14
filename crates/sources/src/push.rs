@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, watch};
@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 use values::{Prefix, Secret, Span};
 
-use crate::Status;
+use crate::{Status, seconds_now};
 
 /// Addresses sent in: by a router as to a DynDNS service, at the web server's `/nic/update`; by a
 /// script, at `/push/<source>`; or by a resolver's dynamic update. The name sent is the source's
@@ -65,12 +65,6 @@ struct Kept {
     /// leaves none to show it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last: Option<u64>,
-}
-
-fn seconds_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }
 
 /// Writes a file whole or not at all: next to it first, then renamed into place. Nothing else reads

@@ -844,10 +844,7 @@ fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_w
         assert!(stderr.contains(says), "{stderr}");
     };
     // A system folder, or a shared one with files in it, is never handed to the user.
-    refused(
-        &format!("{text}state_dir: /var\n"),
-        "a folder of the system",
-    );
+    refused(&format!("{text}state_dir: /var\n"), "is a system folder");
     let shared = folder.join("shared");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("theirs"), "x").unwrap();
@@ -855,7 +852,7 @@ fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_w
         .args(["755", shared.to_str().unwrap()])
         .status()
         .unwrap();
-    refused(&format!("{text}state_dir: shared\n"), "is not private");
+    refused(&format!("{text}state_dir: shared\n"), "isn't private");
     use std::os::unix::fs::MetadataExt;
     assert_eq!(std::fs::metadata(shared.join("theirs")).unwrap().uid(), 0);
     // Nor is a file root reads at start allowed in the folder the user owns.

@@ -29,13 +29,18 @@ impl Http {
     pub fn new() -> Result<Self, String> {
         // TLS is rustls with ring, set once per process: whoever sets it first wins.
         let _ = rustls::crypto::ring::default_provider().install_default();
+        Self::build(routers::tls::for_http())
+    }
+
+    /// A client as the type's comment says, checking certificates with `tls`.
+    fn build(tls: rustls::ClientConfig) -> Result<Self, String> {
         Client::builder()
             .timeout(TIMEOUT)
             .connect_timeout(Duration::from_secs(10))
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")))
-            .tls_backend_preconfigured(routers::tls::for_http())
+            .tls_backend_preconfigured(tls)
             .build()
             .map(Self)
             .map_err(|error| format!("the HTTP client can't be created: {error}"))
@@ -61,16 +66,7 @@ impl Http {
             return Err("tls_fingerprint: it checks a certificate, but the URL isn't https: use https, or the password is sent unencrypted".to_string());
         }
         let config = routers::tls::client(Some(pinned))?;
-        Client::builder()
-            .timeout(TIMEOUT)
-            .connect_timeout(Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")))
-            .tls_backend_preconfigured((*config).clone())
-            .build()
-            .map(Self)
-            .map_err(|error| format!("the HTTP client can't be created: {error}"))
+        Self::build((*config).clone())
     }
 
     pub fn client(&self) -> &Client {

@@ -578,15 +578,10 @@ fn homeassistant(
     }
     for (i, listener) in section.listeners.iter().enumerate() {
         if !listeners.contains_key(listener) {
-            let all: Vec<&str> = listeners.keys().map(String::as_str).collect();
-            let which = if all.is_empty() {
-                "there are no listeners: write one under listeners:".to_string()
-            } else {
-                format!("the listeners are {}", all.join(", "))
-            };
+            let all: Vec<&String> = listeners.keys().collect();
             problems.push(Problem::at(
                 &format!("homeassistant.listeners[{i}]"),
-                format!("there is no listener {listener}: {which}"),
+                no_such("listeners", "listener", listener, &all),
             ));
         }
     }
@@ -657,15 +652,10 @@ fn listen(
     }
     for (i, listener) in web.listeners.iter().enumerate() {
         if !listeners.contains_key(listener) {
-            let all: Vec<&str> = listeners.keys().map(String::as_str).collect();
-            let which = if all.is_empty() {
-                "there are no listeners: write one under listeners:".to_string()
-            } else {
-                format!("the listeners are {}", all.join(", "))
-            };
+            let all: Vec<&String> = listeners.keys().collect();
             problems.push(Problem::at(
                 &format!("web.listeners[{i}]"),
-                format!("there is no listener {listener}: {which}"),
+                no_such("listeners", "listener", listener, &all),
             ));
         }
     }
@@ -897,6 +887,15 @@ fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
                 continue;
             }
         }
+        // With remember, its file is source-<name>.json.
+        if read.remember()
+            && let Some((other, _)) = sources.iter().find(|(other, source): &(&String, &Source)| {
+                source.settings.remember() && other.to_lowercase() == name.to_lowercase()
+            })
+        {
+            problems.push(Problem::at(&path, format!("the sources {other} and {name} differ only in case, and with remember a case-insensitive file system would keep them in one file: give them distinct names")));
+            continue;
+        }
         sources.insert(name, Source { settings: read });
     }
     sources
@@ -1044,15 +1043,9 @@ fn tasks(
         }
         for (i, source) in task.sources.iter().enumerate() {
             if !sources.contains(source) {
-                let all: Vec<&str> = sources.iter().map(String::as_str).collect();
-                let which = if all.is_empty() {
-                    "there are no sources: write one under sources:".to_string()
-                } else {
-                    format!("the sources are {}", all.join(", "))
-                };
                 problems.push(Problem::at(
                     &format!("{path}.sources[{i}]"),
-                    format!("there is no source {source}: {which}"),
+                    no_such("sources", "source", source, sources),
                 ));
             }
         }
@@ -1068,14 +1061,9 @@ fn tasks(
                 if prefix.plugin.len() > 1 {
                     at.push_str(&format!("[{k}]"));
                 }
-                let which = if plugins.is_empty() {
-                    "there are no plugins: write one under plugins:".to_string()
-                } else {
-                    format!("the plugins are {}", plugins.join(", "))
-                };
                 problems.push(Problem::at(
                     &at,
-                    format!("there is no plugin {plugin}: {which}"),
+                    no_such("plugins", "plugin", plugin, plugins),
                 ));
             }
             let Some(source) = &prefix.source else {
@@ -1120,16 +1108,8 @@ fn tasks(
         for (zone, names) in &task.names {
             let path = format!("{path}.names.{zone}");
             let Some(known) = zones.get(zone) else {
-                let all: Vec<&str> = zones.keys().map(String::as_str).collect();
-                let which = if all.is_empty() {
-                    "there are no zones: write one under zones:".to_string()
-                } else {
-                    format!("the zones are {}", all.join(", "))
-                };
-                problems.push(Problem::at(
-                    &path,
-                    format!("there is no zone {zone}: {which}"),
-                ));
+                let all: Vec<&String> = zones.keys().collect();
+                problems.push(Problem::at(&path, no_such("zones", "zone", zone, &all)));
                 continue;
             };
             if names.is_empty() {
@@ -1193,6 +1173,18 @@ pub(crate) fn named(
             None
         }
     }
+}
+
+/// What is said of a name that isn't one of `known`, those under the top-level `key`, such as
+/// "there is no zone lab: the zones are lan, wan".
+pub(crate) fn no_such(key: &str, one: &str, name: &str, known: &[impl AsRef<str>]) -> String {
+    let which = if known.is_empty() {
+        format!("there are no {key}: write one under {key}:")
+    } else {
+        let known: Vec<&str> = known.iter().map(AsRef::as_ref).collect();
+        format!("the {key} are {}", known.join(", "))
+    };
+    format!("there is no {one} {name}: {which}")
 }
 
 /// The names under a section's key, one or a list, as written, whether or not the rest of the

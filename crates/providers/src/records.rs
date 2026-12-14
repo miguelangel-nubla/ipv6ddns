@@ -38,6 +38,34 @@ pub(crate) fn canonical(kind: &str, value: &str) -> Option<String> {
     }
 }
 
+/// The values of a name's records of type `kind` that a server has, each as [`canonical`] gives it.
+/// A value that isn't valid for its type is an error.
+pub(crate) fn canonical_set<'a>(
+    name: &Fqdn,
+    kind: &str,
+    has: impl IntoIterator<Item = &'a String>,
+) -> Result<BTreeSet<String>, Error> {
+    has.into_iter()
+        .map(|value| {
+            canonical(kind, value).ok_or_else(|| {
+                Error::new(format!(
+                    "{name} has a {kind} record whose value, {value:?}, isn't valid for its type"
+                ))
+            })
+        })
+        .collect()
+}
+
+/// A value as a server that takes a zone file's text is sent it: a text in quotes, and an address
+/// as it is.
+pub(crate) fn written(kind: &str, value: &str) -> String {
+    if kind == "TXT" {
+        quoted(value)
+    } else {
+        value.to_string()
+    }
+}
+
 /// Checks that the values a server reports for a name after an update, for record type `kind`, are
 /// exactly `wanted` as [`kinds`] gives them. Otherwise returns an error saying what the server has,
 /// as for a failed update, so that a server that accepted a change without applying it, or a bug of
@@ -220,7 +248,7 @@ pub(crate) trait PerRecord: Send + Sync {
     /// The server's records of that type for the name, and for no other name.
     async fn list(&self, name: &Fqdn, kind: &str) -> Result<Vec<Kept<Self::Id>>, Error>;
     async fn create(&self, name: &Fqdn, kind: &str, value: &str, ttl: u64) -> Result<(), Error>;
-    async fn delete(&self, id: &Self::Id) -> Result<(), Error>;
+    async fn delete(&self, name: &Fqdn, id: &Self::Id) -> Result<(), Error>;
     /// Sets the TTL of a record that stays.
     async fn retime(
         &self,
@@ -253,7 +281,7 @@ pub(crate) async fn apply<P: PerRecord>(
             })?;
         }
         for id in &changes.delete {
-            api.delete(id)
+            api.delete(name, id)
                 .await
                 .map_err(|e| e.while_doing(format_args!("deleting a {kind} record of {name}")))?;
         }
@@ -361,7 +389,7 @@ mod tests {
             Ok(())
         }
 
-        async fn delete(&self, id: &u32) -> Result<(), Error> {
+        async fn delete(&self, _: &Fqdn, id: &u32) -> Result<(), Error> {
             self.records.lock().unwrap().retain(|(_, r)| r.id != *id);
             Ok(())
         }

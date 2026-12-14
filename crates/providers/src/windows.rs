@@ -10,7 +10,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine;
 use routers::host_and_port;
-use routers::ssh::Ssh;
+use routers::ssh::{Ssh, check_host_key};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::time::timeout;
@@ -214,12 +214,8 @@ impl Windows {
                 if settings.password.is_none() && settings.identity_file.is_none() {
                     return Err("password: it is missing, and so is identity_file: write one of the two, or both".into());
                 }
-                if let Some(host_key) = &settings.host_key
-                    && (!host_key.starts_with("SHA256:") || host_key.len() < 20)
-                {
-                    return Err(format!(
-                        "host_key: {host_key:?} is not a key fingerprint: write it as ssh-keygen -lf prints it, such as SHA256:..."
-                    ));
+                if let Some(host_key) = &settings.host_key {
+                    check_host_key(host_key)?;
                 }
                 let (_, address) = host_and_port(address, 22);
                 Some(Ssh::new(

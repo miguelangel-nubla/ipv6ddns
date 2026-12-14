@@ -126,9 +126,19 @@ fn password_of<B>(request: &Request<B>) -> Option<String> {
         .map(|(_, password)| password.to_string())
 }
 
-/// A plain-text answer from the push endpoints: never cached, and naming the authentication scheme
-/// when a password was refused.
-fn pushed(status: u16, kind: &'static str, body: String) -> Response<Full<Bytes>> {
+/// The authentication schemes a refused password is told of: `/push/<source>` takes both, and
+/// `/nic/update` only basic, as no router sends a Bearer token.
+const PUT_SCHEMES: &str = "Bearer realm=\"ipv6ddns\", Basic realm=\"ipv6ddns\"";
+const UPDATE_SCHEMES: &str = "Basic realm=\"ipv6ddns\"";
+
+/// A plain-text answer from the push endpoints: never cached, and naming the authentication
+/// `schemes` when a password was refused.
+fn pushed(
+    status: u16,
+    kind: &'static str,
+    schemes: &'static str,
+    body: String,
+) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::from(body)));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
     let headers = response.headers_mut();
@@ -143,9 +153,7 @@ fn pushed(status: u16, kind: &'static str, body: String) -> Response<Full<Bytes>
     if status == 401 {
         headers.insert(
             hyper::header::WWW_AUTHENTICATE,
-            hyper::header::HeaderValue::from_static(
-                "Bearer realm=\"ipv6ddns\", Basic realm=\"ipv6ddns\"",
-            ),
+            hyper::header::HeaderValue::from_static(schemes),
         );
     }
     response
@@ -159,8 +167,14 @@ async fn put(
     from: std::net::IpAddr,
 ) -> Response<Full<Bytes>> {
     const JSON: &str = "application/json";
-    let error =
-        |status: u16, why: &str| pushed(status, JSON, format!("{}\n", json!({ "error": why })));
+    let error = |status: u16, why: &str| {
+        pushed(
+            status,
+            JSON,
+            PUT_SCHEMES,
+            format!("{}\n", json!({ "error": why })),
+        )
+    };
     let deleting = request.method() == Method::DELETE;
     if !deleting && request.method() != Method::PUT {
         return error(
@@ -203,7 +217,7 @@ async fn put(
     if answer.status == 401 {
         tokio::time::sleep(REFUSED_WAIT).await;
     }
-    pushed(answer.status, JSON, answer.body)
+    pushed(answer.status, JSON, PUT_SCHEMES, answer.body)
 }
 
 /// How long the answer to a refused password is delayed, to slow guessing.
@@ -216,24 +230,7 @@ async fn update(
     from: std::net::IpAddr,
 ) -> Response<Full<Bytes>> {
     let reply = |status: u16, body: String| {
-        let mut response = Response::new(Full::new(Bytes::from(body)));
-        *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
-        let headers = response.headers_mut();
-        headers.insert(
-            hyper::header::CONTENT_TYPE,
-            hyper::header::HeaderValue::from_static("text/plain; charset=utf-8"),
-        );
-        headers.insert(
-            hyper::header::CACHE_CONTROL,
-            hyper::header::HeaderValue::from_static("no-store"),
-        );
-        if status == 401 {
-            headers.insert(
-                hyper::header::WWW_AUTHENTICATE,
-                hyper::header::HeaderValue::from_static("Basic realm=\"ipv6ddns\""),
-            );
-        }
-        response
+        pushed(status, "text/plain; charset=utf-8", UPDATE_SCHEMES, body)
     };
     if ![Method::GET, Method::POST].contains(request.method()) {
         return reply(405, "911\n".into());
@@ -374,12 +371,6 @@ fn takes_html(accept: &str) -> bool {
     })
 }
 
-fn seconds_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
-}
-
 /// What discovery sent and received: all protocols together, and by interface and protocol, except
 /// DNS servers, which are reached through no interface of their own.
 fn traffic(state: &State) -> Value {
@@ -471,9 +462,9 @@ pub fn status(state: &State) -> Value {
                 "asked": status.asked,
                 "failed": status.failed,
                 "error": status.error,
-                "last_success_seconds_ago": status.last_success.map(|at| seconds_now().saturating_sub(at)),
+                "last_success_seconds_ago": status.last_success.map(|at| crate::files::seconds_now().saturating_sub(at)),
                 "waiting_for": status.waiting.as_ref().map(|waiting| &waiting.what),
-                "waiting_seconds": status.waiting.as_ref().map(|waiting| seconds_now().saturating_sub(waiting.since)),
+                "waiting_seconds": status.waiting.as_ref().map(|waiting| crate::files::seconds_now().saturating_sub(waiting.since)),
             });
             (name.clone(), value)
         })
@@ -488,7 +479,7 @@ pub fn status(state: &State) -> Value {
         .iter()
         .map(|(name, loaded)| {
             let loaded = loaded.borrow().clone();
-            let seconds = seconds_now();
+            let seconds = crate::files::seconds_now();
             let value = json!({
                 "names": loaded.list.len(),
                 "bytes": loaded.list.bytes(),
@@ -529,7 +520,7 @@ pub fn status(state: &State) -> Value {
                 "interface": of.interface,
                 "told": told,
                 "sent": of.sent,
-                "last_sent_seconds_ago": last.map(|at| seconds_now().saturating_sub(at.as_secs())),
+                "last_sent_seconds_ago": last.map(|at| crate::files::seconds_now().saturating_sub(at.as_secs())),
                 "solicited": of.solicited,
                 "problem": of.problem,
             })
@@ -537,7 +528,7 @@ pub fn status(state: &State) -> Value {
         .collect();
     let guarded = std::sync::Arc::clone(&state.guarded.borrow());
     let wall_ago = |at: std::time::SystemTime| {
-        seconds_now().saturating_sub(
+        crate::files::seconds_now().saturating_sub(
             at.duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |at| at.as_secs()),
         )
@@ -579,10 +570,10 @@ pub fn status(state: &State) -> Value {
             let value = json!({
                 "names": certificate.names(),
                 "not_after": shown.as_ref().map(|shown| crate::report::date(shown.not_after)),
-                "expires_in_seconds": shown.as_ref().map(|shown| shown.not_after - i64::try_from(seconds_now()).unwrap_or(i64::MAX)),
+                "expires_in_seconds": shown.as_ref().map(|shown| shown.not_after - i64::try_from(crate::files::seconds_now()).unwrap_or(i64::MAX)),
                 "error": failed.or(getting.error),
                 "acme": certificate.is_got(),
-                "next_attempt_in_seconds": getting.next_attempt.map(|at| at.saturating_sub(seconds_now())),
+                "next_attempt_in_seconds": getting.next_attempt.map(|at| at.saturating_sub(crate::files::seconds_now())),
             });
             (certificate.name.clone(), value)
         })

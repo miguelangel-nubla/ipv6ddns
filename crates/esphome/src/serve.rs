@@ -22,7 +22,8 @@ const SILENT: Duration = Duration::from_secs(180);
 /// device pings, as ESPHome devices do, and listens for the answer.
 const QUIET: Duration = Duration::from_secs(60);
 
-/// How long a client may take to say hello: before that, nothing else ends its connection.
+/// How long a client may take to say hello, from its connection: the handshake, and the hello
+/// after it. Until then a ping is all it can do, which would otherwise keep it from being silent.
 const BEGINNING: Duration = Duration::from_secs(10);
 
 /// How long writing the replies to one message may take. A client that stops reading would
@@ -193,6 +194,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     server: Arc<Server>,
 ) {
     let key = *server.key.read().unwrap_or_else(PoisonError::into_inner);
+    let began = tokio::time::Instant::now();
     let accepted = tokio::time::timeout(
         BEGINNING,
         frame::accept(
@@ -248,7 +250,7 @@ pub async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             // A connection using a key other than the device's current one ends, as when Home
             // Assistant provided the key over another connection: the client reconnects with it.
             _ = tick.tick() => {
-                if heard.elapsed() > SILENT {
+                if heard.elapsed() > SILENT || (!greeted && began.elapsed() > BEGINNING) {
                     break;
                 }
                 if greeted && !pinged && heard.elapsed() > QUIET {
@@ -895,6 +897,26 @@ mod tests {
                 .expect("still held")
                 .unwrap();
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_client_that_does_not_say_hello_is_let_go() {
+        let (server, _told, _changes) = device(None, true);
+        let (stream, at_device) = tokio::io::duplex(1 << 16);
+        let serving = tokio::spawn(serve(at_device, Arc::clone(&server)));
+        let mut client = Client {
+            stream,
+            mode: Mode::Plain,
+        };
+        // Its pings keep it from being silent, but it never says hello.
+        for _ in 0..12 {
+            if serving.is_finished() {
+                return;
+            }
+            client.send(id::PING_REQUEST, &m::Empty {}).await;
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        panic!("still held after a minute without hello");
     }
 
     #[tokio::test(start_paused = true)]
