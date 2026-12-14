@@ -58,14 +58,12 @@ web:
     - app
 ```
 
-## Upgrading from 0.31
+## Upgrading
 
-Version 0.32 is a rewrite, and doesn't read a configuration of 0.31: the app
-doesn't start with one, and its log says what is wrong. Write `config.yaml`
-again before you update the app, with
-[upgrading to 0.32](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/migration.md)
-beside you, or remove it, and the app writes the starting one at its next
-start. Home Assistant then finds a new device: add it, and remove the old one.
+Before you update the app, read
+[upgrading](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/migration.md)
+for what to change, newest version first. From 0.31, the app doesn't start
+until `config.yaml` is written again, or removed for the starting one.
 
 ## Publishing Home Assistant itself
 

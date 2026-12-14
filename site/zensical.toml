@@ -19,7 +19,7 @@ nav = [
     "features.md",
     { "Installation and running" = "installation.md" },
     { "How it works" = "how-it-works.md" },
-    { "Upgrading to 0.32" = "migration.md" },
+    { "Upgrading" = "migration.md" },
   ] },
   { "Guides" = [
     "guides/index.md",
