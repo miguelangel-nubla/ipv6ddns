@@ -4,10 +4,9 @@
 # module runs in a NixOS machine and discovers another machine on its network, and one behind a
 # NixOS router, through the router module.
 #
-# The package pins the hash of the crates in Cargo.lock, which goes stale with any change to it:
-# the check then fails, and this writes the correct one:
+# The package alone, as CI builds it after a change of Cargo.lock:
 #
-#	tools/nix-test.sh --update
+#	tools/nix-test.sh --build
 #
 # Other arguments go to nix flake check.
 set -eu
@@ -31,19 +30,9 @@ nix() {
 	' sh "$@"
 }
 
-if [ "${1:-}" = --update ]; then
-	# With an impossible hash, the build of the crates reports the real one.
-	# The original file is kept until the hash is known, and restored if none is found.
-	sed -i.bak -E 's|^  cargoHash = .*;$|  cargoHash = lib.fakeHash;|' nix/package.nix
-	hash=$(nix build --no-link .#default 2>&1 | sed -n 's/^ *got: *\(sha256-[A-Za-z0-9+/=]*\)$/\1/p' | tail -1)
-	[ -n "$hash" ] || {
-		mv nix/package.nix.bak nix/package.nix
-		echo "nix-test: the build told no hash of the crates" >&2
-		exit 1
-	}
-	sed -i.bak -E "s|^  cargoHash = .*;\$|  cargoHash = \"$hash\";|" nix/package.nix
-	rm -f nix/package.nix.bak
-	echo "nix-test: the crates are $hash"
+if [ "${1:-}" = --build ]; then
+	nix build --no-link -L .#default
+	echo "nix-test: the package builds"
 	exit 0
 fi
 
