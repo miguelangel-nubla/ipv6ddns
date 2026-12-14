@@ -1,21 +1,36 @@
 name: ci
 
-# A push to dev and a pull request run what is quick: the tests, the lints and the live tests,
-# and, of what is slow, what their files change. A tag's release, the weekly run and one by hand
-# run all of it. main has no run of its own: it gets commits dev ran, and the tag runs the rest.
+# A pull request and a push to main run what is quick: the tests, the lints and the live tests,
+# and, of what is slow, what their files change. The weekly run and one by hand run all of it,
+# and so does the release pull request, whose run release-pr.yaml starts by hand. The release
+# calls it with mode build: every target built and packaged, and no tests, which its pull
+# request ran on the same files.
 
 on:
   pull_request:
   push:
     branches:
-      - dev
+      - main
   # Weekly too: new advisories of the crates, and the servers of the live tests, come without
   # a commit.
   schedule:
     - cron: '47 4 * * 1'
   workflow_dispatch:
-  # The release: what it publishes is what this built and tested, the artifacts of the run.
   workflow_call:
+    inputs:
+      mode:
+        description: build, for a release
+        type: string
+        default: build
+      version:
+        description: The version to build, when it is not Cargo.toml's, as a prerelease's
+        type: string
+        default: ''
+
+# A newer push to a pull request, or to the release pull request's branch, stops the older run.
+concurrency:
+  group: ci-${{ inputs.mode || 'ci' }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/release/next' }}
 
 permissions:
   contents: read
@@ -41,8 +56,7 @@ jobs:
         name: Plan
         id: plan
         env:
-          # A called workflow has its caller's event: a release's is the push of a tag.
-          FULL: ${{ github.ref_type == 'tag' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          FULL: ${{ inputs.mode == 'build' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: tools/ci-plan.sh "$FULL" "$BEFORE" | tee -a "$GITHUB_OUTPUT"
 
@@ -54,6 +68,7 @@ jobs:
           - ubuntu-latest
           - macos-latest
           - windows-latest
+    if: inputs.mode != 'build'
     runs-on: ${{ matrix.os }}
     steps:
       -
@@ -69,8 +84,8 @@ jobs:
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # No other run reads a tag's.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # A pull request reads main's: its own would only push main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       -
         name: Formatting
         run: cargo fmt --all --check
@@ -84,6 +99,7 @@ jobs:
   # discovery, and the values. It links nothing, so it needs no linker of any. The crates above
   # them have ring, which needs a C compiler for each target: the job build has it.
   targets:
+    if: inputs.mode != 'build'
     runs-on: ubuntu-latest
     steps:
       -
@@ -100,8 +116,8 @@ jobs:
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # No other run reads a tag's.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # A pull request reads main's: its own would only push main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       -
         name: Lints of what differs by system, for each target
         run: |
@@ -131,6 +147,12 @@ jobs:
         with:
           persist-credentials: false
       -
+        name: A prerelease's version
+        if: inputs.version != ''
+        run: tools/set-version.sh "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+      -
         name: Set up Rust
         run: rustup toolchain install
       -
@@ -158,6 +180,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      -
+        name: A prerelease's version
+        if: inputs.version != ''
+        run: tools/set-version.sh "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
       -
         name: The binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -190,6 +218,7 @@ jobs:
           retention-days: 5
   # The discovery against a real kernel, in network namespaces: as root, in a container.
   live:
+    if: inputs.mode != 'build'
     runs-on: ubuntu-latest
     steps:
       -
@@ -202,6 +231,7 @@ jobs:
         run: tools/live-test.sh
   # The providers against the real servers, each in a container.
   providers:
+    if: inputs.mode != 'build'
     runs-on: ubuntu-latest
     steps:
       -
@@ -216,13 +246,14 @@ jobs:
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # No other run reads a tag's.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # A pull request reads main's: its own would only push main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       -
         name: Live providers
         run: tools/live-providers.sh
   # The plugins against the real servers, each in a container.
   plugins:
+    if: inputs.mode != 'build'
     runs-on: ubuntu-latest
     steps:
       -
@@ -237,13 +268,14 @@ jobs:
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # No other run reads a tag's.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # A pull request reads main's: its own would only push main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       -
         name: Live plugins
         run: tools/live-plugins.sh
   # A certificate got by ACME from Pebble, Let's Encrypt's test server, with BIND.
   acme:
+    if: inputs.mode != 'build'
     runs-on: ubuntu-latest
     steps:
       -
@@ -258,13 +290,14 @@ jobs:
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # No other run reads a tag's.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # A pull request reads main's: its own would only push main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       -
         name: Live ACME
         run: tools/live-acme.sh
   # Home Assistant's device against the library Home Assistant speaks to it with.
   esphome:
+    if: inputs.mode != 'build'
     runs-on: ubuntu-latest
     steps:
       -
@@ -279,13 +312,14 @@ jobs:
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # No other run reads a tag's.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # A pull request reads main's: its own would only push main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       -
         name: Live ESPHome
         run: tools/live-esphome.sh
   # The discovery against a real macOS kernel: a runner's user has sudo without a password.
   live-macos:
+    if: inputs.mode != 'build'
     runs-on: macos-latest
     steps:
       -
@@ -300,13 +334,14 @@ jobs:
         name: Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # No other run reads a tag's.
-          save-if: ${{ github.ref_type != 'tag' }}
+          # A pull request reads main's: its own would only push main's out.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       -
         name: Live tests
         run: tools/live-test-macos.sh
   # The licenses of the dependencies, and their advisories, by deny.toml.
   deny:
+    if: inputs.mode != 'build'
     runs-on: ubuntu-latest
     steps:
       -
@@ -322,6 +357,7 @@ jobs:
   # discovers a host, and stops.
   packages:
     needs: files
+    if: inputs.mode != 'build'
     runs-on: ubuntu-latest
     steps:
       -
@@ -350,7 +386,7 @@ jobs:
   # router, by the router module.
   nix:
     needs: plan
-    if: needs.plan.outputs.package == 'true'
+    if: inputs.mode != 'build' && needs.plan.outputs.package == 'true'
     runs-on: ubuntu-latest
     steps:
       -
@@ -370,7 +406,7 @@ jobs:
   # The Home Assistant app's manifest, as the Supervisor reads it.
   addon:
     needs: plan
-    if: needs.plan.outputs.addon == 'true'
+    if: inputs.mode != 'build' && needs.plan.outputs.addon == 'true'
     runs-on: ubuntu-latest
     steps:
       -
@@ -388,7 +424,7 @@ jobs:
   # weekly and by hand, as its installer is large and its server takes minutes to start.
   unifi-os:
     needs: plan
-    if: needs.plan.outputs.full == 'true'
+    if: inputs.mode != 'build' && needs.plan.outputs.full == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -416,3 +452,64 @@ jobs:
           sudo podman ps -a || true
           systemctl --no-pager status 'uosserver*' || true
           sudo journalctl --no-pager -n 60 -u 'uosserver*' || true
+
+  # The title of a pull request is its commit on main, as it is squashed: a conventional commit,
+  # which the release's version and changelog are made from.
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    steps:
+      -
+        uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            build
+            docs
+            test
+            ci
+            refactor
+            style
+            chore
+            revert
+          subjectPattern: ^.{1,72}$
+          subjectPatternError: The summary after the type is the commit subject on main; keep it to 72 characters or fewer.
+
+  # The one check main requires: every job above passed or was skipped. A job skipped for what
+  # did not change counts as passed; one failed or cancelled does not.
+  ci-ok:
+    if: always()
+    needs:
+      - plan
+      - check
+      - targets
+      - build
+      - files
+      - live
+      - providers
+      - plugins
+      - acme
+      - esphome
+      - live-macos
+      - deny
+      - packages
+      - nix
+      - addon
+      - unifi-os
+      - pr-title
+    runs-on: ubuntu-latest
+    steps:
+      -
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          if [ "$FAILED" = true ]; then
+            echo "::error::A job failed or was cancelled: see the jobs above."
+            exit 1
+          fi
