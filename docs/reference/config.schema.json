@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/reference/config.schema.json",
+  "$id": "https://ipv6ddns.com/reference/config.schema.json",
   "title": "ipv6ddns",
   "description": "The configuration of ipv6ddns.",
   "type": "object",
