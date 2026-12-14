@@ -1464,8 +1464,12 @@ fn host_report(
                             .part(Role::Quiet, format!(" {times}"))
                     })
                     .collect();
+                let shown = match name.name.unicode() {
+                    Some(unicode) => format!("{} ({unicode})", name.name),
+                    None => name.name.to_string(),
+                };
                 Line::empty()
-                    .part(Role::Host, name.name.as_str())
+                    .part(Role::Host, shown)
                     .pad(48)
                     .part(Role::Quiet, format!(" {own}"))
                     .with(said)

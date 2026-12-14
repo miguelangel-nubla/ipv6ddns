@@ -28,6 +28,8 @@ hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["http1", "http2", "server-auto", "tokio"] }
 futures = { version = "0.3", default-features = false, features = ["std"] }
 instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "rcgen", "ring"] }
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+idna = "1"
 indexmap = { version = "2", features = ["serde"] }
 libc = "0.2"
 nix = { version = "0.32", default-features = false, features = ["net", "socket", "uio"] }

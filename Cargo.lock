@@ -951,6 +951,8 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "icu_normalizer",
+ "idna",
  "libc",
  "netlink-packet-core",
  "netlink-packet-route",
