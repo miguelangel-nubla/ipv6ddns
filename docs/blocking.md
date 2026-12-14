@@ -92,7 +92,7 @@ Copies on disk:
 
 ## In the report
 
-The [web report](installation.md#the-web-report) has the lists under `Blocklists:`, each with its names, the memory they take, the lines it couldn't read, its last success, whether its last download failed (in amber), and its next download. A list without names, which none of its downloads has filled yet, is in red. Each resolver has a `Block:` line, with its lists, its `allow`, its answer and its TTL.
+The [web report](web-report.md) has the lists under `Blocklists:`, each with its names, the memory they take, the lines it couldn't read, its last success, whether its last download failed (in amber), and its next download. A list without names, which none of its downloads has filled yet, is in red. Each resolver has a `Block:` line, with its lists, its `allow`, its answer and its TTL.
 
 - **`/status.json`** has them under `blocklists`, each with `names`, `bytes`, `unreadable`, `last_success_seconds_ago`, `last_refresh_seconds_ago`, `next_refresh_in_seconds` and `error`; and each resolver's `block`, with its `lists`, `allow`, `answer` and `ttl`.
 - **`/metrics`** has `ipv6ddns_blocklist_names`, `ipv6ddns_blocklist_last_success_timestamp_seconds` and `ipv6ddns_blocklist_last_refresh_failed`, by `blocklist`.

@@ -162,7 +162,7 @@ Each permission is one of these kinds:
 | `names` | The host names in a zone, one label below it and no wildcard, with their addresses, which go to the hosts discovery found | A DHCP server's dynamic DNS, such as Kea's or ISC dhcpd's: see [names from your DHCP server](guides/dhcp-server-names.md) |
 
 - **A key can hold several permissions.** An update goes to the first permission that covers all of it, so one message can't change records under two.
-- **Only one key can change a given name.** Two keys that could change the same name, or a key that could change the challenge of a name of one of ipv6ddns's own [certificates](dns-encryption.md#a-certificate-from-lets-encrypt), are an error at start.
+- **Only one key can change a given name.** Two keys that could change the same name, or a key that could change the challenge of a name of one of ipv6ddns's own [certificates](certificates.md#a-certificate-from-lets-encrypt), are an error at start.
 - **Names are relative to the zone**, as everywhere else: `nas.lan` in the zone `example.com` is `nas.lan.example.com`.
 
 ### Where updates may come from

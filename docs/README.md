@@ -8,7 +8,8 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 
 - [Quick start](quick-start.md): one server's name, at Cloudflare and on the LAN, in one configuration.
 - [Features](features.md): everything ipv6ddns does, each with a link to its documentation.
-- [Installation and running](installation.md): binaries, Docker, what discovery needs, flags, the web report, health and metrics, several instances at once.
+- [Installation and running](installation.md): binaries, packages, Docker, NixOS, what discovery needs, flags, several instances at once.
+- [The web report](web-report.md): the report and how to read it, over HTTP or HTTPS, with `/healthz`, `/status.json` and `/metrics`.
 - [Upgrading](migration.md): what to change when you update, newest version first, including how each 0.31 configuration key is written in 0.32.
 - [Guides](guides/README.md): common setups from start to end, such as [every machine on the network by name](guides/network-wide-names.md) and [a public name for any device, over IPv6](guides/public-ipv6-names.md). Others write the names into the DNS you already run: [your router's DNS](guides/router-dns.md), [AdGuard Home](guides/adguard-home.md) or [Pi-hole](guides/pi-hole.md).
 - [Guides for the Home Assistant app](guides/home-assistant/README.md): what changes in each guide when ipv6ddns runs as the app.
@@ -21,8 +22,9 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 - [Names by the hosts' names](hostnames.md): a name for every host, from the name the host gives itself, with `{hostname}`, `{n}` and `{mac}`.
 - [Sources](sources.md): addresses without a MAC, such as the network's public IPv4.
 - [Alerts](alerts.md): alarms for rogue routers and DHCP servers, spoofed addresses and address conflicts, sent to Apprise or a webhook.
-- [The resolver](resolver.md): ipv6ddns as the LAN's DNS server, with its upstream servers, reverse names and cache.
 - [Listeners](listeners.md): the addresses and ports where the resolver, the web server and Home Assistant's device answer.
+- [Certificates](certificates.md): the certificates of the encrypted listeners, from your files or from Let's Encrypt.
+- [The resolver](resolver.md): ipv6ddns as the LAN's DNS server, with its upstream servers, reverse names and cache.
 - [Local zones](local-zones.md): the resolver's zones, records you write, and dynamic updates.
 - [Encrypted DNS](dns-encryption.md): DNS over TLS, HTTPS and QUIC, upstream and for the clients.
 - [Blocking](blocking.md): blocking ads, trackers and malware from lists.
@@ -31,7 +33,6 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 
 - [The app](../homeassistant/addon/DOCS.md): installing it, and its configuration.
 - [The integration](home-assistant-integration.md): ipv6ddns as a device in Home Assistant, and entity states used as addresses.
-- [How the app is built](home-assistant.md).
 
 ## Platforms
 

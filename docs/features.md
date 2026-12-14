@@ -53,7 +53,7 @@ Everything ipv6ddns does, each with a link to its documentation.
 
 ## Certificates
 
-- **Its own, from Let's Encrypt**, by the DNS challenge, renewed and reloaded without a restart: [a certificate from Let's Encrypt](dns-encryption.md#a-certificate-from-lets-encrypt).
+- **Its own, from Let's Encrypt**, by the DNS challenge, renewed and reloaded without a restart: [a certificate from Let's Encrypt](certificates.md#a-certificate-from-lets-encrypt).
 - **Your other machines' certificates, each for its own names only.** certbot, lego or acme.sh on a NAS or a reverse proxy gets its certificate through ipv6ddns, with a key of its own. The machine never holds your DNS provider's token, which can change the whole zone, and its key can only write the challenges for its own names: `a.example.com` can't get a certificate for `b.example.com`: [certificates for other machines](guides/certificates-for-other-machines.md), [permissions](local-zones.md#permissions).
 
 ## Running it
@@ -61,8 +61,8 @@ Everything ipv6ddns does, each with a link to its documentation.
 - **Alerts for rogue routers and DHCP servers, ARP and NDP spoofing, and address conflicts**, from what discovery already hears. They go to an [Apprise API](https://github.com/caronc/apprise-api) server, and from there to Discord, Slack, Telegram, Gotify, ntfy, email and the rest, or to a webhook as JSON, and show as problems on the Home Assistant device: [alerts](alerts.md).
 - **Least privilege**: it drops root at start, and keeps only `CAP_NET_RAW`, plus `CAP_NET_BIND_SERVICE` for a port under 1024 on the host's network: [what it runs as](installation.md#what-it-runs-as).
 - **An image with only ipv6ddns in it**, no shell, and its own health check, `--health`: [with Docker Compose](installation.md#with-docker-compose), [flags](installation.md#flags).
-- **A web report, the same in the terminal with `--live`, `/status.json`, and Prometheus metrics at `/metrics`**: [the web report](installation.md#the-web-report).
-- **The report over HTTPS**, optionally on the same port as DNS over HTTPS: [over HTTPS](installation.md#over-https).
+- **A web report, the same in the terminal with `--live`, `/status.json`, and Prometheus metrics at `/metrics`**: [the web report](web-report.md).
+- **The report over HTTPS**, optionally on the same port as DNS over HTTPS: [over HTTPS](web-report.md#over-https).
 - **State kept across a restart**, optionally: the hosts found, so a restart publishes them at once ([`discovery.remember`](discovery.md#after-a-start)); a source's last addresses, while its service is still down ([`remember`](sources.md#runs)); and removal at start of the records of names that nothing has any more ([`remove_orphans`](hostnames.md#when-a-host-leaves)).
 - **`--check`** reports every problem in the configuration at once, each with what to write instead: [validation](configuration.md#validation).
 - **Secrets** from the environment, `${NAME}`, or from files, `${file:PATH}`: [secrets](configuration.md#secrets).

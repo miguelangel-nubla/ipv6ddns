@@ -1,6 +1,6 @@
 # Listeners
 
-A listener is a named set of addresses where servers listen, under the top-level `listeners`. Servers use it by name: a [resolver](resolver.md) in its `listeners`, the [web server](installation.md#the-web-report) in `web.listeners`, and [Home Assistant's device](home-assistant-integration.md) in `homeassistant.listeners`. Every key is in the [reference](reference/configuration.md#listeners).
+A listener is a named set of addresses where servers listen, under the top-level `listeners`. Servers use it by name: a [resolver](resolver.md) in its `listeners`, the [web server](web-report.md) in `web.listeners`, and [Home Assistant's device](home-assistant-integration.md) in `homeassistant.listeners`. Every key is in the [reference](reference/configuration.md#listeners).
 
 ```yaml
 listeners:
@@ -45,7 +45,7 @@ On a router, a port alone includes the router's public address. Give the clients
 
 The listener's other keys:
 
-- **`tls`** names the certificate shown on its encrypted entries (`tls://`, `quic://` and `https://`), whichever server answers them. It is one of [`certificates`](dns-encryption.md#the-certificate-it-shows). It is required when there is an encrypted entry, and only then.
+- **`tls`** names the certificate shown on its encrypted entries (`tls://`, `quic://` and `https://`), whichever server answers them. It is one of [`certificates`](certificates.md#the-certificate-it-shows). It is required when there is an encrypted entry, and only then.
 - **`allow`** sets the clients its servers answer there. A resolver's own `allow` replaces it for DNS on all its listeners, as described under [`allow`](resolver.md#allow). Without either, the resolver and the web server answer everyone that reaches them. An empty `allow`, such as `allow: ${ALLOWED}` with an empty variable, is an error rather than that default. Web clients outside the listener's `allow` get `403`.
 
 The rules:

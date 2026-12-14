@@ -91,7 +91,7 @@ tasks:
 - **`*` and `@` are names like any other,** for a wildcard and for the zone itself.
 - **A name you take out stays at the provider**, unless the zone has [`remove_orphans`](hostnames.md#when-a-host-leaves), which keeps a list of what ipv6ddns wrote and removes it after a start. Otherwise, remove it there yourself.
 
-A resolver zone also takes records written as zone-file lines, of any type, such as a CNAME: see [its records](resolver.md#records).
+A resolver zone also takes records written as zone-file lines, of any type, such as a CNAME: see [its records](local-zones.md#records).
 
 ## Runs
 
@@ -135,7 +135,7 @@ A `lifetime` in an `http` or `dns` source, from an old configuration, is refused
 
 ## A router's updates
 
-A router's dynamic DNS can send its public addresses to ipv6ddns as soon as they change, as it would to a DynDNS service. A `push` source takes them through the [web server](installation.md#the-web-report), at `/nic/update`, in the dyndns2 protocol that most routers speak:
+A router's dynamic DNS can send its public addresses to ipv6ddns as soon as they change, as it would to a DynDNS service. A `push` source takes them through the [web server](web-report.md), at `/nic/update`, in the dyndns2 protocol that most routers speak:
 
 ```yaml
 listeners:
@@ -224,7 +224,7 @@ The web server has no other authentication, so give it a LAN address, not one th
 
 ## A script's updates
 
-A script, program or cron job sets a push source's addresses with an HTTP `PUT` to `/push/<source>` on the [web server](installation.md#the-web-report). The body has the addresses, one per line:
+A script, program or cron job sets a push source's addresses with an HTTP `PUT` to `/push/<source>` on the [web server](web-report.md). The body has the addresses, one per line:
 
 ```yaml
 listeners:

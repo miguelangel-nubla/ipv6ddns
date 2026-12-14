@@ -218,7 +218,7 @@ which file.
 The certificate must be for the name the clients use, such as
 `dns.lan.example.com`. Ask the Let's Encrypt app for it with its DNS
 challenge. Or let ipv6ddns get and renew it itself with
-[`acme`](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/dns-encryption.md#a-certificate-from-lets-encrypt),
+[`acme`](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/certificates.md#a-certificate-from-lets-encrypt),
 which keeps it in the app's folder.
 
 Port 443 may already be taken on the Home Assistant machine, by an app such

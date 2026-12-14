@@ -157,7 +157,7 @@ The web report, or `--live` in a terminal, shows every name with its addresses a
   <img src="docs/images/report-light.svg" alt="The report: every name with its addresses, then what happened lately, what each task took and left, the hosts found, each with its names and addresses, and the built-in DNS server.">
 </picture>
 
-[:octicons-arrow-right-24: The web report](docs/installation.md#the-web-report)
+[:octicons-arrow-right-24: The web report](docs/web-report.md)
 
 ## Where to go next
 

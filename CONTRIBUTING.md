@@ -81,6 +81,17 @@ The formula is in its own repository, [`miguelangel-nubla/homebrew-tap`](https:/
 
 To test a change to the formula, use a container, `docker run --rm -it homebrew/brew`, rather than your own Homebrew.
 
+### The Home Assistant app
+
+The app is installed from the [app repository](https://github.com/miguelangel-nubla/hassio-repository), on Home Assistant OS and Supervised installations, on amd64 and aarch64. Its user documentation is [`homeassistant/addon/DOCS.md`](homeassistant/addon/DOCS.md), which the app store shows.
+
+- **The app itself** is the folder [`homeassistant/addon/`](homeassistant/addon/): the manifest (`config.yaml`), the pages and the icons. The app repository publishes it as it is.
+- **Its image**, `ghcr.io/miguelangel-nubla/ipv6ddns-addon`, is the ipv6ddns image with a [starting configuration](homeassistant/starter.config.yaml) and a different entry point: `ipv6ddns --config /config/config.yaml --starter /usr/share/ipv6ddns/config.yaml`. On the first start, ipv6ddns writes the starting configuration to `/config/config.yaml`, readable only by root, and runs with it. The app has no options of its own and passes no other flags. At each release, [`tools/release.sh`](tools/release.sh) builds both images from [`packaging/Dockerfile`](packaging/Dockerfile) and tags them with the release's version, which is the tag the app pulls.
+- **Publishing:** a release tells the app repository, which publishes the new version to Home Assistant. This needs the secret `DISPATCH_TOKEN` in this repository, a token allowed to dispatch to the app repository. Without it, the release's dispatch step is skipped while its job still succeeds, and the app repository only picks the version up on its daily schedule: run its updater by hand, `gh workflow run repository-updater.yaml -R miguelangel-nubla/hassio-repository -f app=ipv6ddns`.
+- **Network:** the app runs on the host's network with `NET_RAW`, so discovery works as it would on the host. The starting configuration excludes Home Assistant's own bridges from discovery.
+- **The app's page:** the report is served only at `172.30.32.1`, the host's address on the Supervisor's network, which the Supervisor uses as the app's address; the outside network doesn't see it. The starting configuration sets this in the `app` listener, named in `web.listeners`, on the port the manifest gives as `ingress_port`.
+- **Testing** is on Home Assistant OS in QEMU on aarch64. Run the program on the host's network, as the app runs: Home Assistant finds it, adds it in one step and gives it its key, reads its entities and presses its button. Install the released app from the app repository: it starts, writes its configuration and discovers hosts, and its page, `/healthz` and `/status.json` work through ingress.
+
 ## The documentation
 
 ### Made of the code
