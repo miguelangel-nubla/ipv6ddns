@@ -5,7 +5,7 @@
 # restart with OpenRC. To check a change first: ipv6ddns --check --config
 # /etc/ipv6ddns/config.yaml.
 #
-# Every key: https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/reference/configuration.md
+# Every key: https://ipv6ddns.com/reference/configuration/
 # An example of every part: /usr/share/doc/ipv6ddns/example.config.yaml
 #
 # An example: this machine, with its stable public IPv6 addresses and the public IPv4 of the

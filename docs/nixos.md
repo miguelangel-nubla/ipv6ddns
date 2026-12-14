@@ -14,7 +14,7 @@ ssh-keygen -t ed25519 -N '' -C ipv6ddns -f router_key
 
 ```nix
 {
-  inputs.ipv6ddns.url = "github:miguelangel-nubla/ipv6ddns";
+  inputs.ipv6ddns.url = "github:miguelangel-nubla/ipv6ddns/stable";
   # The module uses the router's own packages: this keeps a second nixpkgs out of the lock.
   inputs.ipv6ddns.inputs.nixpkgs.follows = "nixpkgs";
 
