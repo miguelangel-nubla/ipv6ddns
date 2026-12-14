@@ -730,8 +730,10 @@ listeners:
       - tls://853
     tls: home
     announce:
-      interfaces: [eth0]
-      addresses: [fd00::53]
+      interfaces:
+        - eth0
+      addresses:
+        - fd00::53
 ```
 
 Its advertisements are of no router: their router lifetime is 0, they hold no network and no flag, and they leave alone what the clients have of the network's routers. Each is sent from the interface's link-local address, three at first 16 seconds apart, then every one to three minutes. A client that comes to the network asks the routers for theirs, and is answered within seconds. A client uses the resolver for 10 minutes after the last advertisement. When ipv6ddns stops, or the listener no longer serves an entry, a last advertisement withdraws it. They need a raw socket: ipv6ddns has one with the capability `CAP_NET_RAW`, on Linux and macOS.

@@ -77,7 +77,7 @@ zones:
     ttl: 5m
 ```
 
-The provider's keys are in the [reference](reference/providers.md#mikrotik).
+The provider's keys are in the [reference](reference/providers.md#mikrotik). [Every device by name, in your router's DNS](guides/router-dns.md) is the whole setup.
 
 ### Requirements
 

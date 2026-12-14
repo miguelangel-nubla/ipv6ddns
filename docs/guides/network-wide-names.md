@@ -67,7 +67,7 @@ What each part does:
 A host is named by what it says it is called:
 
 - Most hosts say their name over mDNS, which discovery listens to by default: computers, phones, printers, Home Assistant, and most smart devices.
-- ipv6ddns also hears the names that hosts send in their DHCP requests, on Linux, and their NetBIOS, LLMNR, SSDP and WS-Discovery names.
+- ipv6ddns also hears the names that hosts send in their DHCP requests and LLDP announcements, on Linux, and their NetBIOS, LLMNR, SSDP and WS-Discovery names.
 - Some devices say their name in none of those ways, as some IoT devices do. Name such a device from your router's DHCP leases, with a [plugin](../discovery.md#plugins), or by its MAC, as [below](#a-name-that-matters).
 
 ## Point the network at it
@@ -121,76 +121,32 @@ tasks:
 
 A written name also names a device that says no name at all. The web report shows the MAC address of each host found.
 
+## Across a restart
+
+The resolver keeps its names in memory, and leaves nothing behind when it stops. After a start, a name answers again once discovery has found its host again: most hosts answer its first probes, and a quiet one is found later. With `remember`, discovery keeps what it found in its [state folder](../configuration.md#state), and a restart answers the names at once:
+
+<!-- part -->
+```yaml
+# Added to the configuration above.
+discovery:
+  ipv4: true
+  remember: true
+```
+
+Each host comes back for what was left of its lifetime, and goes then if it isn't seen again: see [after a start](../discovery.md#after-a-start). In Docker, the state folder must be on a volume, or the container forgets it: the [Compose file](../installation.md#with-docker-compose) has it in `./config/state`.
+
 ## Common problems
 
 - **`address already in use` at the start.** Another DNS server has port 53 on this machine: Pi-hole, AdGuard Home, or dnsmasq. For the first two, see the guides for [AdGuard Home](adguard-home.md) and [Pi-hole](pi-hole.md). systemd-resolved doesn't get in the way, because it only listens on `127.0.0.53`. See [port 53](../resolver.md#port-53).
 - **A device has no name.** The device says no name, or none that discovery hears. The web report lists every host found, with the names it has. A host with no name there needs a [plugin](../discovery.md#plugins) that reads the router's leases, or a [written name](#a-name-that-matters).
 - **The names answer when you ask the DNS server directly, as with `dig @192.168.1.2`, but not without.** The device asks another DNS server, such as the router. Check the device's DNS servers with `resolvectl status`, `ipconfig /all`, or its network settings, and renew its lease.
+- **Some names answer nothing for a while after a restart.** The resolver keeps its names in memory, so after a restart a name answers once its host is found again. To have them at once, turn on [`remember`](#across-a-restart).
 - **Two devices called the same.** Both are under `printer`. Each also has a name of its own, `1.printer` and `2.printer`, in the order of their MACs. Rename one of the devices, or [write a name](#a-name-that-matters) for the one that matters.
-- **A device's old name still answers for a while.** A name stays until discovery lets the host go, after the host's [lifetime](../discovery.md#lifetimes), an hour by default. If another device takes its address meanwhile, the old name loses that address at once. Discovery can't tell a host that left from a host that is quiet. A host that leaves while ipv6ddns isn't running keeps its records until you remove them: see [when a host leaves](../hostnames.md#when-a-host-leaves).
+- **A device's old name still answers for a while.** A name stays until discovery lets the host go, after the host's [lifetime](../discovery.md#lifetimes), an hour by default. If another device takes its address meanwhile, the old name loses that address at once. Discovery can't tell a host that left from a host that is quiet.
 
 ## Your router's DNS instead
 
-Instead of answering the names itself, ipv6ddns can put them in your router's own DNS: MikroTik, OpenWrt, OPNsense, pfSense or a UniFi gateway, among the [providers](../reference/providers.md). A DNS server that takes dynamic updates, such as BIND, works the same way, with the [`rfc2136`](../reference/providers.md#rfc2136) provider. Then there's no new DNS server to give the devices, and you skip [pointing the network at it](#point-the-network-at-it).
-
-The task is the same. The router's zone replaces the resolver's, and there's no `resolvers` block. This example is for MikroTik, with the password in a file `mikrotik_password` beside the configuration:
-
-```yaml
-discovery:
-  ipv4: true
-
-zones:
-  home:
-    provider: mikrotik
-    address: 192.168.1.1
-    username: ipv6ddns
-    password: ${file:mikrotik_password}
-    zone: lan.example.com
-    ttl: 5m
-
-tasks:
-  lan:
-    hosts:
-      - address:
-          family:
-            - 4
-            - 6
-    names:
-      home:
-        - "{hostname}"
-        - "{n}.{hostname}"
-
-listeners:
-  web:
-    listen:
-      - http://8053
-
-web:
-  listeners:
-    - web
-```
-
-[MikroTik as a DNS provider](../mikrotik.md#dns-provider) describes the user ipv6ddns needs on the router. The other routers have pages of their own, [OpenWrt](../openwrt.md#dns-provider), [OPNsense](../opnsense.md#dns-provider), [pfSense](../pfsense.md#dns-provider) and [UniFi](../unifi.md#dns-provider), and their settings are in the [providers reference](../reference/providers.md).
-
-For a UniFi gateway, the names are its DNS Records, which the devices get when they use the gateway as their DNS server, as they do by default. Create an API key in the console, under Settings, Control Plane, Integrations, and put it in a file `unifi_api_key`. The console's certificate is its own, so give its fingerprint, which `openssl s_client -connect 192.168.1.1:443 </dev/null | openssl x509 -outform der | openssl dgst -sha256` shows:
-
-<!-- part -->
-```yaml
-# In place of the zone home above.
-zones:
-  home:
-    provider: unifi
-    url: https://192.168.1.1
-    api_key: ${file:unifi_api_key}
-    tls_fingerprint: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-    zone: lan.example.com
-```
-
-A self-hosted UniFi Network Application has no API keys: give `username` and `password` instead, of a local user.
-
-Names of your own, as a service's fixed address, are a task's here too, of a [static source](../sources.md#a-name-with-fixed-addresses): the router's zone has no `records` as the resolver's has.
-
-One thing differs from the resolver. The router keeps the records ipv6ddns made. So a host that left while ipv6ddns wasn't running keeps its name on the router until you remove it: see [when a host leaves](../hostnames.md#when-a-host-leaves). The resolver keeps its names in memory, and leaves nothing behind.
+Instead of answering the names itself, ipv6ddns can put them in your router's own DNS, or in a DNS server you already run: MikroTik, OpenWrt, OPNsense, pfSense, a UniFi gateway, Technitium, Windows DNS, Gravity, or any server of dynamic updates, as BIND. Then there's no new DNS server to give the devices, and you skip [pointing the network at it](#point-the-network-at-it). The task is the same, and only the zone changes: see [every device by name, in your router's DNS](router-dns.md).
 
 ## More
 
@@ -198,3 +154,6 @@ One thing differs from the resolver. The router keeps the records ipv6ddns made.
 - [A name with fixed addresses](../sources.md#a-name-with-fixed-addresses): a service's name of your own, in the router's DNS or the resolver's.
 - [The resolver](../resolver.md): more zones, records of your own (`files CNAME nas`), encrypted upstream servers, and the cache.
 - [Discovery](../discovery.md): how hosts and their names are found.
+- [The same name inside and outside](same-name-inside-and-outside.md): a public name that the LAN gets its own addresses for.
+- [Encrypted DNS for every device](encrypted-dns.md): this resolver over TLS and HTTPS, with a certificate from Let's Encrypt.
+- [Names for the devices of other VLANs](other-vlans.md): the hosts of the networks this machine isn't on.

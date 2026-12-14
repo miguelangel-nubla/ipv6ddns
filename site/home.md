@@ -62,7 +62,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     The names can go into the DNS you already run: MikroTik, OpenWrt, OPNsense, pfSense, UniFi, AdGuard Home, Pi-hole, Technitium, Windows DNS, or any server of RFC 2136 updates, as BIND.
 
-    [:octicons-arrow-right-24: Your router's DNS](docs/guides/network-wide-names.md#your-routers-dns-instead)
+    [:octicons-arrow-right-24: Your router's DNS](docs/guides/router-dns.md)
 
 -   :lucide-shield-check: **Certificates for your other machines**
 
