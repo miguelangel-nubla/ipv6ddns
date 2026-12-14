@@ -1,0 +1,109 @@
+name: release-pr
+
+# Keeps the release pull request, on the branch release/next: the next version, by the
+# conventional commits on main since the last release, and its section of CHANGELOG.md, as
+# tools/release-pr.sh writes them. Merging it is the release: release.yaml sees a version on main
+# with no tag yet, builds it and publishes it. With nothing to release since the last tag, as
+# after docs or CI alone, the pull request is closed.
+#
+# It works with GITHUB_TOKEN alone. A pull request or a push made with it starts no workflow, so
+# the release pull request's CI is started by hand, as workflow_dispatch, which it may start: its
+# ci-ok then lands on the branch's commit, which is what main requires. The repository must
+# allow GitHub Actions to create pull requests.
+
+on:
+  push:
+    branches:
+      - main
+  # A merge by auto-merge, as Dependabot's, is made with GITHUB_TOKEN and starts no push run:
+  # daily, so that it gets in too. release.yaml also starts it once a release is published.
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-pr
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      -
+        name: Install git-cliff
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        with:
+          tool: git-cliff@2.14.2
+      -
+        # A merged release pull request whose release has no tag yet: its commits are not to be
+        # released again. release.yaml starts this once it has tagged it.
+        name: The last release is published
+        id: published
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "yes=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice::v$version is on main and not released yet: release.yaml is releasing it."
+            echo "yes=false" >>"$GITHUB_OUTPUT"
+          fi
+      -
+        name: The next version and its changelog
+        id: next
+        if: steps.published.outputs.yes == 'true'
+        run: |
+          version=$(tools/release-pr.sh)
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          if [ -n "$version" ]; then
+            {
+              echo "notes<<NOTES_END"
+              tools/release-notes.sh "$version"
+              echo "NOTES_END"
+            } >>"$GITHUB_OUTPUT"
+          fi
+      -
+        name: The pull request
+        id: pr
+        if: steps.next.outputs.version != ''
+        uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
+        with:
+          token: ${{ github.token }}
+          branch: release/next
+          base: main
+          title: 'chore(release): v${{ steps.next.outputs.version }}'
+          commit-message: 'chore(release): v${{ steps.next.outputs.version }}'
+          labels: release
+          delete-branch: true
+          body: |
+            Merging this releases **v${{ steps.next.outputs.version }}**: the version in `Cargo.toml` and `Cargo.lock`, and this section of `CHANGELOG.md`, which is the release's notes. Edit the changelog here before merging if a line needs it.
+
+            The full CI runs on it, every target and every live test. This pull request is kept by `release-pr.yaml`, and updated with each merge to main.
+
+            ${{ steps.next.outputs.notes }}
+      -
+        name: Its CI
+        if: steps.pr.outputs.pull-request-operation == 'created' || steps.pr.outputs.pull-request-operation == 'updated'
+        run: gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref release/next
+      -
+        name: Nothing to release
+        if: steps.published.outputs.yes == 'true' && steps.next.outputs.version == ''
+        run: |
+          if gh pr view release/next --repo "$GITHUB_REPOSITORY" --json state --jq .state 2>/dev/null | grep -qx OPEN; then
+            gh pr close release/next --repo "$GITHUB_REPOSITORY" --delete-branch \
+              --comment "Nothing since the last release is one to release: docs, tests, CI or chores alone."
+          fi
