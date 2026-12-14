@@ -266,6 +266,10 @@ pub async fn run_with(
     for ((name, source), asks) in config.sources.iter().zip(asked) {
         let (status_tx, status_rx) = watch::channel(sources::Status::default());
         source_states.insert(name.clone(), (source.settings.kind(), status_rx));
+        let remembered = source
+            .settings
+            .remember()
+            .then(|| sources::Remembered::new(name, &config.state_dir));
         let Some(asks) = asks else {
             if let sources::Settings::Push(settings) = &source.settings {
                 let push = sources::Push::new(
@@ -284,6 +288,7 @@ pub async fn run_with(
                     settings,
                     status_tx,
                     Arc::clone(&given_changed),
+                    remembered,
                 ));
             }
             continue;
@@ -294,6 +299,7 @@ pub async fn run_with(
             source.settings.every(),
             status_tx,
             Arc::clone(&given_changed),
+            remembered,
             stop.clone(),
         ));
     }

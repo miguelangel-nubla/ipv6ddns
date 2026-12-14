@@ -111,6 +111,18 @@ Each run ends in one of these ways:
 
 So with `family` `4` and `6`, a run whose IPv6 service is down still changes the IPv4 address, and keeps the IPv6 one.
 
+A restart starts a source with no address, so a service that is down at the start has nothing to keep, and the names it gives have no record until it answers. With `remember`, an `http`, `dns` or `homeassistant` source keeps what it told in `source-<name>.json` of the [state folder](configuration.md#state), and a start has it at once, as if ipv6ddns had kept running: a first run that fails keeps it, and one that works takes its place. A `homeassistant` source gives it until Home Assistant sends the state again. The file is written each time the addresses change, and at no other time.
+
+<!-- part -->
+```yaml
+sources:
+  wan:
+    type: http
+    remember: true
+```
+
+A `push` source always keeps its addresses: see [a router's updates](#a-routers-updates).
+
 An error is logged when it starts, and when it is over: not at each run while it lasts. An old configuration's `lifetime` in an `http` or `dns` source is refused as a key it doesn't take: remove it. A static source takes no `every`.
 
 A run that gives no address means different things for different sources:

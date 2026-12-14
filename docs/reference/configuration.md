@@ -176,6 +176,7 @@ The network's public address, as a service of the web tells it: asked over each 
 | `family` | list of number | The families asked about, each `4` or `6`: IPv4 alone, without it. |
 | `urls` | list of string | The URLs that answer with the address of whoever asks, as text, tried in turn: three public services, without it. |
 | `every` | duration | How often it is asked. Default: 5m. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ### type: dns
 
@@ -186,6 +187,7 @@ The network's public address, as a public resolver tells it: asked directly, ove
 | `type` | string | **Required:** `dns`. |
 | `family` | list of number | The families asked about, each `4` or `6`: IPv4 alone, without it. |
 | `every` | duration | How often it is asked. Default: 5m. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ### type: push
 
@@ -206,6 +208,7 @@ The addresses in the state of an entity of Home Assistant's, or of its attribute
 | `type` | string | **Required:** `homeassistant`. |
 | `entity` | string | **Required.** The entity, as `sensor.router_wan_ip`. |
 | `attribute` | string | Its attribute that has the addresses: its state, without it. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ## zones
 
