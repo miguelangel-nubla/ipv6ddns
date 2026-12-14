@@ -127,7 +127,7 @@ IPv4 is shared through NAT, one public address per ISP at the router. A [source]
 
 ## Check that it works
 
-1. With both ISPs up, open the [web report](../installation.md#the-web-report). Under `DNS`, `nas.example.com` has an address from each prefix. `dig AAAA nas.example.com @1.1.1.1` gives both.
+1. With both ISPs up, open the [web report](../web-report.md). Under `DNS`, `nas.example.com` has an address from each prefix. `dig AAAA nas.example.com @1.1.1.1` gives both.
 2. From a machine on another network that has IPv6, connect to the port at each address: `nc -6 -zv 2001:db8:a123::5 443`, and the same for ISP B's. Both must connect. If one doesn't, the routing [above](#make-replies-leave-through-the-isp-they-came-from), or the firewall of that ISP's interface, is missing.
 3. Unplug ISP B. Within a minute, the web report's `Networks:` section must show ISP B's network as `! no longer preferred`, and the name without ISP B's address. If it doesn't, see [what the router says](#what-the-router-says-when-an-isp-goes-down).
 4. `dig` gives ISP A's address alone once the `ttl` has passed.

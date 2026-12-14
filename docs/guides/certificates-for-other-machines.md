@@ -1,6 +1,6 @@
 # Certificates for other machines
 
-Your NAS, a reverse proxy or any other machine can get a certificate from Let's Encrypt for its name, such as `nas.lan.example.com`, with the DNS challenge. Its ACME client (certbot, lego or acme.sh) sends the challenge's TXT record to ipv6ddns, signed with its own key. ipv6ddns writes the record at your public zone's provider, as it does for its [own certificates](../dns-encryption.md#a-certificate-from-lets-encrypt).
+Your NAS, a reverse proxy or any other machine can get a certificate from Let's Encrypt for its name, such as `nas.lan.example.com`, with the DNS challenge. Its ACME client (certbot, lego or acme.sh) sends the challenge's TXT record to ipv6ddns, signed with its own key. ipv6ddns writes the record at your public zone's provider, as it does for its [own certificates](../certificates.md#a-certificate-from-lets-encrypt).
 
 So the machine never holds your DNS provider's token. Its key can write the challenges for its own names, and nothing else. Nothing about the name needs to be public, except the certificate itself, which every certificate authority logs.
 

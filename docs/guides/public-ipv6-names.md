@@ -54,7 +54,7 @@ What each part does:
 
 - **`zones.cloudflare`** is where the names are kept: the zone `example.com` at Cloudflare. `proxied: false` makes the name answer with the device's own address. `ttl` is how long others keep an answer, so a short one makes a new prefix take effect sooner.
 - **`tasks.nas`** gives the name `nas` the addresses of one device. Its `hosts` filter takes the `global` addresses found for this MAC, which leaves out link-local and private ones. A filter takes both families unless `family` says otherwise: `global` drops a private IPv4, but a host with a public IPv4 gets an A record too.
-- **`web`** serves the [web report](../installation.md#the-web-report), on the listener `web`: the hosts found, the names, and the state of their updates. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
+- **`web`** serves the [web report](../web-report.md), on the listener `web`: the hosts found, the names, and the state of their updates. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
 
 For another device, add another task with its MAC and name. A task can have several names: list them all under the zone in `names`.
 
