@@ -638,7 +638,7 @@ Windows 11 and Apple's systems ask it. The limit is the certificate: verified di
 
 ### Discovery by the network
 
-The network can tell its clients the encrypted resolver, with its name, by Discovery of Network-designated Resolvers, DNR ([RFC 9463](https://www.rfc-editor.org/rfc/rfc9463)): in DHCPv4's option 162, DHCPv6's option 144, and the option 144 of IPv6's router advertisements. ipv6ddns sends none of them: your DHCP server and your router do, and the resolver answers the clients they send, as any other.
+The network can tell its clients the encrypted resolver, with its name, by Discovery of Network-designated Resolvers, DNR ([RFC 9463](https://www.rfc-editor.org/rfc/rfc9463)): in DHCPv4's option 162, DHCPv6's option 144, and the option 144 of IPv6's router advertisements. ipv6ddns can send the router advertisements itself, beside your router's: see [Announced by ipv6ddns](#announced-by-ipv6ddns). The DHCP options are your DHCP server's, and the resolver answers the clients they send, as any other.
 
 The client is given the name to check, and checks the certificate for that name alone. So, unlike [DDR](#discovery-by-the-clients), a certificate from Let's Encrypt for `dns.lan.example.com` is enough, at a private address. macOS asks for the DHCPv4 option, and then uses DNS over TLS. A DHCP server sends the option to the clients that ask for it, so the others see no change.
 
@@ -683,6 +683,65 @@ DNR dns.lan.example.com {
 ```
 
 RouterOS 7.24 has no setting for it in its advertisements.
+
+#### Announced by ipv6ddns
+
+A listener with `announce` has ipv6ddns tell its encrypted entries in router advertisements of its own, so the router needs no setting for it:
+
+```yaml
+listeners:
+  lan:
+    listen:
+      - dns://53
+      - tls://853
+      - https://443
+    tls: home
+    announce: true
+
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+
+certificates:
+  home:
+    certificate: /etc/ssl/dns/fullchain.pem
+    key: /etc/ssl/dns/privkey.pem
+```
+
+Each instance is made of what the listener serves now:
+
+| What | Told |
+|---|---|
+| The interfaces | Each one discovery runs on where an encrypted entry has an IPv6 address: with an entry on every address, as `tls://853`, each one with an address of a network |
+| The addresses | The listener's own on that interface: its ULA if it has one, as a provider's prefix can change and a ULA can't, else its global one. Never a temporary or link-local one. When they change, the new ones are told, and the old withdrawn |
+| The name | The listener's `server_name`, if its certificate is for it, else the certificate's first name that is no wildcard: the same as [DDR](#discovery-by-the-clients) tells. Nothing is told before there is a certificate |
+| `alpn` | The transports at their usual ports in one instance at priority 1, as `h2,dot,doq`; each one at another port in an instance of its own after it, with its `port` |
+| `dohpath` | `/dns-query{?dns}`, with `h2` |
+
+Write the interfaces or the addresses when they are not the listener's own, as an address several machines share:
+
+<!-- part -->
+```yaml
+listeners:
+  lan:
+    listen:
+      - tls://853
+    tls: home
+    announce:
+      interfaces: [eth0]
+      addresses: [fd00::53]
+```
+
+Its advertisements are of no router: their router lifetime is 0, they hold no network and no flag, and they leave alone what the clients have of the network's routers. Each is sent from the interface's link-local address, three at first 16 seconds apart, then every one to three minutes. A client that comes to the network asks the routers for theirs, and is answered within seconds. A client uses the resolver for 10 minutes after the last advertisement. When ipv6ddns stops, or the listener no longer serves an entry, a last advertisement withdraws it. They need a raw socket: ipv6ddns has one with the capability `CAP_NET_RAW`, on Linux and macOS.
+
+The [report](installation.md#the-web-report) lists what each interface is told, how many advertisements were sent, and how many clients asked; `/status.json` has the same under `announced`.
+
+Two things decide whether clients take it:
+
+- **The switch.** A switch with RA guard, as on a port that is no router's, drops the advertisements of anything but the routers it knows. Allow them from this machine's port, or have the router advertise the resolver instead.
+- **The client.** Of the clients in use, systemd-networkd, since version 257, reads DNR in router advertisements, by `UseDNR=` under `[IPv6AcceptRA]` (by default, as `UseDNS=`), and passes the resolver to systemd-resolved, which asks it over TLS and checks the certificate for the name told. Windows 11 takes DNR from DHCPv4 alone. Apple and Android have said nothing of it.
 
 ### Ports
 

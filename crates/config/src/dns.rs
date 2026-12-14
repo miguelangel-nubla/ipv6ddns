@@ -1,7 +1,7 @@
 //! The listeners, the resolvers and the zones they answer: their types, and how they are read.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use indexmap::IndexMap;
@@ -145,6 +145,102 @@ pub struct Listener {
     /// The name its clients ask in the TLS handshake, which tells it from the other listeners
     /// of the same address and port.
     pub server_name: Option<Fqdn>,
+    /// Whether its encrypted DNS is told in router advertisements, and where.
+    pub announce: Option<Announce>,
+}
+
+/// Where a listener's encrypted DNS is told in router advertisements (DNR, RFC 9463): what is
+/// not written is the listener's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Announce {
+    /// The interfaces, by name: none, those of the listener's IPv6 addresses.
+    pub interfaces: Vec<String>,
+    /// The addresses told: none, the listener's own on each interface.
+    pub addresses: Vec<Ipv6Addr>,
+}
+
+struct AnnounceSchema;
+
+impl schemars::JsonSchema for AnnounceSchema {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Announce".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "anyOf": [
+                { "type": "boolean" },
+                {
+                    "type": "object",
+                    "properties": {
+                        "interfaces": {
+                            "description": "The interfaces it is told on, by name, each one discovery runs on. Without them, each interface where the listener has an IPv6 address.",
+                            "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }]
+                        },
+                        "addresses": {
+                            "description": "The IPv6 addresses told, where the clients reach the resolver, as an address several machines share. Without them, the listener's own on each interface: its ULA, or else its global one, never a temporary or link-local one.",
+                            "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }]
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            ]
+        })
+    }
+}
+
+/// `announce`, as it is written: `true`, `false`, or where.
+fn announce(value: Option<Value>, path: &str, problems: &mut Vec<Problem>) -> Option<Announce> {
+    let shape = "write true, or where: interfaces and addresses, as interfaces: [eth0]";
+    match value? {
+        Value::Bool(false) | Value::Null => None,
+        Value::Bool(true) => Some(Announce::default()),
+        Value::Object(map) => {
+            let mut announce = Announce::default();
+            for (key, value) in map {
+                let at = format!("{path}.{key}");
+                let texts: Vec<Option<String>> = OneOrMany::of(value)
+                    .0
+                    .into_iter()
+                    .map(|one| one.as_str().map(str::to_string))
+                    .collect();
+                match key.as_str() {
+                    "interfaces" => {
+                        for (i, text) in texts.into_iter().enumerate() {
+                            match text.filter(|name| !name.trim().is_empty()) {
+                                Some(name) => announce.interfaces.push(name.trim().to_string()),
+                                None => problems.push(Problem::at(
+                                    &format!("{at}[{i}]"),
+                                    "write an interface's name, as eth0",
+                                )),
+                            }
+                        }
+                    }
+                    "addresses" => {
+                        for (i, text) in texts.into_iter().enumerate() {
+                            let at = format!("{at}[{i}]");
+                            match text.as_deref().map(str::trim).map(str::parse::<Ipv6Addr>) {
+                                Some(Ok(ip)) if ip.is_unicast_link_local() || ip.is_multicast() || ip.is_loopback() || ip.is_unspecified() => {
+                                    problems.push(Problem::at(&at, format!("{ip} is no address a client reaches the resolver at from its network: write a global or a ULA one, as fd00::53")));
+                                }
+                                Some(Ok(ip)) => announce.addresses.push(ip),
+                                _ => problems.push(Problem::at(&at, "write an IPv6 address, as fd00::53: router advertisements tell IPv6 ones alone")),
+                            }
+                        }
+                    }
+                    other => problems.push(Problem::at(
+                        &at,
+                        format!("{other} is no key of announce: {shape}"),
+                    )),
+                }
+            }
+            Some(announce)
+        }
+        _ => {
+            problems.push(Problem::at(path, shape));
+            None
+        }
+    }
 }
 
 /// An `allow` written by server has the clients of each server that uses the listener, and of
@@ -511,6 +607,16 @@ pub(crate) struct ListenerSection {
     /// listeners on the same address and port.
     #[serde(default)]
     server_name: Option<Fqdn>,
+    /// Tell the devices of the network the resolver's encrypted DNS of this listener, in router
+    /// advertisements, by Discovery of Network-designated Resolvers (DNR, RFC 9463): `true`,
+    /// with the interfaces of the listener's IPv6 addresses and its own addresses there, or
+    /// `interfaces` and `addresses` written. Its name, protocols, ports and the path of DNS over
+    /// HTTPS are those of its entries and its certificate. A device takes it as a router's, and
+    /// checks the certificate for that name: on Linux and macOS, as ipv6ddns's discovery sends
+    /// it, with the capability CAP_NET_RAW.
+    #[serde(default, deserialize_with = "given_value")]
+    #[schemars(with = "Option<AnnounceSchema>")]
+    announce: Option<Value>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -1079,6 +1185,7 @@ pub(crate) fn listeners(
             }
         }
         let allow = listener_allow(section.allow, &format!("{path}.allow"), tasks, problems);
+        let announce = announce(section.announce, &format!("{path}.announce"), problems);
         listeners.insert(
             name,
             Listener {
@@ -1086,6 +1193,7 @@ pub(crate) fn listeners(
                 allow,
                 tls: section.tls,
                 server_name: section.server_name,
+                announce,
             },
         );
     }
@@ -1889,6 +1997,29 @@ pub(crate) fn check(
         }
         if listener.server_name.is_some() && !encrypted {
             problems.push(Problem::at(&format!("listeners.{name}.server_name"), "it is the name the clients of the encrypted entries ask, and there is none: leave it out"));
+        }
+        if let Some(announce) = &listener.announce {
+            let at = format!("listeners.{name}.announce");
+            let encrypted: Vec<&Entry> = listener
+                .listen
+                .iter()
+                .filter(|entry| entry.scheme.encrypted())
+                .collect();
+            if !of_resolver {
+                problems.push(Problem::at(&at, "it tells the clients a resolver's encrypted DNS, and no resolver uses the listener: name it in a resolver's listeners, or leave announce out"));
+            } else if encrypted.is_empty() {
+                problems.push(Problem::at(&at, "it tells the clients the encrypted entries, and the listener has none: write one, as - tls://192.168.1.2"));
+            } else if announce.addresses.is_empty()
+                && encrypted.iter().all(|entry| {
+                    matches!(&entry.at, At::Address(IpAddr::V4(_)))
+                        || matches!(&entry.at, At::Network(prefix) if prefix.address().is_ipv4())
+                })
+            {
+                problems.push(Problem::at(&at, "its encrypted entries are of IPv4 alone, and router advertisements tell IPv6 addresses: write the IPv6 ones the clients use, as addresses: [fd00::53]"));
+            }
+            if !cfg!(any(target_os = "linux", target_vendor = "apple")) {
+                problems.push(Problem::at(&at, "this system's discovery sends no router advertisements: they are sent on Linux and macOS"));
+            }
         }
     }
     // A certificate no server shows is a name written wrong somewhere.

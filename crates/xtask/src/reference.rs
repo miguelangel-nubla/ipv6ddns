@@ -58,6 +58,7 @@ impl Schema {
                 "OneOrMany" => Some("one or a list"),
                 "Clients" => Some("one or a list of clients"),
                 "ListenerAllow" => Some("clients, or by server"),
+                "Announce" => Some("`true`, or where"),
                 _ => None,
             };
             if let Some(words) = words {

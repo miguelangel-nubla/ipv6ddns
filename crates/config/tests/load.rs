@@ -2596,3 +2596,62 @@ fn a_listeners_allow_of_each_server_has_each_that_uses_it_and_no_other() {
     ));
     assert_eq!(config.listeners["lan"].allow.dns, None);
 }
+
+/// A listener of a resolver, with an encrypted entry and `announce` as written.
+fn announcing(listen: &str, announce: &str, of_resolver: bool) -> String {
+    let resolvers = if of_resolver {
+        "resolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: 192.168.1.1\n"
+    } else {
+        "web:\n  listeners:\n    - lan\n"
+    };
+    format!(
+        "listeners:\n  lan:\n    listen:\n      - {listen}\n    tls: home\n    announce: {announce}\n{resolvers}certificates:\n  home:\n    certificate: fullchain.pem\n    key: privkey.pem\n"
+    )
+}
+
+#[test]
+fn announce_is_true_or_where_and_says_what_it_can_t_be() {
+    let listener = |config: config::Config| config.listeners["lan"].announce.clone();
+    let every = listener(loads(&announcing("tls://fd00::53", "true", true)));
+    assert_eq!(every, Some(config::Announce::default()));
+    assert_eq!(
+        listener(loads(&announcing("tls://fd00::53", "false", true))),
+        None
+    );
+    let written = listener(loads(&announcing(
+        "tls://192.168.1.2",
+        "{interfaces: eth0, addresses: [fd00::53, 2001:db8::53]}",
+        true,
+    )))
+    .unwrap();
+    assert_eq!(written.interfaces, ["eth0"]);
+    assert_eq!(written.addresses.len(), 2);
+
+    said_at(
+        &announcing("tls://fd00::53", "{addresses: [fe80::1]}", true),
+        "listeners.lan.announce.addresses[0]",
+    );
+    said_at(
+        &announcing("tls://fd00::53", "{addresses: [192.168.1.2]}", true),
+        "listeners.lan.announce.addresses[0]",
+    );
+    said_at(
+        &announcing("tls://fd00::53", "{interface: eth0}", true),
+        "listeners.lan.announce.interface",
+    );
+    said_at(
+        &announcing("tls://fd00::53", "yes please", true),
+        "listeners.lan.announce",
+    );
+    // Router advertisements tell IPv6 addresses, of a resolver's encrypted entries.
+    said_at(
+        &announcing("tls://192.168.1.2", "true", true),
+        "listeners.lan.announce",
+    );
+    said_at(
+        &announcing("https://fd00::53", "true", false),
+        "listeners.lan.announce",
+    );
+    let plain = "listeners:\n  lan:\n    listen:\n      - dns://fd00::53\n    announce: true\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: 192.168.1.1\n";
+    said_at(plain, "listeners.lan.announce");
+}
