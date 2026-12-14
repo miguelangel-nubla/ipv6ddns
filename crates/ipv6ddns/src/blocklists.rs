@@ -107,7 +107,7 @@ enum Downloaded {
 }
 
 fn client() -> Result<reqwest::Client, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = routers::tls::provider().install_default();
     // A few redirects, but never from an https:// list to http://, which would expose it in plain
     // text. A proxy set in the environment is used.
     let policy = reqwest::redirect::Policy::custom(|attempt| {

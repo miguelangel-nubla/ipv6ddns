@@ -102,7 +102,7 @@ pub struct Client {
 
 impl Client {
     pub fn new(access: &Access) -> Result<Self, String> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = crate::tls::provider().install_default();
         let mut builder = Http::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(30))

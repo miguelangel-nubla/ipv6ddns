@@ -101,6 +101,17 @@ impl ServerCertVerifier for Pinned {
     }
 }
 
+/// The cryptography of every TLS client and server in ipv6ddns: *ring*'s.
+///
+/// rustls deprecates it since 0.23.48, as it has no post-quantum key exchange, which rustls's
+/// other provider, aws-lc-rs, has. ring stays because it builds for every release target with zig,
+/// and aws-lc-rs's C may not (FreeBSD, NetBSD, LoongArch, PowerPC, ARMv5). This is the one place
+/// to change once that is settled.
+#[allow(deprecated)]
+pub fn provider() -> CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// How a client verifies a server using the certificates the system trusts. Built once and shared
 /// by every client.
 ///
@@ -113,16 +124,12 @@ pub fn trusted() -> Arc<ClientConfig> {
         Ok(config) => config,
         Err(error) => {
             tracing::warn!("{error}: this machine trusts no certificates, so every HTTPS request fails. Install the system's certificate authorities, such as the package ca-certificates");
-            let provider = Arc::new(rustls::crypto::ring::default_provider());
-            let config = ClientConfig::builder_with_provider(provider)
+            let config = ClientConfig::builder_with_provider(Arc::new(provider()))
                 .with_safe_default_protocol_versions()
-                .map(|builder| builder.with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth());
-            match config {
-                Ok(config) => Arc::new(config),
-                // The provider's own protocol versions are always available, so building a config
-                // can't fail.
-                Err(_) => Arc::new(ClientConfig::builder().with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth()),
-            }
+                .expect("the provider supports rustls's default protocol versions")
+                .with_root_certificates(rustls::RootCertStore::empty())
+                .with_no_client_auth();
+            Arc::new(config)
         }
     }))
 }
@@ -147,7 +154,7 @@ pub fn verifying(pinned: Option<Fingerprint>) -> Result<Arc<ClientConfig>, Strin
 /// How a client verifies a server: by the pinned fingerprint, or else by the system's trusted
 /// certificates.
 pub fn client(pinned: Option<Fingerprint>) -> Result<Arc<ClientConfig>, String> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(provider());
     let builder = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
         .map_err(|error| format!("TLS can't be set up: {error}"))?;

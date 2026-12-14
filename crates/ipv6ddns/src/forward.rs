@@ -820,7 +820,7 @@ mod tests {
         roots
             .add(certificate.shown().unwrap().key.cert[0].clone())
             .unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(routers::tls::provider());
         let believed = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()
@@ -1283,7 +1283,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         let mut roots = rustls::RootCertStore::empty();
         roots.add(key.cert[0].clone()).unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(routers::tls::provider());
         let believed = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()

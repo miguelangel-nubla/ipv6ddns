@@ -170,7 +170,7 @@ pub fn tls_config(
     key: Arc<CertifiedKey>,
     scheme: Scheme,
 ) -> Result<Arc<rustls::ServerConfig>, rustls::Error> {
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(routers::tls::provider());
     let mut config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
@@ -441,7 +441,7 @@ pub async fn serve_quic(
     let open = Arc::new(Semaphore::new(CONNECTIONS));
     // The socket is bound to one of the machine's addresses: the one its clients connect to.
     let at = socket.local_addr().ok().map(|at| at.ip());
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(routers::tls::provider());
     let mut tls = rustls::ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|error| error.to_string())?
@@ -547,7 +547,7 @@ mod tests {
                 .add(member.certificate.shown().unwrap().key.cert[0].clone())
                 .unwrap();
         }
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(routers::tls::provider());
         let mut config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()
@@ -670,7 +670,7 @@ mod tests {
             stop.clone(),
         ));
 
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = routers::tls::provider().install_default();
         let pem = std::fs::read(folder.join("lan.pem")).unwrap();
         let http = reqwest::Client::builder()
             .tls_certs_only([reqwest::Certificate::from_pem(&pem).unwrap()])
@@ -893,7 +893,7 @@ mod tests {
         at: std::net::SocketAddr,
         http1: bool,
     ) -> reqwest::Client {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = routers::tls::provider().install_default();
         let pem = std::fs::read(folder.join(format!("{listener}.pem"))).unwrap();
         let mut builder = reqwest::Client::builder()
             .tls_certs_only([reqwest::Certificate::from_pem(&pem).unwrap()])
@@ -1421,7 +1421,7 @@ mod tests {
                 roots.add(der.unwrap()).unwrap();
             }
         }
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(routers::tls::provider());
         let mut config = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()
