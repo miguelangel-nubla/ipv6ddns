@@ -866,3 +866,36 @@ fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_w
     );
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn a_start_that_cant_give_root_up_moves_nothing_of_before() {
+    let folder = std::env::temp_dir().join(format!("ipv6ddns-unmoved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let config = folder.join("config.yaml");
+    std::fs::write(
+        &config,
+        "listeners:\n  web:\n    listen:\n      - http://127.0.0.1:18055\nweb:\n  listeners: [web]\nsources:\n  wan:\n    type: push\n    password: s3cret\n",
+    )
+    .unwrap();
+    std::fs::write(folder.join("push-wan.json"), r#"{"addresses":{}}"#).unwrap();
+    // Started without CAP_NET_RAW, which discovery's sockets need.
+    let output = Command::new("setpriv")
+        .args([
+            "--inh-caps=-all",
+            "--bounding-set=-all,+setuid,+setgid,+setpcap,+chown",
+            "--",
+            env!("CARGO_BIN_EXE_ipv6ddns"),
+            "--config",
+            config.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(78), "{stderr}");
+    assert!(stderr.contains("CAP_NET_RAW"), "{stderr}");
+    // What a start of 0.34 reads is where it was, and there is no state folder.
+    assert!(folder.join("push-wan.json").exists(), "it moved");
+    assert!(!folder.join("state").exists(), "the state folder was made");
+    let _ = std::fs::remove_dir_all(&folder);
+}
