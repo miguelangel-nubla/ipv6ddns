@@ -340,6 +340,7 @@ impl Links {
                 loopback,
             } => {
                 let before = self.owned(index);
+                let macs = self.macs();
                 let addresses = self
                     .links
                     .remove(&index)
@@ -355,12 +356,17 @@ impl Links {
                         addresses,
                     },
                 );
-                difference(before, self.owned(index))
+                let mut events = difference(before, self.owned(index));
+                events.extend(self.macs_changed(&macs));
+                events
             }
             Change::LinkGone { index } => {
                 let before = self.owned(index);
+                let macs = self.macs();
                 self.links.remove(&index);
-                difference(before, Vec::new())
+                let mut events = difference(before, Vec::new());
+                events.extend(self.macs_changed(&macs));
+                events
             }
             Change::Address {
                 index,
@@ -455,6 +461,22 @@ impl Links {
             }
         }
         events
+    }
+
+    /// The MACs of every interface, whether the discovery runs on it or not.
+    fn macs(&self) -> std::collections::BTreeSet<Mac> {
+        self.links
+            .values()
+            .filter(|link| !link.loopback)
+            .filter_map(|link| link.mac)
+            .filter(|mac| !mac.is_zero())
+            .collect()
+    }
+
+    /// The MACs of every interface, told when they differ from `before`.
+    fn macs_changed(&self, before: &std::collections::BTreeSet<Mac>) -> Option<Event> {
+        let now = self.macs();
+        (now != *before).then_some(Event::LocalMacs(now))
     }
 
     /// A new, empty set of interfaces, of the same selection.
@@ -711,9 +733,53 @@ mod tests {
         }
     }
 
+    /// The events, without the MACs of the interfaces, which a test of its own looks at.
+    fn without_macs(events: Vec<Event>) -> Vec<Event> {
+        events
+            .into_iter()
+            .filter(|event| !matches!(event, Event::LocalMacs(_)))
+            .collect()
+    }
+
+    #[test]
+    fn the_macs_of_every_interface_are_told_as_they_change_whether_it_runs_there_or_not() {
+        let mut links = Links::new(Selection {
+            only: vec!["eth0".into()],
+            except: vec![],
+        });
+        let macs = |events: Vec<Event>| -> Vec<Vec<Mac>> {
+            events
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::LocalMacs(macs) => Some(macs.into_iter().collect()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let of = |index: u32, name: &str, up: bool| Change::Link {
+            index,
+            name: name.into(),
+            mac: Some(mac(index as u8)),
+            up,
+            loopback: false,
+        };
+        assert_eq!(macs(links.apply(of(2, "eth0", true))), [vec![mac(2)]]);
+        // Of an interface the discovery doesn't run on too.
+        assert_eq!(
+            macs(links.apply(of(3, "kvip", true))),
+            [vec![mac(2), mac(3)]]
+        );
+        assert!(macs(links.apply(of(3, "kvip", false))).is_empty());
+        assert_eq!(
+            macs(links.apply(Change::LinkGone { index: 3 })),
+            [vec![mac(2)]]
+        );
+    }
+
     fn told(events: &[Event]) -> Vec<String> {
         events
             .iter()
+            .filter(|event| !matches!(event, Event::LocalMacs(_)))
             .map(|e| match e {
                 Event::Own {
                     ip, on, temporary, ..
@@ -731,8 +797,8 @@ mod tests {
     #[test]
     fn an_address_is_own_once_its_interface_is_up_and_it_is_no_longer_tentative() {
         let mut links = Links::default();
-        assert!(links.apply(link(2, "eth0", false)).is_empty());
-        assert!(links.apply(address(2, "2001:db8::1", true)).is_empty());
+        assert!(without_macs(links.apply(link(2, "eth0", false))).is_empty());
+        assert!(without_macs(links.apply(address(2, "2001:db8::1", true))).is_empty());
         assert!(
             links.apply(link(2, "eth0", true)).is_empty(),
             "tentative still: another host may have it"
@@ -763,7 +829,7 @@ mod tests {
             })),
             ["gone 2001:db8::1 on eth0"]
         );
-        assert!(links.apply(Change::LinkGone { index: 2 }).is_empty());
+        assert!(without_macs(links.apply(Change::LinkGone { index: 2 })).is_empty());
     }
 
     #[test]
@@ -934,7 +1000,7 @@ mod tests {
         same.apply(link(2, "eth0", true));
         same.apply(address(2, "2001:db8::2", false));
         same.apply(address(2, "2001:db8::1", false));
-        assert!(links.replace(same).is_empty());
+        assert!(without_macs(links.replace(same)).is_empty());
         assert_eq!(links.usable_links(), before);
 
         let mut now = links.empty();

@@ -355,7 +355,7 @@ web:
     );
     let expected = [
         "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
-        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, certificates, tasks, web, homeassistant, state_dir",
+        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, certificates, tasks, web, homeassistant, alerts, state_dir",
         "log.level: \"loud\" is none of: debug, info, warn, error",
         "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl, tls_fingerprint",
         "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
@@ -2654,4 +2654,59 @@ fn announce_is_true_or_where_and_says_what_it_can_t_be() {
     );
     let plain = "listeners:\n  lan:\n    listen:\n      - dns://fd00::53\n    announce: true\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: 192.168.1.1\n";
     said_at(plain, "listeners.lan.announce");
+}
+
+#[test]
+fn the_guard_runs_by_default_and_alerts_says_what_it_allows_and_where_its_alarms_go() {
+    let guard = loads("").discovery.guard;
+    assert!(guard.enabled);
+    assert!(guard.routers.is_empty());
+
+    let config = loads(
+        "alerts:\n  notify:\n    - apprises://apprise.example.com/${TECHNITIUM_TOKEN}?tags=security\n    - https://hooks.example.com/ipv6ddns\n  routers:\n    - fe80::1\n    - 00:00:5e:00:02:01\n  dhcp_servers:\n    - 192.168.1.1\n  protected:\n    - 192.168.1.53 02:11:22:33:44:55\n  quiet: 15m\n",
+    );
+    let guard = &config.discovery.guard;
+    assert_eq!(
+        guard.routers,
+        [
+            discovery::guard::Allowed::Address("fe80::1".parse().unwrap()),
+            discovery::guard::Allowed::Mac("00:00:5e:00:02:01".parse().unwrap()),
+        ]
+    );
+    assert_eq!(guard.dhcp_servers.len(), 1);
+    assert_eq!(guard.protected[0].macs.len(), 1);
+    assert_eq!(guard.quiet, std::time::Duration::from_secs(15 * 60));
+    let told: Vec<&str> = config
+        .alerts
+        .notify
+        .iter()
+        .map(|n| n.told.as_str())
+        .collect();
+    assert_eq!(
+        told,
+        [
+            "apprises://apprise.example.com",
+            "https://hooks.example.com"
+        ]
+    );
+    assert_eq!(
+        config.alerts.notify[0].url.expose(),
+        "https://apprise.example.com/notify/t0ken"
+    );
+    // The key is in no dump of the configuration.
+    assert!(!format!("{config:?}").contains("t0ken"));
+
+    assert!(!loads("alerts:\n  enabled: false\n").discovery.guard.enabled);
+    said_at(
+        "alerts:\n  notify:\n    - gotify://x/y\n",
+        "alerts.notify[0]",
+    );
+    said_at(
+        "alerts:\n  routers:\n    - the router\n",
+        "alerts.routers[0]",
+    );
+    said_at(
+        "alerts:\n  enabled: false\n  notify:\n    - https://example.com\n",
+        "alerts.notify",
+    );
 }
