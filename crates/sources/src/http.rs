@@ -43,7 +43,7 @@ fn shown(url: &str) -> String {
                 None => format!("{}://{host}", parsed.scheme()),
             }
         }
-        Err(_) => "a URL that is none".to_string(),
+        Err(_) => "an invalid URL".to_string(),
     }
 }
 
@@ -67,7 +67,7 @@ impl Http {
                 .tls_backend_preconfigured(routers::tls::for_http())
                 .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")))
                 .build()
-                .map_err(|error| format!("the HTTP client can't be made: {error}"))?;
+                .map_err(|error| format!("the HTTP client can't be created: {error}"))?;
             let urls = if settings.urls.is_empty() {
                 defaults.iter().map(ToString::to_string).collect()
             } else {
@@ -114,7 +114,7 @@ async fn ask(client: &Client, url: &str, v6: bool) -> Result<IpAddr, String> {
         body.extend_from_slice(&chunk);
         if body.len() > LONGEST {
             return Err(format!(
-                "it answered more than {LONGEST} bytes, which is no address"
+                "it answered more than {LONGEST} bytes, which is not an address"
             ));
         }
     }
@@ -122,9 +122,9 @@ async fn ask(client: &Client, url: &str, v6: bool) -> Result<IpAddr, String> {
     let text = text.trim();
     let family = if v6 { 6 } else { 4 };
     match text.parse::<IpAddr>() {
-        Err(_) => Err(format!("it answered {text:?}, which is no address")),
+        Err(_) => Err(format!("it answered {text:?}, which is not an address")),
         Ok(ip) => of_family(text, v6)
-            .ok_or_else(|| format!("it answered {ip}, which is no IPv{family} address")),
+            .ok_or_else(|| format!("it answered {ip}, which is not an IPv{family} address")),
     }
 }
 
@@ -164,7 +164,7 @@ impl Source for Http {
                     outcome.addresses.insert(ip);
                 }
                 None => errors.push(format!(
-                    "no service told the IPv{family} address: {}",
+                    "no service returned the IPv{family} address: {}",
                     failed.join("; ")
                 )),
             }
@@ -234,7 +234,7 @@ mod tests {
         let error = outcome.error.unwrap();
         assert!(
             error.starts_with(&format!(
-                "no service told the IPv4 address: {down}: it answered HTTP 503; {wrong}: it answered \"<html>hello</html>\", which is no address; {other}: it answered 2001:db8::1, which is no IPv4 address; http://127.0.0.1:1: "
+                "no service returned the IPv4 address: {down}: it answered HTTP 503; {wrong}: it answered \"<html>hello</html>\", which is not an address; {other}: it answered 2001:db8::1, which is not an IPv4 address; http://127.0.0.1:1: "
             )),
             "{error}"
         );
@@ -249,7 +249,7 @@ mod tests {
         .await;
         let error = outcome.error.unwrap();
         assert!(
-            error.starts_with("no service told the IPv4 address: http://127.0.0.1:1: "),
+            error.starts_with("no service returned the IPv4 address: http://127.0.0.1:1: "),
             "{error}"
         );
         for secret in ["us3r", "p4ssword", "t0kenpath", "urlt0ken"] {
@@ -305,7 +305,7 @@ mod tests {
         assert_eq!(outcome.addresses, ["203.0.113.5".parse().unwrap()].into());
         let error = outcome.error.unwrap();
         assert!(
-            error.starts_with("no service told the IPv6 address: "),
+            error.starts_with("no service returned the IPv6 address: "),
             "{error}"
         );
     }

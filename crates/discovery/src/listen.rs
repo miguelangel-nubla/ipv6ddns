@@ -233,7 +233,7 @@ mod worker {
         fn follow(&self, links: &[Link], joined: &mut HashSet<u32>) {
             for socket in [&self.dhcp4, &self.dhcp6, &self.lldp] {
                 for (on, error) in socket.follow(links) {
-                    debug!(%error, %on, "discovery: DHCP and LLDP can't be heard on {on}");
+                    debug!(%error, %on, "discovery: can't listen to DHCP and LLDP on {on}");
                 }
             }
             joined.retain(|index| links.iter().any(|link| link.index == *index));
@@ -252,7 +252,7 @@ mod worker {
                         joined.insert(link.index);
                     }
                     Err(error) => {
-                        debug!(%error, on = %link.interface, "discovery: the groups of LLDP and DHCP can't be heard");
+                        debug!(%error, on = %link.interface, "discovery: can't join the LLDP and DHCP groups");
                     }
                 }
             }
@@ -281,7 +281,7 @@ mod worker {
                 {
                     Ok(()) => traffic.sent(Some(&link.interface), Protocol::Dhcp),
                     Err(error) => {
-                        debug!(%error, on = %link.interface, "discovery: the DHCP servers can't be asked")
+                        debug!(%error, on = %link.interface, "discovery: can't query the DHCP servers")
                     }
                 }
             }
@@ -301,7 +301,7 @@ mod worker {
                 {
                     Ok(()) => traffic.sent(Some(&link.interface), Protocol::Dhcp),
                     Err(error) => {
-                        debug!(%error, on = %link.interface, "discovery: the DHCPv6 servers can't be asked")
+                        debug!(%error, on = %link.interface, "discovery: can't query the DHCPv6 servers")
                     }
                 }
             }
@@ -370,7 +370,7 @@ mod worker {
                     }
                 }
                 Err(error) => {
-                    warn!(%error, "discovery: reading DHCP or LLDP failed: it is tried again in a second");
+                    warn!(%error, "discovery: reading DHCP or LLDP failed: retrying in a second");
                     sleep(Duration::from_secs(1)).await;
                 }
             }

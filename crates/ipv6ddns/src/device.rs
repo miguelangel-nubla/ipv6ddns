@@ -119,7 +119,7 @@ impl Identity {
         let file = state_dir.join(STATE_FILE);
         std::fs::create_dir_all(state_dir).map_err(|error| {
             format!(
-                "the state folder {} can't be made: {error}",
+                "can't create the state folder {}: {error}",
                 state_dir.display()
             )
         })?;
@@ -131,7 +131,7 @@ impl Identity {
             .open(&lock_file)
             .map_err(|error| {
                 format!(
-                    "{} can't be made: {error}. Is state_dir a folder ipv6ddns can write?",
+                    "can't create {}: {error}. Is state_dir a folder ipv6ddns can write?",
                     lock_file.display()
                 )
             })?;
@@ -139,12 +139,12 @@ impl Identity {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(format!(
-                    "{} is another instance's, which runs: each instance is a device of its own, and needs a state folder of its own. Give this one another state_dir, or a key of its own",
+                    "{} is in use by another running instance: each instance is its own device and needs its own state folder. Give this one another state_dir, or its own key",
                     file.display()
                 ));
             }
             Err(std::fs::TryLockError::Error(error)) => {
-                return Err(format!("{} can't be locked: {error}", lock_file.display()));
+                return Err(format!("can't lock {}: {error}", lock_file.display()));
             }
         }
         let made = || -> Result<Kept, String> {
@@ -155,7 +155,7 @@ impl Identity {
             let text = serde_json::to_string(&made).map_err(|error| error.to_string())?;
             write_whole(&file, &text).map_err(|error| {
                 format!(
-                    "{} can't be written: {error}. Is state_dir a folder ipv6ddns can write?",
+                    "can't write {}: {error}. Is state_dir a folder ipv6ddns can write?",
                     file.display()
                 )
             })?;
@@ -167,12 +167,12 @@ impl Identity {
                 // 0.31 kept an identity that included the MAC: the 0.32 device is new to Home
                 // Assistant anyway, so it is created as on a first start.
                 Err(_) if of_0_31(&text) => {
-                    tracing::warn!(file = %file.display(), "the state file is of ipv6ddns 0.31: the device is a new one, which Home Assistant adds again");
+                    tracing::warn!(file = %file.display(), "the state file is from ipv6ddns 0.31: the device is new, and Home Assistant must add it again");
                     made()?
                 }
                 Err(error) => {
                     return Err(format!(
-                        "{} is not as ipv6ddns writes it: {error}. Remove it, and the device is a new one, which Home Assistant adds again",
+                        "{} isn't in the format ipv6ddns writes: {error}. Remove it; the device is then new, and Home Assistant must add it again",
                         file.display()
                     ));
                 }
@@ -569,7 +569,7 @@ pub fn make(
         trusted: AtomicUsize::new(0),
     });
     let (connected, _) = watch::channel(false);
-    info!(mac = %identity.mac, "the device of Home Assistant is {} ({}){}", settings.name, identity.mac, if settings.key.is_none() && identity.key.is_none() { ": it waits for Home Assistant to give it its key" } else { "" });
+    info!(mac = %identity.mac, "the Home Assistant device is {} ({}){}", settings.name, identity.mac, if settings.key.is_none() && identity.key.is_none() { ": waiting for Home Assistant to give it its key" } else { "" });
     Ok(Made {
         server,
         entities,
@@ -655,7 +655,7 @@ pub async fn run(
             event = told.recv() => match event {
                 None => return,
                 Some(Told::Pressed(button)) if button == "update_now" => {
-                    info!("Home Assistant asks for every name to be written again now");
+                    info!("Home Assistant asked to write every name again now");
                     state.ask_update();
                 }
                 Some(Told::Pressed(_)) => {}
@@ -677,9 +677,9 @@ pub async fn run(
                 }
                 Some(Told::Key(key)) => {
                     match identity.keep(key) {
-                        Ok(()) if key.is_some() => info!("Home Assistant gave the device its key: from now on it speaks with it alone"),
-                        Ok(()) => info!("the device's key is taken away: it waits for Home Assistant to give it one again"),
-                        Err(error) => warn!("the key Home Assistant gave the device can't be kept in its state file: {error}. A restart loses it, and Home Assistant must add the device again"),
+                        Ok(()) if key.is_some() => info!("Home Assistant gave the device its key: from now on, only it can connect"),
+                        Ok(()) => info!("the device's key was removed: waiting for Home Assistant to give it a new one"),
+                        Err(error) => warn!("can't save the key Home Assistant gave the device in its state file: {error}. A restart loses it, and Home Assistant must add the device again"),
                     }
                 }
             },
@@ -702,7 +702,7 @@ pub async fn serve(
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
                 Err(error) => {
-                    debug!(%error, "a connection to the device was not accepted");
+                    debug!(%error, "accepting a connection to the device failed");
                     // Out of file descriptors, for example: retried at once, it would fail at once
                     // again.
                     tokio::select! {
@@ -717,11 +717,11 @@ pub async fn serve(
             .as_ref()
             .is_some_and(|allow| !crate::dns::allows(allow, from.ip()))
         {
-            debug!(%from, "a connection to the device from outside those its listener answers");
+            debug!(%from, "refused a connection to the device from a client outside its listener's allow");
             continue;
         }
         let Ok(place) = Arc::clone(&places).try_acquire_owned() else {
-            debug!(%from, "a connection to the device finds no place: {PLACES} are held");
+            debug!(%from, "refused a connection to the device: all {PLACES} connections are in use");
             continue;
         };
         let (server, stop) = (Arc::clone(&server), stop.clone());
@@ -1055,7 +1055,7 @@ mod tests {
         assert_eq!(first.key, None);
         let error = Identity::of(&settings(None), &folder).err().unwrap();
         assert!(
-            error.contains("is another instance's, which runs"),
+            error.contains("is in use by another running instance"),
             "{error}"
         );
         first.keep(Some([9; 32])).unwrap();
@@ -1083,7 +1083,10 @@ mod tests {
         let short = &text[..text.len() / 2];
         std::fs::write(folder.join(STATE_FILE), short).unwrap();
         let error = Identity::of(&settings(None), &folder).err().unwrap();
-        assert!(error.contains("is not as ipv6ddns writes it"), "{error}");
+        assert!(
+            error.contains("isn't in the format ipv6ddns writes"),
+            "{error}"
+        );
         assert_eq!(
             std::fs::read_to_string(folder.join(STATE_FILE)).unwrap(),
             short

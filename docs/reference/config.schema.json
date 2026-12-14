@@ -3677,7 +3677,7 @@
               "properties": {
                 "task": {
                   "type": "string",
-                  "description": "A task, one of `tasks`: the addresses it takes now, of its hosts and its sources. While it takes none, as after a start until the discovery finds its hosts, it admits no one."
+                  "description": "A task, one of `tasks`: the addresses it takes now, from its hosts and its sources. While it takes none, such as after a start until discovery finds its hosts, it admits no one."
                 }
               },
               "required": [
@@ -3702,7 +3702,7 @@
                 "properties": {
                   "task": {
                     "type": "string",
-                    "description": "A task, one of `tasks`: the addresses it takes now, of its hosts and its sources. While it takes none, as after a start until the discovery finds its hosts, it admits no one."
+                    "description": "A task, one of `tasks`: the addresses it takes now, from its hosts and its sources. While it takes none, such as after a start until discovery finds its hosts, it admits no one."
                   }
                 },
                 "required": [
@@ -3724,7 +3724,7 @@
           "type": "object",
           "properties": {
             "interfaces": {
-              "description": "The interfaces it is told on, by name, each one discovery runs on. Without them, each interface where the listener has an IPv6 address.",
+              "description": "The interfaces to announce on, by name, each one discovery runs on. Default: each interface where the listener has an IPv6 address.",
               "anyOf": [
                 {
                   "type": "string"
@@ -3738,7 +3738,7 @@
               ]
             },
             "addresses": {
-              "description": "The IPv6 addresses told, where the clients reach the resolver, as an address several machines share. Without them, the listener's own on each interface: its ULA, or else its global one, never a temporary or link-local one.",
+              "description": "The IPv6 addresses to announce, where clients reach the resolver, such as an address several machines share. Default: the listener's own on each interface: its ULA, or else its global one, never a temporary or link-local one.",
               "anyOf": [
                 {
                   "type": "string"

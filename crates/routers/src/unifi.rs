@@ -38,17 +38,17 @@ impl Access {
         let url = reqwest::Url::parse(self.url.trim()).ok();
         if !url.is_some_and(|url| ["http", "https"].contains(&url.scheme()) && url.has_host()) {
             return Err(format!(
-                "url: {:?} is not the URL of a controller: write it as https://192.168.1.1",
+                "url: {:?} is not a controller's URL: write it like https://192.168.1.1",
                 self.url
             ));
         }
         match (&self.api_key, &self.username, &self.password) {
             (Some(_), None, None) | (None, Some(_), Some(_)) => {}
             (Some(_), _, _) => {
-                return Err("api_key: it is there with username or password: write the key alone, or the two of a user".into());
+                return Err("api_key: it is set together with username or password: write either the key, or a username and password".into());
             }
             (None, None, None) => {
-                return Err("api_key: it is missing, and so are username and password: write the key, or the two of a user".into());
+                return Err("api_key: it is missing, and so are username and password: write either the key, or a username and password".into());
             }
             (None, Some(_), None) => return Err("password: it is missing".into()),
             (None, None, Some(_)) => return Err("username: it is missing".into()),
@@ -56,7 +56,7 @@ impl Access {
         if let Some(fingerprint) = &self.tls_fingerprint {
             tls::fingerprint(fingerprint).map_err(|error| format!("tls_fingerprint: {error}"))?;
             if !self.url.trim().to_ascii_lowercase().starts_with("https:") {
-                return Err("tls_fingerprint: it is of a certificate, and the URL is not https: write the URL with https, or the key or the password is sent as it is".into());
+                return Err("tls_fingerprint: it checks a certificate, but the URL isn't https: use https, or the key or password is sent unencrypted".into());
             }
         }
         Ok(())
@@ -120,7 +120,7 @@ impl Client {
         };
         let http = builder
             .build()
-            .map_err(|error| format!("the HTTP client can't be made: {error}"))?;
+            .map_err(|error| format!("the HTTP client can't be created: {error}"))?;
         Ok(Self {
             access: access.clone(),
             base: access.url.trim().trim_end_matches('/').to_string(),
@@ -208,7 +208,7 @@ impl Client {
             let refused = [400, 401, 403].contains(&answer.status.as_u16());
             return Err(if refused {
                 format!(
-                    "{} refused the login of {username}: a user with two-factor login can't be used. It said: {}",
+                    "{} refused the login for {username}: a user with two-factor login can't be used. It said: {}",
                     self.base,
                     said(&answer.body)
                 )
@@ -274,9 +274,9 @@ impl Client {
                 }
                 401 => "it refused the key or the login".to_string(),
                 404 => format!(
-                    "it has no site {site:?} there, or not what is asked of it: check site and url. An API key is of a UniFi OS console alone"
+                    "it has no site {site:?}, or not the page asked for: check site and url. API keys work only on a UniFi OS console"
                 ),
-                429 => "it is asked too often: it is tried again later".to_string(),
+                429 => "too many requests: it is tried again later".to_string(),
                 status => format!("HTTP {status}"),
             };
             let detail = said(&answer.body);
@@ -287,7 +287,7 @@ impl Client {
             };
             return Err(format!("{}: {why}{detail}", self.base));
         }
-        Err(format!("{} refused the login it just gave", self.base))
+        Err(format!("{} refused the session it just granted", self.base))
     }
 }
 
@@ -371,7 +371,7 @@ mod tests {
                     tls_fingerprint: Some("ab".repeat(32)),
                     ..access()
                 },
-                "tls_fingerprint: it is of a certificate, and the URL is not https",
+                "tls_fingerprint: it checks a certificate, but the URL isn't https",
             ),
         ] {
             let error = wrong.check().unwrap_err();

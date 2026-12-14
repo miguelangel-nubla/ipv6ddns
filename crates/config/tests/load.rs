@@ -144,7 +144,7 @@ fn a_configuration_is_read_into_its_types() {
     .unwrap_err();
     assert_eq!(
         problems[0].to_string(),
-        "discovery.name_servers[0]: router.lan is not the address of a server: write an IP address, with a port or without, as 192.168.1.1 or [fd00::1]:5353"
+        "discovery.name_servers[0]: router.lan is not a server address: write an IP address, with or without a port, such as 192.168.1.1 or [fd00::1]:5353"
     );
 
     let interfaces = load(
@@ -169,7 +169,7 @@ fn a_configuration_is_read_into_its_types() {
     assert_eq!(
         problems.iter().map(ToString::to_string).collect::<Vec<_>>(),
         [
-            "discovery.exclude_interfaces[1]: veth[0- is not a name or a pattern of names: a [ is not closed by a ]: close it, as eth[01], or write \\[ for the [ itself"
+            "discovery.exclude_interfaces[1]: veth[0- is not a name or a name pattern: a [ has no closing ]: close it, such as eth[01], or write \\[ for a literal ["
         ]
     );
 
@@ -276,7 +276,7 @@ fn what_is_not_yaml_is_said_with_its_line() {
     );
     assert_eq!(
         problems("- a\n- b\n"),
-        ["the file is not a configuration: it has keys at its start, as zones: and tasks:"]
+        ["the file is not a configuration: it should start with keys such as zones: and tasks:"]
     );
 }
 
@@ -355,27 +355,27 @@ web:
     );
     let expected = [
         "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
-        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, certificates, tasks, web, homeassistant, alerts, state_dir",
+        "zone: there is no such key: the top-level keys are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, certificates, tasks, web, homeassistant, alerts, state_dir",
         "log.level: \"loud\" is none of: debug, info, warn, error",
         "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl, tls_fingerprint",
-        "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
-        "zones.e.zone: the character ' ' can't be in a DNS name: a name has letters, digits, hyphens and underscores, with dots between its parts",
-        "zones.d.ttl: 10s is a TTL Cloudflare refuses: write a minute at the least, as ttl: 5m, or leave it out for Cloudflare's automatic one",
-        "tasks.one.hosts: it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:",
+        "zones.d.retry: less than a second retries a failing provider almost nonstop: write a second or more, such as retry: 1m",
+        "zones.e.zone: the character ' ' isn't allowed in a DNS name: use letters, digits, hyphens and underscores, with dots between the parts",
+        "zones.d.ttl: 10s is a TTL Cloudflare doesn't accept: write at least a minute, such as ttl: 5m, or leave it out for Cloudflare's automatic TTL",
+        "tasks.one.hosts: it is empty, and so is sources, so the task takes no addresses: add a filter, such as - mac: 00:11:22:33:44:55, or a source from sources:",
         "tasks.one.names.nowhere: there is no zone nowhere: the zones are d",
-        "tasks.one.names.d[0]: nas.example.org. is not of the zone example.com: write a name of the zone, as nas or nas.example.com",
-        "tasks.two.hosts[0].mac: \"00:11:22:33:44\" is not a MAC address: write six pairs of hexadecimal digits, as 00:11:22:33:44:55, or a MAC and a mask, as 00:11:22:00:00:00/ff:ff:ff:00:00:00",
-        "tasks.three.hosts[0].address.type[0]: \"public\" is no kind of address: write one of global, private, ula, cgnat, link_local, eui64, random, temporary, deprecated, with a ! before it for all but that kind",
+        "tasks.one.names.d[0]: nas.example.org. is not in the zone example.com: write a name in the zone, such as nas or nas.example.com",
+        "tasks.two.hosts[0].mac: \"00:11:22:33:44\" is not a MAC address: write six pairs of hexadecimal digits, such as 00:11:22:33:44:55, or a MAC and a mask, such as 00:11:22:00:00:00/ff:ff:ff:00:00:00",
+        "tasks.three.hosts[0].address.type[0]: \"public\" is not an address kind: write one of global, private, ula, cgnat, link_local, eui64, random, temporary, deprecated, with ! before it for every kind but that one",
         "web.listeners[0]: there is no listener nowhere: there are no listeners: write one under listeners:",
-        "tasks.five.hosts[0].address.seen[0].reported.by: \"cisco\" is no plugin: write a type of plugin, one of linux, freebsd, mikrotik, unifi, for every plugin of it, or kernel for this machine's own",
-        "discovery.lifetime: less than 30 seconds is too short a time to ask a host again in before it expires: write 30s at the least, as lifetime: 1h",
-        "discovery.exclude_interfaces: eth0 is in interfaces too: write it in one of the two",
+        "tasks.five.hosts[0].address.seen[0].reported.by: \"cisco\" is not a plugin: write a plugin type, one of linux, freebsd, mikrotik, unifi, for every plugin of it, or kernel for this machine's own",
+        "discovery.lifetime: less than 30 seconds leaves no time to ask a host again before it expires: write 30s or more, such as lifetime: 1h",
+        "discovery.exclude_interfaces: eth0 is in interfaces too: write it in only one of them",
     ];
     // Each lists the available providers, whatever they are.
     let providers = providers::PROVIDERS.join(", ");
     let of_a_provider = [
         format!(
-            "zones.b.provider: \"route66\" is no provider: write one of {providers}, or resolver"
+            "zones.b.provider: \"route66\" is not a provider: write one of {providers}, or resolver"
         ),
         format!(
             "zones.c.provider: it is missing: write the zone's provider, one of {providers}, or resolver"
@@ -476,12 +476,12 @@ plugins:
         problems,
         [
             "plugins.a.type: it is missing: write the plugin's type, one of linux, freebsd, mikrotik, unifi",
-            "plugins.b.type: \"cisco\" is no type of plugin: write one of linux, freebsd, mikrotik, unifi",
+            "plugins.b.type: \"cisco\" is not a plugin type: write one of linux, freebsd, mikrotik, unifi",
             "plugins.c.password: it is missing, and so is identity_file: write one of the two, or both",
-            "plugins.d.host_key: \"aa:bb\" is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:...",
+            "plugins.d.host_key: \"aa:bb\" is not a key fingerprint: write it as ssh-keygen -lf prints it, such as SHA256:...",
             "plugins.e.port: there is no such key here: the keys are address, username, password, identity_file, host_key, own_addresses",
-            "plugins.kernel: kernel is the name, in reported.by, of this machine's own neighbors: name the plugin otherwise, as router",
-            "plugins.mikrotik: mikrotik is the name, in reported.by, of every plugin of type mikrotik: name the plugin otherwise, as router",
+            "plugins.kernel: kernel is reserved in reported.by for this machine's own neighbors: give the plugin another name, such as router",
+            "plugins.mikrotik: mikrotik is reserved in reported.by for every plugin of type mikrotik: give the plugin another name, such as router",
         ]
     );
 }
@@ -565,10 +565,10 @@ plugins:
     assert_eq!(
         problems,
         [
-            "plugins.b.own_addresses.virtual_macs: 02:00:00:00:00:01 is a virtual MAC of plugin a too: the addresses of two routers would be one host's. Give each its own",
+            "plugins.b.own_addresses.virtual_macs: 02:00:00:00:00:01 is a virtual MAC of plugin a too: the two routers' addresses would merge into one host. Give each its own",
             "plugins.c.own_addresses.enabled: it is missing",
-            "plugins.d.own_addresses.virtual_macs.wg0: 00:11:22:33:44:55 is a MAC a maker gives, which a device may have: write a locally administered one, whose first byte has the bit 0x02, as 02:00:00:00:00:01",
-            "plugins.e.own_addresses: a plugin of type unifi can't read its router's own addresses: it reads a controller, not its gateway. Those of type linux, freebsd, mikrotik can",
+            "plugins.d.own_addresses.virtual_macs.wg0: 00:11:22:33:44:55 is a manufacturer's MAC, which a real device may have: write a locally administered one, with the bit 0x02 set in its first byte, such as 02:00:00:00:00:01",
+            "plugins.e.own_addresses: a plugin of type unifi can't read its router's own addresses: it reads a controller, not the gateway. Plugins of type linux, freebsd, mikrotik can",
         ]
     );
 }
@@ -634,16 +634,16 @@ tasks:
         .collect();
     // A plugin's name, a plugin type (configured or not) and kernel are each valid reporters.
     // The plugin with invalid settings is reported once, at its own key.
-    let choices = "write a plugin's name, one of router, ap, firewall, broken; a type of plugin, one of linux, freebsd, mikrotik, unifi, for every plugin of it; or kernel for this machine's own";
+    let choices = "write a plugin's name, one of router, ap, firewall, broken; a plugin type, one of linux, freebsd, mikrotik, unifi, for every plugin of it; or kernel for this machine's own";
     assert_eq!(
         problems,
         [
             "plugins.broken.address: it is missing".to_string(),
             format!(
-                "tasks.nas.hosts[1].address.seen[0].reported.by[4]: \"nowhere\" is no plugin: {choices}"
+                "tasks.nas.hosts[1].address.seen[0].reported.by[4]: \"nowhere\" is not a plugin: {choices}"
             ),
             format!(
-                "tasks.nas.hosts[1].address.not_seen[0].reported.by: \"switch\" is no plugin: {choices}"
+                "tasks.nas.hosts[1].address.not_seen[0].reported.by: \"switch\" is not a plugin: {choices}"
             ),
         ]
     );
@@ -802,22 +802,22 @@ tasks:
         problems,
         [
             "sources.a.type: it is missing: write the source's type, one of static, http, dns, push, homeassistant",
-            "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, push, homeassistant",
-            "sources.g,h: the name of a push source is the hostname its router sends: it has no comma, no slash, no backslash and no space around it",
+            "sources.b.type: \"ping\" is not a source type: write one of static, http, dns, push, homeassistant",
+            "sources.g,h: a push source's name is the hostname its router sends: it can't contain a comma, slash or backslash, or start or end with a space",
             "sources.c.addresses: there is no such key here: the keys are family, urls, every, remember",
-            "sources.d.family: 5 is no family of addresses: write 4 or 6",
-            "sources.e.addresses: \"home\" is not an address: write it as 203.0.113.5 or 2001:db8::1",
+            "sources.d.family: 5 is not an address family: write 4 or 6",
+            "sources.e.addresses: \"home\" is not an address: write it such as 203.0.113.5 or 2001:db8::1",
             "sources.f.lifetime: there is no such key here: the keys are family, every, remember",
-            "sources.k.type: command sources are gone: ipv6ddns runs no program. Make the source type: push, and send what the script prints to its /push/<source>, from cron or a timer, as docs/migration.md says under \"Upgrading to 0.35\"",
-            "sources.i.password: it is missing, and no key's permission of addresses names the source: write the password its router sends, or such a permission",
-            "tasks.none.hosts: it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:",
+            "sources.k.type: command sources are gone: ipv6ddns runs no program. Make the source type: push, and send what the script prints to its /push/<source>, from cron or a timer: see docs/migration.md, under \"Upgrading to 0.35\"",
+            "sources.i.password: it is missing, and no key has an addresses permission for the source: write the password its router sends, or add such a permission",
+            "tasks.none.hosts: it is empty, and so is sources, so the task takes no addresses: add a filter, such as - mac: 00:11:22:33:44:55, or a source from sources:",
             "tasks.other.sources[0]: there is no source wan: the sources are a, b, g,h, i, c, d, e, f, j, k",
             "tasks.rule.hosts[0].address.prefix.source: the source j is of type dns, which has no prefix: only a push source has one, sent by its router",
             "tasks.rule.hosts[1].address.prefix.plugin: there is no plugin router: there are no plugins: write one under plugins:",
-            "tasks.rule.hosts[1].address.prefix.source: there is no source lan: write the name of a push source of sources:",
-            "tasks.old.hosts[0].address.prefix_source: prefix_source is now source under prefix: write prefix: and, under it, source: with the source's name. No address is in it until the router sends its prefix, and no IPv4 address",
-            "tasks.empty.hosts[0].address.prefix: a prefix has nothing in it: write a network, as 2001:db8::/32, or address, source or plugin",
-            "tasks.template.sources: the task's names are all templates, which a host fills in, and a source has no host: so its addresses would go to no name. Write a name as it is, as - www",
+            "tasks.rule.hosts[1].address.prefix.source: there is no source lan: write the name of a push source from sources:",
+            "tasks.old.hosts[0].address.prefix_source: prefix_source is now source under prefix: write prefix: and, under it, source: with the source's name. It matches no address until the router sends its prefix, and never an IPv4 address",
+            "tasks.empty.hosts[0].address.prefix: a prefix is empty: write a network, such as 2001:db8::/32, or address, source or plugin",
+            "tasks.template.sources: the task's names are all templates, which a host fills in, and a source has no host, so its addresses would go to no name: add a fixed name, such as - www",
         ]
     );
 }
@@ -959,25 +959,25 @@ tasks:
         .map(ToString::to_string)
         .collect();
     let expected = [
-        "listeners.a.listen[0]: \"192.168.1.2\" has no scheme: write it as dns://, tls://, quic://, https:// or http://, as dns://192.168.1.2",
-        "listeners.a.allow: it is empty: write the clients, as - 192.168.1.0/24, or leave allow out for the default",
+        "listeners.a.listen[0]: \"192.168.1.2\" has no scheme: write dns://, tls://, quic://, https:// or http://, such as dns://192.168.1.2",
+        "listeners.a.allow: it is empty: write the clients, such as - 192.168.1.0/24, or leave allow out for the default",
         "resolvers.one.listeners[1]: there is no listener nowhere: the listeners are a, unused, b, c",
-        "resolvers.one.upstream: \"dns.example.net\" is a host name, and there is no bootstrap to look it up: write bootstrap, the servers asked for that alone, as bootstrap: 9.9.9.9. The system's resolver is not asked, as it may be this one",
-        "resolvers.one.records: \"www.example.com CNAME nas.lan.example.com.\": the name www.example.com must be in full, with a dot at its end, as www.example.com.: these records are of no zone",
-        "resolvers.two.listeners: it is missing: write the listeners where the resolver answers, each one of listeners:, whose entries are as dns://192.168.1.2",
-        "resolvers.two.upstream: it is missing: write one or more servers to ask about the names that are not the resolver's own, as - 192.168.1.1 or - 1.1.1.1:53. Without them it answers no other name",
+        "resolvers.one.upstream: \"dns.example.net\" is a host name, and there is no bootstrap to look it up: add bootstrap, the servers used only for that, such as bootstrap: 9.9.9.9. The system's resolver isn't used, since it may be this one",
+        "resolvers.one.records: \"www.example.com CNAME nas.lan.example.com.\": the name www.example.com must be written in full, with a trailing dot, such as www.example.com.: these records belong to no zone",
+        "resolvers.two.listeners: it is missing: write the listeners where the resolver answers, each one of listeners:, with entries such as dns://192.168.1.2",
+        "resolvers.two.upstream: it is missing: write one or more servers to ask for names that aren't the resolver's own, such as - 192.168.1.1 or - 1.1.1.1:53. Without them it answers no other name",
         "resolvers.three.bootstrap: it only looks up the upstream servers given by host name, and every one here is an address: leave it out",
-        "resolvers.four.listeners: the listener c is the resolver three's already: a listener has one resolver, so give this one a listener of its own",
-        "zones.home.debounce: a zone of a resolver has none: a change is answered at once, and nothing can fail. Leave it out",
+        "resolvers.four.listeners: the listener c is already the resolver three's: a listener has one resolver, so give this one its own listener",
+        "zones.home.debounce: a resolver zone has none: changes apply at once, and nothing can fail. Leave it out",
         "zones.home.resolvers[1]: there is no resolver five: the resolvers are one, two, three, four",
-        "zones.home.records: \"printer.example.com. A 192.168.1.20\": printer.example.com. is not of the zone lan.example.com.: a zone's records are of its names, relative to it or in full within it",
-        "resolvers.three.records: tv.lan.example.com. is of the zone lan.example.com, of zones.home: write it in that zone's records",
-        "zones.again: it is the zone lan.example.com of the resolver three, as zones.home is: a zone of a resolver is written once",
+        "zones.home.records: \"printer.example.com. A 192.168.1.20\": printer.example.com. is not in the zone lan.example.com.: a zone's records are for its own names, written relative to it or in full",
+        "resolvers.three.records: tv.lan.example.com. is in the zone lan.example.com, zones.home: write it in that zone's records",
+        "zones.again: it is the zone lan.example.com of the resolver three, like zones.home: write each resolver zone once",
         "listeners.a: no server uses it: name it in a resolver's listeners, in web.listeners or in homeassistant.listeners, or leave it out",
         "listeners.unused: no server uses it: name it in a resolver's listeners, in web.listeners or in homeassistant.listeners, or leave it out",
         "listeners.b.listen[0]: http://8053 is HTTP, which only the web server serves, and it doesn't use b: name it in web.listeners, or leave the entry out",
-        "listeners.b.listen: a resolver uses the listener, and it has no entry of DNS: write one, as - dns://192.168.1.2",
-        "zones.again.records: nas.lan.example.com is a name of the task nas, which gives its addresses: records are of other names",
+        "listeners.b.listen: a resolver uses the listener, but it has no dns:// entry: add one, such as - dns://192.168.1.2",
+        "zones.again.records: nas.lan.example.com is a name of the task nas, which sets its addresses: records are for other names",
     ];
     assert_eq!(problems, expected, "{problems:#?}");
 }
@@ -1014,7 +1014,7 @@ zones:
     assert_eq!(
         problems,
         [
-            "resolvers.lan: the CNAMEs a.home.arpa. -> b.home.arpa. -> c.home.arpa. -> a.home.arpa. are a loop: a name of it has no answer"
+            "resolvers.lan: the CNAMEs a.home.arpa. -> b.home.arpa. -> c.home.arpa. -> a.home.arpa. are a loop: a name in a loop has no answer"
         ]
     );
 }
@@ -1109,16 +1109,16 @@ resolvers:
         .map(ToString::to_string)
         .collect();
     let expected = [
-        "blocklists.pro.url: \"ftp://lists.example/pro.txt\" is not a URL of http:// or https://: write it as https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
-        "blocklists.pro.every: less than an hour is more often than a list's server takes, and lists change daily: write an hour at the least, as every: 24h",
-        "resolvers.lan.forward[0].domain: \"dns://lan.example.com\" is not a domain: write the name alone, as lan.example.com or 3.2.10.in-addr.arpa, with no scheme, port, path or wildcard",
-        "resolvers.lan.forward[1].upstream: it is missing: write one or more servers to ask about the names of lan.example.com, as - 10.2.3.204. Without them, leave the domain out: its names are asked of the resolver's upstream",
-        "resolvers.lan.forward[2].domain: lan.example.com. is forwarded already, by resolvers.lan.forward[0]: write each domain once, with all of its servers in its upstream",
+        "blocklists.pro.url: \"ftp://lists.example/pro.txt\" is not an http:// or https:// URL: write it as https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt",
+        "blocklists.pro.every: less than an hour is more often than list servers allow, and lists change daily: write an hour or more, such as every: 24h",
+        "resolvers.lan.forward[0].domain: \"dns://lan.example.com\" is not a domain: write the name alone, such as lan.example.com or 3.2.10.in-addr.arpa, with no scheme, port, path or wildcard",
+        "resolvers.lan.forward[1].upstream: it is missing: write one or more servers to ask for the names in lan.example.com, such as - 10.2.3.204. Otherwise leave the domain out: its names then go to the resolver's upstream",
+        "resolvers.lan.forward[2].domain: lan.example.com. is already forwarded by resolvers.lan.forward[0]: write each domain once, with all of its servers in its upstream",
         "resolvers.lan.block.lists[0]: there is no blocklist pr: the blocklists are pro, unused",
-        "resolvers.lan.block.allow[0]: \"school example\" is not a name, as school.example.com, which is answered with every name below it. A name of other letters is written in punycode, as xn--bcher-kva.example",
+        "resolvers.lan.block.allow[0]: \"school example\" is not a name: write one such as school.example.com, which also covers every name below it. Write non-ASCII names in punycode, such as xn--bcher-kva.example",
         "resolvers.lan.block.ttl: the TTL of a blocked answer is from a second to a day: write it as ttl: 1m",
-        "resolvers.other.block.lists: it is missing: write the blocklists whose names the resolver answers as blocked, each one of blocklists:",
-        "resolvers.other.listeners: the listener lan is the resolver lan's already: a listener has one resolver, so give this one a listener of its own",
+        "resolvers.other.block.lists: it is missing: write the blocklists whose names the resolver blocks, each one of blocklists:",
+        "resolvers.other.listeners: the listener lan is already the resolver lan's: a listener has one resolver, so give this one its own listener",
         "blocklists.pro: no resolver uses it: name it in a resolver's block.lists, or leave it out",
         "blocklists.unused: no resolver uses it: name it in a resolver's block.lists, or leave it out",
     ];
@@ -1240,19 +1240,19 @@ web:
         .map(ToString::to_string)
         .collect();
     let expected = [
-        "certificates.again: it has a file of certificates.home: two certificates can't share a file, so name the one certificate in both listeners",
-        "certificates.none: it has no files: write certificate, the file of the certificate with its chain, and key, that of its private key, as certificate: fullchain.pem and key: privkey.pem, or acme, for ipv6ddns to get one",
-        "certificates.one: its certificate and its key are one file: write the two files",
+        "certificates.again: it shares a file with certificates.home: two certificates can't share a file, so use one certificate in both listeners",
+        "certificates.none: it has no files: write certificate, the certificate file with its chain, and key, its private key file, such as certificate: fullchain.pem and key: privkey.pem; or acme, for ipv6ddns to obtain one",
+        "certificates.one: its certificate and key are the same file: write two separate files",
         "certificates.later.acme.zone: it is missing",
-        "listeners.a.tls: it is missing: an entry of listen is encrypted, tls://, quic:// or https://, and its clients must be shown a certificate: write the name of one of certificates:, as tls: home",
-        "listeners.b.tls: it is of the encrypted entries of listen, and there is none: write one, as - https://192.168.1.2, or leave tls out",
-        "listeners.b.server_name: it is the name the clients of the encrypted entries ask, and there is none: leave it out",
+        "listeners.a.tls: it is missing: an entry of listen is encrypted (tls://, quic:// or https://), and its clients must be shown a certificate: write the name of one of certificates:, such as tls: home",
+        "listeners.b.tls: it is for encrypted entries of listen, and there are none: add one, such as - https://192.168.1.2, or leave tls out",
+        "listeners.b.server_name: it is the name clients of encrypted entries ask for, and there are none: leave it out",
         "listeners.c.tls: there is no certificate hom: the certificates are home, again, none, one, later, spare",
         "listeners.d.listen[0]: quic://192.168.1.5 is DNS, which only a resolver serves, and none uses d: name it in a resolver's listeners, or leave the entry out",
-        "listeners.d.listen: the web server uses the listener, and it has no entry of HTTP: write one, as - http://8053",
+        "listeners.d.listen: the web server uses the listener, but it has no http:// or https:// entry: add one, such as - http://8053",
         "certificates.spare: no listener shows it: name it in a listener's tls, or leave it out",
-        "listeners.d.server_name: dns.example.com is the listener b's already: each listener has a name of its own",
-        "listeners.e.server_name: dns.example.com is the listener b's already: each listener has a name of its own",
+        "listeners.d.server_name: dns.example.com is already the listener b's: each listener needs its own name",
+        "listeners.e.server_name: dns.example.com is already the listener b's: each listener needs its own name",
     ];
     assert_eq!(problems, expected, "{problems:#?}");
 }
@@ -1296,7 +1296,7 @@ resolvers:
     assert_eq!(
         problems(text),
         [
-            "resolvers.guest.updates.keys.kea.permissions[0].names.zone: the key kea of the resolver home keeps the names of lan.example.com already: give this key another name"
+            "resolvers.guest.updates.keys.kea.permissions[0].names.zone: the key kea of the resolver home already keeps the names of lan.example.com: give this key another name"
         ]
     );
 }
@@ -1432,15 +1432,15 @@ zones:
         .map(ToString::to_string)
         .collect();
     let expected = [
-        "resolvers.home.updates.keys.a key: the name of a key is the name its client signs with, a name of DNS: write it with letters, digits, hyphens and dots, as nas",
-        "resolvers.home.updates.keys.short.secret: it is shorter than 16 bytes, which is no secret: write the one tsig-keygen -a hmac-sha256 makes",
+        "resolvers.home.updates.keys.a key: a key's name is the DNS name its client signs with: use letters, digits, hyphens and dots, such as nas",
+        "resolvers.home.updates.keys.short.secret: it is shorter than 16 bytes, too short for a secret: write one made by tsig-keygen -a hmac-sha256",
         "resolvers.home.updates.keys.text.secret: it is not base64: write the secret as tsig-keygen -a hmac-sha256 prints it, after secret",
-        "resolvers.home.updates.keys.none.permissions: it is empty, so the key may change nothing: write what it may, as - challenges:, - addresses: or - names:",
-        "resolvers.home.updates.keys.one.permissions[0].challenges.zone: there is no zone nowhere of a provider: the zones are public, duck",
-        "resolvers.home.updates.keys.one.permissions[1].challenges.zone: the provider of the zone duck writes no TXT records, which a challenge is: write a zone of a provider that does",
-        "resolvers.home.updates.keys.one.permissions[2].challenges.names[0]: nas.example.org. is not of the zone example.com: write a name of the zone, as nas or nas.example.com",
+        "resolvers.home.updates.keys.none.permissions: it is empty, so the key may change nothing: write what it may change, such as - challenges:, - addresses: or - names:",
+        "resolvers.home.updates.keys.one.permissions[0].challenges.zone: there is no provider zone nowhere: the zones are public, duck",
+        "resolvers.home.updates.keys.one.permissions[1].challenges.zone: the provider of the zone duck writes no TXT records, which a challenge needs: use a zone whose provider does",
+        "resolvers.home.updates.keys.one.permissions[2].challenges.names[0]: nas.example.org. is not in the zone example.com: write a name in the zone, such as nas or nas.example.com",
         "resolvers.home.updates.keys.one.permissions[3].addresses.source: there is no push source wan: the push sources are vps",
-        "resolvers.home.updates.keys.two.permissions[0]: _acme-challenge.nas.example.com is what resolvers.home.updates.keys.one.permissions[2] may change already: a name is changed by one key alone",
+        "resolvers.home.updates.keys.two.permissions[0]: _acme-challenge.nas.example.com is already changed by resolvers.home.updates.keys.one.permissions[2]: only one key may change a name",
     ];
     assert_eq!(problems, expected, "{problems:#?}");
 }
@@ -1477,7 +1477,7 @@ resolvers:
     assert_eq!(
         problems,
         [
-            "resolvers.home.updates.keys.NAS: it is the key nas already, as the name of a key has no case: write each key once"
+            "resolvers.home.updates.keys.NAS: it is the key nas already, since key names ignore case: write each key once"
         ],
         "{problems:#?}"
     );
@@ -1558,9 +1558,9 @@ zones:
     assert_eq!(
         problems,
         [
-            "certificates.home.acme.names: it is empty: write the names the certificate is for, relative to the zone, as - dns.lan",
-            "certificates.home.acme.directory: \"http://ca.lan/dir\" is not the URL of an authority's directory, of https://: write it as https://acme-staging-v02.api.letsencrypt.org/directory, or leave it out for Let's Encrypt",
-            "certificates.home.acme.zone: the provider of the zone lan writes no TXT records, which a challenge is: write a zone of a provider that does",
+            "certificates.home.acme.names: it is empty: write the names the certificate is for, relative to the zone, such as - dns.lan",
+            "certificates.home.acme.directory: \"http://ca.lan/dir\" is not the https:// URL of an ACME directory: write it as https://acme-staging-v02.api.letsencrypt.org/directory, or leave it out for Let's Encrypt",
+            "certificates.home.acme.zone: the provider of the zone lan writes no TXT records, which a challenge needs: use a zone whose provider does",
         ]
     );
 
@@ -1577,7 +1577,7 @@ zones:
     assert_eq!(
         problems,
         [
-            "resolvers.lan.updates.keys.nas.permissions[0]: _acme-challenge.lan.example.com is what certificates.home.acme may change already: a name is changed by one key alone"
+            "resolvers.lan.updates.keys.nas.permissions[0]: _acme-challenge.lan.example.com is already changed by certificates.home.acme: only one key may change a name"
         ]
     );
 }
@@ -1621,7 +1621,7 @@ fn a_zone_removes_orphans_when_it_is_asked_and_a_resolver_s_never() {
     assert!(
         problems(text)
             .iter()
-            .any(|p| p.starts_with("zones.home.remove_orphans: a zone of a resolver has none")),
+            .any(|p| p.starts_with("zones.home.remove_orphans: a resolver zone has none")),
         "{:?}",
         problems(text)
     );
@@ -2349,7 +2349,7 @@ fn a_section_or_an_entry_that_is_no_mapping_is_said_at_its_key() {
         let said = problems(&format!("{section}:\n  r: true\n"));
         assert!(
             said.iter().any(|p| p.starts_with(&format!("{section}.r: "))
-                && p.contains(&format!("not the settings of a {what}"))),
+                && p.contains(&format!("not a {what}'s settings"))),
             "{said:#?}"
         );
     }
@@ -2511,7 +2511,7 @@ zones:
     assert_eq!(
         problems(text),
         [
-            "zones.lan.records: a zone at a provider has no records of its own, as a zone of the resolver has: a name with fixed addresses there is a task's, whose source is of type static, with the addresses"
+            "zones.lan.records: only a resolver zone has records of its own: for a name with fixed addresses at a provider, use a task with a source of type static"
         ]
     );
 }
@@ -2601,7 +2601,7 @@ fn a_listeners_allow_of_each_server_has_each_that_uses_it_and_no_other() {
     let said = problems(&served("    allow:\n      dns: 10.0.0.0/8\n", ""));
     assert!(
         said.iter().any(|p| p.starts_with(
-            "listeners.lan.allow: the web server uses the listener, and allow has no web"
+            "listeners.lan.allow: the web server uses the listener, but allow has no web"
         )),
         "{said:#?}"
     );
@@ -2785,7 +2785,7 @@ sources:
     assert!(
         found
             .iter()
-            .any(|p| p.contains("sources.office/wan") && p.contains("no / or")),
+            .any(|p| p.contains("sources.office/wan") && p.contains("can't contain / or")),
         "{found:#?}"
     );
 }

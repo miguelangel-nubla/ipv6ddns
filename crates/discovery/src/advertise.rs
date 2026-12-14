@@ -145,7 +145,7 @@ pub(crate) fn plan(announcements: &[Announcement], links: &[Link]) -> Vec<Planne
         };
         if announcement.instances.is_empty() {
             planned.push(none(
-                "it serves nothing encrypted yet, as before its certificate is got".to_string(),
+                "it serves no encrypted DNS yet: its certificate hasn't been obtained".to_string(),
             ));
             continue;
         }

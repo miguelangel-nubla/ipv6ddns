@@ -70,7 +70,7 @@ pub async fn watch_links(changes: mpsc::Sender<Change>) -> io::Result<()> {
         }
     }
     Err(io::Error::other(
-        "the kernel stopped telling its links, addresses and neighbors",
+        "the kernel stopped reporting its links, addresses and neighbors",
     ))
 }
 
@@ -81,7 +81,7 @@ fn told(payload: NetlinkPayload<RouteNetlinkMessage>) -> io::Result<Option<Chang
         NetlinkPayload::InnerMessage(message) => message,
         NetlinkPayload::Overrun(_) => {
             return Err(io::Error::other(
-                "the kernel dropped changes of its links: they are read again",
+                "the kernel dropped link changes: the links are read again",
             ));
         }
         _ => return Ok(None),

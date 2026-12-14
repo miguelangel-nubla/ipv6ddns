@@ -782,7 +782,7 @@ pub async fn serve_udp(
             received = socket.recv_from(&mut buffer) => match received {
                 Ok(received) => received,
                 Err(error) => {
-                    debug!(%error, "a query over UDP was not read");
+                    debug!(%error, "reading a query over UDP failed");
                     continue;
                 }
             },
@@ -860,7 +860,7 @@ pub async fn serve_tcp(
             accepted = listener.accept() => match accepted {
                 Ok(accepted) => accepted,
                 Err(error) => {
-                    debug!(%error, "a connection to a resolver was not accepted");
+                    debug!(%error, "accepting a connection to a resolver failed");
                     if !after_failed_accept(&stop).await {
                         return;
                     }

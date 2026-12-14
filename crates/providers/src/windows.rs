@@ -133,7 +133,7 @@ fn records(output: &str) -> Result<BTreeMap<IpAddr, u64>, Error> {
     } else {
         serde_json::from_str(text).map_err(|_| {
             Error::new(format!(
-                "PowerShell printed what is no list of records: {}",
+                "PowerShell's output is not a list of records: {}",
                 text.chars().take(200).collect::<String>()
             ))
         })?
@@ -199,7 +199,7 @@ impl Windows {
                     || settings.identity_file.is_some()
                     || settings.host_key.is_some()
                 {
-                    return Err("address: it is missing, and there is what a login over SSH has: write the server's address, or leave those out to run on the server itself".into());
+                    return Err("address: it is missing, but the SSH login settings are set: write the server's address, or leave those out to run on the server itself".into());
                 }
                 None
             }
@@ -218,7 +218,7 @@ impl Windows {
                     && (!host_key.starts_with("SHA256:") || host_key.len() < 20)
                 {
                     return Err(format!(
-                        "host_key: {host_key:?} is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:..."
+                        "host_key: {host_key:?} is not a key fingerprint: write it as ssh-keygen -lf prints it, such as SHA256:..."
                     ));
                 }
                 let (_, address) = host_and_port(address, 22);
@@ -255,7 +255,7 @@ impl Windows {
             let output = ssh.run(&command).await.map_err(Error::new)?;
             if ssh.host_key.is_none() && !self.told.swap(true, Ordering::Relaxed) {
                 warn!(
-                    "the zone of Windows at {} has no host_key, so any host there is believed. Its key is {}: write host_key: {} to speak with that host alone",
+                    "the Windows zone at {} has no host_key, so any host there is trusted. Its key is {}: write host_key: {} to trust only that host",
                     ssh.address, output.fingerprint, output.fingerprint
                 );
             }
@@ -286,7 +286,7 @@ impl Windows {
                 "PowerShell can't be run on this machine: {error}. Write address to reach the DNS server over SSH"
             ))),
             Err(_) => Err(Error::new(format!(
-                "PowerShell did not end within {} seconds",
+                "PowerShell didn't finish within {} seconds",
                 limit.as_secs()
             ))),
         }
@@ -302,7 +302,7 @@ impl Provider for Windows {
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let Values::Addresses(wanted) = values else {
             return Err(Error::new(
-                "the TXT records of a Windows DNS server are not written",
+                "ipv6ddns doesn't write TXT records at a Windows DNS server",
             ));
         };
         let node = relative(name, &self.zone, "@")?;
@@ -742,7 +742,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("did not answer within"),
+            error.to_string().contains("didn't answer within"),
             "{error}"
         );
 
@@ -755,7 +755,9 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            error.to_string().contains("the command did not end within"),
+            error
+                .to_string()
+                .contains("the command didn't finish within"),
             "{error}"
         );
     }
@@ -784,7 +786,9 @@ mod tests {
             .unwrap_err();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
-            error.to_string().contains("PowerShell did not end within"),
+            error
+                .to_string()
+                .contains("PowerShell didn't finish within"),
             "{error}"
         );
         assert!(started.elapsed() < Duration::from_secs(5));

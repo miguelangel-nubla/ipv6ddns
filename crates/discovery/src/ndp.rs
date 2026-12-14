@@ -306,7 +306,7 @@ mod worker {
                         let on = current.iter().find(|link| link.index == send.index).map(|link| link.interface.clone());
                         traffic.sent(on.as_ref(), Protocol::Ndp);
                         if let Err(error) = socket.send(&send.packet, ALL_NODES, send.index, send.from).await {
-                            warn!(%error, on = ?on, "discovery: a router advertisement of the encrypted DNS was not sent");
+                            warn!(%error, on = ?on, "discovery: a router advertisement for the encrypted DNS couldn't be sent");
                         }
                     }
                     advertising.send_replace(Arc::new(advertiser.status()));
@@ -339,7 +339,7 @@ mod worker {
                         }
                     }
                     Err(error) => {
-                        warn!(%error, "discovery: reading ICMPv6 failed: it is tried again in a second");
+                        warn!(%error, "discovery: reading ICMPv6 failed: retrying in a second");
                         sleep(Duration::from_secs(1)).await;
                     }
                 },
@@ -363,7 +363,7 @@ mod worker {
                             budget.take(link.index).await;
                             traffic.sent(Some(&link.interface), Protocol::Ping);
                             if let Err(error) = socket.send(&echo_request(echo_id, sequence), target, link.index, from).await {
-                                debug!(%error, on = %link.interface, %target, "discovery: the ping was not sent");
+                                debug!(%error, on = %link.interface, %target, "discovery: the ping couldn't be sent");
                             }
                             if resolve && wanted.len() < 1024 {
                                 // A second after the first waiting one: a tick missed while nothing
@@ -434,7 +434,7 @@ mod worker {
                 .send(&send.packet, ALL_NODES, send.index, send.from)
                 .await
             {
-                debug!(%error, "discovery: the last router advertisement was not sent");
+                debug!(%error, "discovery: the last router advertisement couldn't be sent");
             }
         }
     }
@@ -462,7 +462,7 @@ mod worker {
                     joined.insert(*index);
                 }
                 Err(error) => {
-                    debug!(%error, index, "discovery: the routers' group can't be heard: hosts that come are told at the next advertisement")
+                    debug!(%error, index, "discovery: can't join the all-routers group: new hosts wait for the next periodic advertisement")
                 }
             }
         }
@@ -559,7 +559,7 @@ mod worker {
             )
             .await
         {
-            debug!(%error, on = %link.interface, "discovery: the router solicitation was not sent");
+            debug!(%error, on = %link.interface, "discovery: the router solicitation couldn't be sent");
         }
     }
 
@@ -585,7 +585,7 @@ mod worker {
         {
             Ok(()) => true,
             Err(error) => {
-                debug!(%error, on = %link.interface, %from, "discovery: the ping to all hosts was not sent");
+                debug!(%error, on = %link.interface, %from, "discovery: the ping to all hosts couldn't be sent");
                 false
             }
         }
@@ -627,7 +627,7 @@ mod worker {
                 .send(&solicitation(target, link.mac), to, link.index, from)
                 .await
             {
-                debug!(%error, on = %link.interface, %target, "discovery: the solicitation was not sent");
+                debug!(%error, on = %link.interface, %target, "discovery: the solicitation couldn't be sent");
             }
         }
     }

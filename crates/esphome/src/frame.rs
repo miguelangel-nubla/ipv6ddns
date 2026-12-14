@@ -50,7 +50,7 @@ async fn read_varint<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<u64> {
             return Ok(value);
         }
     }
-    Err(broken("a number of a frame is too long"))
+    Err(broken("a varint in a frame is too long"))
 }
 
 fn varint(mut value: u64, out: &mut Vec<u8>) {
@@ -109,7 +109,7 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
             let _hello = noise_rest(stream).await?;
             if stream.read_u8().await? != NOISE {
                 return Err(Refused::Broken(broken(
-                    "the handshake is no frame of Noise",
+                    "the handshake is not a Noise frame",
                 )));
             }
             let message = noise_rest(stream).await?;
@@ -156,7 +156,7 @@ pub async fn accept<S: AsyncRead + AsyncWrite + Unpin>(
             Ok((Mode::Noise(Box::new(transport)), trusted))
         }
         _ => Err(Refused::Broken(broken(
-            "the first byte is of no kind of frame",
+            "the first byte is not a known frame type",
         ))),
     }
 }
@@ -178,19 +178,19 @@ pub async fn read<R: AsyncRead + Unpin>(
 ) -> io::Result<Raw> {
     if !plain {
         if reader.read_u8().await? != NOISE {
-            return Err(broken("a frame is not of Noise"));
+            return Err(broken("a frame is not a Noise frame"));
         }
         return Ok(Raw::Sealed(noise_rest(reader).await?));
     }
     if !started && reader.read_u8().await? != PLAIN {
-        return Err(broken("a frame is not plain"));
+        return Err(broken("a frame is not a plaintext frame"));
     }
     let length = usize::try_from(read_varint(reader).await?)
         .ok()
         .filter(|length| *length <= LONGEST)
         .ok_or_else(|| broken("a message is too long"))?;
     let kind = u32::try_from(read_varint(reader).await?)
-        .map_err(|_| broken("a message's type is no type"))?;
+        .map_err(|_| broken("a message's type is out of range"))?;
     let mut data = vec![0u8; length];
     reader.read_exact(&mut data).await?;
     Ok(Raw::Plain(kind, data))
@@ -217,7 +217,7 @@ pub fn open(raw: Raw, mode: &mut Mode) -> io::Result<(u32, Vec<u8>)> {
                     .to_vec(),
             ))
         }
-        (Raw::Sealed(_), Mode::Plain) => Err(broken("a frame of Noise on a plain connection")),
+        (Raw::Sealed(_), Mode::Plain) => Err(broken("a Noise frame on a plaintext connection")),
     }
 }
 
@@ -232,7 +232,8 @@ pub fn seal(kind: u32, data: &[u8], mode: &mut Mode) -> io::Result<Vec<u8>> {
             Ok(frame)
         }
         Mode::Noise(noise) => {
-            let kind = u16::try_from(kind).map_err(|_| broken("a message's type is no type"))?;
+            let kind =
+                u16::try_from(kind).map_err(|_| broken("a message's type is out of range"))?;
             let length = u16::try_from(data.len()).map_err(|_| broken("a message is too long"))?;
             let mut plain = kind.to_be_bytes().to_vec();
             plain.extend_from_slice(&length.to_be_bytes());

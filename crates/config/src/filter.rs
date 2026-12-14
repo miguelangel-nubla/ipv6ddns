@@ -83,7 +83,7 @@ impl<'de> Deserialize<'de> for PrefixFilter {
         };
         if filter == Self::default() {
             return Err(de::Error::custom(
-                "a prefix has nothing in it: write a network, as 2001:db8::/32, or address, source or plugin",
+                "a prefix is empty: write a network, such as 2001:db8::/32, or address, source or plugin",
             ));
         }
         Ok(filter)
@@ -130,7 +130,7 @@ impl<'de> Deserialize<'de> for ServiceFilter {
         };
         if filter.types.is_empty() {
             return Err(de::Error::custom(
-                "a service filter has no type: write one at least, as _esphomelib._tcp",
+                "a service filter has no type: write at least one, such as _esphomelib._tcp",
             ));
         }
         Ok(filter)
@@ -166,7 +166,7 @@ impl<'de> Deserialize<'de> for ServiceType {
         });
         if !good {
             return Err(de::Error::custom(format!(
-                "{text:?} is not a type of service: write it as DNS-SD names it, an underscore, its name of up to 15 letters, digits or hyphens, then ._tcp or ._udp, as _esphomelib._tcp or _googlecast._tcp"
+                "{text:?} is not a service type: write it as DNS-SD does: an underscore, a name of up to 15 letters, digits or hyphens, then ._tcp or ._udp, such as _esphomelib._tcp or _googlecast._tcp"
             )));
         }
         Ok(Self(kind.to_string()))
@@ -215,7 +215,7 @@ impl<'de> Deserialize<'de> for InstancePattern {
         let text = String::deserialize(deserializer)?;
         if text.is_empty() || text.chars().count() > 63 {
             return Err(de::Error::custom(format!(
-                "{text:?} is no pattern of an instance's name: write one of 1 to 63 characters, with * for any characters and ? for one, as \"Living*\""
+                "{text:?} is not an instance name pattern: write 1 to 63 characters, with * for any characters and ? for one, such as \"Living*\""
             )));
         }
         Ok(Self(text.chars().flat_map(char::to_lowercase).collect()))
@@ -269,7 +269,7 @@ impl<'de> Deserialize<'de> for Family {
                     4 => Ok(Family::V4),
                     6 => Ok(Family::V6),
                     _ => Err(E::custom(format!(
-                        "{n} is no family of addresses: write 4 or 6"
+                        "{n} is not an address family: write 4 or 6"
                     ))),
                 }
             }
@@ -288,7 +288,7 @@ impl<'de> Deserialize<'de> for Family {
                     "4" => Ok(Family::V4),
                     "6" => Ok(Family::V6),
                     _ => Err(E::custom(format!(
-                        "{text:?} is no family of addresses: write 4 or 6"
+                        "{text:?} is not an address family: write 4 or 6"
                     ))),
                 }
             }
@@ -347,7 +347,7 @@ impl<'de> Deserialize<'de> for MacTypeRule {
             None => {
                 let known: Vec<&str> = MAC_TYPES.iter().map(|(name, _)| *name).collect();
                 Err(de::Error::custom(format!(
-                    "{text:?} is no kind of MAC: write one of {}, with a ! before it for all but that kind",
+                    "{text:?} is not a MAC kind: write one of {}, with ! before it for every kind but that one",
                     known.join(", ")
                 )))
             }
@@ -410,7 +410,7 @@ impl<'de> Deserialize<'de> for KindRule {
             None => {
                 let known: Vec<&str> = KINDS.iter().map(|(name, _)| *name).collect();
                 Err(de::Error::custom(format!(
-                    "{text:?} is no kind of address: write one of {}, with a ! before it for all but that kind",
+                    "{text:?} is not an address kind: write one of {}, with ! before it for every kind but that one",
                     known.join(", ")
                 )))
             }
@@ -445,7 +445,7 @@ impl<'de> Deserialize<'de> for MacPattern {
         let text = String::deserialize(deserializer)?;
         let wrong = |what: &str| {
             de::Error::custom(format!(
-                "{what:?} is not a MAC address: write six pairs of hexadecimal digits, as 00:11:22:33:44:55, or a MAC and a mask, as 00:11:22:00:00:00/ff:ff:ff:00:00:00"
+                "{what:?} is not a MAC address: write six pairs of hexadecimal digits, such as 00:11:22:33:44:55, or a MAC and a mask, such as 00:11:22:00:00:00/ff:ff:ff:00:00:00"
             ))
         };
         let (value, mask) = match text.split_once('/') {
@@ -492,7 +492,7 @@ impl<'de> Deserialize<'de> for MaskedAddress {
         let text = String::deserialize(deserializer)?;
         let wrong = || {
             de::Error::custom(format!(
-                "{text:?} is not an address and a mask: write both, of one family, as ::1/::ffff:ffff:ffff:ffff"
+                "{text:?} is not an address and a mask: write both, in the same family, such as ::1/::ffff:ffff:ffff:ffff"
             ))
         };
         let (value, mask) = text.split_once('/').ok_or_else(wrong)?;
@@ -844,7 +844,7 @@ impl fmt::Display for Refusal {
             }
             Self::Own(true) => f.write_str("it is not this machine's: self true"),
             Self::Own(false) => f.write_str("it is this machine's: self false"),
-            Self::Service => f.write_str("it offers no service of service"),
+            Self::Service => f.write_str("it offers none of the services in service"),
             Self::Family(Family::V4) => f.write_str("it is IPv4: family leaves 4"),
             Self::Family(Family::V6) => f.write_str("it is IPv6: family leaves 6"),
             Self::LinkLocal => f.write_str("it is link_local, which type doesn't ask for"),
@@ -854,7 +854,7 @@ impl fmt::Display for Refusal {
                 "it is deprecated, its network no longer preferred, which type doesn't ask for",
             ),
             Self::Prefix(prefix) => write!(f, "it is not in prefix {prefix}"),
-            Self::Mask(masked) => write!(f, "its bits are not those of mask {masked}"),
+            Self::Mask(masked) => write!(f, "it doesn't match mask {masked}"),
             Self::NotSeen(seen) => write!(f, "it was never seen {seen}: seen"),
             Self::Seen(seen) => write!(f, "it was seen {seen}: not_seen"),
         }

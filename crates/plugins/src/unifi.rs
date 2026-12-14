@@ -106,7 +106,7 @@ impl Source for Unifi {
             .map_err(Error)?;
         let json: Value = serde_json::from_slice(&body).map_err(|error| {
             Error(format!(
-                "{} answered what is not the list of its clients: {error}",
+                "{}'s answer is not a list of clients: {error}",
                 self.client.base()
             ))
         })?;
@@ -120,7 +120,7 @@ impl Source for Unifi {
                 format!(": {said}")
             };
             return Err(Error(format!(
-                "{} answered what is not the list of its clients{said}",
+                "{}'s answer is not a list of clients{said}",
                 self.client.base()
             )));
         }
@@ -389,7 +389,7 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "{at} refused the login of admin: a user with two-factor login can't be used. It said: api.err.Invalid"
+                "{at} refused the login for admin: a user with two-factor login can't be used. It said: api.err.Invalid"
             )
         );
     }
@@ -415,7 +415,7 @@ mod tests {
         .to_string();
         assert_eq!(
             error,
-            format!("{at} answered what is not the list of its clients: api.err.Invalid")
+            format!("{at}'s answer is not a list of clients: api.err.Invalid")
         );
     }
 
@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(
             error,
             format!(
-                "{at}: it has no site \"default\" there, or not what is asked of it: check site and url. An API key is of a UniFi OS console alone"
+                "{at}: it has no site \"default\", or not the page asked for: check site and url. API keys work only on a UniFi OS console"
             )
         );
     }

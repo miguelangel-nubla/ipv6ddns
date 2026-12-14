@@ -1,11 +1,11 @@
 #!/bin/sh
-# The live tests: against a real Linux kernel, in network namespaces. They
-# need root, so they run in a privileged container, with the sources mounted. The lints run
-# there first, with the live tests' code, which only Linux compiles.
+# The live tests, against a real Linux kernel, in network namespaces. They need root, so they run
+# in a privileged container with the sources mounted. The lints run there first, with the code
+# of the live tests, which only Linux compiles.
 #
-#   tools/live-test.sh [the arguments of the test binary, as a test's name]
+#   tools/live-test.sh [arguments for the test binary, such as a test name]
 #
-# The build and the downloaded crates are kept in two Docker volumes, for the next run.
+# The build and the downloaded crates are kept in two Docker volumes for the next run.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -14,7 +14,7 @@ FROM rust:1-slim
 RUN apt-get update && apt-get install -y --no-install-recommends iproute2 dnsutils iputils-ping && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
 
-# Each test makes its own interfaces, with IPv6, which Docker leaves off in a container.
+# Each test makes its own interfaces, with IPv6, which Docker turns off in a container.
 exec docker run --rm --privileged \
     --sysctl net.ipv6.conf.all.disable_ipv6=0 \
     --sysctl net.ipv6.conf.default.disable_ipv6=0 \

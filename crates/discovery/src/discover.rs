@@ -154,7 +154,7 @@ mod system {
         })?;
         if !socket.can_solicit() {
             info!(
-                "discovery: without the right to a raw socket, the hosts are pinged and the kernel is asked for their MACs: run ipv6ddns as root to ask the hosts themselves"
+                "discovery: without raw socket access, hosts are pinged and their MACs read from the kernel: run ipv6ddns as root to query the hosts directly"
             );
         }
         let packets = packets::open(settings)?;
@@ -271,7 +271,7 @@ mod system {
                 }
                 #[cfg(not(target_os = "linux"))]
                 Some(Err(error)) => {
-                    info!(%error, "discovery.ipv4: without root there is no packet filter to ask the hosts over ARP: the system's own table is read");
+                    info!(%error, "discovery.ipv4: without root there is no packet filter for ARP requests: only the system's own neighbor table is read");
                     None
                 }
                 None => None,
@@ -281,7 +281,7 @@ mod system {
                 Some(Ok(sockets)) => Some(sockets),
                 #[cfg(target_os = "linux")]
                 Some(Err(error)) => {
-                    warn!(%error, "discovery: DHCP and LLDP can't be heard: the names said there are not known");
+                    warn!(%error, "discovery: can't listen to DHCP and LLDP: names announced there won't be learned");
                     None
                 }
                 // Without root, as the log already says about the ping.
@@ -440,7 +440,7 @@ async fn follow<W, F>(
         if started.elapsed() >= READ_LASTED {
             wait = READ_AGAIN;
         }
-        tracing::warn!(%error, "discovery: the kernel's links can't be read: those it had are kept, and they are read again in {} seconds", wait.as_secs());
+        tracing::warn!(%error, "discovery: the kernel's interfaces can't be read: the known ones are kept, and read again in {} seconds", wait.as_secs());
         tokio::select! {
             () = stop.cancelled() => return,
             () = tokio::time::sleep(wait) => {}

@@ -76,12 +76,15 @@ fn told(answer: &Message, txt: bool, v6: bool) -> Result<IpAddr, String> {
         match &record.data {
             RData::A(a) if !txt => {
                 return of_family(&a.0.to_string(), v6).ok_or_else(|| {
-                    format!("it answered {}, which is no IPv{family} address", a.0)
+                    format!("it answered {}, which is not an IPv{family} address", a.0)
                 });
             }
             RData::AAAA(aaaa) if !txt => {
                 return of_family(&aaaa.0.to_string(), v6).ok_or_else(|| {
-                    format!("it answered {}, which is no IPv{family} address", aaaa.0)
+                    format!(
+                        "it answered {}, which is not an IPv{family} address",
+                        aaaa.0
+                    )
                 });
             }
             RData::TXT(text) if txt => texts.push(
@@ -103,14 +106,14 @@ fn told(answer: &Message, txt: bool, v6: bool) -> Result<IpAddr, String> {
         .iter()
         .any(|text| text.trim().starts_with("edns0-client-subnet"))
     {
-        return Err("another resolver relayed the question, so the answer is that resolver's address, not this network's. Is DNS redirected here? A source of type: http is not affected".into());
+        return Err("another resolver relayed the query, so the answer is that resolver's address, not this network's. Is DNS redirected here? A source of type: http is not affected".into());
     }
     match texts
         .iter()
         .find_map(|text| text.trim().parse::<IpAddr>().ok())
     {
         Some(ip) => of_family(&ip.to_string(), v6)
-            .ok_or_else(|| format!("it answered {ip}, which is no IPv{family} address")),
+            .ok_or_else(|| format!("it answered {ip}, which is not an IPv{family} address")),
         None => Err(format!(
             "it answered no address in its TXT records: {texts:?}"
         )),
@@ -208,7 +211,7 @@ impl Source for Dns {
                     outcome.addresses.insert(ip);
                 }
                 None => errors.push(format!(
-                    "no resolver told the IPv{family} address: {}",
+                    "no resolver returned the IPv{family} address: {}",
                     failed.join("; ")
                 )),
             }
@@ -331,12 +334,12 @@ mod tests {
         let error = outcome.error.unwrap();
         assert!(
             error.starts_with(&format!(
-                "no resolver told the IPv4 address: myip.example at {refuses}: it answered "
+                "no resolver returned the IPv4 address: myip.example at {refuses}: it answered "
             )),
             "{error}"
         );
         assert!(
-            error.contains("another resolver relayed the question")
+            error.contains("another resolver relayed the query")
                 && error.contains("no answer within"),
             "{error}"
         );
@@ -380,7 +383,7 @@ mod tests {
         dns.resolvers[0].v6 = other;
         let error = dns.ask(Duration::from_secs(10)).await.error.unwrap();
         assert!(
-            error.contains("it answered 203.0.113.6, which is no IPv6 address"),
+            error.contains("it answered 203.0.113.6, which is not an IPv6 address"),
             "{error}"
         );
     }

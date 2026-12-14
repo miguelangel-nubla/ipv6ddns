@@ -45,7 +45,7 @@ impl Porkbun {
         let ttl = settings.ttl.map_or(LEAST_TTL, |span| span.0.as_secs());
         if ttl < LEAST_TTL {
             return Err(format!(
-                "ttl: {ttl}s is a TTL Porkbun refuses: write ten minutes at the least, as ttl: 10m"
+                "ttl: {ttl}s is a TTL Porkbun doesn't accept: write at least ten minutes, such as ttl: 10m"
             ));
         }
         Ok(Self {
@@ -75,7 +75,7 @@ impl Porkbun {
         let lower = said.to_ascii_lowercase();
         let zone = &self.settings.zone;
         let hint = if lower.contains("api key") {
-            ". The keys are refused".to_string()
+            ". The keys were refused".to_string()
         } else if lower.contains("opted in") || lower.contains("api access") {
             format!(". Turn on API Access for {zone}, in Domain Management")
         } else {
@@ -393,7 +393,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "reading the A records of nas.example.com: HTTP 400: Invalid API key. (002). The keys are refused"
+            "reading the A records of nas.example.com: HTTP 400: Invalid API key. (002). The keys were refused"
         );
         let other: Fqdn = "nas.example.org".parse().unwrap();
         let error = provider(&fake, "pk1_key", "example.org")
@@ -413,7 +413,7 @@ mod tests {
             Porkbun::new(low, Http::new().unwrap())
                 .err()
                 .unwrap()
-                .starts_with("ttl: 300s is a TTL Porkbun refuses")
+                .starts_with("ttl: 300s is a TTL Porkbun doesn't accept")
         );
     }
 }

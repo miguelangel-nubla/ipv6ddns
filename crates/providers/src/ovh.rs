@@ -93,7 +93,7 @@ impl Ovh {
         let ttl = settings.ttl.map_or(DEFAULT_TTL, |span| span.0.as_secs());
         if ttl < LEAST_TTL {
             return Err(format!(
-                "ttl: {ttl}s is a TTL OVH refuses: write a minute at the least, as ttl: 5m"
+                "ttl: {ttl}s is a TTL OVH doesn't accept: write at least a minute, such as ttl: 5m"
             ));
         }
         Ok(Self {
@@ -119,7 +119,7 @@ impl Ovh {
         let theirs: i64 = std::str::from_utf8(&answer.body)
             .ok()
             .and_then(|text| text.trim().parse().ok())
-            .ok_or_else(|| answer.refused("not the time of OVH's API: check the endpoint"))?;
+            .ok_or_else(|| answer.refused("not a time from OVH's API: check the endpoint"))?;
         *clock = Some(theirs - ours);
         Ok(theirs)
     }
@@ -139,7 +139,7 @@ impl Ovh {
         } else {
             reqwest::Url::parse_with_params(&base, query)
         }
-        .map_err(|error| Error::new(format!("the endpoint is no URL: {error}")))?;
+        .map_err(|error| Error::new(format!("the endpoint is not a valid URL: {error}")))?;
         let body = body.map(|body| body.to_string()).unwrap_or_default();
         let time = self.time().await?;
         let signed = signature(
@@ -173,9 +173,9 @@ impl Ovh {
         let said = answer.field(&["message"]);
         let hint = match answer.status.as_u16() {
             401 | 403 => format!(
-                ". The keys are refused: the consumer key must allow GET, POST, PUT and DELETE on /domain/zone/{zone}/*"
+                ". The keys were refused: the consumer key must allow GET, POST, PUT and DELETE on /domain/zone/{zone}/*"
             ),
-            404 => ". The zone is not one of the account, or the endpoint is another's".to_string(),
+            404 => ". The zone isn't in the account, or the endpoint is the wrong one".to_string(),
             _ => String::new(),
         };
         Err(answer.refused(&format!("{said}{hint}")))
@@ -560,7 +560,7 @@ mod tests {
         .unwrap();
         let error = Ovh::new(settings, Http::new().unwrap()).err().unwrap();
         assert!(
-            error.starts_with("ttl: 30s is a TTL OVH refuses"),
+            error.starts_with("ttl: 30s is a TTL OVH doesn't accept"),
             "{error}"
         );
     }
@@ -653,7 +653,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("HTTP 403: Invalid signature. The keys are refused"),
+            error.contains("HTTP 403: Invalid signature. The keys were refused"),
             "{error}"
         );
         assert!(!error.contains("other-secret"));
@@ -672,7 +672,7 @@ mod tests {
             .to_string();
         assert!(
             error.ends_with(
-                "HTTP 404: This service does not exist. The zone is not one of the account, or the endpoint is another's"
+                "HTTP 404: This service does not exist. The zone isn't in the account, or the endpoint is the wrong one"
             ),
             "{error}"
         );

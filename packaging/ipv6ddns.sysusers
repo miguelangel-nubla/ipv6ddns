@@ -1,3 +1,3 @@
-# The user ipv6ddns runs as: it starts as root, and gives root up for this one, with --user.
+# The user ipv6ddns runs as: it starts as root, and gives up root for this user, with --user.
 # A system user, with no home and no login.
 u ipv6ddns - "ipv6ddns" - -

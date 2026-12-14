@@ -1,15 +1,16 @@
-# ipv6ddns: the names to keep, and the DNS providers to keep them at.
+# ipv6ddns: the names to keep up to date, and the DNS providers to keep them at.
 #
-# Until you add tasks, it only discovers: the report lists the hosts of the network and their MAC
-# addresses, to choose from. After a change: systemctl restart ipv6ddns,
-# or rc-service ipv6ddns restart with OpenRC. To try a change first: ipv6ddns --check --config
+# Until you add tasks, it only discovers: the report lists the hosts on the network and their MAC
+# addresses, to choose from. After a change: systemctl restart ipv6ddns, or rc-service ipv6ddns
+# restart with OpenRC. To check a change first: ipv6ddns --check --config
 # /etc/ipv6ddns/config.yaml.
 #
 # Every key: https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/reference/configuration.md
 # An example of every part: /usr/share/doc/ipv6ddns/example.config.yaml
 #
-# An example: this machine, its stable public IPv6 addresses and the network's public IPv4, as
-# server.example.com; and one host of the network, by its MAC, as www.example.com. At Cloudflare:
+# An example: this machine, with its stable public IPv6 addresses and the public IPv4 of the
+# network, as server.example.com; and one host on the network, by its MAC, as www.example.com.
+# At Cloudflare:
 #
 # sources:
 #   wan:
@@ -45,7 +46,7 @@
 #     zone: example.com
 #     ttl: 1h
 
-# The report, /status.json and /metrics, on this machine alone: http://127.0.0.1:8053
+# The report, /status.json and /metrics, on this machine only: http://127.0.0.1:8053
 listeners:
   web:
     listen:

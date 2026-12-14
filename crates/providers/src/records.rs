@@ -132,7 +132,7 @@ pub(crate) fn relative(name: &Fqdn, zone: &Fqdn, apex: &str) -> Result<String, E
     match name.relative_to(zone) {
         Some("") => Ok(apex.to_string()),
         Some(relative) => Ok(relative.to_string()),
-        None => Err(Error::new(format!("{name} is not of the zone {zone}"))),
+        None => Err(Error::new(format!("{name} is not in the zone {zone}"))),
     }
 }
 
@@ -198,7 +198,7 @@ pub(crate) fn changes<Id: Clone>(
     for record in kept {
         let value = canonical(kind, &record.value).ok_or_else(|| {
             Error::new(format!(
-                "a record of the type {kind} is {:?}, which is not of its type",
+                "a {kind} record's value, {:?}, isn't valid for its type",
                 record.value
             ))
         })?;
@@ -249,7 +249,7 @@ pub(crate) async fn apply<P: PerRecord>(
         changed |= !changes.is_empty();
         for value in &changes.create {
             api.create(name, kind, value, ttl).await.map_err(|e| {
-                e.while_doing(format_args!("making the {kind} record {value} of {name}"))
+                e.while_doing(format_args!("creating the {kind} record {value} of {name}"))
             })?;
         }
         for id in &changes.delete {

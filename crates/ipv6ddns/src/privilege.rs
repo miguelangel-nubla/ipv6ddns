@@ -48,13 +48,13 @@ impl RunAs {
         };
         let gid = match group {
             Some(group) => group.parse::<u32>().map_err(|_| {
-                format!("--user {written}: the group after the colon is a number, as 65532:65532")
+                format!("--user {written}: the group after the colon must be a number, such as 65532:65532")
             })?,
             None => named_gid.unwrap_or(uid),
         };
         if uid == 0 || gid == 0 {
             return Err(format!(
-                "--user {written}: that is root, or root's group, which ipv6ddns gives up at its start: give a user of its own, as {DEFAULT_USER}"
+                "--user {written}: that is root or root's group, which ipv6ddns drops at start: give it a user of its own, such as {DEFAULT_USER}"
             ));
         }
         Ok(Self {
@@ -72,19 +72,17 @@ fn lookup(name: &str) -> Result<(u32, u32), String> {
     match nix::unistd::User::from_name(name) {
         Ok(Some(user)) => Ok((user.uid.as_raw(), user.gid.as_raw())),
         Ok(None) => Err(format!(
-            "--user {name}: the system has no such user: create it, or give its number, as {DEFAULT_USER}"
+            "--user {name}: no such user on this system: create it, or give a uid and gid, such as {DEFAULT_USER}"
         )),
         Err(error) => Err(format!(
-            "--user {name}: the system's users can't be read: {error}"
+            "--user {name}: can't read the system's users: {error}"
         )),
     }
 }
 
 #[cfg(not(unix))]
 fn lookup(name: &str) -> Result<(u32, u32), String> {
-    Err(format!(
-        "--user {name}: there are no such users on this system"
-    ))
+    Err(format!("--user {name}: no such user on this system"))
 }
 
 /// Name patterns of the files ipv6ddns kept beside the configuration before 0.35, where `state` is
@@ -173,7 +171,7 @@ pub fn prepare_state(config: &Config, folder: &Path) -> Result<Vec<String>, Stri
         }
         std::fs::rename(&from, &to).map_err(|error| {
             format!(
-                "{} can't be moved to {}, the state folder now: {error}. Move it by hand, or write state_dir: with the configuration's folder's place",
+                "can't move {} to {}, the new state folder: {error}. Move it by hand, or set state_dir to the configuration's folder",
                 from.display(),
                 to.display()
             )
@@ -197,7 +195,7 @@ fn make_folder(folder: &Path) -> Result<(), String> {
         return Ok(());
     }
     let failed =
-        |error: std::io::Error| format!("state_dir: {} can't be made: {error}", folder.display());
+        |error: std::io::Error| format!("state_dir: can't create {}: {error}", folder.display());
     // Parents get the system's default mode: if they were closed to others, the user ipv6ddns runs
     // as could not reach the state folder.
     if let Some(above) = folder.parent() {
@@ -277,7 +275,7 @@ mod linux {
     pub fn ready(config: &Config, config_path: &Path, run_as: &RunAs) -> Result<(), String> {
         if !Uid::effective().is_root() {
             return Err(format!(
-                "ipv6ddns starts as root, and gives that up at once for the user it runs as, {}: start it as root, as its service, its image and Home Assistant's app do. It runs as uid {} now",
+                "ipv6ddns must start as root, and switches at once to the user it runs as, {}: start it as root, as its service, its image and the Home Assistant app do. It is running as uid {}",
                 run_as.written,
                 Uid::effective()
             ));
@@ -285,7 +283,7 @@ mod linux {
         let threads = threads();
         if threads != Some(1) {
             return Err(format!(
-                "root can't be given up for every thread: the process has {} of them already",
+                "can't drop root for every thread: the process already has {} threads",
                 threads.map_or_else(|| "an unknown number".to_string(), |n| n.to_string())
             ));
         }
@@ -320,8 +318,9 @@ mod linux {
     /// The capabilities to keep must be present: a container started without them can't give
     /// discovery its sockets, or a listener its port.
     fn has((needed, unprivileged): &(HashSet<Capability>, u32)) -> Result<(), String> {
-        let permitted = caps::read(None, CapSet::Permitted)
-            .map_err(|error| format!("root can't be given up: the permitted set: {error}"))?;
+        let permitted = caps::read(None, CapSet::Permitted).map_err(|error| {
+            format!("can't drop root: setting the permitted capabilities failed: {error}")
+        })?;
         let mut missing: Vec<String> = needed
             .difference(&permitted)
             .map(ToString::to_string)
@@ -329,7 +328,7 @@ mod linux {
         if !missing.is_empty() {
             missing.sort();
             return Err(format!(
-                "it was started without {}, which it needs: discovery's sockets need CAP_NET_RAW, and a port under {unprivileged} CAP_NET_BIND_SERVICE. Give them to it, as cap_add in Docker",
+                "it was started without {}, which it needs: discovery needs CAP_NET_RAW, and a port under {unprivileged} needs CAP_NET_BIND_SERVICE. Grant them, such as with cap_add in Docker",
                 missing.join(" and ")
             ));
         }
@@ -340,8 +339,9 @@ mod linux {
     /// as ssl-cert for certificate keys; one given by number keeps only its own. Root's group is
     /// refused.
     fn groups(run_as: &RunAs) -> Result<Vec<Gid>, String> {
-        let failed =
-            |error: &dyn std::fmt::Display| format!("root can't be given up: its groups: {error}");
+        let failed = |error: &dyn std::fmt::Display| {
+            format!("can't drop root: setting the groups failed: {error}")
+        };
         let groups = match &run_as.name {
             Some(name) => {
                 let name = std::ffi::CString::new(name.as_str()).map_err(|error| failed(&error))?;
@@ -351,7 +351,7 @@ mod linux {
         };
         if groups.iter().any(|group| group.as_raw() == 0) {
             return Err(format!(
-                "--user {}: the user is of root's group, which ipv6ddns gives up at its start: take it out of that group",
+                "--user {}: the user is in root's group, which ipv6ddns drops at start: remove it from that group",
                 run_as.written
             ));
         }
@@ -403,9 +403,8 @@ mod linux {
         let wanted = needed(config);
         let needed = &wanted.0;
 
-        let failed = |what: &str, error: &dyn std::fmt::Display| {
-            format!("root can't be given up: {what}: {error}")
-        };
+        let failed =
+            |what: &str, error: &dyn std::fmt::Display| format!("can't drop root: {what}: {error}");
         // While still root, with CAP_SETPCAP: no capability it doesn't keep can come back, not even
         // through a program it runs. A container started with fewer capabilities may lack
         // CAP_SETPCAP to do this; then whatever is left in the bounding set can't be gained anyway
@@ -419,7 +418,10 @@ mod linux {
                 && caps::has_cap(None, CapSet::Bounding, capability).unwrap_or(false)
             {
                 caps::drop(None, CapSet::Bounding, capability).map_err(|error| {
-                    failed(&format!("{capability} out of the bounding set"), &error)
+                    failed(
+                        &format!("removing {capability} from the bounding set"),
+                        &error,
+                    )
                 })?;
             }
         }
@@ -446,7 +448,7 @@ mod linux {
             || Uid::current() != uid
             || Uid::effective() != uid
         {
-            return Err("root can't be given up: it could be taken back".into());
+            return Err("can't drop root: it could be regained".into());
         }
         // The state folder, accessed as that user: a parent folder may be closed to it.
         let probe = config.state_dir.join(".ipv6ddns-can-write");
@@ -454,7 +456,7 @@ mod linux {
             .and_then(|()| std::fs::remove_file(&probe))
             .map_err(|error| {
                 format!(
-                    "state_dir: {} can't be written by the user ipv6ddns runs as, {}: {error}. A folder above it may be closed to that user: open it to it, or give a state_dir it reaches",
+                    "state_dir: {} isn't writable by the user ipv6ddns runs as, {}: {error}. A parent folder may be closed to that user: open it with chmod o+x, or choose a state_dir the user can reach",
                     config.state_dir.display(),
                     run_as.written
                 )
@@ -504,7 +506,7 @@ mod linux {
         let state = state.to_path_buf();
         if SYSTEM.iter().any(|system| state == Path::new(system)) {
             return Err(format!(
-                "state_dir: {} is a folder of the system, which would become the user's ipv6ddns runs as: give a folder of its own, as the default, state, beside the configuration",
+                "state_dir: {} is a system folder, and would be handed to the user ipv6ddns runs as: use a folder of its own, such as the default, state, beside the configuration",
                 state.display()
             ));
         }
@@ -522,7 +524,7 @@ mod linux {
                 && place.starts_with(&state)
             {
                 return Err(format!(
-                    "state_dir: {} holds {}, which ipv6ddns reads as root at its start, and the user it runs as owns what is in it: give a folder of its own, as the default, state, beside the configuration, and keep the file out of it",
+                    "state_dir: {} holds {}, which ipv6ddns reads as root at start, while the user it runs as owns the folder's contents: use a folder of its own, such as the default, state, beside the configuration, and keep the file out of it",
                     state.display(),
                     file.display()
                 ));
@@ -547,7 +549,7 @@ mod linux {
         )
         .map_err(|error| {
             format!(
-                "state_dir: {} can't be opened, as a folder and not a link: {error}",
+                "state_dir: can't open {} as a folder (links aren't followed): {error}",
                 state.display()
             )
         })?;
@@ -563,7 +565,7 @@ mod linux {
         )
         .map_err(|error| {
             format!(
-                "state_dir: {} is another user's, uid {}, and can't be read to be made the user's, {}: {error}. Make it that user's, or root's",
+                "state_dir: {} belongs to another user, uid {}, and can't be read to hand it to {}: {error}. Make it owned by that user, or by root",
                 state.display(),
                 stat.st_uid,
                 run_as.written
@@ -574,7 +576,7 @@ mod linux {
         // set by mistake, such as a shared folder, is refused before anything in it changes.
         if stat.st_mode & 0o077 != 0 && !names(&readable)?.is_empty() {
             return Err(format!(
-                "state_dir: {} is not private, of mode {:o}, and has files in it: ipv6ddns makes a folder its user's, {}, with what is in it, only when its mode is 700 or it is empty, so that a folder others use doesn't become it. If it is ipv6ddns's own: chmod 700 it",
+                "state_dir: {} isn't private (mode {:o}) and has files in it: ipv6ddns hands a folder and its contents to its user, {}, only when its mode is 700 or it is empty, so that a shared folder isn't taken over. If the folder is ipv6ddns's own, chmod 700 it",
                 state.display(),
                 stat.st_mode & 0o7777,
                 run_as.written
@@ -593,7 +595,7 @@ mod linux {
         )
         .map_err(|error| {
             format!(
-                "state_dir: {} can't be made the user's, {}: {error}",
+                "state_dir: can't hand {} to the user {}: {error}",
                 state.display(),
                 run_as.written
             )
@@ -651,7 +653,10 @@ mod linux {
         if depth < DEEPEST {
             walk_in(&folder, path, device, uid, gid, owned, left, depth)?;
         } else {
-            left.push(format!("{}: deeper than {DEEPEST} folders", path.display()));
+            left.push(format!(
+                "{}: more than {DEEPEST} folders deep",
+                path.display()
+            ));
         }
         if stat.st_uid != uid.as_raw() || stat.st_gid != gid.as_raw() {
             chown(&folder, uid, gid)?;
@@ -697,7 +702,7 @@ mod linux {
             let kind = SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT;
             if stat.st_dev != device {
                 // Whatever is mounted in it belongs to someone else.
-                left.push(format!("{}: of another file system", at.display()));
+                left.push(format!("{}: on another file system", at.display()));
             } else if kind == SFlag::S_IFDIR {
                 // Reopened for reading: the folder there now is the one handed to the user, since
                 // walk looks at it again.
@@ -724,7 +729,7 @@ mod linux {
                     "{}: {}",
                     at.display(),
                     if kind == SFlag::S_IFREG {
-                        "a file of more than one name"
+                        "a file with more than one name (a hard link)"
                     } else if kind == SFlag::S_IFLNK {
                         "a link"
                     } else {

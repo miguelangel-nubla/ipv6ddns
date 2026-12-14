@@ -96,8 +96,8 @@ impl Desec {
             said = String::from_utf8_lossy(&answer.body).into_owned();
         }
         let hint = match answer.status.as_u16() {
-            401 | 403 => ". The token is refused",
-            404 => ". The domain is not one of the token's account",
+            401 | 403 => ". The token was refused",
+            404 => ". The domain isn't in the token's account",
             _ => "",
         };
         Err(answer.refused(&format!("{said}{hint}")))
@@ -117,7 +117,7 @@ impl Desec {
             && self.warned.lock().await.replace(least) != Some(least)
         {
             warn!(
-                "the zone {zone} at deSEC takes no TTL under {least} seconds: its records get that, and not the {wanted} seconds of ttl"
+                "the zone {zone} at deSEC accepts no TTL under {least} seconds, so its records get that instead of the {wanted} seconds of ttl"
             );
         }
         Ok(least)
@@ -166,7 +166,7 @@ impl Provider for Desec {
             let mut values = BTreeSet::new();
             for value in current.into_iter().flat_map(|set| &set.records) {
                 values.insert(canonical(kind, value).ok_or_else(|| {
-                    Error::new(format!("{name} has a record of the type {kind} that is {value:?}, which is not of its type"))
+                    Error::new(format!("{name} has a {kind} record whose value, {value:?}, isn't valid for its type"))
                 })?);
             }
             let same_ttl = wanted.is_empty() || current.is_some_and(|set| set.ttl == ttl);
@@ -390,7 +390,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "asking for the domain example.dedyn.io: HTTP 401: Invalid token.. The token is refused"
+            "asking for the domain example.dedyn.io: HTTP 401: Invalid token.. The token was refused"
         );
         server.lock().unwrap().slow_down = true;
         let error = provider(&fake, "good", None)
@@ -420,7 +420,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.to_string(),
-            "asking for the domain another.dedyn.io: HTTP 404: Not found.. The domain is not one of the token's account"
+            "asking for the domain another.dedyn.io: HTTP 404: Not found.. The domain isn't in the token's account"
         );
     }
 }

@@ -47,7 +47,7 @@ impl Remembered {
                 return BTreeSet::new();
             }
             Err(error) => {
-                warn!(source = %name, "source {name}: the file of what it told before, {}, can't be read, and is passed over: {error}", self.file.display());
+                warn!(source = %name, "source {name}: the file of its earlier addresses, {}, can't be read, and is ignored: {error}", self.file.display());
                 return BTreeSet::new();
             }
         };
@@ -57,12 +57,12 @@ impl Remembered {
                     told.addresses.iter().map(|ip| ip.to_canonical()).collect();
                 if !addresses.is_empty() {
                     let list: Vec<String> = addresses.iter().map(ToString::to_string).collect();
-                    info!(source = %name, "source {name}: {} kept from before the restart, until it tells its addresses again", list.join(", "));
+                    info!(source = %name, "source {name}: {} kept from before the restart, until it reports its addresses again", list.join(", "));
                 }
                 addresses
             }
             Err(error) => {
-                warn!(source = %name, "source {name}: the file of what it told before, {}, is not as ipv6ddns writes it, and is passed over: {error}", self.file.display());
+                warn!(source = %name, "source {name}: the file of its earlier addresses, {}, is not in the format ipv6ddns writes, and is ignored: {error}", self.file.display());
                 BTreeSet::new()
             }
         }
@@ -79,12 +79,12 @@ impl Remembered {
         match crate::push::write_whole(&self.file, &text) {
             Ok(()) => {
                 if self.failing.swap(false, Ordering::Relaxed) {
-                    info!(source = %name, "source {name}: its file, {}, is written again", self.file.display());
+                    info!(source = %name, "source {name}: its file, {}, can be written again", self.file.display());
                 }
             }
             Err(error) => {
                 if !self.failing.swap(true, Ordering::Relaxed) {
-                    warn!(source = %name, "source {name}: what it told can't be kept in {}: {error}. A restart loses it until the source tells it again: is state_dir a folder ipv6ddns can write?", self.file.display());
+                    warn!(source = %name, "source {name}: its addresses can't be saved in {}: {error}. A restart loses them until the source reports them again: is state_dir a folder ipv6ddns can write?", self.file.display());
                 }
             }
         }

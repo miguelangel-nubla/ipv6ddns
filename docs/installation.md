@@ -225,7 +225,7 @@ On Linux, ipv6ddns starts as root and drops root immediately, before it opens a 
 2. **Then it switches to its own user**: uid and gid 65532, or the one `--user` gives, such as `--user ipv6ddns` or `--user 1000:1000`. It never runs as root: `--user 0` is refused.
 3. **It keeps at most two capabilities**: `CAP_NET_RAW`, for discovery's raw sockets, and `CAP_NET_BIND_SERVICE`, only when a listener uses a port below the lowest one the kernel lets any user open, such as 53 or 443. It empties its bounding set and sets *no new privileges*, so it can't get root or any other capability back, not even by running a program, and it runs none.
 
-The log says what it became: `runs as uid 65532 and gid 65532, with CAP_NET_RAW`. To check, run `grep -E 'Uid|Cap|NoNewPrivs' /proc/$(pidof ipv6ddns)/status`.
+The log says what it became: `running as uid 65532 and gid 65532, with CAP_NET_RAW`. To check, run `grep -E 'Uid|Cap|NoNewPrivs' /proc/$(pidof ipv6ddns)/status`.
 
 - **Started without root,** it refuses to start and says so. The same happens without the capabilities it keeps, for example in a container started with fewer.
 - **Files it reads while running must be readable by its user.** These are the files of a [certificate you provide](certificates.md#the-certificate-it-shows), which it reads again when they are renewed. Give the user, or one of its groups, read access to them. A user given by name keeps the groups the system gives it, such as `ssl-cert` on Debian: `sudo usermod -aG ssl-cert ipv6ddns`. A user given by number has only its own group.

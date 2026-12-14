@@ -82,7 +82,7 @@ To make a bare `printer` work too, see [point the network at it](network-wide-na
 ## Common problems
 
 - **`Pi-hole refuses the password`.** Check it. With two-factor authentication on, make an application password and give that one.
-- **`not an answer of the API of Pi-hole 6`.** The `url` isn't Pi-hole's web interface, or Pi-hole is older than version 6. Give the address without `/admin`, with its port if it isn't 80, and `https://` if it has a certificate. For Pi-hole's own certificate, see `tls_fingerprint` in the [providers reference](../reference/providers.md#pihole).
+- **`not an answer from Pi-hole 6's API`.** The `url` isn't Pi-hole's web interface, or Pi-hole is older than version 6. Give the address without `/admin`, with its port if it isn't 80, and `https://` if it has a certificate. For Pi-hole's own certificate, see `tls_fingerprint` in the [providers reference](../reference/providers.md#pihole).
 - **Pi-hole refuses the change.** A setting given to Pi-hole through its container's environment can't be changed through the API. If your local DNS records are set with `FTLCONF_dns_hosts`, move them to Pi-hole's own settings.
 - **A device has no name, or doesn't resolve the names that are in Pi-hole:** see [common problems](network-wide-names.md#common-problems); they are the same with any DNS server.
 

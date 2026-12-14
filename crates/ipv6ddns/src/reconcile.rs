@@ -99,7 +99,7 @@ pub enum Warning {
 
 impl Warning {
     /// For warnings that start with a name, the words after it.
-    pub const WRITTEN: &str = " is written in the configuration, so it keeps its own addresses: hosts with that name, from a template, are left out of it";
+    pub const WRITTEN: &str = " is a fixed name in the configuration, so it keeps its own addresses: hosts a template would give that name are left out";
 }
 
 impl std::fmt::Display for Warning {
@@ -108,7 +108,7 @@ impl std::fmt::Display for Warning {
             Self::LeftOut { text, why } => write!(f, "the name {text:?} is left out: {why}"),
             Self::TheZone { name } => write!(
                 f,
-                "a template gives a host the name {name}, which is the zone itself: the host is left out of it, and the zone's own records stay as they are. Only a name written in a task as it is can be the zone"
+                "a template gives a host the name {name}, which is the zone itself: the host is left out, and the zone's own records stay as they are. Only a fixed name in a task can be the zone itself"
             ),
             Self::Written { name } => write!(f, "{name}{}", Self::WRITTEN),
         }
@@ -948,7 +948,7 @@ mod tests {
         assert_eq!(
             warnings,
             [
-                "nas.example.com is written in the configuration, so it keeps its own addresses: hosts with that name, from a template, are left out of it"
+                "nas.example.com is a fixed name in the configuration, so it keeps its own addresses: hosts a template would give that name are left out"
             ]
         );
         assert!(r.want(&both, now + secs(1)).is_empty(), "said once");
@@ -968,7 +968,7 @@ mod tests {
         assert_eq!(
             warnings,
             [
-                "nas.example.com is written in the configuration, so it keeps its own addresses: hosts with that name, from a template, are left out of it"
+                "nas.example.com is a fixed name in the configuration, so it keeps its own addresses: hosts a template would give that name are left out"
             ]
         );
     }
@@ -1018,7 +1018,7 @@ mod tests {
         assert!(
             warnings[0]
                 .to_string()
-                .contains("is not of the zone example.com"),
+                .contains("is not in the zone example.com"),
             "{warnings:?}"
         );
         assert_eq!(

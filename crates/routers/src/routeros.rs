@@ -118,7 +118,7 @@ async fn read_words<S: AsyncRead + Unpin + ?Sized>(
     loop {
         let length = read_length(stream).await?;
         if length > LONGEST_WORD {
-            return Err(std::io::Error::other("a word longer than any the API says"));
+            return Err(std::io::Error::other("a word longer than the API allows"));
         }
         *left = left
             .checked_sub(length + 1)
@@ -153,10 +153,10 @@ impl RouterOs {
                 None => Box::new(tcp),
                 Some(pinned) => {
                     let name = ServerName::try_from(self.host.clone())
-                        .map_err(|_| format!("{} is not the name of a host", self.host))?;
+                        .map_err(|_| format!("{} is not a valid host name", self.host))?;
                     let connector = TlsConnector::from(tls::verifying(pinned)?);
                     let stream = connector.connect(name, tcp).await.map_err(|error| {
-                        format!("{address} can't be spoken with over TLS: {error}")
+                        format!("{address}: the TLS connection failed: {error}")
                     })?;
                     Box::new(stream)
                 }
@@ -165,7 +165,7 @@ impl RouterOs {
         };
         let stream = timeout(CONNECT, connecting).await.map_err(|_| {
             format!(
-                "{address} did not answer within {} seconds",
+                "{address} didn't answer within {} seconds",
                 CONNECT.as_secs()
             )
         })??;
@@ -180,14 +180,16 @@ impl RouterOs {
             .await
             .map_err(
                 |error| match error.strip_prefix(&format!("{address}: /login: ")) {
-                    Some(why) => format!("{address} refused the login of {}: {why}", self.username),
+                    Some(why) => {
+                        format!("{address} refused the login for {}: {why}", self.username)
+                    }
                     None => error,
                 },
             )?;
         // RouterOS older than 6.43 answers with a challenge instead of logging in.
         if answer.iter().any(|row| row.contains_key("ret")) {
             return Err(format!(
-                "{address} runs a RouterOS older than 6.43, whose login is not spoken: update the router"
+                "{address} runs RouterOS older than 6.43, whose login isn't supported: update the router"
             ));
         }
         Ok(connection)
@@ -202,7 +204,7 @@ impl Connection {
         self.stream
             .write_all(&sentence(words))
             .await
-            .map_err(|error| failed(format!("it was not sent: {error}")))?;
+            .map_err(|error| failed(format!("it couldn't be sent: {error}")))?;
         let mut rows = Vec::new();
         let mut trap: Option<String> = None;
         let mut left = LONGEST_ANSWER;
@@ -400,7 +402,7 @@ mod tests {
         let error = pinned([7; 32]).connect().await.err().unwrap();
         let shown: String = theirs.iter().map(|b| format!("{b:02x}")).collect();
         assert!(
-            error.contains("its certificate is not the one of tls_fingerprint")
+            error.contains("its certificate doesn't match tls_fingerprint")
                 && error.contains(&shown),
             "{error}"
         );
@@ -411,7 +413,7 @@ mod tests {
             ..client(&address, "secret")
         };
         let error = unpinned.connect().await.err().unwrap();
-        assert!(error.contains("can't be spoken with over TLS"), "{error}");
+        assert!(error.contains("the TLS connection failed"), "{error}");
     }
 
     #[tokio::test]
@@ -447,7 +449,7 @@ mod tests {
         let error = client(&address, "wrong-one").connect().await.err().unwrap();
         assert_eq!(
             error,
-            format!("{address} refused the login of admin: invalid user name or password (6)")
+            format!("{address} refused the login for admin: invalid user name or password (6)")
         );
         // Port 1 is closed on any machine that runs the tests, so the connection is refused at
         // once.

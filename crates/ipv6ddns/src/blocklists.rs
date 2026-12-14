@@ -69,7 +69,7 @@ fn host_of(url: &str) -> String {
     url::Url::parse(url)
         .ok()
         .and_then(|url| url.host_str().map(str::to_string))
-        .unwrap_or_else(|| "a URL that is none".to_string())
+        .unwrap_or_else(|| "an invalid URL".to_string())
 }
 
 /// Removes the copies in the state folder whose URLs no list uses any more.
@@ -88,11 +88,11 @@ pub fn remove_unused(state_dir: &Path, urls: &[&str]) {
         }
         match std::fs::remove_file(file.path()) {
             Ok(()) => info!(
-                "blocklists: {name} removed from {}: no list has its URL now",
+                "blocklists: removed {name} from {}: no list uses its URL any more",
                 folder.display()
             ),
             Err(error) => warn!(
-                "blocklists: {name} can't be removed from {}, where no list has its URL now: {error}",
+                "blocklists: can't remove {name} from {}, though no list uses its URL any more: {error}",
                 folder.display()
             ),
         }
@@ -150,7 +150,7 @@ fn client() -> Result<reqwest::Client, String> {
         .tls_backend_preconfigured(routers::tls::for_http())
         .user_agent(concat!("ipv6ddns/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(|error| format!("the HTTP client can't be made: {error}"))
+        .map_err(|error| format!("can't create the HTTP client: {error}"))
 }
 
 async fn download(
@@ -201,7 +201,12 @@ async fn download(
         last_modified: header("last-modified"),
         at: seconds_now(),
     };
-    let longer = || format!("it is longer than {} MiB, which no list is", LONGEST >> 20);
+    let longer = || {
+        format!(
+            "it is larger than {} MiB, too large for a list",
+            LONGEST >> 20
+        )
+    };
     // The length its server announces, reserved at once, capped at the largest list.
     let said = response.content_length();
     if said.is_some_and(|said| said > LONGEST as u64) {
@@ -236,11 +241,11 @@ fn text_of(body: Vec<u8>) -> String {
 /// server or proxy sends instead of a list.
 fn is_a_list(list: &Blocklist, before: usize) -> Result<(), String> {
     if list.is_empty() {
-        return Err("what its server sent has no name it could read: it is no list".into());
+        return Err("its server sent nothing readable as a name: it isn't a list".into());
     }
     if list.unreadable > list.len() && list.len() < before / 2 {
         return Err(format!(
-            "what its server sent has {} names and {} lines that are none, where the copy has {before} names: it looks like a page sent in the list's place",
+            "its server sent {} names and {} lines that aren't names, while the copy has {before}: it looks like a page sent instead of the list",
             list.len(),
             list.unreadable
         ));
@@ -313,7 +318,7 @@ pub async fn run(
             due = settings
                 .every
                 .saturating_sub(Duration::from_secs(seconds_now().saturating_sub(at)));
-            info!(blocklist = %name, names = list.len(), "blocklist {name}: {} names, of its copy", list.len());
+            info!(blocklist = %name, names = list.len(), "blocklist {name}: {} names, from its copy", list.len());
             loaded.send_modify(|loaded| {
                 loaded.list = Arc::new(list);
                 loaded.last_success = (at > 0).then_some(at);
@@ -322,7 +327,7 @@ pub async fn run(
             changed.notify_one();
         }
         _ => {
-            warn!(blocklist = %name, "blocklist {name}: there is no copy of it yet: the resolvers answer without it until it is downloaded")
+            warn!(blocklist = %name, "blocklist {name}: no copy yet: the resolvers answer without it until it is downloaded")
         }
     }
     loop {
@@ -335,7 +340,7 @@ pub async fn run(
         let asked = if before > 0 { told.as_ref() } else { None };
         let got = tokio::select! {
             () = stop.cancelled() => return,
-            got = tokio::time::timeout(TIMEOUT, download(&client, &settings.url, asked)) => got.unwrap_or_else(|_| Err(format!("it was not downloaded within {} seconds", TIMEOUT.as_secs()))),
+            got = tokio::time::timeout(TIMEOUT, download(&client, &settings.url, asked)) => got.unwrap_or_else(|_| Err(format!("the download didn't finish within {} seconds", TIMEOUT.as_secs()))),
         };
         let now = seconds_now();
         let result = match got {
@@ -378,7 +383,7 @@ pub async fn run(
                 } else {
                     "the resolvers answer without it"
                 };
-                warn!(blocklist = %name, "blocklist {name}: its download from {host} failed: {error}. It is tried again in {} minutes, and {kept} meanwhile", RETRY.as_secs() / 60);
+                warn!(blocklist = %name, "blocklist {name}: the download from {host} failed: {error}. Retrying in {} minutes; meanwhile {kept}", RETRY.as_secs() / 60);
                 loaded.send_modify(|loaded| {
                     loaded.last_refresh = Some(now);
                     loaded.last_error = Some(error);
@@ -390,7 +395,7 @@ pub async fn run(
                 // The copy, and what its server said about it: a start reads them.
                 let new = new.map(|(list, kept)| {
                     if let Err(error) = kept {
-                        warn!(blocklist = %name, "blocklist {name}: its copy can't be kept in {}: {error}. The next start downloads it again: is state_dir a folder ipv6ddns can write?", folder.display());
+                        warn!(blocklist = %name, "blocklist {name}: can't save its copy in {}: {error}. The next start downloads it again. Is state_dir a folder ipv6ddns can write?", folder.display());
                     }
                     list
                 });
@@ -403,7 +408,7 @@ pub async fn run(
                     )
                 });
                 if let Err(error) = kept {
-                    warn!(blocklist = %name, "blocklist {name}: its copy can't be kept in {}: {error}. The next start downloads it again: is state_dir a folder ipv6ddns can write?", folder.display());
+                    warn!(blocklist = %name, "blocklist {name}: can't save its copy in {}: {error}. The next start downloads it again. Is state_dir a folder ipv6ddns can write?", folder.display());
                 }
                 let differs = new.is_some();
                 loaded.send_modify(|loaded| {
@@ -581,7 +586,7 @@ mod tests {
             host_of("https://user:pass@lists.example.com:8443/a/b.txt?key=token#x"),
             "lists.example.com"
         );
-        assert_eq!(host_of("not a url?key=token"), "a URL that is none");
+        assert_eq!(host_of("not a url?key=token"), "an invalid URL");
         assert_eq!(copy_of("https://a.example/list").len(), 16);
         assert_ne!(
             copy_of("https://a.example/list"),
@@ -651,7 +656,7 @@ mod tests {
                 "<html>\n<body>\nmaintenance.example.com\n</body>\n</html>\n",
                 "it looks like a page",
             ),
-            (200, "", "it is no list"),
+            (200, "", "it isn't a list"),
             (503, "busy", "HTTP 503"),
         ] {
             let (url, _) = serve(vec![(status, "", body)]).await;

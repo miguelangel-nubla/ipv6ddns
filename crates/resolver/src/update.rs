@@ -22,7 +22,7 @@ impl Key {
     /// An HMAC-SHA256 key, as `tsig-keygen -a hmac-sha256` makes one.
     pub fn new(name: &str, secret: Vec<u8>) -> Result<Self, String> {
         let name = Name::from_ascii(format!("{}.", name.trim_end_matches('.')))
-            .map_err(|error| format!("{name:?} is not the name of a key: {error}"))?
+            .map_err(|error| format!("{name:?} is not a valid key name: {error}"))?
             .to_lowercase();
         let signer = TSigner::new(secret, TsigAlgorithm::HmacSha256, name.clone(), FUDGE)
             .map_err(|error| error.to_string())?;

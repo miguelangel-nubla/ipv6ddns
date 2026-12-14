@@ -22,26 +22,26 @@ pub fn parse(
         let text = line.trim();
         if text.is_empty() || text.contains(['\n', '\r']) {
             return Err(wrong(
-                "a record is one line: a name, a type and its data, as printer A 192.168.1.20"
+                "a record is one line: a name, a type and its data, such as printer A 192.168.1.20"
                     .into(),
             ));
         }
         // A zone-file directive, such as one that includes another file, is not a record.
         if text.starts_with('$') {
             return Err(wrong(
-                "a line that starts with $ is a directive of a zone file, and no record".into(),
+                "a line that starts with $ is a zone-file directive, not a record".into(),
             ));
         }
         let first = text.split_whitespace().next().unwrap_or_default();
         if zone.is_none() && !first.ends_with('.') {
             return Err(wrong(format!(
-                "the name {first} must be in full, with a dot at its end, as {first}.: these records are of no zone"
+                "the name {first} must be written in full, with a trailing dot, such as {first}.: these records belong to no zone"
             )));
         }
         let origin = zone.cloned().unwrap_or_else(Name::root);
         let parsed = Parser::new(format!("$TTL {ttl}\n{text}\n"), None, Some(origin.clone()))
             .parse()
-            .map_err(|error| wrong(format!("it is not a record: {error}. Write a name, a type and its data, as printer A 192.168.1.20")))?;
+            .map_err(|error| wrong(format!("it is not a record: {error}. Write a name, a type and its data, such as printer A 192.168.1.20")))?;
         // With no zone, a relative name would be taken as under the root: read again with another
         // origin, the record would differ.
         if zone.is_none() {
@@ -49,7 +49,7 @@ pub fn parse(
             let again = Parser::new(format!("$TTL {ttl}\n{text}\n"), None, elsewhere).parse();
             if again.is_ok_and(|again| again.1 != parsed.1) {
                 return Err(wrong(
-                    "every name in these records must be in full, with a dot at its end: they are of no zone".into(),
+                    "every name in these records must be written in full, with a trailing dot: they belong to no zone".into(),
                 ));
             }
         }
@@ -62,19 +62,19 @@ pub fn parse(
                     && !zone.zone_of(&name)
                 {
                     return Err(wrong(format!(
-                        "{name} is not of the zone {zone}: a zone's records are of its names, relative to it or in full within it"
+                        "{name} is not in the zone {zone}: a zone's records are for its own names, written relative to it or in full"
                     )));
                 }
                 if record.dns_class != DNSClass::IN {
                     return Err(wrong(format!(
-                        "the class {} is not answered: a record is of IN, or of no class written",
+                        "the class {} isn't served: write IN, or no class",
                         record.dns_class
                     )));
                 }
                 match record.record_type() {
                     RecordType::SOA => {
                         return Err(wrong(
-                            "an SOA is made by the resolver itself: leave it out".into(),
+                            "the resolver makes the SOA itself: leave it out".into(),
                         ));
                     }
                     RecordType::OPT
@@ -83,7 +83,7 @@ pub fn parse(
                     | RecordType::AXFR
                     | RecordType::IXFR => {
                         return Err(wrong(format!(
-                            "the type {} is of a message, and not of a name",
+                            "the type {} belongs to a message, not to a name",
                             record.record_type()
                         )));
                     }
@@ -96,7 +96,7 @@ pub fn parse(
         }
         if !any {
             return Err(wrong(
-                "it has no record: write a name, a type and its data, as printer A 192.168.1.20"
+                "it has no record: write a name, a type and its data, such as printer A 192.168.1.20"
                     .into(),
             ));
         }
@@ -108,7 +108,7 @@ pub fn parse(
             .count();
         if cnames > 1 || (cnames == 1 && of_name.len() > 1) {
             return Err(format!(
-                "{name} has a CNAME and other records: a name with a CNAME has nothing else, as its data is the target's"
+                "{name} has a CNAME and other records: a name with a CNAME can't have any other records"
             ));
         }
     }
@@ -166,7 +166,7 @@ mod tests {
         let error = |list: &[&str], zone: Option<&Name>| parse(&lines(list), zone, 60).unwrap_err();
         assert!(
             error(&["printer.example.com. A 192.168.1.20"], Some(&zone))
-                .contains("is not of the zone lan.example.com.")
+                .contains("is not in the zone lan.example.com.")
         );
         assert!(
             error(&["printer A 192.168.1.300"], Some(&zone))
@@ -174,9 +174,9 @@ mod tests {
         );
         assert!(
             error(&["@ SOA a. b. 1 2 3 4 5"], Some(&zone))
-                .contains("an SOA is made by the resolver itself")
+                .contains("the resolver makes the SOA itself")
         );
-        assert!(error(&["$INCLUDE /etc/passwd"], Some(&zone)).contains("is a directive"));
+        assert!(error(&["$INCLUDE /etc/passwd"], Some(&zone)).contains("is a zone-file directive"));
         assert!(
             error(&["a A 192.0.2.1\nb A 192.0.2.2"], Some(&zone)).contains("a record is one line")
         );
@@ -186,14 +186,14 @@ mod tests {
         );
         assert!(
             error(&["www.example.com CNAME nas.lan.example.com."], None)
-                .contains("must be in full, with a dot at its end, as www.example.com.")
+                .contains("must be written in full, with a trailing dot, such as www.example.com.")
         );
         assert!(error(&["printer A"], Some(&zone)).contains("it is not a record"));
         assert!(error(&["printer CH A 192.168.1.20"], Some(&zone)).starts_with("\"printer CH A"));
         assert!(error(&[""], Some(&zone)).contains("a record is one line"));
         assert!(
             error(&["www.example.com. CNAME nas"], None)
-                .contains("every name in these records must be in full")
+                .contains("every name in these records must be written in full")
         );
         assert_eq!(
             told(&parse(&lines(&["note TXT \"a, b\" \"c\""]), Some(&zone), 60).unwrap()),

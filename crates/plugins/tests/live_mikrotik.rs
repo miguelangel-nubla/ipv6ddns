@@ -107,7 +107,7 @@ async fn it_reads_a_real_router_with_tls_and_without() {
         assert_eq!(
             report.notes,
             [
-                "interface wg-other has no MAC, so its addresses are left out (10.8.0.1): give it one in own_addresses.virtual_macs to tell them"
+                "interface wg-other has no MAC, so its addresses are left out (10.8.0.1): give it one in own_addresses.virtual_macs to report them"
             ]
         );
     }
@@ -121,7 +121,7 @@ async fn it_reads_a_real_router_with_tls_and_without() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("refused the login of admin"), "{error}");
+    assert!(error.contains("refused the login for admin"), "{error}");
     assert!(!error.contains("not-the-password"), "{error}");
 
     // A certificate other than the pinned one is refused.
@@ -135,7 +135,7 @@ async fn it_reads_a_real_router_with_tls_and_without() {
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("its certificate is not the one of tls_fingerprint"),
+        error.contains("its certificate doesn't match tls_fingerprint"),
         "{error}"
     );
 }

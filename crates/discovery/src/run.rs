@@ -156,17 +156,17 @@ impl Keeping {
             Ok(Some(text)) => match Memory::from_text(&text, now, remember::wall_now()) {
                 Ok((memory, passed)) => {
                     if passed > 0 {
-                        warn!(file = %file.display(), "{passed} entries of the discovery's file can't be read, and are passed over");
+                        warn!(file = %file.display(), "{passed} entries of the discovery file can't be read, and are skipped");
                     }
                     Some(memory)
                 }
                 Err(error) => {
-                    warn!(file = %file.display(), "the discovery's file is not as ipv6ddns writes it, and is passed over: {error}. It is written again within {} minutes", SAVE_EVERY.as_secs() / 60);
+                    warn!(file = %file.display(), "the discovery file is not in the format ipv6ddns writes, and is ignored: {error}. It is rewritten within {} minutes", SAVE_EVERY.as_secs() / 60);
                     None
                 }
             },
             Err(error) => {
-                warn!(file = %file.display(), "the discovery's file can't be read, and is passed over: {error}");
+                warn!(file = %file.display(), "the discovery file can't be read, and is ignored: {error}");
                 None
             }
         };
@@ -175,7 +175,7 @@ impl Keeping {
                 let (addresses, names) = (memory.addresses.len(), memory.names.len());
                 let (restore, effects) = Restore::start(memory, table, now);
                 let hosts = table.snapshot().hosts.len();
-                info!(file = %file.display(), "the discovery takes again what it found before the start: {hosts} hosts at once, of {addresses} records of addresses and {names} of names; the addresses of an IPv6 network wait until the network is known, and each expires as it would have");
+                info!(file = %file.display(), "the discovery restores what it found before the start: {hosts} hosts, from {addresses} address records and {names} name records; addresses in an IPv6 network wait until the network is known again, and each expires when it would have");
                 (restore, effects)
             }
             None => (Restore::default(), Effects::default()),
@@ -201,13 +201,13 @@ impl Keeping {
         match written {
             Ok(()) => {
                 if self.failing {
-                    info!(file = %self.file.display(), "the discovery's file is written again");
+                    info!(file = %self.file.display(), "the discovery file can be written again");
                 }
                 self.failing = false;
             }
             Err(error) => {
                 if !self.failing {
-                    warn!(file = %self.file.display(), "the discovery's file can't be written: {error}. A restart finds the hosts again from nothing: is state_dir a folder ipv6ddns can write?");
+                    warn!(file = %self.file.display(), "the discovery file can't be written: {error}. A restart will rediscover the hosts from scratch: is state_dir a folder ipv6ddns can write?");
                 }
                 self.failing = true;
             }
@@ -354,10 +354,10 @@ fn log(notice: &Notice) {
         Notice::NameWithdrawn { of, name, origin } => {
             info!(%of, %name, %origin, "name withdrawn");
         }
-        Notice::Prefix { network, by } => info!(%network, %by, "network told of"),
-        Notice::PrefixGone { network, by } => info!(%network, %by, "network no longer told of"),
+        Notice::Prefix { network, by } => info!(%network, %by, "network announced"),
+        Notice::PrefixGone { network, by } => info!(%network, %by, "network no longer announced"),
         Notice::NameDropped { of, name } => {
-            debug!(%of, %name, "name dropped: too many names were said, and it was said the longest ago");
+            debug!(%of, %name, "name dropped: too many names, and it was the oldest");
         }
     }
 }

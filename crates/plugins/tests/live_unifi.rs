@@ -67,7 +67,7 @@ async fn it_logs_in_to_a_real_controller_and_reads_its_clients() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("refused the login of admin"), "{error}");
+    assert!(error.contains("refused the login for admin"), "{error}");
     assert!(!error.contains("not-the-password"), "{error}");
 
     // A certificate other than the pinned one is refused.
@@ -82,7 +82,7 @@ async fn it_logs_in_to_a_real_controller_and_reads_its_clients() {
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("its certificate is not the one of tls_fingerprint"),
+        error.contains("its certificate doesn't match tls_fingerprint"),
         "{error}"
     );
 
