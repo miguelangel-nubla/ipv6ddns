@@ -1,51 +1,42 @@
 name: release
 
+# A release is the merge of the release pull request (release-pr.yaml): main then has a version in
+# Cargo.toml with no tag. Every target is built and packaged, by ci.yaml in mode build: the tests
+# ran on the release pull request, on the same files, as main requires its branch up to date.
+# Then the images are pushed, the files and images attested, and the release created with its
+# notes from CHANGELOG.md; that makes the tag, last, so a run that failed costs no version: re-run
+# it. Then the site is deployed, the flake's stable branch moved to the tag, the add-on repository
+# told, and the next release pull request started.
+#
+# By hand, on main, with a prerelease version such as 0.36.0-rc.1: main as it is, built as that
+# version, tagged v0.36.0-rc.1 and marked a prerelease. Its images get only their own tags, and
+# nothing else moves. By hand without one: main's version again, if it has no tag yet.
+
 on:
   push:
-    tags:
-      - '*'
-  # By hand, on a tag: a tag whose commit says [skip ci] starts no workflow of its own.
+    branches:
+      - main
   workflow_dispatch:
+    inputs:
+      prerelease:
+        description: 'A prerelease version, such as 0.36.0-rc.1 (empty: main''s version, if not released)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   version:
     runs-on: ubuntu-latest
-    steps:
-      -
-        name: A tag
-        if: github.event_name == 'workflow_dispatch' && github.ref_type != 'tag'
-        run: |
-          echo "::error::Run it on a tag: Use workflow from, Tags, the version to release."
-          exit 1
-      -
-        name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      -
-        # The version is in the source, so that a build from it says it too, as Homebrew's and
-        # Nix's: the tag is to be the same.
-        name: The tag is Cargo.toml's version
-        run: |
-          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME, and Cargo.toml's version $version: tag v$version, or set the version in Cargo.toml and tag that commit."
-            exit 1
-          fi
-  # All of CI, once, on the tag: nothing is published unless it passes. A job that failed by
-  # chance, as a server that did not answer, can be run again alone: Re-run failed jobs.
-  ci:
-    needs: version
-    uses: ./.github/workflows/ci.yaml
-  release:
-    needs: ci
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      packages: write
+    outputs:
+      release: ${{ steps.version.outputs.release }}
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
       -
         name: Checkout
@@ -54,7 +45,76 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       -
-        # What CI built and tested, above: nothing is built again.
+        name: The version
+        id: version
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Run it on main."
+            exit 1
+          fi
+          if [ -n "$PRERELEASE" ]; then
+            if ! printf '%s\n' "$PRERELEASE" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.]+$'; then
+              echo "::error::A prerelease version is a version with a suffix, such as 0.36.0-rc.1, without the v."
+              exit 1
+            fi
+            version=$PRERELEASE prerelease=true
+          else
+            version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+            prerelease=false
+          fi
+          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+            echo "v$version is released: nothing to do."
+            release=false
+          else
+            echo "::notice::Releasing v$version."
+            release=true
+          fi
+          {
+            echo "release=$release"
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+          } >>"$GITHUB_OUTPUT"
+
+  ci:
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    # What its jobs ask for: pr-title's, though it runs on pull requests alone.
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/ci.yaml
+    with:
+      mode: build
+      version: ${{ needs.version.outputs.prerelease == 'true' && needs.version.outputs.version || '' }}
+
+  publish:
+    needs:
+      - version
+      - ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      -
+        name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      -
+        name: A prerelease's version
+        if: needs.version.outputs.prerelease == 'true'
+        run: tools/set-version.sh "$VERSION"
+      -
+        # What CI built, above: nothing is built again.
         name: The binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -89,29 +149,77 @@ jobs:
         name: The images
         run: tools/release.sh images push
       -
-        # The notes are the commits since the tag before, but those of the documentation and of
-        # the tests alone. A tag with a prerelease part, as v1.0.0-rc.1, is a prerelease on
-        # GitHub: not the latest release.
-        name: The release
-        env:
-          GH_TOKEN: ${{ github.token }}
+        name: Their digests
+        id: digests
         run: |
-          before=$(git describe --tags --abbrev=0 "$GITHUB_REF_NAME^" 2>/dev/null || true)
-          {
-            echo "## Changelog"
-            echo
-            git log --reverse --format='* %h %s' ${before:+"$before.."}"$GITHUB_REF_NAME" | grep -Ev '^\* [0-9a-f]+ (docs|test|site):' || true
-          } >notes.md
-          prerelease=
-          case $GITHUB_REF_NAME in *-*) prerelease=--prerelease ;; esac
-          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md $prerelease
+          for image in ipv6ddns ipv6ddns-addon; do
+            digest=$(docker buildx imagetools inspect "ghcr.io/$GITHUB_REPOSITORY_OWNER/$image:$VERSION" --format '{{json .Manifest}}' | jq -r .digest)
+            echo "$image=$digest" >>"$GITHUB_OUTPUT"
+          done
+      -
+        # Who built them, from what: gh attestation verify <file> -R miguelangel-nubla/ipv6ddns.
+        name: Attest the files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      -
+        name: Attest the image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/ipv6ddns
+          subject-digest: ${{ steps.digests.outputs.ipv6ddns }}
+          push-to-registry: true
+      -
+        name: Attest the app's image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/ipv6ddns-addon
+          subject-digest: ${{ steps.digests.outputs.ipv6ddns-addon }}
+          push-to-registry: true
+      -
+        # A draft first, with every file, then published: a release is immutable once published.
+        # Publishing it makes its tag, on this commit.
+        name: The release
+        run: |
+          if [ "$PRERELEASE" = true ]; then
+            echo "A prerelease of main at $GITHUB_SHA. What it would change is in the open release pull request." >notes.md
+            flags=--prerelease
+          else
+            tools/release-notes.sh "$VERSION" >notes.md
+            flags=--latest
+          fi
+          gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --notes-file notes.md --draft $flags
+          gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+      -
+        # The flake's users follow stable: github:miguelangel-nubla/ipv6ddns/stable.
+        name: The stable branch
+        if: needs.version.outputs.prerelease != 'true'
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/stable" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/stable" -f sha="$GITHUB_SHA" -F force=false >/dev/null
+          else
+            gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref=refs/heads/stable -f sha="$GITHUB_SHA" >/dev/null
+          fi
 
+  site:
+    needs:
+      - version
+      - publish
+    if: needs.version.outputs.prerelease != 'true'
+    uses: ./.github/workflows/site.yaml
+    with:
+      deploy: production
+    secrets: inherit
+
+  # Tell the add-on repository that a version exists, once its images do: it publishes it to Home
+  # Assistant. Needs the secret DISPATCH_TOKEN, a token allowed to dispatch to that repository;
+  # without it, nothing is told, and that repository picks it up on its daily run.
   addon-repository:
-    # Tell the add-on repository that a version exists, once its images do: it publishes it to Home
-    # Assistant. Needs the secret DISPATCH_TOKEN, a token allowed to dispatch to that repository;
-    # without it, nothing is told. Not for a prerelease, as v1.0.0-rc.1.
-    needs: release
-    if: ${{ !contains(github.ref_name, '-') }}
+    needs:
+      - version
+      - publish
+    if: needs.version.outputs.prerelease != 'true'
     runs-on: ubuntu-latest
     permissions: {}
     env:
@@ -125,3 +233,18 @@ jobs:
             -H "Accept: application/vnd.github+json" \
             https://api.github.com/repos/miguelangel-nubla/hassio-repository/dispatches \
             -d '{"event_type":"update","client_payload":{"app":"ipv6ddns"}}'
+
+  # The next release pull request, now that this release has its tag: release-pr.yaml waits for it.
+  next:
+    needs:
+      - version
+      - publish
+    if: needs.version.outputs.prerelease != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      -
+        run: gh workflow run release-pr.yaml --repo "$GITHUB_REPOSITORY" --ref main
