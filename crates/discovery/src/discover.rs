@@ -34,6 +34,9 @@ pub struct Settings {
     /// The encrypted DNS resolvers that router advertisements tell, as they are at each
     /// moment: none, without any.
     pub announcements: Option<watch::Receiver<Arc<Vec<crate::advertise::Announcement>>>>,
+    /// The file the table is kept in, so that a start finds again what the one before it
+    /// found: none, without it.
+    pub remember: Option<std::path::PathBuf>,
 }
 
 impl Default for Settings {
@@ -47,6 +50,7 @@ impl Default for Settings {
             name_servers: Vec::new(),
             solicit: Vec::new(),
             announcements: None,
+            remember: None,
         }
     }
 }
@@ -69,7 +73,8 @@ impl Discovery {
     /// it needs, as a socket it has no permission for.
     pub fn start(settings: Settings, stop: CancellationToken) -> io::Result<Self> {
         let mut tasks = JoinSet::new();
-        let (reports, hosts, requests, table) = crate::run::start(settings.table, stop.clone());
+        let (reports, hosts, requests, table) =
+            crate::run::start_keeping(settings.table, settings.remember.clone(), stop.clone());
         tasks.spawn(async move {
             let _ = table.await;
         });

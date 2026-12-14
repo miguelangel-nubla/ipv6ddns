@@ -1583,6 +1583,30 @@ zones:
 }
 
 #[test]
+fn the_discovery_is_kept_in_the_state_folder_when_it_is_asked() {
+    let kept = load(
+        "discovery:\n  remember: true\nstate_dir: /var/lib/ipv6ddns\n",
+        &sources(),
+    )
+    .unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert_eq!(
+        kept.discovery.remember,
+        Some(absolute("/var/lib/ipv6ddns").join("discovery.json"))
+    );
+    let beside = load("discovery:\n  remember: true\n", &sources())
+        .unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert_eq!(
+        beside.discovery.remember,
+        Some(sources().folder.join("state").join("discovery.json"))
+    );
+    assert_eq!(
+        good().discovery.remember,
+        None,
+        "nothing is written unless asked"
+    );
+}
+
+#[test]
 fn solicitation_asks_for_the_stable_addresses_the_filters_name() {
     let text = "discovery:\n  solicit:\n    ipv6: true\nzones:\n  home:\n    provider: resolver\n    zone: lan.example.com\nresolvers:\n  lan:\n    listeners: [lan]\n    upstream: 192.168.1.1\nlisteners:\n  lan:\n    listen: dns://127.0.0.1:5300\ntasks:\n  nas:\n    hosts:\n      - mac: [00:11:22:33:44:55, 00:11:22:00:00:00/ff:ff:ff:00:00:00]\n        address:\n          type: [eui64]\n      - mac: 00:11:22:33:44:66\n    names:\n      home: [nas]\n";
     let config = load(text, &sources()).unwrap();

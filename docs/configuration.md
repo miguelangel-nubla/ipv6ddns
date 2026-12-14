@@ -76,6 +76,7 @@ ipv6ddns writes a few files of its own, and reads them back at start, so that a 
 | What | File |
 |---|---|
 | The addresses a [push source](sources.md#a-routers-updates) was sent last | `push-<source>.json` |
+| The hosts the discovery found, with [`discovery.remember`](discovery.md#after-a-start) | `discovery.json` |
 | The certificates of [ACME](resolver.md#a-certificate-from-lets-encrypt), their keys, the account's key, `acme-account.key`, and the directory each certificate was got from, `<certificate>.directory`, beside them | `tls/<certificate>/`, or its `certificate` and `key` |
 | The [blocklists](resolver.md#blocking), and what their servers said of them, each named after a hash of its `url` | `blocklists/<hash>.txt` and `blocklists/<hash>.json` |
 | The names a DHCP server sent a key of a resolver's [dynamic updates](guides/dhcp-server-names.md) | `names-<key>,<zone>.json` |

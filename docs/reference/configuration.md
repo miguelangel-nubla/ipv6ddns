@@ -48,6 +48,7 @@ How the hosts of the network are found: on which interfaces, by which protocols,
 | `ipv4` | boolean | Whether this machine looks for the IPv4 hosts itself: asks every address of its networks over ARP, hears ARP, and asks their names over IPv4. Off by default. The IPv4 addresses told otherwise are kept either way: by the system's own neighbor table, a plugin's neighbors and leases, and a DHCP server's updates. |
 | `name_servers` | list of string | The DNS servers asked for the name of an address: each an address, with a port or without, as `192.168.1.1` or `[fd00::1]:5353`. |
 | `solicit` | object | Asking for addresses that no traffic shows. |
+| `remember` | boolean | Whether the hosts found are kept in `discovery.json` of `state_dir`, so that a restart finds them again at once, each for what is left of its lifetime. Off by default: it writes the file every five minutes, and at the stop. |
 
 ### solicit
 
