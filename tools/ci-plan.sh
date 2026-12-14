@@ -5,7 +5,7 @@
 #
 #	full       whether all of it runs
 #	targets    the targets to build whole, as a JSON list: all, the packages', or none
-#	hash       whether the crates' hash for Nix is checked
+#	package    whether the Nix package is built
 #	nix        whether the flake is built and its machines run
 #	addon      whether Home Assistant's app is linted
 #
@@ -19,10 +19,6 @@ if [ "$full" = true ] || ! changed=$(git diff --name-only "$before...HEAD" 2>/de
 	every=true
 else
 	every=false
-	# Only the crates hash changed: it follows every change to Cargo.lock, and is no package change.
-	if [ -z "$(git diff -I '^  cargoHash = ' "$before...HEAD" -- nix/package.nix)" ]; then
-		changed=$(printf '%s\n' "$changed" | sed '/^nix\/package\.nix$/d')
-	fi
 fi
 # touched <pattern>: whether a changed file matches it.
 touched() {
@@ -43,6 +39,6 @@ done
 
 echo "full=$full"
 echo "targets=[$targets]"
-echo "hash=$(touched "$ci|^Cargo\.lock$|^flake\.|^nix/|^packaging/|^rust-toolchain\.toml$|^tools/nix-test\.sh$")"
+echo "package=$(touched "$ci|^Cargo\.lock$|^flake\.|^nix/|^packaging/|^rust-toolchain\.toml$|^tools/nix-test\.sh$")"
 echo "nix=$(touched "$ci|^flake\.|^nix/|^packaging/|^rust-toolchain\.toml$|^tools/nix-test\.sh$")"
 echo "addon=$(touched "$ci|^homeassistant/")"
