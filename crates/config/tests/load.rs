@@ -2656,6 +2656,16 @@ fn announcing(listen: &str, announce: &str, of_resolver: bool) -> String {
 
 #[test]
 fn announce_is_true_or_where_and_says_what_it_can_t_be() {
+    // Where the discovery sends no router advertisements, announce is refused as such.
+    if !cfg!(any(target_os = "linux", target_vendor = "apple")) {
+        let said = problems(&announcing("tls://fd00::53", "true", true));
+        assert!(
+            said.iter()
+                .any(|p| p.contains("sends no router advertisements")),
+            "{said:#?}"
+        );
+        return;
+    }
     let listener = |config: config::Config| config.listeners["lan"].announce.clone();
     let every = listener(loads(&announcing("tls://fd00::53", "true", true)));
     assert_eq!(every, Some(config::Announce::default()));
