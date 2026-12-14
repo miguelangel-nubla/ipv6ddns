@@ -1,11 +1,11 @@
-//! The plugins: each asks a router, every so often, for the hosts it knows, and tells the
+//! The plugins: each periodically asks a router for the hosts it knows, and passes them to
 //! discovery. A router sees the hosts of links this machine is not on.
 //!
-//! What a plugin reads is a [`Report`]: the neighbors of the router, which are hosts seen, and
-//! its DHCP leases, which find nobody, as a lease lists an address whether its host is there
-//! or not: a lease says more of an address something else found, and names its host. With
-//! `own_addresses`, it has the router's own addresses too, each at the MAC of its interface,
-//! and the IPv6 networks they are in, which are those of the router's links.
+//! What a plugin reads is a [`Report`]: the router's neighbors, which are hosts it has seen, and
+//! its DHCP leases, which find nobody, since a lease lists an address whether or not its host is
+//! there: a lease adds to an address found some other way, and names its host. With
+//! `own_addresses`, it also has the router's own addresses, each at its interface's MAC, and the
+//! IPv6 networks they are in, which are those of the router's links.
 
 pub mod mikrotik;
 pub mod own;
@@ -21,40 +21,40 @@ use discovery::{Claim, Event, Listing, Mac, NameOrigin, Origin, Reporter, Sighti
 
 pub use poll::{Status, run};
 
-/// What a router knows of the hosts, as read once.
+/// What a router knows about the hosts, from one reading.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Report {
     pub neighbors: Vec<Neighbor>,
     pub leases: Vec<Lease>,
-    /// The router's own addresses, at the MACs of their interfaces, all of them: none, when they
-    /// were not read, without `own_addresses` or when the router refused them. Then the last
-    /// ones stay for their lifetime, as neighbors do when a reading fails.
+    /// All of the router's own addresses, at their interfaces' MACs: `None` when they weren't read,
+    /// without `own_addresses` or when the router refused. Then the last ones stay for their
+    /// lifetime, as neighbors do when a reading fails.
     pub own: Option<Vec<Neighbor>>,
-    /// The IPv6 networks of the router's own interfaces, all of them, read with its own
-    /// addresses: none, when those were not read.
+    /// All the IPv6 networks of the router's own interfaces, read with its own addresses: `None`
+    /// when those weren't read.
     pub networks: Option<Vec<discovery::Listed>>,
-    /// What the reading could not tell, as an interface whose addresses are left out: said in
-    /// the plugin's status, and logged when it changes.
+    /// What the reading couldn't determine, such as an interface whose addresses are left out:
+    /// shown in the plugin's status, and logged when it changes.
     pub notes: Vec<String>,
 }
 
-/// A host the router has as a neighbor, and confirmed lately.
+/// A host the router has as a neighbor, and confirmed recently.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Neighbor {
     pub mac: Mac,
     pub ip: IpAddr,
 }
 
-/// A DHCP lease: what the server gave, and the name its host told.
+/// A DHCP lease: what the server gave, and the name its host reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Lease {
-    /// None, of a lease over IPv6, which is of an identifier that is no MAC.
+    /// `None` for a lease over IPv6, whose identifier isn't a MAC.
     pub mac: Option<Mac>,
     pub ip: Option<IpAddr>,
     pub name: Option<String>,
 }
 
-/// Why a router could not be read: said after the plugin's name.
+/// Why a router couldn't be read: shown after the plugin's name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error(pub String);
 
@@ -69,11 +69,11 @@ impl std::error::Error for Error {}
 /// What reads a router.
 #[async_trait::async_trait]
 pub trait Source: Send {
-    /// Reads the router once. The plugin gives it a time to end in.
+    /// Reads the router once. The plugin gives it a deadline.
     async fn read(&mut self) -> Result<Report, Error>;
 }
 
-/// The settings of a plugin, by its type.
+/// A plugin's settings, by its type.
 #[derive(Clone, Debug)]
 pub enum Settings {
     Linux(ssh::Settings),
@@ -82,15 +82,15 @@ pub enum Settings {
     Unifi(unifi::Settings),
 }
 
-/// The types of plugin, as `type:` takes them.
+/// The plugin types, as `type:` takes them.
 pub const TYPES: &[&str] = &["linux", "freebsd", "mikrotik", "unifi"];
 
-/// The types of plugin that read the router's own addresses, with `own_addresses`: UniFi's
-/// reads a controller, not its gateway.
+/// The plugin types that read the router's own addresses, with `own_addresses`: UniFi's reads a
+/// controller, not its gateway.
 pub const OWN_ADDRESSES: &[&str] = &["linux", "freebsd", "mikrotik"];
 
 impl Settings {
-    /// The file of the private key its SSH login has, read once at the start.
+    /// The private key file of its SSH login, read once at start.
     pub fn identity_file_mut(&mut self) -> Option<&mut values::KeyFile> {
         match self {
             Self::Linux(ssh) | Self::Freebsd(ssh) => ssh.identity_file.as_mut(),
@@ -98,8 +98,8 @@ impl Settings {
         }
     }
 
-    /// Reads the settings of the plugin of that type: none, of a name that is no type's. The
-    /// type's own settings read them, so what is wrong is said at its key.
+    /// Reads the settings of a plugin of that type: `None` for a name that isn't a type. The type's
+    /// own settings parse them, so errors are reported at their key.
     pub fn read<'de, D: serde::Deserializer<'de>>(
         kind: &str,
         settings: D,
@@ -114,8 +114,8 @@ impl Settings {
         })
     }
 
-    /// The JSON schema of the settings of the plugin of that type, as [`Settings::read`]
-    /// reads them: none, of a name that is no type's.
+    /// The JSON schema of a plugin type's settings, as [`Settings::read`] reads them: `None` for a
+    /// name that isn't a type.
     pub fn schema(
         kind: &str,
         generator: &mut schemars::SchemaGenerator,
@@ -128,8 +128,8 @@ impl Settings {
         })
     }
 
-    /// What the settings' types can't say, as two settings that don't go together: said at
-    /// its key.
+    /// What the settings' types can't express, such as two settings that conflict: reported at its
+    /// key.
     pub fn check(&self) -> Result<(), String> {
         match self {
             Self::Linux(settings) | Self::Freebsd(settings) => settings.check(),
@@ -138,8 +138,8 @@ impl Settings {
         }
     }
 
-    /// The virtual MACs of `own_addresses`: no two plugins may give the same one, or the
-    /// addresses of two routers would be one host's.
+    /// The virtual MACs of `own_addresses`: no two plugins may give the same one, or two routers'
+    /// addresses would belong to one host.
     pub fn virtual_macs(&self) -> Vec<discovery::Mac> {
         let own = match self {
             Self::Linux(settings) | Self::Freebsd(settings) => settings.own_addresses.as_ref(),
@@ -149,7 +149,7 @@ impl Settings {
         own.map(own::OwnAddresses::macs).unwrap_or_default()
     }
 
-    /// The type, as `type:` says it.
+    /// The type, as written in `type:`.
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Linux(_) => "linux",
@@ -159,8 +159,8 @@ impl Settings {
         }
     }
 
-    /// What reads the router of these settings, for the plugin of that name. It fails when
-    /// what it needs of the system can't be had, as its trusted certificates.
+    /// The reader for the router of these settings, for the plugin of that name. It fails when
+    /// something it needs from the system is unavailable, such as its trusted certificates.
     pub fn source(&self, name: &str) -> Result<Box<dyn Source>, String> {
         Ok(match self {
             Self::Linux(settings) => {
@@ -179,7 +179,7 @@ pub use discovery::tables::{address, mac};
 
 pub use routers::host_and_port;
 
-/// What a report tells the table of hosts, as that reporter's.
+/// What a report tells the host table, as coming from that reporter.
 pub fn events(report: Report, by: &Reporter) -> Vec<Event> {
     let mut events = Vec::new();
     let origin = |from| Origin::Reported {
@@ -217,7 +217,7 @@ pub fn events(report: Report, by: &Reporter) -> Vec<Event> {
         }
         let whose = match (lease.mac, lease.ip) {
             (Some(mac), _) => Whose::Mac(mac),
-            // The host that has the address, as the neighbors of this or another report tell.
+            // The host that has the address, according to the neighbors of this or another report.
             (None, Some(ip)) => Whose::Address(ip),
             (None, None) => continue,
         };

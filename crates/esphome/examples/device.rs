@@ -1,8 +1,8 @@
-//! A device with one entity of each kind, for a real client to speak with:
+//! A device with one entity of each kind, to test against a real client:
 //!
 //!   cargo run -p esphome --example device -- <port> <key, as 64 hexadecimal digits, or none>
 //!
-//! Without a key it waits for its client to give it one. It prints what its clients do.
+//! Without a key, it waits for the client to provide one. It prints what its clients do.
 
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, RwLock};
@@ -28,7 +28,7 @@ async fn main() {
         .next()
         .and_then(|port| port.parse().ok())
         .expect("a port");
-    // A tool of its own command line: a key that is not 64 hexadecimal digits stops it.
+    // A command-line tool: a key that isn't 64 hex digits stops it.
     let key = arguments.next().filter(|key| key != "none").map(|hex| {
         let bytes: Vec<u8> = (0..hex.len())
             .step_by(2)
@@ -116,7 +116,7 @@ async fn main() {
     });
     while let Some(event) = told.recv().await {
         match &event {
-            // A press changes what an entity is, which its clients are told.
+            // A button press changes an entity's state, and the clients are told.
             Told::Pressed(_) => {
                 let mut now = entities.clone();
                 now[3].1 = State::Number(5.0);

@@ -1,7 +1,6 @@
-//! The cache of what upstream answered: each answer for as long as its records say, and
-//! never across a restart. An answer asked near its end is told to be asked again before it
-//! ends, and one that has ended may be kept a while longer, stale, for when upstream fails
-//! (RFC 8767).
+//! The cache of upstream answers: each kept for as long as its records say, and never across a
+//! restart. An answer asked near its end is flagged to be refreshed before it ends, and one that
+//! has ended may be kept a while longer, stale, for when upstream fails (RFC 8767).
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
@@ -9,40 +8,40 @@ use std::time::{Duration, Instant};
 use hickory_proto::op::{Message, Query, ResponseCode};
 use hickory_proto::rr::{DNSClass, Name, RData, RecordType};
 
-/// The longest an answer with records is kept, and one without.
+/// The longest an answer is kept, with records and without.
 const LONGEST: u32 = 86400;
 const LONGEST_WITHOUT: u32 = 3600;
 /// The TTL of a stale answer, as RFC 8767 recommends.
 pub const STALE_TTL: u32 = 30;
-/// An answer is asked again before it ends when it is asked in the last tenth of its TTL, and
-/// that TTL is this long at the least: of a shorter one, the asking would be most of it.
+/// An answer asked in the last tenth of its TTL is refreshed before it ends, if that TTL is at
+/// least this long: for a shorter one, the refresh would take most of it.
 const PREFETCH_LEAST: u32 = 10;
-/// The bytes of the answers kept, all told, are `size` times these at the most, and these at the
-/// least: an answer may be as long as 64 KiB, so a cache of many is bounded by its bytes too.
+/// The total bytes of the answers kept are at most `size` times this, and at least the other: an
+/// answer can be up to 64 KiB, so a large cache is bounded by bytes too.
 const BYTES_EACH: usize = 4096;
 const BYTES_LEAST: usize = 1 << 20;
 
-/// When a stale answer is told.
+/// When a stale answer is given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum StaleAnswer {
-    /// When upstream fails, or is slower than the client's time.
+    /// When upstream fails, or is slower than the client's timer.
     #[default]
     OnFailure,
-    /// At once, while upstream is asked again behind it.
+    /// At once, while upstream is asked again in the background.
     AtOnce,
 }
 
 /// How a cache keeps its answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Policy {
-    /// How many answers it keeps, the stale with the rest: of none, it keeps nothing.
+    /// How many answers it keeps, stale ones included; with none, it keeps nothing.
     pub size: usize,
-    /// Whether an answer asked in the last tenth of its TTL is asked again before it ends.
+    /// Whether an answer asked in the last tenth of its TTL is refreshed before it ends.
     pub prefetch: bool,
-    /// How long an answer with records is kept after it ends, stale: of none, not at all.
+    /// How long an answer with records is kept stale after it ends; with none, not at all.
     pub keep: Duration,
     pub answer: StaleAnswer,
-    /// The TTL a stale answer is told with, in seconds.
+    /// The TTL a stale answer is given with, in seconds.
     pub stale_ttl: u32,
 }
 
@@ -58,21 +57,22 @@ impl Default for Policy {
     }
 }
 
-/// What the cache has of a question.
+/// What the cache has for a question.
 #[derive(Debug)]
 pub enum Hit {
-    /// An answer that has not ended, with its TTLs less the time it was kept. `refresh`, when
-    /// it is to be asked again now, behind it: it is told once until it is put or let go.
+    /// An answer that hasn't ended, with its TTLs reduced by the time it was kept. `refresh` is set
+    /// when it should be asked again now, in the background; it is set once until the answer is put
+    /// or released.
     Fresh { answer: Message, refresh: bool },
-    /// An answer that has ended and is kept stale, with its TTLs at 30 seconds. `refresh` as
-    /// above, of one told at once.
+    /// An answer that has ended and is kept stale, with its TTLs at 30 seconds. `refresh` as above,
+    /// for one given at once.
     Stale { answer: Message, refresh: bool },
 }
 
-/// What tells one answer from another: the same name and type asked with the DO or CD bit,
-/// or without the RD bit, is another answer. The AD bit is not: an answer with AD is served to a
-/// client that asked without it, which ignores it, and one without AD to a client that asked with
-/// it until it is asked again.
+/// What makes one answer different from another: the same name and type asked with the DO or CD
+/// bit, or without the RD bit, is a different answer. The AD bit is not: an answer with AD is
+/// served to a client that asked without it, which ignores it, and one without AD to a client that
+/// asked with it, until it is refreshed.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     name: Name,
@@ -87,14 +87,14 @@ struct Kept {
     answer: Message,
     since: Instant,
     seconds: u32,
-    /// When it was last asked for, in the order of the asking.
+    /// When it was last asked for, in order of asking.
     used: u64,
-    /// What sets it apart among those that end at the same time.
+    /// A tiebreaker among answers that end at the same time.
     serial: u64,
-    /// Whether it is being asked again.
+    /// Whether it is being refreshed.
     refreshing: bool,
-    /// Whether it has records of the type asked: an answer that there is no such name, or
-    /// no data, is never kept stale, nor is one of a CNAME that leads to either.
+    /// Whether it has records of the type asked. "No such name" and "no data" are never kept stale,
+    /// nor is a CNAME that leads to either.
     positive: bool,
     /// Its length on the wire.
     bytes: usize,
@@ -111,15 +111,15 @@ pub struct Cache {
     kept: HashMap<Key, Kept>,
     /// By when each was last asked for: the first is the one to drop.
     order: BTreeMap<u64, Key>,
-    /// By when each ends: the first that has ended is dropped before any other.
+    /// By when each ends: an answer that has ended is dropped before any other.
     ends: BTreeMap<(Instant, u64), Key>,
     uses: u64,
-    /// The bytes of all that is kept.
+    /// The total bytes kept.
     bytes: usize,
 }
 
-/// Whether an answer has records of the type asked. The record of that type is at the end of
-/// a chain of CNAMEs, so the type alone is looked at; an RRSIG is no data of another type.
+/// Whether an answer has records of the type asked. That record is at the end of any CNAME chain,
+/// so only the type is checked; an RRSIG is not data of another type.
 fn positive(answer: &Message, kind: RecordType) -> bool {
     answer.metadata.response_code == ResponseCode::NoError
         && answer
@@ -128,8 +128,8 @@ fn positive(answer: &Message, kind: RecordType) -> bool {
             .any(|record| kind == RecordType::ANY || record.record_type() == kind)
 }
 
-/// Whether upstream answered at all: no such name, no data or records, whole. A failure or a
-/// truncated answer says nothing of the name.
+/// Whether upstream really answered: no such name, no data, or records, untruncated. A failure or a
+/// truncated answer says nothing about the name.
 fn answered(answer: &Message) -> bool {
     !answer.metadata.truncation
         && matches!(
@@ -138,16 +138,16 @@ fn answered(answer: &Message) -> bool {
         )
 }
 
-/// How long an answer may be kept: none, of one that is never kept.
+/// How long an answer may be kept: none if it is never kept.
 fn lifetime(answer: &Message, positive: bool) -> Option<u32> {
     if answer.metadata.truncation {
         return None;
     }
     let code = answer.metadata.response_code;
     let seconds = if positive {
-        // The shortest of its records' TTLs. An OPT or a TSIG is read apart from these, so
-        // never counts. A TTL with its high bit set is kept a day, as is any upstream says:
-        // the cache checks nothing of what upstream answers.
+        // The shortest of its records' TTLs. OPT and TSIG are read separately, so they never count.
+        // A TTL with its high bit set is kept a day, like anything upstream says: the cache doesn't
+        // check upstream's answers.
         let all = answer
             .answers
             .iter()
@@ -155,9 +155,8 @@ fn lifetime(answer: &Message, positive: bool) -> Option<u32> {
             .chain(&answer.additionals);
         all.map(|record| record.ttl).min()?.min(LONGEST)
     } else if code == ResponseCode::NoError || code == ResponseCode::NXDomain {
-        // No such name, or no data, as RFC 2308 says: for the TTL of the SOA that comes with
-        // it or that SOA's minimum, whichever is lower. Without one, there is no time to
-        // keep it for.
+        // No such name or no data, as RFC 2308 says: for the lower of the TTL of the SOA that comes
+        // with it and that SOA's minimum. Without an SOA, there is no time to keep it for.
         answer
             .authorities
             .iter()
@@ -174,8 +173,8 @@ fn lifetime(answer: &Message, positive: bool) -> Option<u32> {
 }
 
 impl Cache {
-    /// A cache of that many answers, kept for their TTLs and no longer, and never asked
-    /// again before they end: of none, it keeps nothing.
+    /// A cache of that many answers, kept for their TTLs only, and never refreshed before they end;
+    /// with none, it keeps nothing.
     pub fn new(size: usize) -> Self {
         Self::with(Policy {
             size,
@@ -215,7 +214,7 @@ impl Cache {
         self.kept.is_empty()
     }
 
-    /// How many of them have ended, and are kept stale.
+    /// How many of them have ended and are kept stale.
     pub fn stale(&self, now: Instant) -> usize {
         self.ends.range(..=(now, u64::MAX)).count()
     }
@@ -235,7 +234,7 @@ impl Cache {
         })
     }
 
-    /// How long one is kept after it ends.
+    /// How long an answer is kept after it ends.
     fn keep(&self, kept: &Kept) -> Duration {
         if kept.positive {
             self.policy.keep
@@ -252,8 +251,8 @@ impl Cache {
         Some(kept)
     }
 
-    /// The answer kept of a question, as upstream would answer it now: its TTLs less the
-    /// seconds it was kept, and never under one. None of one that has ended.
+    /// The cached answer to a question, as upstream would answer it now: its TTLs reduced by the
+    /// seconds it was kept, never below one. None if it has ended.
     pub fn get(&mut self, question: &Message, now: Instant) -> Option<Message> {
         match self.lookup(question, now)? {
             Hit::Fresh { answer, .. } => Some(answer),
@@ -261,8 +260,8 @@ impl Cache {
         }
     }
 
-    /// What is kept of a question: an answer that has not ended, or one kept stale. One kept
-    /// past its time is dropped.
+    /// What is cached for a question: an answer that hasn't ended, or a stale one. One kept past
+    /// its time is dropped.
     pub fn lookup(&mut self, question: &Message, now: Instant) -> Option<Hit> {
         let key = Self::key(question)?;
         let kept = self.kept.get(&key)?;
@@ -305,7 +304,7 @@ impl Cache {
             && !kept.refreshing;
         kept.refreshing |= refresh;
         records(&mut answer, &|ttl| ttl.saturating_sub(elapsed).max(1));
-        // No such name, or no data, is told for as long as it is kept, as its SOA says.
+        // No such name or no data is given for as long as it is kept, as its SOA says.
         if !kept.positive {
             let left = left.max(1);
             for record in &mut answer.authorities {
@@ -317,18 +316,18 @@ impl Cache {
         Some(Hit::Fresh { answer, refresh })
     }
 
-    /// That a question being asked again got no answer to keep: it may be asked again.
+    /// Marks that a refresh got no answer to keep, so it may be asked again.
     pub fn let_go(&mut self, question: &Message) {
         if let Some(kept) = Self::key(question).and_then(|key| self.kept.get_mut(&key)) {
             kept.refreshing = false;
         }
     }
 
-    /// Keeps what upstream answered to a question, when it may be kept. One that is full, of
-    /// answers or of bytes, drops a stale answer first, the one that ended longest ago, and
-    /// otherwise the answer that was asked for longest ago. A failure keeps what was there, stale or not, and so does an
-    /// answer that can't be kept of one still fresh; but such an answer ends one that has
-    /// ended, as upstream's word is then that the records kept are no more.
+    /// Keeps upstream's answer to a question, when it may be kept. When the cache is full, of
+    /// answers or of bytes, it drops the stale answer that ended longest ago, and otherwise the
+    /// answer asked for longest ago. A failure keeps what was there, stale or not, and so does an
+    /// answer that can't be kept when the cached one is still fresh; but such an answer does end a
+    /// stale one, as upstream is then saying the cached records are gone.
     pub fn put(&mut self, question: &Message, answer: &Message, now: Instant) {
         let Some(key) = Self::key(question) else {
             return;
@@ -384,9 +383,9 @@ impl Cache {
         self.kept.insert(key, kept);
     }
 
-    /// Drops what is over, and what is stale past its time, so that the count is of what is
-    /// kept. It returns when the next ends: for whoever counts, not for the answers, which are
-    /// checked when asked.
+    /// Drops what has expired, and stale answers past their time, so the count is of what is kept.
+    /// It returns when the next answer ends: for the counts, not for the answers, which are checked
+    /// when asked.
     pub fn sweep(&mut self, now: Instant) -> Option<Duration> {
         let over: Vec<Key> = self
             .ends
@@ -646,7 +645,7 @@ mod tests {
             Some(("fresh", 8, true)),
             "again once let go"
         );
-        // A failure upstream lets it go too, and keeps the answer.
+        // An upstream failure releases it too, and keeps the answer.
         cache.put(&asked, &nothing(ResponseCode::ServFail, None), at(92));
         assert_eq!(told(cache.lookup(&asked, at(93))), Some(("fresh", 7, true)));
         cache.put(&asked, &answer("www.example.org.", 100), at(94));
@@ -656,7 +655,7 @@ mod tests {
             "the new answer"
         );
 
-        // A TTL under ten seconds is never prefetched, nor anything without prefetch.
+        // A TTL under ten seconds is never prefetched, nor is anything without prefetch.
         cache.put(&asked, &answer("www.example.org.", 9), now);
         assert_eq!(told(cache.lookup(&asked, at(8))), Some(("fresh", 1, false)));
         let mut off = kept_with(false, 0, StaleAnswer::OnFailure, 10);
@@ -705,7 +704,7 @@ mod tests {
         cache.sweep(at(3660));
         assert!(cache.is_empty(), "a sweep drops it past keep too");
 
-        // Told at once, it is refreshed once.
+        // Given at once, it is refreshed once.
         let mut at_once = kept_with(true, 3600, StaleAnswer::AtOnce, 10);
         at_once.put(&asked, &answer("www.example.org.", 60), now);
         assert_eq!(
@@ -770,8 +769,8 @@ mod tests {
             assert_eq!(told(cache.lookup(&asked, at(101))), None, "{word:?}");
             assert!(cache.is_empty());
         }
-        // One still fresh is kept for its own TTL, and a failure or a truncated answer is no
-        // word of upstream's: the stale answer stays.
+        // A fresh answer is kept for its own TTL, and a failure or a truncated answer says nothing
+        // about the name: the stale answer stays.
         let mut truncated = answer("www.example.org.", 60);
         truncated.metadata.truncation = true;
         for word in [
@@ -823,7 +822,7 @@ mod tests {
             );
             assert!(cache.is_empty());
         }
-        // A CNAME without an SOA and without the type asked is not kept at all.
+        // A CNAME without an SOA and without the type asked isn't kept at all.
         let mut cache = kept_with(true, 3600, StaleAnswer::AtOnce, 10);
         let mut chain = nothing(ResponseCode::NoError, None);
         chain.add_answer(Record::from_rdata(
@@ -853,7 +852,7 @@ mod tests {
         assert_eq!(cache.len(), 3);
         assert!(cache.lookup(&b, at(20)).is_none(), "the stale one went");
         assert!(cache.get(&a, at(20)).is_some(), "not the least asked");
-        // With none stale, the least asked goes.
+        // With none stale, the least recently asked goes.
         cache.put(&b, &answer("b.example.org.", 1000), at(20));
         assert!(cache.get(&c, at(20)).is_none());
         assert_eq!(cache.len(), 3);

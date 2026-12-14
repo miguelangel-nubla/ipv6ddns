@@ -1,18 +1,18 @@
-//! What the discovery sees that something on a link pretends: a router no one knows advertising
-//! itself, a DHCP server no one knows answering, a host answering for an address it doesn't
-//! have. Each is an alarm, which lasts while it goes on, and ends once it has been quiet a while.
+//! Spots impostors on a link: an unknown router advertising itself, an unknown DHCP server
+//! answering, a host answering for an address it doesn't have. Each raises an alarm, which lasts
+//! while it continues and ends after a quiet period.
 //!
-//! It is told what the table is told, and what the table makes of it:
+//! It sees the same events as the table, and what the table made of them:
 //!
-//! - **A router**, by its advertisements: those of the routers written, or, with none written,
-//!   of the routers heard in its first minutes, which it asks for at once. Any other is an alarm,
-//!   unless it is this machine's own.
-//! - **A DHCP server**, by its offers and answers: the same, of the servers.
-//! - **An address that went to another MAC.** Of an address that is protected, as each router's
-//!   and the ones written, a MAC that isn't its own is an alarm: a host that answers for the
-//!   router, as ARP and NDP spoofing do, to have the others' traffic. The virtual MACs of VRRP
-//!   may have it, as a group's address goes between its routers. Of any other address, one that
-//!   goes back and forth between two MACs is: two hosts that claim it.
+//! - **Routers**, by their advertisements: the configured routers or, with none configured, those
+//!   heard in the first minutes, which it solicits at once. Any other router is an alarm, unless it
+//!   is this machine.
+//! - **DHCP servers**, by their offers and answers: the same, for servers.
+//! - **An address that moved to another MAC.** For a protected address (each router's, and the
+//!   configured ones), a MAC other than its own is an alarm: a host answering for the router, as in
+//!   ARP and NDP spoofing, to intercept the others' traffic. VRRP virtual MACs may have it, since a
+//!   group's address moves between its routers. For any other address, moving back and forth
+//!   between two MACs is an alarm: two hosts claim it.
 //! - **This machine's own addresses**, claimed by another MAC.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -24,38 +24,38 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::Mac;
 use crate::model::{Event, Interface, Notice, Origin, Protocol, Scope};
 
-/// How long it learns the routers and the DHCP servers, of none written: a router answers its
-/// solicitation at once, and advertises itself every 10 minutes at the most.
+/// How long it learns the routers and DHCP servers when none are configured: a router answers a
+/// solicitation at once, and advertises itself at least every 10 minutes.
 pub const LEARN: Duration = Duration::from_secs(10 * 60);
-/// How long an alarm lasts without another of it, by default.
+/// How long an alarm lasts without recurring, by default.
 pub const QUIET: Duration = Duration::from_secs(60 * 60);
-/// How long an alarm that ended is still listed.
+/// How long an ended alarm stays listed.
 const RECENT: Duration = Duration::from_secs(24 * 60 * 60);
-/// How many alarms are kept at the most, the newest: a flood of them can't fill the memory.
+/// The most alarms kept, newest first, so a flood can't fill memory.
 const KEPT: usize = 200;
-/// How many routers, and how many DHCP servers, are kept at the most: a flood of advertisements
-/// from made-up addresses can't fill the memory.
+/// The most routers, and the most DHCP servers, kept, so a flood of advertisements from made-up
+/// addresses can't fill memory.
 const SOURCES: usize = 64;
-/// How often what it has is published at the most: a flood can't have it copied at each packet.
+/// The most often its state is published, so a flood can't make it copy on every packet.
 const PUBLISH: Duration = Duration::from_secs(1);
 
-/// What the guard is told to allow, of the configuration.
+/// What the configuration tells the guard to allow.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Guarding {
     /// Whether it runs at all.
     pub enabled: bool,
-    /// The routers that may advertise, by MAC or by address: none, those heard while it learns.
+    /// The routers allowed to advertise, by MAC or address. None: those heard while learning.
     pub routers: Vec<Allowed>,
-    /// The DHCP servers that may answer: none, those heard while it learns.
+    /// The DHCP servers allowed to answer. None: those heard while learning.
     pub dhcp_servers: Vec<Allowed>,
     /// The addresses whose MAC may not change, besides the routers'.
     pub protected: Vec<Protected>,
-    /// How long an alarm lasts without another of it.
+    /// How long an alarm lasts without recurring.
     pub quiet: Duration,
 }
 
 impl Guarding {
-    /// It runs, with nothing written.
+    /// Enabled, with nothing configured.
     pub fn on() -> Self {
         Self {
             enabled: true,
@@ -65,7 +65,7 @@ impl Guarding {
     }
 }
 
-/// A router or a DHCP server allowed: by its MAC, or by the address it sends from.
+/// An allowed router or DHCP server: by its MAC, or by the address it sends from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Allowed {
     Mac(Mac),
@@ -81,22 +81,22 @@ impl Allowed {
     }
 }
 
-/// An address whose MAC may not change, with the MACs that may have it: none written, the first
-/// it is seen at.
+/// An address whose MAC may not change, with the MACs allowed to have it. None configured: the
+/// first MAC it is seen at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Protected {
     pub ip: IpAddr,
     pub macs: Vec<Mac>,
 }
 
-/// What an alarm is of.
+/// The kind of an alarm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
-    /// A router that isn't one of those allowed advertised itself.
+    /// A router that isn't allowed advertised itself.
     RogueRouter,
-    /// A DHCP server that isn't one of those allowed answered.
+    /// A DHCP server that isn't allowed answered.
     RogueDhcp,
-    /// A protected address, or this machine's own, was answered for from another MAC.
+    /// Another MAC answered for a protected address, or for one of this machine's.
     Spoofed,
     /// An address went back and forth between two MACs.
     Conflict,
@@ -110,7 +110,7 @@ impl Kind {
         Self::Conflict,
     ];
 
-    /// As the configuration, the status and Home Assistant's entities name it.
+    /// As named in the configuration, the status and Home Assistant's entities.
     pub const fn name(self) -> &'static str {
         match self {
             Self::RogueRouter => "rogue_router",
@@ -120,7 +120,7 @@ impl Kind {
         }
     }
 
-    /// As a person reads it.
+    /// In words, for people.
     pub const fn title(self) -> &'static str {
         match self {
             Self::RogueRouter => "Rogue router advertisement",
@@ -131,14 +131,14 @@ impl Kind {
     }
 }
 
-/// One alarm: something that went on, and may go on.
+/// One alarm: something that happened, and may still be happening.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Alarm {
     pub kind: Kind,
-    /// What it is of, which tells it from the other alarms of its kind: the router's address,
-    /// the server's, the address spoofed.
+    /// What it is about, which tells it apart from other alarms of its kind: the router's address,
+    /// the server's, or the spoofed address.
     pub subject: String,
-    /// The interface it was seen on, if one.
+    /// The interface it was seen on, if any.
     pub on: Option<String>,
     /// What was seen, the last time.
     pub text: String,
@@ -146,17 +146,17 @@ pub struct Alarm {
     pub last: SystemTime,
     /// How many times it was seen.
     pub count: u64,
-    /// Whether it goes on: it ends after a quiet while.
+    /// Whether it is ongoing: it ends after a quiet period.
     pub active: bool,
-    /// How many times it began: once more each time it begins again after it ended, so a
-    /// reader tells a new one from one it knew.
+    /// How many times it started: one more each time it starts again after ending, so a reader can
+    /// tell a new one from one it already knew.
     pub raised: u64,
-    /// When it was seen last, of the clock that tells when it ends.
+    /// When it was last seen, on the clock that decides when it ends.
     seen: Instant,
 }
 
 impl Alarm {
-    /// An alarm as the guard makes it: for the tests of what reads them.
+    /// An alarm as the guard creates it: for tests of code that reads alarms.
     #[doc(hidden)]
     pub fn example(
         kind: Kind,
@@ -188,32 +188,32 @@ pub struct Heard {
     pub on: String,
     pub from: IpAddr,
     pub mac: Option<Mac>,
-    /// Whether it may advertise: written, or heard while it learned.
+    /// Whether it may advertise: configured, or heard while learning.
     pub allowed: bool,
     pub last: SystemTime,
 }
 
-/// What the guard has now.
+/// The guard's current state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Guarded {
-    /// Whether it runs.
+    /// Whether it is enabled.
     pub enabled: bool,
-    /// Whether it still learns the routers and the DHCP servers.
+    /// Whether it is still learning routers and DHCP servers.
     pub learning: bool,
-    /// The alarms that go on, then those that ended in the last day, the newest first.
+    /// The ongoing alarms, then those that ended in the last day, newest first.
     pub alarms: Vec<Alarm>,
     pub routers: Vec<Heard>,
     pub dhcp_servers: Vec<Heard>,
 }
 
-/// A DHCP server's message heard, as the listener reads it.
+/// A DHCP server message, as the listener parsed it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerHeard {
     pub on: Interface,
     pub mac: Mac,
-    /// The address it sent from, or the identifier it says is its own.
+    /// The address it sent from, or the identifier it gives for itself.
     pub from: IpAddr,
-    /// What it said, as `offer of 192.168.1.50`.
+    /// What it said, such as `offer of 192.168.1.50`.
     pub said: String,
 }
 
@@ -224,23 +224,23 @@ struct Source {
     last: SystemTime,
 }
 
-/// The guard, as the table's task keeps it.
+/// The guard, as kept by the table's task.
 pub struct Guard {
     settings: Guarding,
-    /// When it stops learning on each interface: 10 minutes after the interface was first
-    /// seen, so that one that comes later learns too.
+    /// When learning stops on each interface: 10 minutes after the interface was first seen, so one
+    /// that appears later learns too.
     learn_until: BTreeMap<Interface, Instant>,
-    /// When the next interface stops learning: none, of none that still does.
+    /// When the next interface stops learning: none if none still is.
     learning_ends: Option<Instant>,
     /// The MACs of this machine's addresses.
     own_macs: HashSet<Mac>,
-    /// The MACs of every interface of this machine, those the discovery doesn't run on too: one
-    /// may answer for an address of another, as Linux does by default.
+    /// The MACs of every interface of this machine, including those the discovery doesn't run on:
+    /// one may answer for another's address, as Linux does by default.
     local_macs: BTreeSet<Mac>,
     own_ips: HashSet<IpAddr>,
     routers: BTreeMap<(Interface, IpAddr), Source>,
     servers: BTreeMap<(Interface, IpAddr), Source>,
-    /// The MACs each protected address may be at: of a router's, the one it advertised from.
+    /// The MACs each protected address may be at: for a router's, the MAC it advertised from.
     owners: BTreeMap<IpAddr, BTreeSet<Mac>>,
     alarms: BTreeMap<(Kind, String), Alarm>,
     changed: bool,
@@ -248,8 +248,8 @@ pub struct Guard {
     published: Option<Instant>,
 }
 
-/// Whether the MAC is a virtual one of VRRP, of the address's family: 00:00:5e:00:01:xx of
-/// IPv4, 00:00:5e:00:02:xx of IPv6.
+/// Whether the MAC is a VRRP virtual MAC of the address's family: 00:00:5e:00:01:xx for IPv4,
+/// 00:00:5e:00:02:xx for IPv6.
 fn vrrp(mac: Mac, ip: IpAddr) -> bool {
     let b = mac.bytes();
     b[..4] == [0, 0, 0x5e, 0] && b[4] == if ip.is_ipv4() { 1 } else { 2 }
@@ -281,13 +281,13 @@ impl Guard {
         }
     }
 
-    /// Whether it learns on the interface: one it hasn't seen yet starts now.
+    /// Whether it is learning on the interface: a new interface starts now.
     fn learning(&mut self, on: &Interface, now: Instant) -> bool {
         self.seen_interface(on, now);
         self.learn_until.get(on).is_some_and(|until| now < *until)
     }
 
-    /// Starts the learning of an interface seen for the first time.
+    /// Starts learning on an interface seen for the first time.
     fn seen_interface(&mut self, on: &Interface, now: Instant) {
         if self.learn_until.contains_key(on) {
             return;
@@ -298,7 +298,7 @@ impl Guard {
         self.changed = true;
     }
 
-    /// Whether it still learns on any interface.
+    /// Whether it is still learning on any interface.
     fn learning_any(&self, now: Instant) -> bool {
         self.learn_until.is_empty() || self.learn_until.values().any(|until| now < *until)
     }
@@ -308,8 +308,8 @@ impl Guard {
         self.own_macs.contains(&mac) || self.local_macs.contains(&mac)
     }
 
-    /// Whether what it publishes changed since it was last published, and is to be now: at
-    /// most every [`PUBLISH`].
+    /// Whether its state changed since it was last published and should be published now: at most
+    /// every [`PUBLISH`].
     pub fn take_changed(&mut self, now: Instant) -> bool {
         if !self.changed
             || self
@@ -323,7 +323,7 @@ impl Guard {
         true
     }
 
-    /// Looks at an event before the table takes it.
+    /// Examines an event before the table applies it.
     pub fn event(&mut self, event: &Event, now: Instant) {
         if !self.settings.enabled {
             return;
@@ -364,8 +364,8 @@ impl Guard {
                     &said,
                     now,
                 );
-                // An allowed router's address of the link is protected, at the MAC it
-                // advertises from: of a few routers, so a flood of made-up ones fills nothing.
+                // An allowed router's link-local address is protected, at the MAC it advertises
+                // from. There are few such routers, so a flood of made-up ones fills nothing.
                 let from = IpAddr::V6(advertisement.from);
                 let allowed = self
                     .routers
@@ -384,7 +384,7 @@ impl Guard {
                 }
             }
             Event::Seen(sighting) | Event::OwnClaimed(sighting) => {
-                // A protected address no MAC was given yet takes the first it is seen at.
+                // A protected address with no MAC given yet takes the first one it is seen at.
                 if let Some(owners) = self.owners.get_mut(&sighting.ip)
                     && owners.is_empty()
                     && matches!(sighting.origin, Origin::Protocol { .. })
@@ -399,8 +399,8 @@ impl Guard {
                 else {
                     return;
                 };
-                // A host that sent from it, or answered for it, over ARP or NDP: not one that
-                // asked a DHCP server for it, or named it over mDNS.
+                // A host that sent from it, or answered for it, over ARP or NDP; not one that asked
+                // a DHCP server for it or named it over mDNS.
                 if self.own_ips.contains(&sighting.ip)
                     && !self.mine(sighting.mac)
                     && !vrrp(sighting.mac, sighting.ip)
@@ -421,7 +421,7 @@ impl Guard {
         }
     }
 
-    /// Looks at a DHCP server's message heard.
+    /// Examines a DHCP server message.
     pub fn server(&mut self, heard: &ServerHeard, now: Instant) {
         if !self.settings.enabled {
             return;
@@ -446,17 +446,17 @@ impl Guard {
         said: &str,
         now: Instant,
     ) {
-        // This machine's own, as its advertisements of its encrypted DNS heard on another of
-        // its interfaces of the link. An advertisement's MAC is the one it writes in itself,
-        // which anyone can: it is this machine's only from one of its addresses.
+        // This machine's own, such as its encrypted-DNS advertisements heard on another of its
+        // interfaces on the link. An advertisement's MAC is the one written inside it, which anyone
+        // can forge: it is only this machine's when sent from one of its addresses.
         if mac.is_some_and(|mac| self.mine(mac))
             && (kind != Kind::RogueRouter || self.own_ips.contains(&from))
         {
             return;
         }
         let learning = self.learning(on, now);
-        // A DHCP server names itself, in its identifier: one that names itself as an allowed
-        // one, from another MAC, pretends to be it.
+        // A DHCP server names itself in its identifier: one that claims an allowed server's
+        // identifier from another MAC is impersonating it.
         if kind == Kind::RogueDhcp
             && let Some(mac) = mac
             && let Some(known) = self
@@ -491,7 +491,7 @@ impl Guard {
         let before = sources.get(&key).map(|source| source.mac);
         let new = before.is_none();
         if new && sources.len() >= SOURCES {
-            // The one heard longest ago goes, of those not allowed first.
+            // The one heard longest ago goes, starting with those not allowed.
             let oldest = sources
                 .iter()
                 .min_by_key(|(_, source)| (source.allowed, source.last))
@@ -523,7 +523,7 @@ impl Guard {
         }
     }
 
-    /// Looks at what the table made of the events.
+    /// Examines what the table made of the events.
     pub fn notice(&mut self, notice: &Notice, now: Instant) {
         if !self.settings.enabled {
             return;
@@ -615,9 +615,9 @@ impl Guard {
         alarm.text = text;
         alarm.on = on;
         self.changed = true;
-        // The oldest that ended go first, then the oldest of this kind, and then of any. A
-        // flood of one kind, as of made-up routers, never ends an alarm of another that goes
-        // on: its end would be sent.
+        // The oldest ended alarms go first, then the oldest of this kind, then of any kind. A flood
+        // of one kind, such as made-up routers, never ends an ongoing alarm of another kind, whose
+        // end would then be sent.
         while self.alarms.len() > KEPT {
             let oldest = self
                 .alarms
@@ -631,8 +631,8 @@ impl Guard {
         }
     }
 
-    /// Ends the alarms quiet long enough, forgets those that ended long ago, and ends the
-    /// learning when its time is over.
+    /// Ends alarms that have been quiet long enough, forgets those that ended long ago, and ends
+    /// learning when its time is up.
     pub fn expire(&mut self, now: Instant) {
         let quiet = self.settings.quiet;
         for alarm in self.alarms.values_mut() {
@@ -659,7 +659,7 @@ impl Guard {
         }
     }
 
-    /// When an alarm ends next, or the learning does, or what changed is to be published.
+    /// When an alarm or the learning ends next, or when a change is due to be published.
     pub fn next_deadline(&self) -> Option<Instant> {
         if !self.settings.enabled {
             return None;
@@ -686,7 +686,7 @@ impl Guard {
             .min()
     }
 
-    /// What it has now.
+    /// Its current state.
     pub fn guarded(&self, now: Instant) -> Guarded {
         let mut alarms: Vec<Alarm> = self.alarms.values().cloned().collect();
         alarms.sort_by(|a, b| b.active.cmp(&a.active).then(b.last.cmp(&a.last)));
@@ -714,7 +714,7 @@ impl Guard {
     }
 }
 
-/// The address of a router's link, as an advertisement is sent from: for a test.
+/// A router's link-local address, which advertisements are sent from: for tests.
 #[cfg(test)]
 fn link_local(last: u8) -> Ipv6Addr {
     Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, u16::from(last))
@@ -879,7 +879,7 @@ mod tests {
             active(&guard, start),
             [(Kind::Spoofed, "192.168.1.1".to_string())]
         );
-        // A VRRP MAC of IPv6 is no group's of an IPv4 address.
+        // An IPv6 VRRP MAC never belongs to an IPv4 address's group.
         let v6_group = Mac::new([0, 0, 0x5e, 0, 2, 1]);
         assert!(!vrrp(v6_group, "192.168.1.1".parse().unwrap()));
     }
@@ -922,7 +922,7 @@ mod tests {
             start,
         );
         assert!(active(&guard, start).is_empty());
-        // Asked of a DHCP server, or a VRRP group's: no alarm.
+        // Requested from a DHCP server, or a VRRP group's: no alarm.
         let dhcp = Origin::Protocol {
             protocol: Protocol::Dhcp,
             way: Way::Announced,
@@ -956,7 +956,7 @@ mod tests {
         let routers = guard.guarded(later).routers;
         assert_eq!(routers.len(), SOURCES);
         assert!(routers.iter().any(|router| router.allowed));
-        // Published at once, then not again within a second: then at its deadline.
+        // Published at once, then not again within a second, then at its deadline.
         assert!(guard.take_changed(later));
         guard.event(&advertisement(200, 200), later);
         assert!(!guard.take_changed(later + Duration::from_millis(500)));
@@ -992,7 +992,7 @@ mod tests {
         let start = Instant::now();
         let mut guard = Guard::new(Guarding::on(), start);
         guard.notice(&moved("192.168.1.50", mac(2), mac(1), true), start);
-        // It learns on an interface for less than an alarm lasts: that ends first.
+        // It learns on an interface for less time than an alarm lasts: learning ends first.
         guard.event(&advertisement(1, 1), start);
         assert_eq!(guard.next_deadline(), Some(start + LEARN));
         guard.expire(start + LEARN);
@@ -1085,7 +1085,7 @@ mod tests {
         // Its own, from its own address: nothing.
         guard.event(&advertisement(7, 7), later);
         assert!(active(&guard, later).is_empty());
-        // Its MAC, written by another.
+        // Its MAC, forged by another.
         guard.event(&advertisement(66, 7), later);
         assert_eq!(
             active(&guard, later),

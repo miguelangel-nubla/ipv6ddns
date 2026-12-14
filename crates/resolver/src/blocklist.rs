@@ -1,17 +1,17 @@
-//! A blocklist: the names of a list that others keep, each with every name below it.
+//! A blocklist: the names on a list someone else maintains, each blocking every name below it.
 
-/// The names of a list, in lower case and without a dot at their end, sorted, in one buffer:
-/// a list takes the length of its names, and four bytes more each.
+/// A list's names, lower case, without a trailing dot, sorted, in one buffer: a list costs the
+/// length of its names plus four bytes each.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Blocklist {
     buffer: String,
-    /// Where each name starts: it ends where the next starts.
+    /// Where each name starts; it ends where the next starts.
     starts: Vec<u32>,
-    /// The lines that are no name, no comment and nothing a list of DNS has.
+    /// The lines that are not a name, a comment, or anything a DNS list contains.
     pub unreadable: usize,
 }
 
-/// The names of the machine itself, which a hosts file has and no list blocks.
+/// The machine's own names, which a hosts file has and no list blocks.
 const OWN: &[&str] = &[
     "localhost",
     "localhost.localdomain",
@@ -27,9 +27,9 @@ const OWN: &[&str] = &[
     "0.0.0.0",
 ];
 
-/// Whether a text is a name as a list writes one: of letters, digits, hyphens and underscores,
-/// with a dot between its parts, and no address. One part alone is a name, as `com`, which
-/// blocks every name below it: a list may mean it.
+/// Whether a text is a name as lists write them: letters, digits, hyphens and underscores, with
+/// dots between labels, and not an address. A single label, such as `com`, is a name and blocks
+/// everything below it: a list may mean that.
 fn is_name(text: &str) -> bool {
     text.len() <= 253
         && text.split('.').all(|label| {
@@ -42,9 +42,9 @@ fn is_name(text: &str) -> bool {
         && text.parse::<std::net::Ipv4Addr>().is_err()
 }
 
-/// The names a line of a list says, as it writes them, but for a dot at their end: none, of a
-/// comment or a blank line. None at all, of a line in a form no list of DNS has. Each is yet to
-/// be checked to be a name, and none is copied.
+/// The names on a line of a list, as written, minus a trailing dot: none for a comment or a blank
+/// line, and `None` for a line in a form no DNS list uses. Each still has to be checked to be a
+/// name; nothing is copied.
 fn said(text: &str) -> Option<impl Iterator<Item = &str> + Clone> {
     let text = text.trim();
     let mut first = None;
@@ -61,9 +61,9 @@ fn said(text: &str) -> Option<impl Iterator<Item = &str> + Clone> {
     )
 }
 
-/// The fields of a line that is no comment: a name alone, or the names after an address.
+/// The fields of a line that isn't a comment: a name alone, or the names after an address.
 fn fields(text: &str) -> Option<(Option<&str>, std::str::SplitWhitespace<'_>)> {
-    // What follows a # after a space is a comment.
+    // Anything after a # that follows a space is a comment.
     let text = text
         .split(" #")
         .next()
@@ -75,7 +75,7 @@ fn fields(text: &str) -> Option<(Option<&str>, std::str::SplitWhitespace<'_>)> {
     let mut fields = text.split_whitespace();
     let first = fields.next().unwrap_or_default();
     if fields.clone().next().is_none() {
-        // A name alone, or a rule of a domain: ||ads.example.com^, or *.ads.example.com.
+        // A name alone, or a domain rule: ||ads.example.com^, or *.ads.example.com.
         let rule = first
             .strip_prefix("||")
             .and_then(|rest| rest.strip_suffix('^'));
@@ -87,15 +87,15 @@ fn fields(text: &str) -> Option<(Option<&str>, std::str::SplitWhitespace<'_>)> {
         .parse::<std::net::IpAddr>()
         .is_ok()
     {
-        // A line of a hosts file: an address, and its names, one or more.
+        // A hosts-file line: an address, then one or more names.
         Some((None, fields))
     } else {
         None
     }
 }
 
-/// The names of a line of a list, in lower case: none, of a comment or a blank line. None at
-/// all, of a line that is unreadable, as one name that is none makes it.
+/// The names on a line of a list, in lower case: none for a comment or a blank line, and `None` for
+/// an unreadable line, such as one with a name that isn't a name.
 #[cfg(test)]
 fn line(text: &str) -> Option<Vec<String>> {
     let names = said(text)?;
@@ -105,7 +105,7 @@ fn line(text: &str) -> Option<Vec<String>> {
         .then(|| names.map(str::to_ascii_lowercase).collect())
 }
 
-/// The end of the name that starts at a place in a buffer of names each ended by a newline.
+/// Where the name starting at an offset ends, in a buffer of newline-terminated names.
 fn end(buffer: &[u8], start: usize) -> usize {
     buffer[start..]
         .iter()
@@ -114,12 +114,12 @@ fn end(buffer: &[u8], start: usize) -> usize {
 }
 
 impl Blocklist {
-    /// Reads a list: a text file, each line by itself. A file saved by Windows has its line
-    /// ends, and a mark at its start, which are no part of the names.
+    /// Reads a list: a text file, one entry per line. Windows line endings and a byte order mark
+    /// are not part of the names.
     ///
-    /// The names are written in lower case into one buffer, each ended by a newline, with
-    /// where each starts beside, and only those places are sorted: a list takes about twice
-    /// the length of its names while it is read, and no allocation for each name.
+    /// The names are written in lower case into one buffer, each ended by a newline, with their
+    /// start offsets alongside, and only the offsets are sorted: reading a list takes about twice
+    /// the length of its names, and no allocation per name.
     pub fn parse(text: &str) -> Self {
         let mut read: Vec<u8> = Vec::new();
         let mut starts: Vec<u32> = Vec::new();
@@ -142,8 +142,8 @@ impl Blocklist {
             let start = *start as usize;
             &read[start..end(&read, start)]
         };
-        // Two names compared to the newline of either: it is below every byte a name has, so
-        // a name sorts before those it starts, as it would alone.
+        // Two names compared up to either's newline: it sorts below every byte a name has, so a
+        // name sorts before the names it is a prefix of, as it would alone.
         let compare = |a: &u32, b: &u32| {
             let (a, b) = (&read[*a as usize..], &read[*b as usize..]);
             for (a, b) in a.iter().zip(b) {
@@ -155,14 +155,13 @@ impl Blocklist {
         };
         starts.sort_unstable_by(compare);
         starts.dedup_by(|a, b| compare(a, b).is_eq());
-        // Every name once, without its newline, in the order of the places.
+        // Every name once, without its newline, in the order of the offsets.
         let length = starts.iter().map(|start| name(start).len()).sum();
         let mut buffer = String::with_capacity(length);
         for start in &mut starts {
-            // Each is of letters, digits, hyphens, underscores and dots alone, as is_name
-            // found.
+            // Each is only letters, digits, hyphens, underscores and dots, as `is_name` checked.
             let text = std::str::from_utf8(name(start)).unwrap_or_default();
-            // No longer than the first buffer, whose places all fit: never u32::MAX.
+            // No longer than the first buffer, whose offsets all fit: never `u32::MAX`.
             *start = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
             buffer.push_str(text);
         }
@@ -211,9 +210,9 @@ impl Blocklist {
         false
     }
 
-    /// Whether the list has a name, or one above it: in any letters, with a dot at its end or
-    /// without. A label with an escaped dot in it is split there: a name no host has may be
-    /// blocked as below one of the list, never the other way.
+    /// Whether the list has a name, or a name above it, in any case, with or without a trailing
+    /// dot. A label with an escaped dot is split there: a name no host has may be blocked as below
+    /// a listed one, never the other way round.
     pub fn blocks(&self, name: &str) -> bool {
         let lower = name.trim_end_matches('.').to_ascii_lowercase();
         let mut rest = lower.as_str();
@@ -382,8 +381,8 @@ mod tests {
 
     #[test]
     fn the_names_are_kept_sorted_by_their_bytes_whatever_their_order_in_the_list() {
-        // A name that starts another sorts before it, and a hyphen and a digit before a dot
-        // and a letter, as they are bytes.
+        // A name that is a prefix of another sorts before it, and a hyphen or a digit before a dot
+        // or a letter, by byte value.
         let text = "b.example\na\n0.0.0.0 a.b a-b\nab\na.b.c\n_x\nA0\nB.EXAMPLE\na\n";
         let list = Blocklist::parse(text);
         let mut expected: Vec<String> = text

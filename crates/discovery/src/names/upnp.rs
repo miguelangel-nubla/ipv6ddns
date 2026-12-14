@@ -1,9 +1,9 @@
-//! SSDP, of UPnP, and WS-Discovery: devices that answer a search on the link, and tell their
-//! name in a document they are then asked for over HTTP. A television, a printer and a
-//! router answer the first, and a Windows machine the second. Both over IPv6.
+//! UPnP's SSDP, and WS-Discovery: devices that answer a search on the link and give their name in a
+//! description document, which is then fetched over HTTP. Televisions, printers and routers answer
+//! SSDP; Windows machines answer WS-Discovery. Both run over IPv6.
 //!
-//! Nothing ties an answer to the host it names but the address it came from, so a document
-//! is only ever asked of that address: a URL that names another host is not followed.
+//! Only the source address ties an answer to the host it names, so a document is only ever fetched
+//! from that address: a URL pointing at another host is not followed.
 
 use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, Hasher};
@@ -19,23 +19,23 @@ use super::ask::{Send, Socket};
 use crate::links::Link;
 use crate::model::{Event, Hint, Interface, Protocol, Way};
 
-/// The group of both protocols on a link.
+/// The multicast group both protocols use on a link.
 pub const GROUP: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xc);
 pub const SSDP_PORT: u16 = 1900;
 pub const WSD_PORT: u16 = 3702;
 
-/// How long after a search its answers are taken: a device answers within a few seconds.
+/// How long after a search its answers are accepted: a device answers within a few seconds.
 const ANSWERS: Duration = Duration::from_secs(10);
-/// How many searches wait for their answers at most.
+/// The most searches waiting for answers.
 const MOST_SEARCHES: usize = 256;
-/// The deepest an element of a document is read at.
+/// The deepest element nesting read in a document.
 const DEEPEST: usize = 32;
 
 const SEARCH: &str = "M-SEARCH * HTTP/1.1\r\nHOST: [ff02::c]:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 3\r\nST: ssdp:all\r\n\r\n";
 
 const ENVELOPE: &str = r#"<?xml version="1.0" encoding="utf-8"?><soap:Envelope xmlns:soap="http://www.w3.org/2003/05/soap-envelope" xmlns:wsa="http://schemas.xmlsoap.org/ws/2004/08/addressing" xmlns:wsd="http://schemas.xmlsoap.org/ws/2005/04/discovery">"#;
 
-/// An identifier nobody can tell before it is used, as a UUID is written.
+/// An unpredictable identifier, formatted like a UUID.
 fn uuid() -> String {
     let random = || {
         std::collections::hash_map::RandomState::new()
@@ -53,26 +53,25 @@ fn uuid() -> String {
     )
 }
 
-/// What is escaped of a text inside an XML element.
+/// What is escaped in text inside an XML element.
 fn escaped(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
 }
 
-/// The elements whose text is read: what names a device, or ties an answer to its search.
+/// The elements whose text is read: those that name a device, or tie an answer to its search.
 const WANTED: [&str; 5] = ["friendlyName", "Computer", "RelatesTo", "Address", "XAddrs"];
 
-/// The longest name of an element, the longest text and the most texts kept of a document:
-/// a document can be made up to fill the memory with copies of what nobody reads.
+/// The longest element name, the longest text and the most texts kept from a document, so a crafted
+/// document can't fill memory with copies of what nobody reads.
 const LONGEST_NAME: usize = 128;
 const LONGEST_TEXT: usize = 1024;
 const TEXTS_MOST: usize = 64;
 
-/// The text of each wanted element of a document, with the names of the elements it is in,
-/// each without its prefix: none of a document that is not XML. The text of an element is
-/// gathered across its pieces, with its entities and character references read and its
-/// CDATA as it is.
+/// The text of each wanted element of a document, with the names of its enclosing elements, without
+/// prefixes; none for a document that isn't XML. An element's text is joined across its pieces,
+/// with entities and character references decoded and CDATA kept as is.
 fn texts(document: &str) -> Option<Vec<(Vec<String>, String)>> {
     let mut reader = Reader::from_str(document);
     let mut path: Vec<String> = Vec::new();
@@ -122,7 +121,7 @@ fn texts(document: &str) -> Option<Vec<(Vec<String>, String)>> {
     }
 }
 
-/// The first text of an element whose place ends with these names.
+/// The first text of an element whose path ends with these names.
 fn text_at<'a>(texts: &'a [(Vec<String>, String)], place: &[&str]) -> Option<&'a str> {
     texts
         .iter()
@@ -130,8 +129,7 @@ fn text_at<'a>(texts: &'a [(Vec<String>, String)], place: &[&str]) -> Option<&'a
         .map(|(_, text)| text.as_str())
 }
 
-/// Where a document is asked for: at the address its URL was sent from, at this port and
-/// this path.
+/// Where a document is fetched from: the address its URL came from, at this port and path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     pub port: u16,
@@ -139,10 +137,10 @@ pub struct Target {
     pub path: String,
 }
 
-/// Where the document of a URL is asked for, when `from` sent the URL: none unless it is
-/// plain HTTP at `from` itself. A URL with a name in place of an address is taken only when
-/// `named`, of a protocol whose devices write their own name there: the name is never looked
-/// up, and the document is asked of `from` all the same.
+/// Where to fetch a URL's document, when `from` sent the URL: none unless it is plain HTTP at
+/// `from` itself. A URL with a host name instead of an address is only accepted when `named`, for a
+/// protocol whose devices put their own name there: the name is never resolved, and the document is
+/// fetched from `from` anyway.
 pub fn target(url: &str, from: Ipv6Addr, named: bool) -> Option<Target> {
     let url = Url::parse(url.trim()).ok()?;
     if url.scheme() != "http" || !url.username().is_empty() || url.password().is_some() {
@@ -163,7 +161,7 @@ pub fn target(url: &str, from: Ipv6Addr, named: bool) -> Option<Target> {
     })
 }
 
-/// A document to ask a device for.
+/// A document to fetch from a device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fetch {
     pub protocol: Protocol,
@@ -171,15 +169,15 @@ pub struct Fetch {
     pub index: u32,
     pub from: Ipv6Addr,
     pub target: Target,
-    /// What is sent to get it, of a document that is asked for with a message.
+    /// The message sent to get it, for a document fetched with a message.
     pub post: Option<String>,
 }
 
-/// The name a document tells, of the protocol it was asked by.
+/// The name a document gives, depending on the protocol it was fetched for.
 ///
-/// - **SSDP:** the friendly name of the device itself, not of one inside it.
-/// - **WS-Discovery:** the computer's name, before its workgroup or its domain. A printer
-///   has none there: what it calls itself is its model.
+/// - **SSDP:** the friendly name of the root device, not of an embedded one.
+/// - **WS-Discovery:** the computer name, before its workgroup or domain. A printer has none there:
+///   it calls itself by its model.
 pub fn name(protocol: Protocol, document: &str) -> Option<String> {
     let texts = texts(document)?;
     match protocol {
@@ -199,11 +197,11 @@ pub fn name(protocol: Protocol, document: &str) -> Option<String> {
 /// The searches sent, and what their answers lead to.
 #[derive(Debug)]
 pub struct Upnp {
-    /// When each interface was last searched over SSDP, whose answers name no search.
+    /// When each interface was last searched over SSDP, whose answers don't identify their search.
     searched: HashMap<u32, Instant>,
-    /// The identifiers of the WS-Discovery searches that wait for answers.
+    /// The identifiers of the WS-Discovery searches awaiting answers.
     probes: VecDeque<(String, u32, Instant)>,
-    /// What this program calls itself in the messages that ask for a document.
+    /// What this program calls itself in the messages that request a document.
     own: String,
 }
 
@@ -218,7 +216,7 @@ impl Default for Upnp {
 }
 
 impl Upnp {
-    /// What is sent to search an interface, by both protocols.
+    /// What to send to search an interface, over both protocols.
     pub fn search(&mut self, link: &Link, now: Instant) -> [Send; 2] {
         self.searched.insert(link.index, now);
         let id = format!("urn:uuid:{}", uuid());
@@ -248,7 +246,7 @@ impl Upnp {
         ]
     }
 
-    /// What an answer tells the table of hosts, and the document it says to ask for.
+    /// What an answer tells the host table, and which document to fetch.
     pub fn heard(
         &mut self,
         socket: Socket,
@@ -314,7 +312,7 @@ impl Upnp {
                         self.own
                     )
                 });
-                // Without where it is, or without what to ask it by, there is no document.
+                // Without a location, or without a way to request it, there is no document.
                 (target.filter(|_| get.is_some()), get)
             }
         };
@@ -337,8 +335,8 @@ impl Upnp {
     }
 }
 
-/// The URL of a device's description, of an SSDP answer: none of what is no answer, as the
-/// search of another program.
+/// The URL of a device's description, from an SSDP answer: none for anything that isn't an answer,
+/// such as another program's search.
 fn location(answer: &str) -> Option<&str> {
     let mut lines = answer.lines();
     let mut status = lines.next()?.split_whitespace();
@@ -400,8 +398,8 @@ mod tests {
         ] {
             assert_eq!(target(url, from, false), None, "{url}");
         }
-        // A name is taken of a protocol whose devices write their own there: its port and
-        // its path alone are used.
+        // A host name is accepted for a protocol whose devices put their own name there: only its
+        // port and path are used.
         assert_eq!(
             target("http://nas:5357/abc", from, true),
             Some(Target {
@@ -500,7 +498,7 @@ mod tests {
         assert_eq!(fetch.target.path, "/desc.xml");
         assert_eq!(fetch.post, None);
 
-        // The search of another program, an answer from past a router, and another's URL.
+        // Another program's search, an answer from beyond a router, and someone else's URL.
         assert_eq!(hear(&mut upnp, SEARCH.as_bytes(), from, 2), (0, None));
         let far: SocketAddr = "[2606:4700::1]:1900".parse().unwrap();
         assert_eq!(hear(&mut upnp, answer, far, 2), (0, None));

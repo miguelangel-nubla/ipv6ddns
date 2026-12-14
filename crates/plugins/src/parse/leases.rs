@@ -4,14 +4,14 @@ use std::collections::BTreeMap;
 
 use crate::{Lease, address, mac};
 
-/// A name a server writes for a host that told none.
+/// A name a server writes for a host that reported none.
 fn name(text: &str) -> Option<String> {
     let text = text.trim().trim_end_matches('.');
     (!text.is_empty() && text != "*").then(|| text.to_string())
 }
 
-/// dnsmasq's leases: `expiry MAC address name client-id`. Of a lease over IPv6, an identifier
-/// that is no MAC is where the MAC would be.
+/// dnsmasq's leases: `expiry MAC address name client-id`. For a lease over IPv6, an identifier that
+/// isn't a MAC is where the MAC would be.
 pub fn dnsmasq(text: &str) -> Vec<Lease> {
     text.lines()
         .filter_map(|line| {
@@ -29,7 +29,7 @@ pub fn dnsmasq(text: &str) -> Vec<Lease> {
         .collect()
 }
 
-/// odhcpd's hosts file: `address name ...`, as a hosts file.
+/// odhcpd's hosts file: `address name ...`, like a hosts file.
 pub fn odhcpd(text: &str) -> Vec<Lease> {
     text.lines()
         .filter_map(|line| {
@@ -45,8 +45,8 @@ pub fn odhcpd(text: &str) -> Vec<Lease> {
         .collect()
 }
 
-/// ISC dhcpd's leases: a journal, where the last block of an address is what holds, and only
-/// one whose state is active is a lease.
+/// ISC dhcpd's leases: a journal, where the last block for an address wins, and only one whose
+/// state is active is a lease.
 pub fn isc(text: &str) -> Vec<Lease> {
     let mut leases: BTreeMap<std::net::IpAddr, Option<Lease>> = BTreeMap::new();
     let mut current: Option<(Lease, bool)> = None;
@@ -91,10 +91,10 @@ pub fn isc(text: &str) -> Vec<Lease> {
     leases.into_values().flatten().collect()
 }
 
-/// Kea's leases: CSV, with a header that tells its columns, written again whenever the file
-/// is started anew. The last row of an address is what holds, and its state 0 is a lease,
-/// unless its valid lifetime is 0: Kea deletes a lease, as at a release, by writing it again
-/// with a lifetime of 0 and its state as it was, and its own loader drops such a row.
+/// Kea's leases: CSV, with a header naming its columns, rewritten whenever the file starts over.
+/// The last row for an address wins, and state 0 is a lease, unless its valid lifetime is 0: Kea
+/// deletes a lease, such as on release, by writing it again with a lifetime of 0 and its state
+/// unchanged, and its own loader drops such a row.
 pub fn kea(text: &str) -> Vec<Lease> {
     let mut leases: BTreeMap<std::net::IpAddr, Option<Lease>> = BTreeMap::new();
     let mut columns: Vec<&str> = Vec::new();

@@ -1,9 +1,9 @@
-//! The device's announcement by mDNS, by which Home Assistant finds it: as an ESPHome device
+//! The device's mDNS announcement, which Home Assistant finds it by: the same way an ESPHome device
 //! announces itself, on the interfaces of the addresses it listens on.
 //!
-//! Before it announces itself, it looks for a second and a half for another device of its name,
-//! or of its MAC under another name: one that is there already is left as it is, and this one
-//! is not announced.
+//! Before announcing, it looks for a second and a half for another device with its name, or with
+//! its MAC under another name. If one is already there, it is left alone, and this one is not
+//! announced.
 
 use std::collections::BTreeSet;
 use std::net::IpAddr;
@@ -12,10 +12,10 @@ use hickory_proto::op::{Message, MessageType, OpCode};
 use hickory_proto::rr::rdata::{A, AAAA, PTR, SRV, TXT};
 use hickory_proto::rr::{Name, RData, Record, RecordType};
 
-/// What the device is, among the services of the network.
+/// The device's service type on the network.
 const SERVICE: &str = "_esphomelib._tcp.local.";
 const SERVICES: &str = "_services._dns-sd._udp.local.";
-/// How long a client keeps the records of the host, and those of the service.
+/// How long a client keeps the host's records, and the service's.
 const HOST_TTL: u32 = 120;
 const SERVICE_TTL: u32 = 4500;
 const NOISE: &str = "Noise_NNpsk0_25519_ChaChaPoly_SHA256";
@@ -28,7 +28,7 @@ pub struct Announced {
     pub mac: String,
     pub version: String,
     pub port: u16,
-    /// Whether it has its key: a client then needs it.
+    /// Whether it has a key, which a client then needs.
     pub has_key: bool,
 }
 
@@ -45,8 +45,8 @@ impl Announced {
         name(&format!("{}.local.", self.name))
     }
 
-    /// The records of the device, with those addresses: each with its time to live, or none,
-    /// to take them away.
+    /// The device's records, with those addresses: each with its TTL, or with none to withdraw
+    /// them.
     pub fn records(&self, addresses: &[IpAddr], goodbye: bool) -> (Vec<Record>, Vec<Record>) {
         let ttl = |ttl: u32| if goodbye { 0 } else { ttl };
         let unique = |mut record: Record| {
@@ -71,7 +71,7 @@ impl Announced {
         } else {
             format!("api_encryption_supported={NOISE}")
         });
-        // A string of a TXT record is 255 bytes at the most.
+        // A TXT record string is at most 255 bytes.
         let text = TXT::try_new(
             texts
                 .into_iter()
@@ -105,7 +105,7 @@ impl Announced {
         (answers, additionals)
     }
 
-    /// The announcement, unasked: every record as an answer.
+    /// The unsolicited announcement: every record as an answer.
     pub fn announcement(&self, addresses: &[IpAddr], goodbye: bool) -> Message {
         let mut message = Message::new(0, MessageType::Response, OpCode::Query);
         message.metadata.authoritative = true;
@@ -115,9 +115,9 @@ impl Announced {
         message
     }
 
-    /// The answer to a query, of the records it asks for: none, of a query of others' names.
-    /// `legacy` is of a client that asks from another port than mDNS's, which is answered as
-    /// DNS is, to itself.
+    /// The answer to a query, with the records it asks for; none for a query about other names.
+    /// `legacy` is for a client asking from a port other than mDNS's, which is answered like DNS,
+    /// directly to itself.
     pub fn answer(&self, query: &Message, addresses: &[IpAddr], legacy: bool) -> Option<Message> {
         if query.metadata.message_type != MessageType::Query {
             return None;
@@ -156,7 +156,7 @@ impl Announced {
                 );
             }
         }
-        // A question asked again, or one of ANY beside one of a type, is answered once.
+        // A repeated question, or ANY next to a specific type, is answered once.
         let mut seen = BTreeSet::new();
         answers.retain(|record| seen.insert(format!("{} {}", record.name, record.data)));
         if answers.is_empty() {
@@ -178,7 +178,7 @@ impl Announced {
             .collect();
         message.answers = answers;
         if legacy {
-            // As DNS answers: with the question, no flush of caches, and a short life.
+            // Like DNS: with the question, no cache flush, and a short TTL.
             message.queries = query.queries.clone();
             for record in message.answers.iter_mut().chain(&mut message.additionals) {
                 record.mdns_cache_flush = false;
@@ -188,9 +188,10 @@ impl Announced {
         Some(message)
     }
 
-    /// Whether a response is of another device of this name, or of this MAC under another.
+    /// Whether a response comes from another device with this name, or with this MAC under another
+    /// name.
     pub fn conflicts(&self, response: &Message) -> bool {
-        // The device's own question, while it looks, is a query: never a conflict.
+        // The device's own question while it looks is a query, never a conflict.
         if response.metadata.message_type != MessageType::Response {
             return false;
         }
@@ -223,7 +224,7 @@ impl Announced {
     }
 }
 
-/// The question of who is a device of the network: asked where the announcement is made.
+/// The question of which devices are on the network, asked where the announcement is made.
 #[cfg(any(target_os = "linux", target_vendor = "apple", test))]
 fn who() -> Message {
     let mut message = Message::new(0, MessageType::Query, OpCode::Query);
@@ -237,8 +238,8 @@ fn who() -> Message {
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub use network::run;
 
-/// Where the discovery has no socket of a link's protocols, as on Windows and the BSDs, the
-/// device is not announced: Home Assistant adds it by its address.
+/// Where discovery has no link-layer sockets, as on Windows and the BSDs, the device is not
+/// announced: Home Assistant adds it by address.
 #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
 pub async fn run(state: crate::app::State, _stop: tokio_util::sync::CancellationToken) {
     if state.device.is_some() {
@@ -248,7 +249,7 @@ pub async fn run(state: crate::app::State, _stop: tokio_util::sync::Cancellation
     }
 }
 
-/// The announcement on the network: its sockets, and what it says and answers.
+/// The announcement on the network: its sockets, and what it announces and answers.
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 mod network {
     use std::collections::{BTreeMap, BTreeSet};
@@ -265,20 +266,20 @@ mod network {
     use super::{Announced, SERVICE, who};
     use crate::app::State;
 
-    /// The announcement being sent, over its seconds: one at a time, and none past the
-    /// goodbye, or the device would be said to be there after it said it was gone.
+    /// The announcement being sent, over several seconds: one at a time, and nothing after the
+    /// goodbye, or the device would claim to be present after saying it was gone.
     #[derive(Default)]
     struct Burst(Option<tokio::task::JoinHandle<()>>);
 
     impl Burst {
-        /// Sends `this`, in place of the one before.
+        /// Sends `this`, replacing the previous one.
         fn start(&mut self, this: impl Future<Output = ()> + Send + 'static) {
             if let Some(before) = self.0.replace(tokio::spawn(this)) {
                 before.abort();
             }
         }
 
-        /// Ends the one being sent, and returns once nothing more of it can go.
+        /// Ends the one being sent, and returns once nothing more of it can go out.
         async fn end(&mut self) {
             if let Some(going) = self.0.take() {
                 going.abort();
@@ -290,13 +291,13 @@ mod network {
     const PORT: u16 = 5353;
     const GROUP_V4: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
     const GROUP_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 0, 0xfb);
-    /// How long another device of the name is looked for.
+    /// How long to look for another device with the name.
     const LOOK: Duration = Duration::from_millis(1500);
-    /// How often the interfaces are read again.
+    /// How often the interfaces are reread.
     const AGAIN: Duration = Duration::from_secs(10);
 
-    /// The device's addresses of each interface: those of its sockets, but of the loopback and of
-    /// a link alone, which no other machine can use. And the ports it listens on.
+    /// The device's addresses on each interface: those of its sockets, except loopback and
+    /// link-local ones, which no other machine can use. Also the ports it listens on.
     fn interfaces(state: &State) -> (BTreeMap<u32, Vec<IpAddr>>, BTreeSet<u16>) {
         let machine = crate::listen::machine();
         let mut by_index: BTreeMap<u32, Vec<IpAddr>> = BTreeMap::new();
@@ -322,7 +323,7 @@ mod network {
         (by_index, ports)
     }
 
-    /// The two sockets of mDNS, of each family.
+    /// The two mDNS sockets, one per family.
     struct Sockets {
         v4: LinkUdp,
         v6: Option<LinkUdp>,
@@ -352,7 +353,7 @@ mod network {
             }
         }
 
-        /// Sends to the group, on an interface, by each family its addresses there have.
+        /// Sends to the multicast group on an interface, over each family its addresses there have.
         async fn send(&self, message: &Message, index: u32, addresses: &[IpAddr]) {
             let Ok(bytes) = message.to_vec() else { return };
             if addresses.iter().any(IpAddr::is_ipv4) || addresses.is_empty() {
@@ -381,8 +382,8 @@ mod network {
         }
     }
 
-    /// Announces the device, and answers who asks for it, until `stop`: then it takes its
-    /// announcement away.
+    /// Announces the device and answers queries for it until `stop`, then withdraws the
+    /// announcement.
     pub async fn run(state: State, stop: CancellationToken) {
         let Some(server) = state.device.clone() else {
             return;
@@ -400,7 +401,7 @@ mod network {
             if let Some(&port) = ports.first()
                 && !interfaces.is_empty()
             {
-                // Said once, where the port is chosen: it is not looked at again.
+                // Logged once, where the port is chosen: it isn't checked again.
                 if ports.len() > 1 {
                     warn!(
                         "the device listens on several ports, and only one is announced: the lowest, {port}"
@@ -432,7 +433,7 @@ mod network {
         for index in interfaces.keys() {
             sockets.join(*index);
         }
-        // Another device of the name, or of the MAC under another, already there.
+        // Another device with the name, or with the MAC under another name, is already there.
         for (index, addresses) in &interfaces {
             sockets.send(&who(), *index, addresses).await;
         }
@@ -454,7 +455,7 @@ mod network {
         let announce = |sockets: Arc<Sockets>,
                         device: Announced,
                         interfaces: Vec<(u32, Vec<IpAddr>)>| async move {
-            // Three times, a second apart and then two, as RFC 6762 has it.
+            // Three times, one second and then two seconds apart, as RFC 6762 describes.
             for wait in [0, 1, 2] {
                 sleep(Duration::from_secs(wait)).await;
                 for (index, addresses) in &interfaces {
@@ -477,7 +478,7 @@ mod network {
                 () = stop.cancelled() => break,
                 () = sleep_until(next) => {
                     next = Instant::now() + AGAIN;
-                    // Its addresses, and whether it has its key, as they are now.
+                    // Its current addresses, and whether it has a key.
                     let (now, _) = self::interfaces(&state);
                     let keyed = has_key();
                     if now != interfaces || keyed != device.has_key {
@@ -520,7 +521,7 @@ mod network {
                 let _ = socket.send(&bytes, to, datagram.index).await;
             }
         }
-        // Its announcement is taken away: Home Assistant knows it is gone.
+        // The announcement is withdrawn: Home Assistant knows it is gone.
         burst.end().await;
         for (index, addresses) in &interfaces {
             sockets
@@ -545,7 +546,7 @@ mod network {
             let mut burst = Burst::default();
             burst.start(send(Arc::clone(&sent)));
             sleep(Duration::from_millis(500)).await;
-            // Another in its place: the first ends.
+            // A new one replaces it: the first ends.
             burst.start(send(Arc::clone(&sent)));
             sleep(Duration::from_millis(500)).await;
             assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 2);
@@ -567,7 +568,7 @@ mod network {
 
         #[test]
         fn the_port_and_the_interfaces_announced_are_those_the_device_listens_on() {
-            // An address of this machine that others can reach: none, and there is nothing to
+            // An address of this machine that others can reach. With none, there is nothing to
             // announce on.
             let Some(local) = crate::listen::machine().into_iter().find(|local| {
                 !local.ip.is_loopback()
@@ -596,7 +597,7 @@ mod network {
                 "of its addresses alone, and not the loopback's"
             );
 
-            // Of two ports, both: the lowest is announced.
+            // With two ports, the lower is announced.
             state
                 .sockets
                 .write()
@@ -631,7 +632,7 @@ mod tests {
     }
 
     fn told(message: &Message) -> Vec<String> {
-        // Each string of a TXT record apart, as a client reads them.
+        // Each TXT string separately, as a client reads them.
         let data = |record: &Record| match &record.data {
             RData::TXT(text) => text
                 .txt_data
@@ -746,7 +747,7 @@ mod tests {
             told(&answer)[0],
             "_services._dns-sd._udp.local. 4500 PTR _esphomelib._tcp.local."
         );
-        // From another port than mDNS's: answered as DNS is.
+        // From a port other than mDNS's: answered like DNS.
         let answer = device()
             .answer(
                 &query("ipv6ddns._esphomelib._tcp.local.", RecordType::SRV),

@@ -1,6 +1,5 @@
-//! Dynamic updates, of RFC 2136, signed with a key, of RFC 8945: who signed a message, and
-//! what an update changes in the records a key may change. Where each change goes is not
-//! decided here.
+//! Dynamic updates (RFC 2136) signed with a key (RFC 8945): who signed a message, and what an
+//! update changes in the records a key may change. Where each change goes is decided elsewhere.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,8 +7,8 @@ use hickory_proto::op::{Message, MessageType, OpCode, ResponseCode};
 use hickory_proto::rr::rdata::tsig::{TSIG, TsigAlgorithm, TsigError, make_tsig_record};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType, TSigResponseContext, TSigner};
 
-/// How far the clocks of a client and of the resolver may be apart at the most, five minutes,
-/// and the fudge of the resolver's own signatures.
+/// The most a client's clock and the resolver's may differ, five minutes, and the fudge of the
+/// resolver's own signatures.
 const FUDGE: u16 = 300;
 
 /// A key that signs updates.
@@ -20,7 +19,7 @@ pub struct Key {
 }
 
 impl Key {
-    /// A key of HMAC-SHA256, as `tsig-keygen -a hmac-sha256` makes one.
+    /// An HMAC-SHA256 key, as `tsig-keygen -a hmac-sha256` makes one.
     pub fn new(name: &str, secret: Vec<u8>) -> Result<Self, String> {
         let name = Name::from_ascii(format!("{}.", name.trim_end_matches('.')))
             .map_err(|error| format!("{name:?} is not the name of a key: {error}"))?
@@ -33,12 +32,11 @@ impl Key {
 
 /// Who signed a message.
 pub enum Signed {
-    /// No one: it has no signature.
+    /// No one: the message has no signature.
     No,
-    /// The key at that place, with the signature of the request, which the answer is signed
-    /// over too.
+    /// The key at that index, with the request's signature, which the reply is signed over too.
     By(usize, Vec<u8>),
-    /// A signature that is not believed: the answer says why, and nothing else is done.
+    /// A signature that is rejected: the reply says why, and nothing else is done.
     Refused(Vec<u8>),
 }
 
@@ -53,20 +51,20 @@ fn reply_to(message: &Message, code: ResponseCode) -> Message {
     reply
 }
 
-/// Checks the signature of a message, as it came: its bytes, and what they read as.
+/// Checks a message's signature against the bytes as received and what they parse as.
 ///
-/// - A key that is not known, or of another algorithm, is `BADKEY`.
-/// - A signature that is wrong is `BADSIG`.
-/// - Clocks further apart than the fudge the client signed with, or than five minutes, are
+/// - An unknown key, or one of another algorithm, is `BADKEY`.
+/// - A wrong signature is `BADSIG`.
+/// - Clocks further apart than the client's signed fudge, or than five minutes, are
 ///   `BADTIME`.
 pub fn signed(bytes: &[u8], message: &Message, keys: &[Key], now: u64) -> Signed {
-    // A TSIG that is not the last record, or out of the additional section, fails to read:
-    // such a message never gets here, and is dropped.
+    // A TSIG that isn't the last record, or is outside the additional section, fails to parse: such
+    // a message never gets here, and is dropped.
     let Some(signature) = &message.signature else {
         return Signed::No;
     };
-    // A reply that can't be encoded signed is sent unsigned, and one that can't be encoded at
-    // all is empty: here and in `sign`, never a panic.
+    // A reply that can't be encoded signed is sent unsigned, and one that can't be encoded at all
+    // is empty: here and in `sign`, never a panic.
     let refused = |context: TSigResponseContext| {
         let mut reply = reply_to(message, ResponseCode::NotAuth);
         let unsigned = reply.to_vec().unwrap_or_default();
@@ -90,12 +88,11 @@ pub fn signed(bytes: &[u8], message: &Message, keys: &[Key], now: u64) -> Signed
     let signer = keys[at].signer.clone();
     match signer.verify_message_byte(bytes, None, true) {
         Err(_) => refused(TSigResponseContext::bad_signature(id, now, signer)),
-        // Within the fudge the client signed with, both ends in, and never past the
-        // resolver's own: a replay is believed for that long at the most, as no replay is
-        // kept.
+        // Within the client's signed fudge, both ends included, and never beyond the resolver's
+        // own: a replay is accepted for at most that long, as replays aren't tracked.
         Ok(_) if signature.data.time.abs_diff(now) > u64::from(signature.data.fudge.min(FUDGE)) => {
-            // As RFC 8945, 5.2.3, has it: signed with the client's own time and fudge, which
-            // the client takes by its clock, and the resolver's time as the other data.
+            // As RFC 8945 5.2.3 says: signed with the client's own time and fudge, which the client
+            // checks against its clock, and the resolver's time as the other data.
             let mut reply = reply_to(message, ResponseCode::NotAuth);
             let unsigned = reply.to_vec().unwrap_or_default();
             let stub = TSIG::new(
@@ -119,7 +116,7 @@ pub fn signed(bytes: &[u8], message: &Message, keys: &[Key], now: u64) -> Signed
     }
 }
 
-/// A reply as bytes, signed with the key of its request. Over UDP it has a limit, as any.
+/// A reply as bytes, signed with its request's key. Over UDP it has the usual limit.
 pub fn sign(
     reply: &Message,
     key: &Key,
@@ -144,7 +141,7 @@ pub fn sign(
     };
     let mut reply = reply.clone();
     let whole = signed(&mut reply);
-    // What doesn't fit with its signature goes without its records, signed again.
+    // A reply that doesn't fit with its signature is sent without its records, signed again.
     match limit {
         Some(limit) if whole.len() > limit => {
             reply.answers.clear();
@@ -157,7 +154,7 @@ pub fn sign(
     }
 }
 
-/// The reply to an update, with that code, and nothing else: unsigned.
+/// The reply to an update: just that code, unsigned.
 pub fn replied(message: &Message, code: ResponseCode) -> Message {
     reply_to(message, code)
 }
@@ -165,7 +162,7 @@ pub fn replied(message: &Message, code: ResponseCode) -> Message {
 /// The records a key changed, by their name in lower case.
 pub type Store = BTreeMap<Name, Vec<Record>>;
 
-/// An update, read: its zone, what must hold before it, and what it changes.
+/// A parsed update: its zone, its prerequisites, and what it changes.
 pub struct Update<'a> {
     pub zone: Name,
     pub prerequisites: &'a [Record],
@@ -173,8 +170,8 @@ pub struct Update<'a> {
 }
 
 impl<'a> Update<'a> {
-    /// Reads an update: a message RFC 2136 doesn't allow is `FORMERR`, and a record of a
-    /// name outside the update's zone is `NOTZONE`.
+    /// Parses an update: a message RFC 2136 doesn't allow is `FORMERR`, and a record whose name is
+    /// outside the update's zone is `NOTZONE`.
     pub fn read(message: &'a Message) -> Result<Self, ResponseCode> {
         if message.metadata.op_code != OpCode::Update || message.queries.len() != 1 {
             return Err(ResponseCode::FormErr);
@@ -205,9 +202,9 @@ impl<'a> Update<'a> {
                 return Err(ResponseCode::FormErr);
             }
         }
-        // A delete's TTL is not checked to be 0: `apply` reads no TTL of a delete, so one of
-        // another TTL deletes the same. Of the meta types only ANY is refused: another has no
-        // data hickory reads, and the key's grant still holds the name and type an addition has.
+        // A delete's TTL isn't checked to be 0: `apply` reads no TTL from a delete, so any TTL
+        // deletes the same. Of the meta types only ANY is refused: the others carry no data hickory
+        // reads, and the key's grant still covers the name and type an addition has.
         for record in update.changes {
             let empty = matches!(record.data, RData::Update0(_));
             let kind = record.record_type();
@@ -224,8 +221,8 @@ impl<'a> Update<'a> {
         Ok(update)
     }
 
-    /// Every name it is about, with the type of each record: what a key's permission must
-    /// hold all of.
+    /// Every name the update touches, with each record's type: a key's permission must cover all of
+    /// them.
     pub fn touched(&self) -> Vec<(Name, RecordType)> {
         self.prerequisites
             .iter()
@@ -234,11 +231,11 @@ impl<'a> Update<'a> {
             .collect()
     }
 
-    /// Whether what must hold before the update does, in the records of the key: the code of
-    /// the first that doesn't, as RFC 4703's conflict checks ask them.
+    /// Whether the prerequisites hold in the key's records: the code of the first that doesn't, as
+    /// RFC 4703's conflict checks use them.
     pub fn holds(&self, store: &Store) -> Result<(), ResponseCode> {
         let none = Vec::new();
-        // The records of one name and type that are asked as a set, value for value.
+        // The records of one name and type that are required as a set, value for value.
         let mut sets: BTreeMap<(Name, RecordType), Vec<&RData>> = BTreeMap::new();
         for record in self.prerequisites {
             let name = record.name.to_lowercase();
@@ -276,7 +273,7 @@ impl<'a> Update<'a> {
         Ok(())
     }
 
-    /// Makes the changes, and returns the names whose records are others than before.
+    /// Applies the changes, and returns the names whose records changed.
     pub fn apply(&self, store: &mut Store) -> BTreeSet<Name> {
         let mut changed = BTreeSet::new();
         for record in self.changes {
@@ -287,7 +284,7 @@ impl<'a> Update<'a> {
             match record.dns_class {
                 DNSClass::IN => {
                     if !has.iter().any(|other| other.data == record.data) {
-                        // The TTL sent is not kept: what is written has its own.
+                        // The TTL sent isn't kept: the written record has its own.
                         has.push(Record::from_rdata(name.clone(), 0, record.data.clone()));
                     }
                 }
@@ -316,8 +313,8 @@ pub(crate) mod testing {
         Name::from_ascii(text).unwrap()
     }
 
-    /// An update of a zone, with those prerequisites and those changes, each written as
-    /// `class name type data`: `in`, `any` or `none`, and no data where there is none.
+    /// An update of a zone with these prerequisites and changes, each written as `class name type
+    /// data`: `in`, `any` or `none`, and no data where there is none.
     pub fn update(zone: &str, prerequisites: &[&str], changes: &[&str]) -> Message {
         let mut message = Message::new(9, MessageType::Query, OpCode::Update);
         message.add_query(Query::query(name(zone), RecordType::SOA));
@@ -368,7 +365,7 @@ pub(crate) mod testing {
         message
     }
 
-    /// A message as a client sends it signed with a key, at that second.
+    /// A message as a client sends it, signed with a key at that second.
     pub fn signed_by(message: &Message, key: &Key, at: u64) -> Vec<u8> {
         let mut message = message.clone();
         let (record, _) = key.signer.sign_message(&message, at).unwrap();
@@ -429,7 +426,7 @@ mod tests {
         let message = update("example.com.", &[], &["any nas.example.com. ANY"]);
         assert_eq!(Update::read(&message).unwrap().apply(&mut store).len(), 1);
         assert!(store.is_empty());
-        // What changes nothing changed nothing.
+        // A change that changes nothing reports nothing changed.
         assert!(Update::read(&message).unwrap().apply(&mut store).is_empty());
     }
 
@@ -545,7 +542,7 @@ mod tests {
         };
         assert_eq!(at, 1);
 
-        // The answer is signed over the request's signature: the client's own check takes it.
+        // The reply is signed over the request's signature, which the client's own check uses.
         let reply = sign(
             &replied(&read, ResponseCode::NoError),
             &keys[1],
@@ -595,7 +592,7 @@ mod tests {
         assert_eq!(error(&message.to_vec().unwrap(), &keys, now), "unsigned");
     }
 
-    /// A key of that name and secret, signing with that algorithm and fudge, as a client's.
+    /// A key with that name and secret, signing with that algorithm and fudge, as a client does.
     fn client(name: &str, secret: &[u8], algorithm: TsigAlgorithm, fudge: u16) -> Key {
         let name = super::testing::name(name);
         let signer = TSigner::new(secret.to_vec(), algorithm, name.clone(), fudge).unwrap();
@@ -652,7 +649,7 @@ mod tests {
                 now.to_be_bytes()[2..],
                 "{off}: the resolver's time"
             );
-            // The MAC, made again as the client checks it: over the request's.
+            // The MAC, computed again as the client checks it: over the request's.
             let stub = TSIG::new(
                 tsig.algorithm.clone(),
                 tsig.time,
@@ -707,7 +704,7 @@ mod tests {
             refusal(&signed_by(&message, &other, now)),
             (ResponseCode::NotAuth, Some(TsigError::BadSig))
         );
-        // A MAC cut to half its length is a wrong one.
+        // A MAC truncated to half its length is wrong.
         let mut cut = message.clone();
         let (mut record, _) = keys[0].signer.sign_message(&cut, now).unwrap();
         let half = record.data.mac.len() / 2;
@@ -803,7 +800,7 @@ mod tests {
 
     #[test]
     fn any_update_read_is_applied_within_its_zone_and_without_a_panic() {
-        // Bytes as a fuzzer makes them, the same at each run: a xorshift of a fixed seed.
+        // Fuzzer-style bytes, the same at each run: a xorshift with a fixed seed.
         let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
         let mut below = |bound: usize| {
             state ^= state << 13;
@@ -850,7 +847,7 @@ mod tests {
             read += 1;
             let _ = update.holds(&store);
             let changed = update.apply(&mut store);
-            // What it changed is of its zone, whatever the bytes were.
+            // What it changed is in its zone, whatever the bytes were.
             for name in &changed {
                 assert!(update.zone.zone_of(name), "{name} of {}", update.zone);
             }

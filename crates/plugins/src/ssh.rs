@@ -1,4 +1,4 @@
-//! The routers read by a command over SSH: a Linux one, as OpenWrt, and a FreeBSD one, as
+//! Routers read by a command over SSH: Linux ones, such as OpenWrt, and FreeBSD ones, such as
 //! pfSense and OPNsense.
 
 use routers::ssh::Ssh;
@@ -38,7 +38,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// What the types can't say: said at its key.
+    /// What the types can't express: reported at its key.
     pub fn check(&self) -> Result<(), String> {
         if let Some(own) = &self.own_addresses {
             own.check()?;
@@ -62,13 +62,13 @@ impl Settings {
         Ok(())
     }
 
-    /// The address with SSH's port, when it says none.
+    /// The address with SSH's port, when it has none.
     fn with_port(&self) -> String {
         crate::host_and_port(&self.address, 22).1
     }
 }
 
-/// The system of a router, which says what is run on it and how its output reads.
+/// A router's system, which decides what is run on it and how its output is parsed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum System {
     Linux,
@@ -80,9 +80,9 @@ pub struct OverSsh {
     name: String,
     system: System,
     ssh: Ssh,
-    /// What `own_addresses` says, when it is on.
+    /// The `own_addresses` settings, when it is on.
     own: Option<OwnAddresses>,
-    /// Whether the log already told the fingerprint of a host that is not pinned.
+    /// Whether the log already showed the fingerprint of an unpinned host.
     told: bool,
 }
 
@@ -132,8 +132,8 @@ impl Source for OverSsh {
                     report.networks = Some(assigned.networks);
                     report.notes.extend(assigned.notes);
                 }
-                // The forced command of a login that runs a read of its own, as the NixOS
-                // module's, of an ipv6ddns of before them.
+                // The forced command of a login that runs its own read, such as the NixOS module's,
+                // from an ipv6ddns older than these.
                 None => report.notes.push(
                     "own_addresses: the router printed none, as a command of an older ipv6ddns does: update the router's read, as the NixOS module nixosModules.router".into(),
                 ),

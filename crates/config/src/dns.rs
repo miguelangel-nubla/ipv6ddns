@@ -1,4 +1,4 @@
-//! The listeners, the resolvers and the zones they answer: their types, and how they are read.
+//! Listeners, resolvers and the zones they answer: their types, and how they are loaded.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
@@ -12,7 +12,7 @@ use values::{Fqdn, Prefix, Span};
 
 use crate::load::{Problem, named, typed};
 
-/// What an entry of a listener serves.
+/// What a listener entry serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Scheme {
     /// Plain DNS, over UDP and TCP, for a resolver.
@@ -52,7 +52,7 @@ impl Scheme {
         }
     }
 
-    /// Whether its clients are shown a certificate.
+    /// Whether clients are shown a certificate.
     pub fn encrypted(self) -> bool {
         matches!(self, Self::Tls | Self::Https | Self::Quic)
     }
@@ -80,7 +80,7 @@ pub enum At {
     Host(String),
 }
 
-/// An entry of a listener, as `dns://192.168.1.0/24`.
+/// A listener entry, such as `dns://192.168.1.0/24`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub scheme: Scheme,
@@ -90,8 +90,8 @@ pub struct Entry {
     pub written: String,
 }
 
-/// The clients an `allow` admits: networks and addresses as written, and the addresses tasks
-/// take, as they are at each moment.
+/// The clients an `allow` admits: networks and addresses as written, plus whatever addresses
+/// the named tasks take at the moment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Clients {
     pub networks: Vec<Prefix>,
@@ -99,7 +99,7 @@ pub struct Clients {
     pub tasks: Vec<String>,
 }
 
-/// The clients a listener's servers answer: none written, of each, is every client.
+/// The clients a listener's servers answer. A server with none written answers every client.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ListenerAllow {
     /// The resolver's: its own `allow` replaces it.
@@ -113,7 +113,7 @@ pub struct ListenerAllow {
     pub apart: bool,
 }
 
-/// The tasks some `allow` names, of the listeners and the resolvers, each once.
+/// The tasks named in any listener's or resolver's `allow`, each once.
 pub fn admitted_tasks<'a>(
     listeners: impl IntoIterator<Item = &'a Listener>,
     resolvers: impl IntoIterator<Item = &'a Resolver>,
@@ -149,8 +149,8 @@ pub struct Listener {
     pub announce: Option<Announce>,
 }
 
-/// Where a listener's encrypted DNS is told in router advertisements (DNR, RFC 9463): what is
-/// not written is the listener's own.
+/// Where a listener's encrypted DNS is announced in router advertisements (DNR, RFC 9463).
+/// Anything not written defaults to the listener's own values.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Announce {
     /// The interfaces, by name: none, those of the listener's IPv6 addresses.
@@ -189,7 +189,7 @@ impl schemars::JsonSchema for AnnounceSchema {
     }
 }
 
-/// `announce`, as it is written: `true`, `false`, or where.
+/// Reads `announce` as written: `true`, `false`, or where to announce.
 fn announce(value: Option<Value>, path: &str, problems: &mut Vec<Problem>) -> Option<Announce> {
     let shape = "write true, or where: interfaces and addresses, as interfaces: [eth0]";
     match value? {
@@ -243,16 +243,16 @@ fn announce(value: Option<Value>, path: &str, problems: &mut Vec<Problem>) -> Op
     }
 }
 
-/// An `allow` written by server has the clients of each server that uses the listener, and of
-/// no other: a server left out would answer everyone, which is the default of no `allow` at
-/// all, and not what writing one says.
+/// An `allow` written per server must list every server that uses the listener, and no other:
+/// a server left out would answer everyone, which is the default with no `allow` at all, and
+/// not what writing one means.
 pub(crate) fn apart(
     listeners: &IndexMap<String, Listener>,
-    // The listeners each server names, as written, also of a server whose settings are wrong.
+    // The listeners each server names, as written, even for a server with invalid settings.
     resolvers: &[String],
     web: &[String],
     device: &[String],
-    // The listeners of a resolver that has an allow of its own.
+    // The listeners of resolvers that have their own allow.
     own_allow: &[String],
     problems: &mut Vec<Problem>,
 ) {
@@ -262,7 +262,7 @@ pub(crate) fn apart(
             web.contains(name),
             device.contains(name),
         );
-        // A listener no server uses has its problem already.
+        // A listener no server uses is already reported.
         if !of_resolver && !of_web && !of_device {
             continue;
         }
@@ -287,10 +287,10 @@ pub(crate) fn apart(
     }
 }
 
-/// The file of the ACME account's key, beside each certificate got by ACME.
+/// The ACME account key's file, beside each ACME certificate.
 pub const ACME_ACCOUNT_KEY: &str = "acme-account.key";
 
-/// A certificate, of files: with its chain, and its private key, in PEM.
+/// A certificate from files: its chain and private key, in PEM.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Certificate {
     pub certificate: std::path::PathBuf,
@@ -326,7 +326,7 @@ fn lets_encrypt() -> String {
     "https://acme-v02.api.letsencrypt.org/directory".to_string()
 }
 
-/// How an upstream server is asked.
+/// How an upstream server is queried.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Transport {
     /// Plain DNS: UDP, and TCP for what doesn't fit.
@@ -337,7 +337,7 @@ pub enum Transport {
     Https(String),
 }
 
-/// A server a resolver asks.
+/// A server a resolver queries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Upstream {
     /// An address, or a host name that `bootstrap` looks up.
@@ -347,10 +347,10 @@ pub struct Upstream {
     pub written: String,
 }
 
-/// The servers as they are shown to whoever reads the report, `/status.json` or `/metrics`: a
-/// path of DNS over HTTPS other than `/dns-query` may be an account's own, as NextDNS's
-/// `https://dns.nextdns.io/<id>`, so it is hidden. Two that are then shown alike are numbered
-/// from the second, so that a metric's series is once.
+/// The servers as shown in the report, `/status.json` and `/metrics`. A DNS over HTTPS path
+/// other than `/dns-query` may identify an account, as NextDNS's `https://dns.nextdns.io/<id>`
+/// does, so it is hidden. Servers that then look the same are numbered from the second, so
+/// each metric series stays unique.
 pub fn shown(servers: &[Upstream]) -> Vec<String> {
     let mut shown: Vec<String> = Vec::new();
     for server in servers {
@@ -384,7 +384,7 @@ pub enum UpstreamHost {
     Name(String),
 }
 
-/// A resolver: where it answers, whom, and whom it asks.
+/// A resolver: where it answers, whom it answers, and which servers it queries.
 #[derive(Clone, Debug)]
 pub struct Resolver {
     pub listeners: Vec<String>,
@@ -405,7 +405,7 @@ pub struct Resolver {
     pub updates: Updates,
 }
 
-/// A domain whose names, and those below it, are asked of servers of its own.
+/// A domain, with every name under it, that is forwarded to its own servers.
 #[derive(Clone, Debug)]
 pub struct Forward {
     pub domain: Name,
@@ -423,14 +423,14 @@ pub struct Block {
     pub ttl: Duration,
 }
 
-/// A list of names that others keep, downloaded every so often.
+/// A list of names maintained by others, downloaded periodically.
 #[derive(Clone, Debug)]
 pub struct Blocklist {
     pub url: String,
     pub every: Duration,
 }
 
-/// A zone that resolvers answer, from memory.
+/// A zone that resolvers answer from memory.
 #[derive(Clone, Debug)]
 pub struct LocalZone {
     pub zone: Fqdn,
@@ -440,7 +440,7 @@ pub struct LocalZone {
     pub records: BTreeMap<Name, Vec<Record>>,
 }
 
-/// One, or a list: a key with one value needs no dash.
+/// One value or a list: a key with one value needs no dash.
 struct OneOrMany(Vec<Value>);
 
 impl<'de> Deserialize<'de> for OneOrMany {
@@ -453,18 +453,19 @@ impl<'de> Deserialize<'de> for OneOrMany {
     }
 }
 
-/// A key written with nothing after it, as when every entry of its list is commented out, is
-/// given and empty, which is refused: not left out, which would be the default, wider reading.
+/// A key written with nothing after it, as when every list entry is commented out, counts as
+/// given and empty, which is refused. Treating it as absent would silently widen it to the
+/// default.
 fn given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<OneOrMany>, D::Error> {
     OneOrMany::deserialize(d).map(Some)
 }
 
-/// As `given`, for a list.
+/// Like `given`, for a list.
 fn given_list<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<String>>, D::Error> {
     Option::<Vec<String>>::deserialize(d).map(|list| Some(list.unwrap_or_default()))
 }
 
-/// An unquoted `null` is YAML's null, and is the answer of that name, as the pages write it.
+/// An unquoted `null` is YAML's null; here it means the answer named `null`, as the docs write it.
 fn null_answer<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<BlockedAnswerSetting>, D::Error> {
@@ -487,8 +488,7 @@ impl schemars::JsonSchema for OneOrMany {
     }
 }
 
-/// The schema of an `allow`: a client, or a list of them, each a network, an address, or a
-/// task.
+/// The schema of an `allow`: one client or a list, each a network, an address, or a task.
 struct ClientsSchema;
 
 impl schemars::JsonSchema for ClientsSchema {
@@ -519,7 +519,7 @@ impl schemars::JsonSchema for ClientsSchema {
     }
 }
 
-/// The schema of a listener's `allow`: the clients of all its servers, or of each apart.
+/// The schema of a listener's `allow`: one list for all its servers, or one per server.
 struct ListenerAllowSchema;
 
 impl schemars::JsonSchema for ListenerAllowSchema {
@@ -554,13 +554,13 @@ fn with(schema: &schemars::Schema, description: &str) -> schemars::Schema {
     schema
 }
 
-/// As `given`, of any value.
+/// Like `given`, for any value.
 fn given_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
     Value::deserialize(d).map(Some)
 }
 
 impl OneOrMany {
-    /// As it is read from the file.
+    /// As read from the file.
     fn of(value: Value) -> Self {
         match value {
             Value::Array(many) => Self(many),
@@ -740,7 +740,7 @@ pub enum Permission {
     },
 }
 
-/// The keys of dynamic updates of a resolver.
+/// A resolver's dynamic update keys.
 #[derive(Clone, Debug, Default)]
 pub struct Updates {
     /// Where the keys may be used from: a key's own replaces it, and the resolver's is used
@@ -757,7 +757,7 @@ pub struct UpdateKey {
     pub permissions: Vec<Permission>,
 }
 
-/// Without the secret, which no dump of the configuration shows.
+/// Leaves out the secret, so no dump of the configuration shows it.
 impl std::fmt::Debug for UpdateKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UpdateKey")
@@ -804,7 +804,7 @@ pub(crate) struct BlockSection {
 pub(crate) struct CacheSection {
     /// How many answers to keep, stale ones included; 0 for none. Default: 10000.
     #[serde(default)]
-    // Only compared with how many are kept: nothing is set aside for it, however large.
+    // Only a limit on how many are kept: no memory is reserved for it, however large.
     size: Option<usize>,
     /// Whether an answer asked for in the last tenth of its TTL (when the TTL is 10s or more) is
     /// refreshed in the background, so it doesn't expire while in use. Default: true.
@@ -839,7 +839,7 @@ enum StaleAnswerSetting {
     AtOnce,
 }
 
-/// The cache of a resolver, as it is written.
+/// Reads a resolver's cache settings.
 fn cache(
     section: Option<CacheSection>,
     path: &str,
@@ -935,7 +935,7 @@ pub(crate) struct ZoneSection {
     records: Vec<String>,
 }
 
-/// A port: digits alone, with no sign, and not 0.
+/// A port: digits only, no sign, and not 0.
 fn port_of(text: &str) -> Option<u16> {
     text.bytes()
         .all(|b| b.is_ascii_digit())
@@ -944,7 +944,7 @@ fn port_of(text: &str) -> Option<u16> {
         .filter(|port| *port != 0)
 }
 
-/// A host and a port as they are written, with the port of the scheme without one: `host`,
+/// A host and port as written, with the scheme's default port if none is given: `host`,
 /// `host:port`, `[v6]`, `[v6]:port` or a bare IPv6 address.
 fn host_and_port(text: &str, port: u16) -> Option<(String, u16)> {
     if let Ok(ip) = text.parse::<IpAddr>() {
@@ -965,7 +965,7 @@ fn host_and_port(text: &str, port: u16) -> Option<(String, u16)> {
     }
 }
 
-/// Whether a text can be the name of a host.
+/// Whether a text can be a host name.
 fn is_host_name(text: &str) -> bool {
     !text.is_empty()
         && text.parse::<Fqdn>().is_ok()
@@ -1008,7 +1008,7 @@ fn entry(text: &str) -> Result<Entry, String> {
             written,
         });
     }
-    // A network, with a port after it or without.
+    // A network, with or without a port after it.
     if rest.contains('/') {
         let (network, port) = match rest.rsplit_once(':') {
             Some((network, port)) if !port.contains(['/', ']']) && network.contains('/') => {
@@ -1039,9 +1039,8 @@ fn entry(text: &str) -> Result<Entry, String> {
     })
 }
 
-/// The clients of an `allow`: networks, addresses, and tasks, each one of `tasks`, as written.
-/// One given empty is an error, and not the default: as `allow: ${ALLOWED}` of a variable that
-/// is empty.
+/// The clients of an `allow`: networks, addresses, and tasks from `tasks`, as written. An empty
+/// one is an error rather than the default, as with `allow: ${ALLOWED}` and an empty variable.
 fn clients(
     given: Option<OneOrMany>,
     path: &str,
@@ -1068,8 +1067,8 @@ fn clients(
                 match (map.len(), map.get("task")) {
                     (1, Some(Value::String(task))) if !task.trim().is_empty() => {
                         let task = task.trim();
-                        // Kept when there is no such task, as the configuration isn't run then:
-                        // the task meant has no second problem for it.
+                        // Kept even if there is no such task, as the configuration won't run:
+                        // the intended task doesn't get a second problem for it.
                         clients.tasks.push(task.to_string());
                         if !tasks.iter().any(|known| known == task) {
                             let which = if tasks.is_empty() {
@@ -1105,7 +1104,7 @@ fn clients(
     Some(clients)
 }
 
-/// The clients of a listener's servers: one list for all of them, or by server, as
+/// The clients of a listener's servers: one list for all of them, or one per server, as in
 /// `allow: {dns: …, web: …}`.
 fn listener_allow(
     given: Option<Value>,
@@ -1249,8 +1248,8 @@ fn upstream(text: &str) -> Result<Upstream, String> {
     })
 }
 
-/// The certificates, of `certificates:`. The files of each are from the configuration's
-/// folder, when they don't start at the root.
+/// The certificates under `certificates:`. Relative file paths are relative to the
+/// configuration's folder.
 pub(crate) fn certificates(
     value: Option<Value>,
     folder: &std::path::Path,
@@ -1284,7 +1283,7 @@ pub(crate) fn certificates(
                 },
                 acme,
             },
-            // What is got is kept in the state folder, without files written.
+            // Without files given, the obtained certificate is kept in the state folder.
             (None, None, Some(acme)) => Certificate {
                 certificate: state_dir.join("tls").join(&name).join("fullchain.pem"),
                 key: state_dir.join("tls").join(&name).join("privkey.pem"),
@@ -1338,7 +1337,7 @@ pub(crate) fn certificates(
     certificates
 }
 
-/// A name of DNS written alone: with no scheme, port, path or wildcard.
+/// A bare DNS name: no scheme, port, path or wildcard.
 fn plain_name(text: &str) -> Option<Name> {
     let text = text.trim();
     (!text.contains(['/', ':', '*', ' ']) && text.parse::<Fqdn>().is_ok())
@@ -1356,7 +1355,7 @@ pub(crate) fn blocklists(
         return lists;
     };
     for (name, value) in map {
-        // Any name: its copy in state_dir is named after its URL.
+        // Any name works: its copy in state_dir is named after its URL.
         let path = format!("blocklists.{name}");
         let Some(section) = typed::<BlocklistSection>(value, &path, problems) else {
             continue;
@@ -1382,7 +1381,7 @@ pub(crate) fn blocklists(
     lists
 }
 
-/// Whether a text is a URL of the web, with a host.
+/// Whether a text is a web URL with a host.
 fn reqwest_url(text: &str) -> bool {
     let Some((scheme, rest)) = text.split_once("://") else {
         return false;
@@ -1523,7 +1522,7 @@ pub(crate) fn resolvers(
                     problems.push(Problem::at(&at, "the name of a key is the name its client signs with, a name of DNS: write it with letters, digits, hyphens and dots, as nas"));
                     continue;
                 };
-                // A name of DNS has no case: NAS is the key nas.
+                // DNS names ignore case: NAS is the key nas.
                 if let Some(other) = updates
                     .keys
                     .keys()
@@ -1601,7 +1600,7 @@ pub(crate) fn resolvers(
             },
         );
     }
-    // A listener has one resolver at the most.
+    // A listener has at most one resolver.
     let mut of: BTreeMap<&str, &str> = BTreeMap::new();
     for (name, resolver) in &resolvers {
         for listener in &resolver.listeners {
@@ -1615,13 +1614,13 @@ pub(crate) fn resolvers(
     resolvers
 }
 
-/// The DNS name of a zone, as the resolver's crate has names.
+/// A zone's DNS name, as the resolver crate's name type.
 pub fn name_of(zone: &Fqdn) -> Name {
     Name::from_ascii(zone.with_dot()).unwrap_or_else(|_| Name::root())
 }
 
-/// The zones of the provider `resolver`: each with the settings left once its provider was
-/// taken out, and whether it had a debounce or a retry, which mean nothing there.
+/// The zones with provider `resolver`: each with its remaining settings, and whether it had a
+/// `debounce` or a `retry`, which mean nothing there.
 pub(crate) fn zones(
     raw: Vec<(String, Map<String, Value>)>,
     resolvers: &IndexMap<String, Resolver>,
@@ -1701,7 +1700,7 @@ pub(crate) fn zones(
                 twice = true;
             }
         }
-        // A resolver's own records are of names outside its zones.
+        // A resolver's own records must be for names outside its zones.
         for resolver_name in answering.iter().filter(|_| !twice) {
             let own = resolvers
                 .get(resolver_name)
@@ -1724,8 +1723,7 @@ pub(crate) fn zones(
     zones
 }
 
-/// CNAMEs that lead back to where they began, among the records one resolver answers: its own
-/// and those of its zones.
+/// CNAME loops among the records one resolver answers: its own and its zones'.
 pub(crate) fn loops(
     resolvers: &IndexMap<String, Resolver>,
     zones: &IndexMap<String, LocalZone>,
@@ -1749,8 +1747,8 @@ pub(crate) fn loops(
                 })
             })
             .collect();
-        // The CNAME a name is answered with: its own, or a wildcard's above it when the name has
-        // nothing of its own, as the resolver answers.
+        // The CNAME a name is answered with: its own, or that of a wildcard above it when the name
+        // has no records, as the resolver does.
         let cname_of = |name: &Name| -> Option<&Name> {
             if let Some((owner, _)) = targets.get_key_value(name) {
                 return Some(owner);
@@ -1780,7 +1778,7 @@ pub(crate) fn loops(
                     break;
                 };
                 if owner == start {
-                    // Said once, at the first name of the loop in their order.
+                    // Reported once, at the loop's first name in sort order.
                     if path.iter().min() == Some(start) {
                         let told: Vec<String> = path.iter().map(ToString::to_string).collect();
                         problems.push(Problem::at(
@@ -1802,9 +1800,9 @@ pub(crate) fn loops(
     }
 }
 
-/// What a key's permissions say of the zones and the sources. `zones` are those of a
-/// provider, each with whether it writes TXT records, and `pushes` the push sources, each
-/// with whether it has a password.
+/// Checks keys' permissions against the zones and sources. `zones` are the provider zones,
+/// each with whether it writes TXT records, and `pushes` the push sources, each with whether
+/// it has a password.
 pub(crate) fn permissions(
     resolvers: &IndexMap<String, Resolver>,
     zones: &IndexMap<String, (Option<Fqdn>, bool)>,
@@ -1812,10 +1810,10 @@ pub(crate) fn permissions(
     certificates: &IndexMap<String, Certificate>,
     problems: &mut Vec<Problem>,
 ) {
-    // Each name a key may change, with where it is written: one key alone may change it.
+    // Each name a key may change, with where it is granted: only one key may change a name.
     let mut taken: BTreeMap<String, String> = BTreeMap::new();
     let mut fed: Vec<&str> = Vec::new();
-    // The challenges of ipv6ddns's own certificates first: no key may change those.
+    // ipv6ddns's own certificates' challenges first: no key may change those.
     for (name, certificate) in certificates {
         let Some(acme) = &certificate.acme else {
             continue;
@@ -1832,7 +1830,7 @@ pub(crate) fn permissions(
                     match origin.as_ref().map(|origin| crate::names::in_zone(spelled, origin)) {
                         Some(Err(message)) => problems.push(Problem::at(&format!("{at}.names[{j}]"), message)),
                         Some(Ok(full)) => {
-                            // A wildcard's challenge is that of the name it is under.
+                            // A wildcard's challenge is the one of the name it is under.
                             let of = full.as_str().trim_start_matches("*.").to_ascii_lowercase();
                             taken.insert(format!("_acme-challenge.{of}"), at.clone());
                         }
@@ -1842,8 +1840,8 @@ pub(crate) fn permissions(
             }
         }
     }
-    // The names of a zone a key keeps, by the key's name: they are kept in one file of the
-    // key and the zone, which two resolvers would each rewrite with their own names.
+    // The names a key keeps in a zone, by key name: they live in one file per key and zone,
+    // which two resolvers would each overwrite with their own names.
     let mut kept: BTreeMap<(String, String), String> = BTreeMap::new();
     for (resolver_name, resolver) in resolvers {
         for (key_name, key) in &resolver.updates.keys {
@@ -1865,7 +1863,7 @@ pub(crate) fn permissions(
                                     match origin.as_ref().map(|origin| crate::names::in_zone(name, origin)) {
                                         Some(Err(message)) => problems.push(Problem::at(&format!("{at}.names[{j}]"), message)),
                                         Some(Ok(full)) => names.push(format!("_acme-challenge.{}", full.as_str().trim_start_matches("*.").to_ascii_lowercase())),
-                                        // A zone whose name its provider tells: checked when it does.
+                                        // Its domain comes from the provider: checked then.
                                         None => names.push(format!("_acme-challenge.{name} of zones.{zone}")),
                                     }
                                 }
@@ -1919,8 +1917,8 @@ pub(crate) fn permissions(
             }
         }
     }
-    // A push source takes a router's updates by its password, or a key's: one with neither
-    // takes none.
+    // A push source accepts updates with its password or through a key: one with neither
+    // accepts none.
     for (name, has_password) in pushes {
         if !has_password && !fed.contains(&name.as_str()) {
             problems.push(Problem::at(&format!("sources.{name}.password"), "it is missing, and no key's permission of addresses names the source: write the password its router sends, or such a permission"));
@@ -1928,15 +1926,15 @@ pub(crate) fn permissions(
     }
 }
 
-/// What the listeners, the servers and each other say that the parts alone can't.
+/// Cross-checks between the listeners and servers that no part can check alone.
 pub(crate) fn check(
     listeners: &IndexMap<String, Listener>,
-    // The listeners each server names, as written, also of a server whose settings are wrong.
+    // The listeners each server names, as written, even for a server with invalid settings.
     resolvers: &[String],
     web: &[String],
     device: &[String],
     certificates: &IndexMap<String, Certificate>,
-    // The certificates written, also those whose settings are wrong.
+    // The certificates written, including those with invalid settings.
     written: &[String],
     problems: &mut Vec<Problem>,
 ) {
@@ -2012,7 +2010,7 @@ pub(crate) fn check(
                         || matches!(&entry.at, At::Network(prefix) if prefix.address().is_ipv4())
                 })
             {
-                // No IPv6 address it listens on says which interfaces to tell it on.
+                // Without an IPv6 address to listen on, there is no interface to announce it on.
                 problems.push(Problem::at(&at, "its encrypted entries are of IPv4 alone, and router advertisements tell IPv6 addresses: write the IPv6 ones the clients use under addresses, and the interfaces to tell them on under interfaces"));
             }
             if !cfg!(any(target_os = "linux", target_vendor = "apple")) {
@@ -2020,7 +2018,7 @@ pub(crate) fn check(
             }
         }
     }
-    // A certificate no server shows is a name written wrong somewhere.
+    // A certificate no server shows means a name is mistyped somewhere.
     for name in certificates.keys() {
         if !listeners
             .values()
@@ -2032,7 +2030,7 @@ pub(crate) fn check(
             ));
         }
     }
-    // The names that tell the listeners of one address and port apart are each one's own.
+    // The names that tell apart listeners on one address and port must each be unique.
     for (i, (name, listener)) in listeners.iter().enumerate() {
         let Some(server_name) = &listener.server_name else {
             continue;
@@ -2252,7 +2250,7 @@ mod tests {
         }
         assert!(told("tls://1.1.1.1:65536").is_err());
         assert!(told("https://1.1.1.1:65536/dns-query").is_err());
-        // In capitals and with the dot of the root, a host name is one.
+        // In capitals and with a trailing dot, it is still a host name.
         assert_eq!(
             told("DNS.Example.NET.").unwrap(),
             "Name(\"DNS.Example.NET.\") 53 Plain"

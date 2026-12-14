@@ -1,8 +1,8 @@
-//! The program whole, against a real kernel: a host at the other end of a veth pair, in a
-//! namespace of its own, and a DNS server that keeps what it is told. They need Linux, root
-//! and iproute2: `tools/live-test.sh` runs them.
+//! The whole program against a real kernel: a host at the other end of a veth pair, in its own
+//! namespace, and a DNS server that records what it is told. They need Linux, root and iproute2:
+//! `tools/live-test.sh` runs them.
 #![cfg(all(target_os = "linux", feature = "live"))]
-// Helpers of tests, outside a test function, where clippy.toml already allows it.
+// Test helpers may unwrap too: clippy.toml allows it only inside test functions.
 #![allow(clippy::unwrap_used)]
 
 use std::collections::BTreeMap;
@@ -34,7 +34,7 @@ fn ip(arguments: &[&str]) {
     );
 }
 
-/// A link of this machine with one host at its other end, in a namespace of its own.
+/// A link from this machine to one host at the other end, in its own namespace.
 struct Lan {
     namespace: String,
     ours: String,
@@ -86,8 +86,8 @@ impl Lan {
         lan
     }
 
-    /// What the host on the other side is answered by the resolver at this machine's address
-    /// of the network: the lines of dig, sorted.
+    /// What the host on the other side gets from the resolver at this machine's address in the
+    /// network: dig's lines, sorted.
     fn asks(&self, arguments: &[&str]) -> Vec<String> {
         let mut all = vec![
             "netns",
@@ -305,11 +305,11 @@ web:
     let stop = CancellationToken::new();
     let program = tokio::spawn(ipv6ddns::app::run(config, stop.clone()));
 
-    // The host is found, and its names have its address: not its link-local one.
+    // The host is found, and its names have its address, not its link-local one.
     until_records(&records, "nas.lan", &["2001:db8:e2e::2"]).await;
     until_records(&records, "*.nas.lan", &["2001:db8:e2e::2"]).await;
-    // The resolver answers the host on the network, at this machine's address there, with
-    // the same name: it is asked from the other side, over UDP and over TCP.
+    // The resolver answers the host's name, at this machine's address in the network, when asked
+    // from the other side, over UDP and over TCP.
     assert_eq!(
         lan.asks(&["nas.home.arpa", "AAAA", "+short"]),
         ["2001:db8:e2e::2"]
@@ -329,7 +329,7 @@ web:
     // A name it doesn't have is asked upstream, where no one answers.
     let failed = lan.asks(&["www.example.org", "A", "+time=6"]).join("\n");
     assert!(failed.contains("status: SERVFAIL"), "{failed}");
-    // This machine's own, by a template.
+    // This machine's own name, from a template.
     let own = records
         .lock()
         .unwrap()
@@ -342,7 +342,7 @@ web:
         records.lock().unwrap()
     );
 
-    // It takes another address: the name has both.
+    // It gets another address: the name has both.
     lan.peer(&[
         "addr",
         "add",
@@ -358,8 +358,8 @@ web:
         lan.asks(&["nas.home.arpa", "AAAA", "+short"]),
         ["2001:db8:e2e::2", "2001:db8:e2e::3"]
     );
-    // A client of another network is answered too: without an allow, every client that
-    // reaches the resolver is.
+    // A client in another network is answered too: without an allow, the resolver answers every
+    // client that reaches it.
     ip(&[
         "addr",
         "add",
@@ -402,8 +402,8 @@ web:
         .unwrap();
 }
 
-/// A service that tells whoever asks its public address, as text, while `up`, and fails with
-/// a 503 while it isn't.
+/// A service that tells anyone who asks their public address, as text, while `up`, and fails with
+/// 503 while it isn't.
 async fn whoami(up: Arc<std::sync::atomic::AtomicBool>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -526,7 +526,7 @@ tasks:
         let stop = CancellationToken::new();
         (stop.clone(), tokio::spawn(ipv6ddns::app::run(config, stop)))
     };
-    // Nothing, while the web server is not listening yet.
+    // Nothing, while the web server isn't listening yet.
     let status = || async {
         if TcpStream::connect("127.0.0.1:18056").await.is_err() {
             return String::new();
@@ -553,9 +553,9 @@ tasks:
         assert!(folder.join(file).is_file(), "{file} is written");
     }
 
-    // While it is stopped, the host goes quiet, with no IPv6 at all, so that nothing can find
-    // it again (its link stays up, as this machine's network does), the service fails, and
-    // the task of old is taken out of the configuration.
+    // While it is stopped: the host goes quiet, with no IPv6 at all, so nothing can find it again
+    // (its link stays up, like this machine's network); the service fails; and the old task is
+    // removed from the configuration.
     let quiet = Command::new("ip")
         .args(["netns", "exec", &lan.namespace, "sh", "-c"])
         .arg(format!(
@@ -572,7 +572,7 @@ tasks:
     up.store(false, std::sync::atomic::Ordering::SeqCst);
     let (stop, program) = start(configuration(false));
 
-    // The host is there at once, from the file: no one could have found it.
+    // The host is there at once, from the file: nothing could have found it.
     let back = within(Duration::from_secs(10), async || {
         status().await.contains(THEIR_MAC)
     })
@@ -583,7 +583,7 @@ tasks:
         std::fs::read_to_string(folder.join("discovery.json")).unwrap_or_default(),
         status().await
     );
-    // The service fails, and the source keeps what it told before the start.
+    // The service fails, and the source keeps what it reported before the start.
     let kept = within(Duration::from_secs(10), async || {
         let now: serde_json::Value = serde_json::from_str(&status().await).unwrap_or_default();
         let source = &now["sources"]["wan"];
@@ -605,7 +605,7 @@ tasks:
         ["203.0.113.5"],
         "its name keeps its record"
     );
-    // The name nothing has now waits for the discovery's lifetime, and goes then.
+    // The name nothing has now waits for the discovery lifetime, then goes.
     let waits = status().await;
     assert!(waits.contains("\"orphan\""), "{waits}");
     assert_eq!(
@@ -643,7 +643,7 @@ tasks:
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// What a process is, by its status: its uid, its capabilities and whether it may gain more.
+/// A process's identity, from its status: its uid, its capabilities, and whether it may gain more.
 fn status_of(pid: u32) -> BTreeMap<String, String> {
     std::fs::read_to_string(format!("/proc/{pid}/status"))
         .unwrap()
@@ -658,7 +658,7 @@ fn the_program_gives_root_up_at_its_start_and_its_state_folder_alone_becomes_its
     let folder = std::env::temp_dir().join(format!("ipv6ddns-root-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(folder.join("blocklists")).unwrap();
-    // Closed to others, as /etc/ipv6ddns: the user goes through it, and reads nothing there.
+    // Closed to others, like /etc/ipv6ddns: the user can pass through it but read nothing there.
     Command::new("chmod")
         .args(["711", folder.to_str().unwrap()])
         .status()
@@ -673,8 +673,8 @@ fn the_program_gives_root_up_at_its_start_and_its_state_folder_alone_becomes_its
         .args(["600", config.to_str().unwrap()])
         .status()
         .unwrap();
-    // A file of before, which moves into state, and what a user of before could have left in
-    // what moves: a link to a file of root's, and a second name of another.
+    // A file from an older version, which moves into state, and what an older version's user could
+    // have left among the files that move: a link to a root-owned file, and a hard link to another.
     std::fs::write(folder.join("push-wan.json"), r#"{"addresses":{}}"#).unwrap();
     std::os::unix::fs::symlink("/etc/shadow", folder.join("blocklists/link")).unwrap();
     std::fs::hard_link("/etc/passwd", folder.join("blocklists/second")).unwrap();
@@ -689,7 +689,7 @@ fn the_program_gives_root_up_at_its_start_and_its_state_folder_alone_becomes_its
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    // Until it listens: it gave root up before.
+    // Until it listens: it gave up root before that.
     let deadline = std::time::Instant::now() + Duration::from_secs(20);
     while std::net::TcpStream::connect("127.0.0.1:18053").is_err() {
         assert!(std::time::Instant::now() < deadline, "it never listened");
@@ -704,8 +704,8 @@ fn the_program_gives_root_up_at_its_start_and_its_state_folder_alone_becomes_its
     assert_eq!(status["NoNewPrivs"], "1");
     assert_eq!(status["CapAmb"], "0000000000000000");
     assert_eq!(status["CapInh"], "0000000000000000");
-    // CAP_NET_RAW is bit 13 and CAP_NET_BIND_SERVICE bit 10: the second only where the kernel
-    // keeps port 53 from any user.
+    // CAP_NET_RAW is bit 13 and CAP_NET_BIND_SERVICE bit 10; the second only where the kernel
+    // reserves port 53 from ordinary users.
     let unprivileged: u32 =
         std::fs::read_to_string("/proc/sys/net/ipv4/ip_unprivileged_port_start")
             .unwrap()
@@ -730,12 +730,12 @@ fn the_program_gives_root_up_at_its_start_and_its_state_folder_alone_becomes_its
     assert_eq!(owner(&state), (65532, 65533));
     assert_eq!(owner(&state.join("push-wan.json")), (65532, 65533));
     assert!(!folder.join("push-wan.json").exists(), "it moved");
-    // Root's files stay root's, whatever named them, and so does the configuration.
+    // Root's files stay root's, whatever links to them, and so does the configuration.
     assert_eq!(owner(std::path::Path::new("/etc/shadow")).0, 0);
     assert_eq!(owner(std::path::Path::new("/etc/passwd")).0, 0);
     assert_eq!(owner(&config), (0, 0));
 
-    // A state folder that holds the configuration is refused, before anything is its user's.
+    // A state folder that holds the configuration is refused before anything is handed to the user.
     let mut text = std::fs::read_to_string(&config).unwrap();
     text.push_str("state_dir: .\n");
     std::fs::write(&config, text).unwrap();
@@ -749,8 +749,8 @@ fn the_program_gives_root_up_at_its_start_and_its_state_folder_alone_becomes_its
     let _ = std::fs::remove_dir_all(&folder);
 }
 
-/// Starts the program as root with no capability but those its service and its container
-/// start it with, until it serves its web server, and returns what it became.
+/// Starts the program as root with only the capabilities its service and container start it with,
+/// waits until its web server serves, and returns what it became.
 fn start_hardened(config: &std::path::Path, port: u16) -> BTreeMap<String, String> {
     let mut child = Command::new("setpriv")
         .args([
@@ -793,8 +793,8 @@ fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_w
     let config = folder.join("config.yaml");
     let text = "listeners:\n  web:\n    listen:\n      - http://127.0.0.1:18054\nweb:\n  listeners: [web]\nsources:\n  wan:\n    type: push\n    password: s3cret\n";
     std::fs::write(&config, text).unwrap();
-    // A state folder of before, root's and private, with files and a folder in it, as a
-    // container's volume is: root without CAP_DAC_OVERRIDE gives it to its user whole.
+    // An older state folder, root's and private, with files and a folder in it, like a container's
+    // volume: root without CAP_DAC_OVERRIDE hands all of it to the user.
     let state = folder.join("state");
     std::fs::create_dir_all(state.join("blocklists/deeper")).unwrap();
     std::fs::write(state.join("push-wan.json"), r#"{"addresses":{}}"#).unwrap();
@@ -805,8 +805,8 @@ fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_w
             .status()
             .unwrap();
     }
-    // Twice: the second start finds the state folder its user's, mode 700, which root without
-    // CAP_DAC_OVERRIDE can't read.
+    // Twice: the second start finds the state folder already the user's, mode 700, which root
+    // without CAP_DAC_OVERRIDE can't read.
     for _ in 0..2 {
         let status = start_hardened(&config, 18054);
         assert_eq!(status["Uid"], "65532\t65532\t65532\t65532", "{status:?}");
@@ -843,7 +843,7 @@ fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_w
         assert_eq!(output.status.code(), Some(78), "{stderr}");
         assert!(stderr.contains(says), "{stderr}");
     };
-    // A folder of the system, and one others use, with files in it, never become its user's.
+    // A system folder, or a shared one with files in it, is never handed to the user.
     refused(
         &format!("{text}state_dir: /var\n"),
         "a folder of the system",
@@ -858,7 +858,7 @@ fn it_starts_again_without_root_reading_what_it_gave_its_user_and_refuses_what_w
     refused(&format!("{text}state_dir: shared\n"), "is not private");
     use std::os::unix::fs::MetadataExt;
     assert_eq!(std::fs::metadata(shared.join("theirs")).unwrap().uid(), 0);
-    // Nor is a file root reads at the start in the folder its user owns.
+    // Nor is a file root reads at start allowed in the folder the user owns.
     std::fs::write(folder.join("state/token"), "s3cret").unwrap();
     refused(
         &text.replace("password: s3cret", "password: ${file:state/token}"),
@@ -894,7 +894,7 @@ fn a_start_that_cant_give_root_up_moves_nothing_of_before() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(78), "{stderr}");
     assert!(stderr.contains("CAP_NET_RAW"), "{stderr}");
-    // What a start of 0.34 reads is where it was, and there is no state folder.
+    // What 0.34 read at start is still where it was, and there is no state folder.
     assert!(folder.join("push-wan.json").exists(), "it moved");
     assert!(!folder.join("state").exists(), "the state folder was made");
     let _ = std::fs::remove_dir_all(&folder);

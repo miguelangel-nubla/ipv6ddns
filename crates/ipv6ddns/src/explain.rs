@@ -1,11 +1,10 @@
-//! `--explain`: why the tasks of a configuration take or leave each address of a host.
+//! `--explain`: why a configuration's tasks take or leave each address of a host.
 //!
-//! The configuration is the one read, as it is on the disk now, which may be one not yet
-//! running. The hosts are those the running ipv6ddns knows: it is asked for its
-//! `/status.json`, at the first entry of its web server's listeners that answers, and the hosts
-//! are made again from it, with how each address was seen. Each filter of each task is then
-//! tried on each address by [`crate::desired::verdict`], the test the records are made by, and
-//! the names are those [`crate::desired::traced`] gives.
+//! The configuration is the one on disk now, which may not be running yet. The hosts are those the
+//! running ipv6ddns knows: its `/status.json` is fetched from the first of its web server's
+//! listener entries that answers, and the hosts are rebuilt from it, with how each address was
+//! seen. Each filter of each task is then tried on each address with [`crate::desired::verdict`],
+//! the same test the records are made by, and the names are those [`crate::desired::traced`] gives.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -24,12 +23,12 @@ use tokio::time::Instant;
 
 use crate::desired::{self, Given};
 
-/// How long the running ipv6ddns is waited for, at each address.
+/// How long to wait for the running ipv6ddns, at each address.
 const WAIT: Duration = Duration::from_secs(5);
 
-/// The addresses of `/status.json` of the configuration's web server, in the order its
-/// listeners' entries are written: one listening on every address is asked on the loopback, and
-/// one of a network at the machine's addresses in it, as it binds them.
+/// The `/status.json` URLs of the configuration's web server, in the order its listener entries are
+/// written. An entry on every address is asked on the loopback, and a network entry at the
+/// machine's addresses in it, as the server binds them.
 pub fn urls(config: &Config) -> Vec<String> {
     let Some(web) = &config.web else {
         return Vec::new();
@@ -76,7 +75,7 @@ pub fn urls(config: &Config) -> Vec<String> {
     urls
 }
 
-/// Asks the running ipv6ddns for its `/status.json`: at the first of [`urls`] that answers.
+/// Fetches `/status.json` from the running ipv6ddns, at the first of [`urls`] that answers.
 pub async fn fetch(config: &Config) -> Result<Value, String> {
     let urls = urls(config);
     if urls.is_empty() && config.web.is_some() {
@@ -86,8 +85,8 @@ pub async fn fetch(config: &Config) -> Result<Value, String> {
         return Err("the configuration has no web server to ask the running ipv6ddns at: --explain reads its hosts from /status.json, so write the web: block, with a listener of an http:// entry".to_string());
     }
     let _ = rustls::crypto::ring::default_provider().install_default();
-    // Its own certificate is of a name, and it is asked at an address: what is read is the
-    // report, and nothing is sent.
+    // Its certificate is for a name and we connect to an address. That is acceptable here: we only
+    // read the report and send nothing.
     let client = reqwest::Client::builder()
         .timeout(WAIT)
         .no_proxy()
@@ -111,8 +110,8 @@ pub async fn fetch(config: &Config) -> Result<Value, String> {
     ))
 }
 
-/// How an address was seen, as `/status.json` says it: `ndp:answered on eth0`, `reported by
-/// router from leases on bridge`, or `own on eth0`. A plugin's type is the configuration's.
+/// How an address was seen, as `/status.json` puts it: `ndp:answered on eth0`, `reported by router
+/// from leases on bridge`, or `own on eth0`. A plugin's type is the configuration's.
 fn origin(text: &str, config: &Config) -> Option<Origin> {
     if let Some(on) = text.strip_prefix("own on ") {
         return Some(Origin::Own {
@@ -166,8 +165,8 @@ fn origin(text: &str, config: &Config) -> Option<Origin> {
     })
 }
 
-/// The hosts and what the sources give, made again of a `/status.json`: what a filter tests,
-/// with no time but now.
+/// The hosts and what the sources give, rebuilt from a `/status.json`: what a filter tests, as of
+/// now.
 pub fn read(status: &Value, config: &Config) -> Result<(Snapshot, Given), String> {
     let wrong = |what: &str| {
         format!("the running ipv6ddns's /status.json is not as this one reads it: {what}")
@@ -285,7 +284,7 @@ pub fn read(status: &Value, config: &Config) -> Result<(Snapshot, Given), String
             given.prefixes.insert(name.clone(), prefix);
         }
     }
-    // The networks, with who told of each: what a filter's prefix plugin is told by.
+    // The networks, with who announced each: what a filter's prefix plugin is tested against.
     let mut prefixes = BTreeMap::new();
     for network in status["networks"].as_array().into_iter().flatten() {
         let Some(of) = network["network"].as_str().and_then(|text| {
@@ -348,7 +347,7 @@ pub fn read(status: &Value, config: &Config) -> Result<(Snapshot, Given), String
     ))
 }
 
-/// What each filter of each task says of each address of the hosts the query is: a MAC, an
+/// What each filter of each task says about each address of the hosts matching the query: a MAC, an
 /// address, one of a host's names, or a name a task gives it.
 pub fn explain(
     config: &Config,
@@ -457,8 +456,8 @@ pub fn explain(
     Ok(out)
 }
 
-/// `--explain`: asks the running ipv6ddns for its hosts, and says what the configuration's
-/// tasks make of those the query is.
+/// `--explain`: fetches the hosts from the running ipv6ddns, and says what the configuration's
+/// tasks make of those matching the query.
 pub async fn run(config: &Config, query: &str) -> Result<String, String> {
     let status = fetch(config).await?;
     let (snapshot, given) = read(&status, config)?;
@@ -547,7 +546,7 @@ tasks:
                 .replace("http://[::]:9090", "http://198.51.100.0/24:9090");
             config::load(&text, &Sources::none()).unwrap()
         };
-        // The loopback is this machine's on every system that has one.
+        // On every system that has a loopback, it reaches this machine.
         let loopback = crate::listen::machine()
             .iter()
             .any(|local| local.ip == IpAddr::from([127, 0, 0, 1]));
@@ -587,7 +586,7 @@ tasks:
             .iter()
             .map(ToString::to_string)
             .collect();
-        // What it reads and advertises, and what is heard from a MAC it read: not the tunnel's.
+        // What it reads and advertises, and what is heard from a MAC it read, but not the tunnel's.
         assert_eq!(of, ["2001:db8:b::/64", "2001:db8:d::/64"]);
         assert!(snapshot.networks_of("other").is_empty());
     }
@@ -683,7 +682,7 @@ tasks:
             fe80::55      leaves: it is link_local, which type doesn't ask for
 "
         );
-        // By its MAC, an address, or the name a task gives it, the same host.
+        // The same host, by its MAC, an address, or the name a task gives it.
         for query in ["00:11:22:33:44:55", "fd00::55", "nas.lan", "MacMini.local"] {
             assert_eq!(
                 explain(&config, &snapshot, &given, query).unwrap(),

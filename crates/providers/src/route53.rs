@@ -1,5 +1,5 @@
-//! Amazon Route 53, by its API, with the keys of a user: each request signed as AWS signs.
-//! The zone is told by its identifier, and its name is asked of Route 53.
+//! Amazon Route 53, through its API, with a user's access keys; each request is signed with AWS
+//! Signature Version 4. The zone is given by its ID, and its name is read from Route 53.
 
 use std::collections::BTreeSet;
 use std::time::SystemTime;
@@ -55,26 +55,27 @@ pub struct Route53 {
     http: Http,
 }
 
-/// A set of records, as Route 53 lists it.
+/// A record set, as Route 53 lists it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct RecordSet {
     name: String,
     kind: String,
     ttl: u64,
     values: Vec<String>,
-    /// Set, of one of several sets of a name that Route 53 chooses among, as weighted ones.
+    /// Set on one of several record sets of a name that Route 53 chooses between, such as weighted
+    /// ones.
     chosen_by: bool,
-    /// Set, of an alias, which has no TTL and no values of its own.
+    /// Set on an alias, which has no TTL or values of its own.
     alias: bool,
 }
 
-/// The text of each element of a document, with the names of the elements it is in.
+/// The text of each element of an XML document, with the names of its enclosing elements.
 fn texts(document: &str) -> Vec<(Vec<String>, String)> {
     let mut reader = Reader::from_str(document);
     let mut path: Vec<String> = Vec::new();
     let mut found: Vec<(Vec<String>, String)> = Vec::new();
-    // Set right after a text or a reference, which the next one continues: the rest of a
-    // value that a reference to a character cut in two, not another element's text.
+    // Set right after text or an entity reference that the next one continues: the rest of a value
+    // split by a character reference, not another element's text.
     let mut joins = false;
     while let Ok(event) = reader.read_event() {
         match event {
@@ -98,7 +99,7 @@ fn texts(document: &str) -> Vec<(Vec<String>, String)> {
                 joins = true;
             }
             Event::GeneralRef(reference) => {
-                // What a text escapes, as the quotes of a TXT record's value.
+                // Text that is escaped, such as the quotes in a TXT record's value.
                 let name: &str = &reference;
                 let c = match name {
                     "quot" => "\"",
@@ -121,14 +122,14 @@ fn texts(document: &str) -> Vec<(Vec<String>, String)> {
     found
 }
 
-/// The sets of records of a list.
+/// The record sets of a list.
 fn record_sets(document: &str) -> Vec<RecordSet> {
     let mut sets: Vec<RecordSet> = Vec::new();
     for (path, text) in texts(document) {
         let Some(at) = path.iter().position(|part| part == "ResourceRecordSet") else {
             continue;
         };
-        // A new set starts at the name of one.
+        // A new set starts at a name.
         let field = path[at + 1..].join("/");
         if field == "Name" || sets.is_empty() {
             sets.push(RecordSet::default());
@@ -147,8 +148,8 @@ fn record_sets(document: &str) -> Vec<RecordSet> {
     sets
 }
 
-/// A name as Route 53 writes one, in the form it is compared in: in small letters, without
-/// the dot at its end, and with the star it writes as `\052`.
+/// A name as Route 53 writes it, in the form used for comparison: lower case, without the trailing
+/// dot, and with `*` written as `\052`.
 fn plain(name: &str) -> String {
     name.trim_end_matches('.')
         .replace("\\052", "*")
@@ -161,7 +162,7 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// A change of a batch: the set as it is to be, or as it is, to delete it.
+/// A change in a batch: the set as it should be, or as it is, to delete it.
 fn change(action: &str, name: &str, kind: &str, ttl: u64, values: &[String]) -> String {
     let records: String = values
         .iter()
@@ -178,8 +179,8 @@ fn change(action: &str, name: &str, kind: &str, ttl: u64, values: &[String]) -> 
     )
 }
 
-/// Where Route 53's API is for an account of `region`, and the region its requests are signed
-/// for: China and GovCloud have their own, and every other region has the global one.
+/// Where Route 53's API is for an account in `region`, and the region requests are signed for.
+/// China and GovCloud have their own; every other region uses the global one.
 fn partition(region: Option<&str>) -> Result<(&'static str, &'static str), String> {
     let Some(region) = region.map(str::trim) else {
         return Ok(("https://route53.amazonaws.com", "us-east-1"));
@@ -226,8 +227,7 @@ impl Route53 {
         })
     }
 
-    /// The sets of records of the name of that type: one, or none, but of one Route 53
-    /// chooses among.
+    /// The name's record sets of that type: one or none, except for sets Route 53 chooses between.
     async fn sets(&self, name: &Fqdn, kind: &str) -> Result<Vec<RecordSet>, Error> {
         let query = [
             ("name", name.with_dot()),
@@ -235,14 +235,14 @@ impl Route53 {
             ("maxitems", "10".to_string()),
         ];
         let listed = self.call(Method::GET, "/rrset", &query, None).await?;
-        // The list starts at the name asked, and goes on to those after it.
+        // The list starts at the requested name and continues with the names after it.
         Ok(record_sets(&String::from_utf8_lossy(&listed.body))
             .into_iter()
             .filter(|set| plain(&set.name) == name.as_str() && set.kind == kind)
             .collect())
     }
 
-    /// Asks the API about the hosted zone: `path` is what follows the zone in the URL.
+    /// Calls the API about the hosted zone, where `path` follows the zone in the URL.
     async fn call(
         &self,
         method: Method,
@@ -329,7 +329,7 @@ impl Route53 {
             _ => "",
         };
         let mut error = answer.refused(&format!("{code}: {message}{hint}"));
-        // Asked too often, or while a change of the zone before this one is not done.
+        // Rate-limited, or a previous change to the zone is still in progress.
         if ["Throttling", "PriorRequestNotComplete"].contains(&code.as_str())
             && error.retry_after.is_none()
         {
@@ -341,9 +341,9 @@ impl Route53 {
 
 #[async_trait]
 impl Provider for Route53 {
-    /// Asked each time: the zone's name is read once at the start, and the names are of it. A
-    /// hosted zone's name doesn't change, so an update doesn't ask it again: it writes by the
-    /// identifier, and a zone deleted is an error of that.
+    /// Returned each time: the zone's name is read once at start, and the names are under it. A
+    /// hosted zone's name doesn't change, so updates don't fetch it again: they write by ID, and a
+    /// deleted zone shows up as an error there.
     async fn zone(&self) -> Result<Fqdn, Error> {
         let id = self.settings.hosted_zone_id.trim();
         let answer = self
@@ -391,11 +391,12 @@ impl Provider for Route53 {
             }
             let before = changes.len();
             match current {
-                // An alias is a user's, as ipv6ddns writes none, and Route 53 deletes one only
-                // as it is, by its target: it is left. Values wanted of its type replace it.
+                // An alias belongs to a user, since ipv6ddns writes none, and Route 53 deletes one
+                // only as it is, by its target, so it's left alone. Wanted values of its type
+                // replace it.
                 Some(current) if wanted.is_empty() && current.alias => {}
                 Some(current) if wanted.is_empty() => {
-                    // A set is deleted as it is, value for value.
+                    // A set is deleted exactly as it is, value for value.
                     changes.push_str(&change(
                         "DELETE",
                         &owner,
@@ -427,15 +428,15 @@ impl Provider for Route53 {
         if changes.is_empty() {
             return Ok(());
         }
-        // One batch: Route 53 takes all of it, or none.
+        // One batch: Route 53 applies all of it, or none.
         let batch = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ChangeResourceRecordSetsRequest xmlns=\"https://route53.amazonaws.com/doc/{VERSION}/\"><ChangeBatch><Changes>{changes}</Changes></ChangeBatch></ChangeResourceRecordSetsRequest>"
         );
         self.call(Method::POST, "/rrset", &[], Some(batch))
             .await
             .map_err(|e| e.while_doing(format_args!("writing the records of {name}")))?;
-        // What was changed is read back. The API lists a change as soon as it took it: PENDING
-        // is of its name servers, which have it within a minute.
+        // The changes are read back. The API lists a change as soon as it accepts it: PENDING
+        // refers to its name servers, which get it within a minute.
         for (kind, wanted) in changed {
             let sets = self.sets(name, kind).await.map_err(|e| {
                 e.while_doing(format_args!(
@@ -500,12 +501,12 @@ mod tests {
             match (request.method.as_str(), request.path.as_str()) {
                 ("GET", "/2013-04-01/hostedzone/Z123") => xml(200, "<GetHostedZoneResponse><HostedZone><Id>/hostedzone/Z123</Id><Name>Example.com.</Name></HostedZone></GetHostedZoneResponse>".into()),
                 ("GET", "/2013-04-01/hostedzone/Z123/rrset") => {
-                    // From the name asked on, as Route 53 lists: the names after it too.
+                    // From the requested name on, as Route 53 lists: later names too.
                     let from = (request.query["name"].clone(), request.query["type"].clone());
                     let listed: String = sets
                         .range(from..)
                         .map(|((name, kind), (ttl, values))| {
-                            // An alias, written in the test as the one value ALIAS.
+                            // An alias, written in the test as the single value ALIAS.
                             if values == &["ALIAS"] {
                                 return format!("<ResourceRecordSet><Name>{name}</Name><Type>{kind}</Type><AliasTarget><HostedZoneId>Z2FDTNDATAQYW2</HostedZoneId><DNSName>lb.example.net.</DNSName><EvaluateTargetHealth>false</EvaluateTargetHealth></AliasTarget></ResourceRecordSet>");
                             }
@@ -618,7 +619,7 @@ mod tests {
         );
         assert_eq!(*batches.lock().unwrap(), 1, "both types in one batch");
 
-        // The same writes nothing, and none of a type deletes its set as it is.
+        // The same update writes nothing, and an empty set deletes that type's set as it is.
         route53
             .set(&name, &addresses(&["2001:db8::1", "192.0.2.1"]))
             .await
@@ -627,7 +628,7 @@ mod tests {
         route53.set(&name, &addresses(&[])).await.unwrap();
         assert_eq!(stored(&sets).len(), 1);
 
-        // A wildcard, which Route 53 writes in its own way, and a text in quotes.
+        // A wildcard, which Route 53 writes its own way, and a quoted text.
         let star: Fqdn = "*.nas.example.com".parse().unwrap();
         route53
             .set(&star, &addresses(&["2001:db8::2"]))
@@ -659,7 +660,7 @@ mod tests {
             .unwrap();
         assert_eq!(stored(&sets).len(), 2);
 
-        // Removing what isn't there succeeds, and sends nothing.
+        // Removing what isn't there succeeds and sends nothing.
         let batches_before = *batches.lock().unwrap();
         route53
             .set(&challenge, &Values::Text(Default::default()))

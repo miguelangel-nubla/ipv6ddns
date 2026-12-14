@@ -1,6 +1,5 @@
-//! A router's own addresses: each at the MAC of its interface, as a neighbor of the router sees
-//! it, or at a virtual MAC that the configuration gives an interface that has none, as WireGuard
-//! and PPPoE.
+//! A router's own addresses: each at its interface's MAC, as the router's neighbors see it, or at a
+//! virtual MAC the configuration gives an interface that has none, such as WireGuard or PPPoE.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
@@ -26,7 +25,7 @@ pub struct OwnAddresses {
 }
 
 impl OwnAddresses {
-    /// What the types can't say: said at its key, under `own_addresses`.
+    /// What the types can't express: reported at its key, under `own_addresses`.
     pub fn check(&self) -> Result<(), String> {
         let mut seen: BTreeMap<Mac, &str> = BTreeMap::new();
         for (interface, text) in &self.virtual_macs {
@@ -62,34 +61,34 @@ impl OwnAddresses {
     }
 }
 
-/// An address the router has, as it lists it: on an interface, with the interface's MAC when it
-/// has one. The readers leave out what the router doesn't use: an address it marks invalid or
-/// disabled, or one still being checked for a duplicate, and the loopback's.
+/// An address the router lists: on an interface, with the interface's MAC when it has one. The
+/// readers leave out what the router doesn't use: addresses marked invalid or disabled, ones still
+/// in duplicate detection, and the loopback's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Listed {
     pub interface: String,
     pub mac: Option<Mac>,
     pub ip: IpAddr,
-    /// How many of its bits are its network's, when the router tells.
+    /// How many of its bits are the network's, when the router says.
     pub prefix_len: Option<u8>,
-    /// Whether the router advertises its network to the link, when it tells.
+    /// Whether the router advertises its network on the link, when it says.
     pub advertised: Option<bool>,
 }
 
-/// What the router's own addresses tell.
+/// What the router's own addresses give.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Assigned {
     /// The addresses at their MACs.
     pub addresses: Vec<Neighbor>,
-    /// The IPv6 networks of the router's interfaces, each once an interface: of every
-    /// interface, one without a MAC too, whose addresses are left out.
+    /// The IPv6 networks of the router's interfaces, each once per interface: of every interface,
+    /// including one without a MAC, whose addresses are left out.
     pub networks: Vec<discovery::Listed>,
-    /// What could not be told: an interface without a MAC or a virtual one, whose addresses
-    /// are left out, or one given a virtual MAC that has its own, whose own is used.
+    /// What couldn't be determined: an interface with neither a MAC nor a virtual one, whose
+    /// addresses are left out, or one given a virtual MAC that has its own, which is used instead.
     pub notes: Vec<String>,
 }
 
-/// The addresses at their MACs, the networks they are in, and what could not be told.
+/// The addresses at their MACs, the networks they are in, and what couldn't be determined.
 pub fn assign(listed: Vec<Listed>, settings: &OwnAddresses) -> Assigned {
     let mut addresses = Vec::new();
     let mut networks: Vec<discovery::Listed> = Vec::new();
@@ -114,7 +113,7 @@ pub fn assign(listed: Vec<Listed>, settings: &OwnAddresses) -> Assigned {
                 .iter_mut()
                 .find(|n| n.network == network && *n.interface == *interface)
             {
-                // Of two addresses in one network, one advertised says it is.
+                // Of two addresses in one network, if one is advertised, the network is.
                 Some(before) => before.advertised = before.advertised.max(advertised),
                 None => networks.push(discovery::Listed {
                     network,
@@ -224,10 +223,10 @@ mod tests {
                 of("lan", lan, "2001:db8:1::1", Some(64), Some(false)),
                 of("lan", lan, "2001:db8:1::2", Some(64), Some(true)),
                 of("lan", lan, "192.168.1.1", Some(24), None),
-                // No network: an address alone, and one whose length is not told.
+                // No network: a bare address, and one whose length isn't given.
                 of("lan", lan, "2001:db8:2::1", Some(128), None),
                 of("lan", lan, "2001:db8:3::1", None, None),
-                // An interface with no MAC: its network is told, where its address is not.
+                // An interface with no MAC: its network is reported, but not its address.
                 of("wg0", None, "fd00:9::1", Some(64), None),
                 of("wg1", None, "fd00:a::1", Some(64), None),
             ],

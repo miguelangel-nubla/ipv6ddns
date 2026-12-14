@@ -1,5 +1,5 @@
-//! The names of the hosts: whom to ask for its name, by which protocol and when, and what
-//! each protocol's answer says. The table of hosts decides whose a name is: see [`Whose`].
+//! Host names: which host to ask for its name, with which protocol and when, and what each
+//! protocol's answer means. The host table decides whose a name is: see [`Whose`].
 //!
 //! [`Whose`]: crate::Whose
 
@@ -21,32 +21,30 @@ use tokio::time::Instant;
 use crate::Mac;
 use crate::model::{Host, Interface, Name, NameOrigin, Protocol, Snapshot};
 
-/// The protocols a host is asked its name by, in the order they are tried. LLMNR is the last:
-/// every host of the link hears its question, and any of them can answer it.
+/// The protocols a host is asked for its name with, in the order tried. LLMNR is last: every host
+/// on the link hears its question, and any of them can answer it.
 const ORDER: [Protocol; 4] = [
     Protocol::Mdns,
     Protocol::Dns,
     Protocol::Netbios,
     Protocol::Llmnr,
 ];
-/// The time a protocol has to answer before the next is tried.
+/// How long a protocol has to answer before the next is tried.
 const STEP: Duration = Duration::from_secs(2);
-/// How many questions are asked in a second, at most, of all hosts together: the documents
-/// asked for again count among them.
+/// The most questions per second, across all hosts, including description documents fetched again.
 pub const EACH_SECOND: u32 = 10;
-/// How many times longer a host waits to be asked by a protocol again, for each round it
-/// didn't answer that protocol past the first.
+/// How many times longer a host waits before a protocol asks it again, for each unanswered round
+/// past the first.
 const BACKOFF: u32 = 4;
-/// The longest a host waits to be asked by a protocol again: or `rediscover`, when that is
-/// longer.
+/// The longest a host waits before a protocol asks it again, or `rediscover` if that is longer.
 const LONGEST: Duration = Duration::from_secs(6 * 3600);
-/// How many rounds a protocol is asked on a link where nobody ever answered it, before it is
-/// asked there only every [`LONGEST`].
+/// How many rounds a protocol is tried on a link where nobody has ever answered it, before it is
+/// tried there only every [`LONGEST`].
 const SILENT_ROUNDS: u32 = 3;
-/// How many documents that told a device's name are kept, to ask for again.
+/// How many name-giving description documents are kept, to fetch again.
 const DOCUMENTS_MOST: usize = 1024;
 
-/// A question for the name of the host that has an address.
+/// A question for the name of the host with an address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
     pub protocol: Protocol,
@@ -55,58 +53,56 @@ pub struct Question {
     pub on: Option<Interface>,
 }
 
-/// Where a host is in being asked.
+/// A host's progress through the questions.
 #[derive(Debug)]
 struct Round {
     /// The protocol tried next, in [`ORDER`].
     step: usize,
-    /// How many rounds were asked: each asks another address of the host.
+    /// How many rounds were asked: each round asks about another of the host's addresses.
     turn: usize,
     next: Instant,
 }
 
-/// How a host answered a protocol: kept while the host is, and named or not.
+/// How a host answered a protocol: kept as long as the host is, whether or not it gave a name.
 #[derive(Debug, Default, Clone, Copy)]
 struct Try {
-    /// When it was last asked by the protocol.
+    /// When the protocol last asked it.
     asked: Option<Instant>,
-    /// How many times in a row it was asked and did not answer.
+    /// How many times in a row it was asked and didn't answer.
     misses: u32,
 }
 
-/// How a host answered each protocol, of the addresses it had.
+/// How a host answered each protocol, given the addresses it had.
 #[derive(Debug)]
 struct Tries {
-    /// The addresses of the host, which, when they change, make a host that never answered be
-    /// asked as a new one.
+    /// The host's addresses. When they change, a host that never answered is asked as if new.
     addresses: Vec<IpAddr>,
     protocols: [Try; ORDER.len()],
 }
 
-/// A device's document that told its name, asked for again before that name expires: a device
-/// that answers a search once is not searched for its name again.
+/// A device's description document that gave its name, fetched again before that name expires: a
+/// device that answers a search once is not searched for again.
 #[derive(Debug)]
 struct Document {
     fetch: upnp::Fetch,
-    /// When it may be asked for next.
+    /// When it may be fetched next.
     next: Instant,
 }
 
 /// Which host is asked for its name, and when.
 ///
-/// A host is asked while it has no name that stays for a while yet: by each protocol in turn,
-/// until one tells, and again a `rediscover` later. A name stays while more than half its
-/// lifetime is left, or more than three `rediscover`s when that is shorter, and a host with a
-/// name is asked again at most a third of its lifetime later: so a host that keeps its name only
-/// by being asked is asked twice before it expires, and one answer lost doesn't lose it. This
-/// machine itself is never asked.
+/// A host is asked while it has no name that will last a while yet: by each protocol in turn, until
+/// one answers, and again a `rediscover` later. A name lasts while more than half its lifetime is
+/// left, or more than three `rediscover`s if that is shorter, and a host with a name is asked again
+/// at most a third of its lifetime later. So a host that only keeps its name by being asked is
+/// asked twice before it expires, and one lost answer doesn't lose it. This machine is never asked.
 ///
-/// A host that doesn't answer a protocol is asked by it less often: after a round it didn't
-/// answer, it waits [`BACKOFF`] times longer for each further round, up to [`LONGEST`], until it
-/// answers or its addresses change. A protocol nobody on a link ever answered, after
-/// [`SILENT_ROUNDS`] rounds, is asked there of each host once every [`LONGEST`].
+/// A host that doesn't answer a protocol is asked by it less often: after an unanswered round, it
+/// waits [`BACKOFF`] times longer for each further round, up to [`LONGEST`], until it answers or
+/// its addresses change. A protocol nobody on a link has ever answered is, after [`SILENT_ROUNDS`]
+/// rounds, asked of each host there once every [`LONGEST`].
 ///
-/// The document that told a device's name is asked for again so too.
+/// The document that gave a device's name is fetched again on the same schedule.
 #[derive(Debug)]
 pub struct Plan {
     rediscover: Duration,
@@ -114,13 +110,13 @@ pub struct Plan {
     lifetime: Duration,
     /// Whether there are DNS servers to ask.
     dns: bool,
-    /// Whether IPv4 addresses are asked about.
+    /// Whether to ask about IPv4 addresses.
     ipv4: bool,
     rounds: HashMap<Mac, Round>,
     tries: HashMap<Mac, Tries>,
-    /// The protocols someone answered on a link, or, of reverse DNS, a server: ever.
+    /// The protocols anyone has ever answered on each link, or, for reverse DNS, the servers.
     answered: HashSet<(Protocol, Option<Interface>)>,
-    /// When each protocol was first asked on a link, or of the servers.
+    /// When each protocol was first asked on each link, or of the servers.
     first_asked: HashMap<(Protocol, Option<Interface>), Instant>,
     /// The generation of the snapshot the answers were last read from.
     read: Option<u64>,
@@ -160,8 +156,8 @@ impl Plan {
         }
     }
 
-    /// How long the name lasts after it was said: as the claim that keeps it longest told, or
-    /// the lifetime of names.
+    /// How long the name lasts after it was said: as long as the longest-lived claim says, or the
+    /// name lifetime.
     fn lasts(&self, name: &Name) -> Duration {
         name.said
             .iter()
@@ -171,14 +167,14 @@ impl Plan {
             })
     }
 
-    /// Whether the name stays for a while yet, and is not asked for.
+    /// Whether the name will last a while yet, so it isn't asked for.
     fn stays(&self, name: &Name, now: Instant) -> bool {
         name.expires.saturating_duration_since(now)
             > (self.rediscover * 3).min(self.lasts(name) / 2)
     }
 
-    /// How long after it was asked a host is asked again: sooner, of one with a name that
-    /// lasts `lasts`, so that it is asked twice before it expires.
+    /// How long after being asked a host is asked again: sooner for one with a name that lasts
+    /// `lasts`, so it is asked twice before the name expires.
     fn again(&self, lasts: Option<Duration>) -> Duration {
         match lasts {
             Some(lasts) => self.rediscover.min(lasts / 3),
@@ -186,7 +182,7 @@ impl Plan {
         }
     }
 
-    /// Reads, of a snapshot it has not read, which protocols were answered on which links.
+    /// Reads which protocols were answered on which links, from a snapshot not read yet.
     fn read_answers(&mut self, snapshot: &Snapshot) {
         if self.read == Some(snapshot.generation) {
             return;
@@ -229,7 +225,7 @@ impl Plan {
                 due.push((round.next, *mac));
             }
         }
-        // Who waited the longest first: a host never asked is before one asked again.
+        // Longest-waiting first: a host never asked comes before one asked again.
         due.sort();
         let mut questions = Vec::new();
         for (_, mac) in due {
@@ -265,8 +261,8 @@ impl Plan {
             let Some(round) = self.rounds.get_mut(&mac) else {
                 continue;
             };
-            // The next protocol that has an address of the host to ask about, and is not
-            // waited for.
+            // The next protocol that has an address of the host to ask about, and isn't backing
+            // off.
             let mut question = None;
             while question.is_none() && round.step < ORDER.len() {
                 let step = round.step;
@@ -307,7 +303,7 @@ impl Plan {
         questions
     }
 
-    /// When there is something to ask next, as far as the hosts stay as they are.
+    /// When there is something to ask next, if the hosts stay as they are.
     pub fn next(&self) -> Option<Instant> {
         let next = self.rounds.values().map(|round| round.next).min()?;
         Some(if self.allowance == 0 {
@@ -317,8 +313,8 @@ impl Plan {
         })
     }
 
-    /// Keeps the document that told its device's name, to ask for it again before the name
-    /// expires: not before a third of its lifetime, as it stays longer.
+    /// Keeps the document that gave its device's name, to fetch it again before the name expires:
+    /// not before a third of its lifetime, since it lasts longer.
     pub fn told(&mut self, fetch: upnp::Fetch, now: Instant) {
         let key = (fetch.protocol, fetch.index, fetch.from);
         if self.documents.len() >= DOCUMENTS_MOST && !self.documents.contains_key(&key) {
@@ -328,9 +324,9 @@ impl Plan {
         self.documents.insert(key, Document { fetch, next });
     }
 
-    /// The documents to ask for again now, `most` at most: each of a device whose name, as its
-    /// document told it, no longer stays. One whose name is gone, or whose device is, is
-    /// forgotten: a search finds it again.
+    /// The documents to fetch again now, at most `most`: each for a device whose name, as its
+    /// document gave it, is no longer fresh. One whose name or device is gone is forgotten: a
+    /// search finds it again.
     pub fn documents(
         &mut self,
         snapshot: &Snapshot,
@@ -385,8 +381,8 @@ impl Plan {
     }
 }
 
-/// Whether the host waits yet to be asked by the protocol, or else is asked now: counts whether
-/// it answered when it was last asked, as a name it said by the protocol since.
+/// Whether the host should still wait before the protocol asks it, or be asked now. Counts whether
+/// it answered last time, by whether it said a name over that protocol since.
 fn waits(
     tried: &mut Try,
     host: &Host,
@@ -414,12 +410,12 @@ fn waits(
     } else if misses <= 1 {
         Duration::ZERO
     } else {
-        // Saturating, then capped: no count of misses overflows.
+        // Saturating, then capped: the miss count never overflows.
         rediscover
             .saturating_mul(BACKOFF.saturating_pow(misses - 1))
             .min(longest)
     };
-    // A round comes a little after the last, as its protocols are asked in turn.
+    // A round comes a little after the previous one, as its protocols are asked in turn.
     let early = STEP * ORDER.len() as u32;
     if now.saturating_duration_since(asked) + early < wait {
         return true;
@@ -429,20 +425,21 @@ fn waits(
     false
 }
 
-/// The question of a protocol for a host, if it has an address the protocol asks about.
+/// A protocol's question for a host, if the host has an address the protocol asks about.
 fn ask(host: &Host, protocol: Protocol, turn: usize, dns: bool, ipv4: bool) -> Option<Question> {
     {
         if protocol == Protocol::Dns && !dns {
             return None;
         }
-        // IPv4 first, and the link-local ones last: a host may answer for those of none.
+        // IPv4 first, link-local last: a host may answer for none of those.
         let mut addresses: Vec<(u8, IpAddr, Option<Interface>)> = host
             .addresses
             .values()
             .filter_map(|address| {
                 let on = address.interfaces().into_iter().next();
                 let rank = match address.ip {
-                    // A server is asked of any address: without IPv4 discovery, the link is not.
+                    // A server can be asked about any address; without IPv4 discovery, the link
+                    // can't.
                     IpAddr::V4(_) if !ipv4 && protocol != Protocol::Dns => return None,
                     IpAddr::V4(_) => 0,
                     IpAddr::V6(v6) if v6.is_unicast_link_local() => 2,
@@ -536,7 +533,7 @@ mod tests {
         })
     }
 
-    /// A host without a name, of one of thousands.
+    /// A host without a name, one of thousands.
     fn host_of(n: u16, addresses: &[&str]) -> Arc<Host> {
         let [high, low] = n.to_be_bytes();
         let mut one = Host::clone(&host(0, addresses, false, None));
@@ -562,12 +559,12 @@ mod tests {
     const REDISCOVER: Duration = Duration::from_secs(1200);
     const LIFETIME: Duration = Duration::from_secs(3600);
 
-    /// The host with a name that the origin said last at `said`, for the lifetime.
+    /// The host with a name the origin last said at `said`, for the name lifetime.
     fn named_by(addresses: &[&str], origin: NameOrigin, said: Instant) -> Arc<Host> {
         named_for(addresses, origin, said, LIFETIME)
     }
 
-    /// The same, for as long as `lasts`.
+    /// The same, lasting `lasts`.
     fn named_for(
         addresses: &[&str],
         origin: NameOrigin,
@@ -593,8 +590,8 @@ mod tests {
         Arc::new(one)
     }
 
-    /// Lets the time pass a second at a time until `until`, and returns when each question was
-    /// asked, from `began`, and what `answer` said of it: the host is said again when it does.
+    /// Advances time a second at a time until `until`, and returns when each question was asked,
+    /// relative to `began`, and what `answer` returned: the host's name is said again when it does.
     async fn ask_until(
         plan: &mut Plan,
         hosts: &mut Snapshot,
@@ -628,8 +625,8 @@ mod tests {
         };
         let mut hosts = snapshot(vec![named_by(&["2001:db8::9"], mdns, began)]);
         let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
-        // It never answers: two rounds before the name expires, at a half and at five sixths of
-        // its lifetime.
+        // It never answers: two rounds before the name expires, at half and at five sixths of its
+        // lifetime.
         let asked = ask_until(&mut plan, &mut hosts, began, LIFETIME, |_| false).await;
         assert_eq!(
             asked,
@@ -640,8 +637,8 @@ mod tests {
                 (3004, "llmnr".into())
             ]
         );
-        // The same with a rediscover as long as the lifetime: the second round comes a third of
-        // the lifetime after the first, still in time.
+        // The same with a rediscover as long as the lifetime: the second round comes a third of the
+        // lifetime after the first, still in time.
         let began = Instant::now();
         let mdns = NameOrigin::Protocol {
             protocol: Protocol::Mdns,
@@ -660,7 +657,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_name_said_for_less_than_the_lifetime_is_asked_for_before_it_expires() {
-        // As an mDNS record's own lifetime, of two minutes.
+        // Like an mDNS record's own lifetime, two minutes.
         let began = Instant::now();
         let mdns = NameOrigin::Protocol {
             protocol: Protocol::Mdns,
@@ -691,7 +688,7 @@ mod tests {
         };
         let mut hosts = snapshot(vec![named_by(&["2001:db8::9"], mdns, began)]);
         let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
-        // The first round goes unanswered, and the second's first question is answered.
+        // The first round goes unanswered, and the first question of the second is answered.
         let asked = ask_until(&mut plan, &mut hosts, began, LIFETIME * 2, |n| n == 3).await;
         assert_eq!(asked[2], (3002, "mdns".into()));
         let name = hosts.hosts[&mac(9)].names.values().next().unwrap();
@@ -699,7 +696,7 @@ mod tests {
             name.said[0].last_seen < began + LIFETIME,
             "said again before it expired"
         );
-        // Then the next rounds come a lifetime later, as the first did.
+        // Then the next rounds come a lifetime later, like the first.
         assert_eq!(asked[3].0, 3002 + 1800);
     }
 
@@ -735,10 +732,10 @@ mod tests {
             }
             tokio::time::advance(Duration::from_secs(1)).await;
         }
-        // Never answered: at half its lifetime, and a third after.
+        // Never answered: at half its lifetime, and a third later.
         assert_eq!(asked, [1800, 3000]);
 
-        // Answered: it is said again, and the document asked for again a half lifetime later.
+        // Answered: it is said again, and the document fetched again half a lifetime later.
         hosts = snapshot(vec![named_by(&["2001:db8::9"], ssdp, Instant::now())]);
         plan.told(document(Protocol::Ssdp), Instant::now());
         let again = Instant::now();
@@ -754,8 +751,7 @@ mod tests {
         }
         assert_eq!(next, Some(1800));
 
-        // A name another protocol said keeps nothing of it: once its own is gone, it is
-        // forgotten.
+        // A name from another protocol doesn't keep it: once its own name is gone, it is forgotten.
         let mdns = NameOrigin::Protocol {
             protocol: Protocol::Mdns,
             on: Some(Interface::new("eth0")),
@@ -848,7 +844,7 @@ mod tests {
             "no server knows a link-local address, and NetBIOS is of IPv4"
         );
 
-        // Without IPv4 discovery, its address is not asked about on the link: of a server alone.
+        // Without IPv4 discovery, its address isn't asked about on the link, only of a server.
         let hosts = snapshot(vec![host(9, &["192.168.1.9"], false, None)]);
         let mut plan = Plan::new(REDISCOVER, LIFETIME, false, false, Instant::now());
         assert!(asked(&mut plan, &hosts).is_empty());
@@ -882,7 +878,7 @@ mod tests {
             ["mdns 2001:db8::9"],
             "asked again before its name expires"
         );
-        // The name came: the round ends, and the next starts from the first protocol.
+        // The name arrived: the round ends, and the next one starts from the first protocol.
         assert!(asked(&mut plan, &stays).is_empty());
         tokio::time::advance(STEP).await;
         assert_eq!(asked(&mut plan, &leaves), ["mdns 2001:db8::9"]);
@@ -916,8 +912,8 @@ mod tests {
         );
     }
 
-    /// The worst a network of a thousand hosts makes the names ask: none of them ever answers,
-    /// so that each is asked by every protocol, every round, for two hours.
+    /// The worst load the name lookups put on a network of a thousand hosts: none ever answers, so
+    /// each is asked by every protocol, every round, for two hours.
     #[tokio::test(start_paused = true)]
     async fn a_thousand_hosts_that_never_answer_are_asked_within_the_budget() {
         let hosts: Vec<_> = (0..1000u16)
@@ -949,10 +945,10 @@ mod tests {
             each_second.values().max(),
             Some(&EACH_SECOND.try_into().unwrap())
         );
-        // Four protocols a round, and a round each REDISCOVER: seven rounds in two hours.
+        // Four protocols per round, and a round per REDISCOVER: seven rounds in two hours.
         let asked: usize = each_host.values().sum();
         assert!(asked <= 1000 * 4 * 7, "{asked} questions");
-        // Every host was asked: none waited behind the others for ever.
+        // Every host was asked: none was starved behind the others.
         let hosts_asked: std::collections::HashSet<u16> = each_host
             .keys()
             .map(|ip| match ip {
@@ -966,8 +962,8 @@ mod tests {
         assert_eq!(hosts_asked.len(), 1000);
     }
 
-    /// Asks until `until`, from `began`, and returns when each protocol asked: `hosts` gives the
-    /// hosts at each time.
+    /// Asks until `until`, from `began`, and returns when each protocol asked; `hosts` gives the
+    /// hosts at each moment.
     async fn asked_over(
         plan: &mut Plan,
         hosts: impl Fn(u64) -> Snapshot,
@@ -1038,7 +1034,7 @@ mod tests {
         )
         .await;
         // Backed off to sixteen rediscovers after 6004; a new address at 10000 makes the next
-        // round, which comes every rediscover, ask again, and the one after.
+        // round, every rediscover, ask again, and the one after.
         assert_eq!(times(&asked, "mdns"), [0, 1202, 6004, 10_806, 12_008]);
     }
 
@@ -1048,7 +1044,7 @@ mod tests {
         let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
         answered_on_eth0(&mut plan);
         let unnamed = snapshot(vec![host(9, &["fe80::9"], false, None)]);
-        // Backed off after 6004, it announces its name by mDNS at 7000.
+        // Backed off after 6004, it announces its name over mDNS at 7000.
         let mdns = NameOrigin::Protocol {
             protocol: Protocol::Mdns,
             on: Some(Interface::new("eth0")),
@@ -1071,8 +1067,8 @@ mod tests {
             Duration::from_secs(10_000),
         )
         .await;
-        // Asked by mDNS as soon as the name no longer stays, half its lifetime later; LLMNR,
-        // which it never answered, waits on.
+        // Asked over mDNS as soon as the name is no longer fresh, half its lifetime later; LLMNR,
+        // which it never answered, keeps waiting.
         assert_eq!(times(&asked, "mdns"), [0, 1202, 6004, 8800]);
         assert_eq!(times(&asked, "llmnr"), [2, 1204, 6006]);
     }
@@ -1091,8 +1087,8 @@ mod tests {
         let day = Duration::from_secs(24 * 3600);
         let asked = asked_over(&mut plan, |_| hosts.clone(), began, day).await;
         let llmnr = times(&asked, "llmnr");
-        // Two rounds of the three hosts; the third waits, as each host would alone; and after
-        // three rounds unanswered on the link, each is asked every six hours.
+        // Two rounds of the three hosts; the third waits, as each host would alone; and after three
+        // unanswered rounds on the link, each is asked every six hours.
         assert_eq!(
             llmnr,
             [
@@ -1100,7 +1096,7 @@ mod tests {
                 66_010, 66_010
             ]
         );
-        // What the link answers is asked as it would be of a host alone.
+        // What the link answers is asked as it would be of a single host.
         let mdns = times(&asked, "mdns");
         assert_eq!(
             mdns,

@@ -1,6 +1,6 @@
-//! The MikroTik plugin against a real RouterOS, which `tools/live-providers.sh` starts
-//! under QEMU with ROUTEROS=1. Without the settings in the environment, there is no router,
-//! and the test does nothing.
+//! The MikroTik plugin against a real RouterOS, which `tools/live-providers.sh` starts under QEMU
+//! with ROUTEROS=1. Without the settings in the environment there is no router, and the test does
+//! nothing.
 #![allow(clippy::unwrap_used)]
 
 use plugins::Source;
@@ -17,8 +17,7 @@ fn settings(variable: &str) -> Option<Value> {
     Some(serde_json::from_str(&text).unwrap())
 }
 
-/// The plugin's settings, of those of the provider's test: the same router, without what a
-/// zone has.
+/// The plugin's settings, taken from the provider test's: the same router, without the zone's keys.
 fn of(provider: &Value) -> Settings {
     let mut plugin = provider.clone();
     let map = plugin.as_object_mut().unwrap();
@@ -35,7 +34,7 @@ async fn it_reads_a_real_router_with_tls_and_without() {
         };
         let settings = of(&provider);
         settings.check().unwrap();
-        // Whatever neighbors and leases it has: its three tables are read, and understood.
+        // Whatever neighbors and leases it has: its three tables are read and parsed.
         let report = Mikrotik::new(&settings)
             .read()
             .await
@@ -46,7 +45,7 @@ async fn it_reads_a_real_router_with_tls_and_without() {
             report.leases.len()
         );
     }
-    // Its own addresses, as tools/live-providers.sh gives it them.
+    // Its own addresses, as `tools/live-providers.sh` sets them.
     if let Some(provider) = settings("IPV6DDNS_LIVE_MIKROTIK") {
         let mut settings = of(&provider);
         assert!(
@@ -62,7 +61,7 @@ async fn it_reads_a_real_router_with_tls_and_without() {
         );
         settings.check().unwrap();
         let report = Mikrotik::new(&settings).read().await.unwrap();
-        // The IPv6 networks of its interfaces go with them, each with whether it is advertised.
+        // The IPv6 networks of its interfaces come with them, each with whether it is advertised.
         let mut networks: Vec<String> = report
             .networks
             .clone()
@@ -90,7 +89,7 @@ async fn it_reads_a_real_router_with_tls_and_without() {
             .clone()
             .unwrap()
             .iter()
-            // Its port's own, of QEMU's network, is whatever QEMU gave.
+            // Its port's own address, on QEMU's network, is whatever QEMU assigned.
             .filter(|n| !n.ip.to_string().starts_with("10.0.2."))
             .map(|n| format!("{} {}", n.ip, n.mac))
             .collect();
@@ -125,7 +124,7 @@ async fn it_reads_a_real_router_with_tls_and_without() {
     assert!(error.contains("refused the login of admin"), "{error}");
     assert!(!error.contains("not-the-password"), "{error}");
 
-    // Another certificate than the pinned one is not spoken with.
+    // A certificate other than the pinned one is refused.
     let Some(mut other) = settings("IPV6DDNS_LIVE_MIKROTIK_TLS") else {
         return;
     };

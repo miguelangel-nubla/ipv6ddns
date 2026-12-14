@@ -1,6 +1,5 @@
-//! The web server: the report at `/` and `/status.txt`, `/status.json`, `/healthz`,
-//! `/nic/update`, where a router sends the addresses of a push source, and `/push/<source>`,
-//! where a script puts them.
+//! The web server: the report at `/` and `/status.txt`, `/status.json`, `/healthz`, `/nic/update`,
+//! where a router sends a push source's addresses, and `/push/<source>`, where a script puts them.
 
 use std::convert::Infallible;
 
@@ -18,13 +17,13 @@ use tracing::debug;
 
 use crate::app::State;
 
-/// How long a client has to send the headers of a request, or the body of an update, and how
-/// long a stop waits for what is being answered: a stalled client holds no task forever.
+/// How long a client has to send a request's headers, or an update's body, and how long a stop
+/// waits for answers in progress: a stalled client never holds a task forever.
 const READ_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-/// How many connections are open at once: past it, one more is closed unanswered.
+/// How many connections may be open at once; past that, a new one is closed unanswered.
 const CONNECTIONS: usize = 512;
 
-/// Serves the connections of a socket, until `stop`.
+/// Serves a socket's connections until `stop`.
 pub async fn serve(
     listener: TcpListener,
     state: State,
@@ -50,7 +49,7 @@ pub async fn serve(
         let Ok(permit) = std::sync::Arc::clone(&open).try_acquire_owned() else {
             continue;
         };
-        // The clients outside those written are refused.
+        // Clients outside the allowed ones are refused.
         let refused = allow
             .as_ref()
             .is_some_and(|allow| !crate::dns::allows(allow, from.ip()));
@@ -70,7 +69,7 @@ pub async fn serve(
             tokio::select! {
                 _ = &mut connection => {}
                 () = stop.cancelled() => {
-                    // What is being answered is answered, and nothing after it.
+                    // Answers in progress finish, and nothing more is answered.
                     connection.as_mut().graceful_shutdown();
                     let _ = tokio::time::timeout(READ_WAIT, connection).await;
                 }
@@ -79,8 +78,8 @@ pub async fn serve(
     }
 }
 
-/// Answers a request of the web server. `refused` is whether its client is outside those the
-/// web server answers there.
+/// Answers a web server request. `refused` says whether the client is outside those the web server
+/// answers there.
 pub async fn respond(
     request: Request<Incoming>,
     state: &State,
@@ -127,8 +126,8 @@ fn password_of<B>(request: &Request<B>) -> Option<String> {
         .map(|(_, password)| password.to_string())
 }
 
-/// A plain answer of the push endpoints: never cached, and with the scheme of a password where
-/// one was refused.
+/// A plain-text answer from the push endpoints: never cached, and naming the authentication scheme
+/// when a password was refused.
 fn pushed(status: u16, kind: &'static str, body: String) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::from(body)));
     *response.status_mut() = StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST);
@@ -152,7 +151,7 @@ fn pushed(status: u16, kind: &'static str, body: String) -> Response<Full<Bytes>
     response
 }
 
-/// A source's addresses, put whole: PUT with them, one per line, or DELETE to take them away.
+/// A source's full set of addresses: PUT them, one per line, or DELETE to remove them.
 async fn put(
     request: Request<Incoming>,
     state: &State,
@@ -174,7 +173,7 @@ async fn put(
         Err(why) => return error(400, &why),
     };
     let token = password_of(&request);
-    // Read before any password, and so bounded and in time, as an update of /nic/update.
+    // Read before any password check, so it is bounded and timed, like a /nic/update update.
     let body = match tokio::time::timeout(
         READ_WAIT,
         Limited::new(request.into_body(), crate::push::LONGEST).collect(),
@@ -210,10 +209,10 @@ async fn put(
     pushed(answer.status, JSON, answer.body)
 }
 
-/// How long a refused password waits for its answer: it slows guessing.
+/// How long the answer to a refused password is delayed, to slow guessing.
 const REFUSED_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// An update of a push source: its parameters are those of the URL, and of the body of a POST.
+/// A push source update: its parameters come from the URL, and from a POST's body.
 async fn update(
     request: Request<Incoming>,
     state: &State,
@@ -242,8 +241,8 @@ async fn update(
     if ![Method::GET, Method::POST].contains(request.method()) {
         return reply(405, "911\n".into());
     }
-    // The password of HTTP's basic authentication: what follows the first colon. A Bearer
-    // token is no router's, and dyndns2 knows none.
+    // The password from HTTP basic authentication: what follows the first colon. No router sends a
+    // Bearer token, and dyndns2 has none.
     let basic = request
         .headers()
         .get(hyper::header::AUTHORIZATION)
@@ -255,8 +254,8 @@ async fn update(
         url::form_urlencoded::parse(request.uri().query().unwrap_or("").as_bytes())
             .into_owned()
             .collect();
-    // Read before any password, and so bounded: anyone the web server answers can send it.
-    // And in time: a body that never ends holds nothing for long.
+    // Read before any password check, so it is bounded, since anyone the web server answers can
+    // send it, and timed, so a body that never ends holds nothing for long.
     match tokio::time::timeout(
         READ_WAIT,
         Limited::new(request.into_body(), crate::push::LONGEST).collect(),
@@ -285,7 +284,7 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
         }
         response
     };
-    // HEAD is answered as GET: hyper leaves out the body of the answer.
+    // HEAD is answered like GET: hyper leaves out the response body.
     if request.method() != Method::GET && request.method() != Method::HEAD {
         return reply(
             StatusCode::METHOD_NOT_ALLOWED,
@@ -300,7 +299,7 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
             format!("{:#}\n", status(state)),
         ),
         "/healthz" => {
-            // A resolver with no socket open answers no one.
+            // A resolver with no open socket answers no one.
             let down: Vec<String> = state
                 .resolvers
                 .iter()
@@ -331,7 +330,7 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
             "text/plain; charset=utf-8",
             crate::report::text(&crate::report::report(state)),
         ),
-        // A browser gets the page, and anything else, as curl, the same report as text.
+        // A browser gets the page; anything else, such as curl, gets the same report as text.
         "/" => {
             let browser = request
                 .headers()
@@ -361,7 +360,7 @@ fn answer<B>(request: &Request<B>, state: &State) -> Response<Full<Bytes>> {
     }
 }
 
-/// Whether an Accept header names HTML, and not with a quality of 0, which refuses it.
+/// Whether an Accept header lists HTML with a quality other than 0, which would refuse it.
 fn takes_html(accept: &str) -> bool {
     accept.split(',').any(|range| {
         let mut parts = range.split(';').map(str::trim);
@@ -384,8 +383,8 @@ fn seconds_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// What the discovery sent and received: of all protocols together, and by interface and
-/// protocol, where none is a DNS server, which is reached by no interface of its own.
+/// What discovery sent and received: all protocols together, and by interface and protocol, except
+/// DNS servers, which are reached through no interface of their own.
 fn traffic(state: &State) -> Value {
     let report = state.traffic.report();
     let counts = |counts: &discovery::traffic::Counts| {
@@ -409,8 +408,8 @@ fn traffic(state: &State) -> Value {
     json!({"all": counts(&report.all), "each": each})
 }
 
-/// Everything the program knows, as JSON. A time is said as the seconds until it, or since it:
-/// whoever reads it has another clock.
+/// Everything the program knows, as JSON. Times are given as seconds until or since: the reader has
+/// a different clock.
 pub fn status(state: &State) -> Value {
     let now = Instant::now();
     let until = |at: Instant| at.saturating_duration_since(now).as_secs();
@@ -693,9 +692,9 @@ pub fn status(state: &State) -> Value {
     })
 }
 
-/// Reads `stream` to its end on the paused clock, moving the clock a second at a time up to
-/// `limit`, with real time between the steps: a jump straight to the limit could pass before a
-/// server on a loaded machine took the connection or read it. `None` past the limit.
+/// Reads `stream` to the end on the paused clock, advancing it a second at a time up to `limit`,
+/// with real time between steps: jumping straight to the limit could pass before a server on a
+/// loaded machine accepted or read the connection. `None` past the limit.
 #[cfg(test)]
 pub(crate) async fn read_on_a_paused_clock(
     stream: &mut (impl tokio::io::AsyncRead + Unpin),
@@ -708,7 +707,7 @@ pub(crate) async fn read_on_a_paused_clock(
         let read = stream.read_to_end(&mut answer);
         tokio::pin!(read);
         loop {
-            // A blocking task in flight keeps the paused clock from jumping by itself.
+            // A blocking task in flight stops the paused clock from auto-advancing.
             let step = tokio::task::spawn_blocking(|| {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             });
@@ -732,7 +731,7 @@ mod tests {
 
     use super::*;
 
-    /// Sends `sent` to a web server and reads what it answers, until it closes.
+    /// Sends `sent` to a web server and reads its answer until it closes.
     async fn stalled(sent: &[u8]) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -758,7 +757,7 @@ mod tests {
         for _ in 0..CONNECTIONS {
             open.push(tokio::net::TcpStream::connect(address).await.unwrap());
         }
-        // One past them is closed unanswered; the others are answered.
+        // The one past the limit is closed unanswered; the others are answered.
         let mut past = tokio::net::TcpStream::connect(address).await.unwrap();
         let _ = past
             .write_all(b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")

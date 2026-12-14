@@ -1,6 +1,6 @@
-//! The UniFi plugin against a real UniFi Network Application, which
-//! `tools/live-plugins.sh` starts in a container. Without the settings in the
-//! environment, there is no server, and the test does nothing.
+//! The UniFi plugin against a real UniFi Network Application, which `tools/live-plugins.sh` starts
+//! in a container. Without the settings in the environment there is no server, and the test does
+//! nothing.
 #![allow(clippy::unwrap_used)]
 
 use plugins::Source;
@@ -31,14 +31,14 @@ async fn it_logs_in_to_a_real_controller_and_reads_its_clients() {
     };
     settings.check().unwrap();
 
-    // A controller just set up has no clients: its list is read, and is empty.
+    // A freshly set-up controller has no clients: its list is read, and is empty.
     let mut unifi = Unifi::new(&settings).unwrap();
     let report = unifi.read().await.unwrap();
     assert!(
         report.neighbors.is_empty() && report.leases.is_empty(),
         "{report:?}"
     );
-    // Again, with the session of the first reading.
+    // Again, reusing the first reading's session.
     unifi.read().await.unwrap();
 
     let no_site = Settings {
@@ -70,7 +70,7 @@ async fn it_logs_in_to_a_real_controller_and_reads_its_clients() {
     assert!(error.contains("refused the login of admin"), "{error}");
     assert!(!error.contains("not-the-password"), "{error}");
 
-    // Another certificate than the pinned one is not spoken with.
+    // A certificate other than the pinned one is refused.
     let other = Settings {
         tls_fingerprint: Some("ab".repeat(32)),
         ..settings.clone()
@@ -86,7 +86,7 @@ async fn it_logs_in_to_a_real_controller_and_reads_its_clients() {
         "{error}"
     );
 
-    // Without a fingerprint, a certificate nobody signed is not trusted.
+    // Without a fingerprint, a self-signed certificate is not trusted.
     let unpinned = Settings {
         tls_fingerprint: None,
         ..settings

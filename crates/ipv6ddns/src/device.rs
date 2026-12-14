@@ -1,5 +1,5 @@
-//! The device ipv6ddns is in Home Assistant: its identity and its key, its entities, made
-//! from the program's state, and what its clients tell it.
+//! ipv6ddns as a Home Assistant device: its identity and key, its entities built from the program's
+//! state, and what its clients tell it.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -19,24 +19,24 @@ use tracing::{debug, info, warn};
 
 use crate::app::State;
 
-/// How often the entities are made again of the state.
+/// How often the entities are rebuilt from the state.
 const AGAIN: Duration = Duration::from_secs(2);
-/// How long after the start the entities may grow while Home Assistant is connected: it
-/// connects again within seconds of a restart, before the names are known, and would otherwise
-/// have none of them until its next connection.
+/// How long after the start the entity list may grow while Home Assistant is connected: it
+/// reconnects within seconds of a restart, before the names are known, and would otherwise see none
+/// of them until its next connection.
 const SETTLING: Duration = Duration::from_secs(60);
-/// How often the entities grow at the most while settling, as each time lets Home Assistant go.
+/// The shortest interval between entity list growths while settling, since each one disconnects
+/// Home Assistant.
 const SETTLING_EVERY: Duration = Duration::from_secs(10);
-/// The most a state of Home Assistant's holds.
+/// The longest a Home Assistant state can be.
 const LONGEST: usize = 255;
-/// How many connections a listener of the device holds at once: past them, one is let go as
-/// it comes. Home Assistant needs one, and a client may stay as long as it pings.
+/// How many connections a device listener holds at once; past that, a new one is dropped on
+/// arrival. Home Assistant needs one, and a client may stay as long as it pings.
 const PLACES: usize = 32;
-/// The file of the device's identity and of the key Home Assistant gave it, in the state
-/// folder.
+/// The file holding the device's identity and the key Home Assistant gave it, in the state folder.
 pub const STATE_FILE: &str = "homeassistant.state";
 
-/// What the state file has.
+/// The contents of the state file.
 #[derive(Default, Serialize, Deserialize)]
 struct Kept {
     mac: String,
@@ -44,13 +44,13 @@ struct Kept {
     key: Option<String>,
 }
 
-/// Whether a state file is as 0.31 wrote it: an identity, and the key, with no MAC.
+/// Whether a state file is in 0.31's format: an identity and the key, without a MAC.
 fn of_0_31(text: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(text)
         .is_ok_and(|kept| kept.get("identity").is_some() && kept.get("mac").is_none())
 }
 
-/// A MAC of a device of one's own, of those bytes: one no maker has, and of no group.
+/// A locally administered unicast MAC made from those bytes: no vendor's, and not a group.
 fn mac_of(bytes: &[u8]) -> String {
     let mut mac = [0u8; 6];
     mac.copy_from_slice(&bytes[..6]);
@@ -72,7 +72,7 @@ fn random() -> Vec<u8> {
     [one(), one()].concat()
 }
 
-/// Writes a file whole, or not at all, for its owner alone.
+/// Writes a file completely or not at all, readable by its owner only.
 fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     let mut beside = file.as_os_str().to_owned();
@@ -86,27 +86,27 @@ fn write_whole(file: &Path, text: &str) -> std::io::Result<()> {
         written.sync_all()
     });
     let result = written.and_then(|()| std::fs::rename(&beside, file));
-    // What failed leaves nothing beside.
+    // A failure leaves nothing behind.
     if result.is_err() {
         let _ = std::fs::remove_file(&beside);
     }
     result
 }
 
-/// Who the device is, and the key it speaks with.
+/// Who the device is, and the key it uses.
 pub struct Identity {
     pub mac: String,
     pub key: Option<[u8; 32]>,
-    /// The state file, of a device Home Assistant gives its key: none, of one with a key of
-    /// its own, which writes nothing.
+    /// The state file, for a device whose key Home Assistant provides; none for a device with its
+    /// own key, which writes nothing.
     pub file: Option<PathBuf>,
     /// The lock of the state file, held while the program runs.
     _lock: Option<std::fs::File>,
 }
 
 impl Identity {
-    /// The device's identity: of its key, or of its state file, which is made at the first
-    /// start, and locked while the program runs, as each instance needs its own.
+    /// The device's identity: from its key, or from its state file, which is created at the first
+    /// start and locked while the program runs, since each instance needs its own.
     pub fn of(settings: &config::HomeAssistant, state_dir: &Path) -> Result<Self, String> {
         if let Some(key) = settings.key {
             return Ok(Self {
@@ -164,8 +164,8 @@ impl Identity {
         let kept: Kept = match std::fs::read_to_string(&file) {
             Ok(text) => match serde_json::from_str(&text) {
                 Ok(kept) => kept,
-                // 0.31 kept an identity, of which its MAC was: the device of 0.32 is a new one
-                // to Home Assistant anyway, and is made as at a first start.
+                // 0.31 kept an identity that included the MAC: the 0.32 device is new to Home
+                // Assistant anyway, so it is created as on a first start.
                 Err(_) if of_0_31(&text) => {
                     tracing::warn!(file = %file.display(), "the state file is of ipv6ddns 0.31: the device is a new one, which Home Assistant adds again");
                     made()?
@@ -193,7 +193,7 @@ impl Identity {
         })
     }
 
-    /// Keeps the key Home Assistant gave the device, or that it has none again.
+    /// Stores the key Home Assistant gave the device, or that it has none again.
     fn keep(&self, key: Option<[u8; 32]>) -> std::io::Result<()> {
         let Some(file) = &self.file else {
             return Ok(());
@@ -209,7 +209,7 @@ impl Identity {
     }
 }
 
-/// An id as an entity's is written: small letters, digits and underscores.
+/// An id in entity form: lower-case letters, digits and underscores.
 fn plain(text: &str) -> String {
     text.chars()
         .map(|c| {
@@ -222,7 +222,7 @@ fn plain(text: &str) -> String {
         .collect()
 }
 
-/// A name's addresses as one state: the first that fit, and a count of the rest.
+/// A name's addresses as one state: the first ones that fit, and a count of the rest.
 pub fn addresses(all: &[IpAddr]) -> String {
     let told: Vec<String> = all.iter().map(ToString::to_string).collect();
     let whole = told.join(", ");
@@ -238,35 +238,35 @@ pub fn addresses(all: &[IpAddr]) -> String {
     format!("+{} more", told.len())
 }
 
-/// A name of a zone, as an entity tells of it.
+/// A zone's name, as an entity reports it.
 struct Of {
-    /// The zone, as the configuration calls it, and the name in full.
+    /// The zone's configuration name, and the full name.
     zone: String,
     name: String,
     addresses: Vec<IpAddr>,
-    /// The second of the wall's clock it was last written, and whether that failed: none, of
-    /// a zone a resolver answers, which writes nothing.
+    /// The wall-clock second it was last written, and whether that failed; none for a resolver
+    /// zone, which writes nothing.
     updated: Option<Option<u64>>,
     failed: bool,
 }
 
-/// The id a zone's sub-device has of its key alone: FNV-1, as an entity's key is.
+/// The id a zone's sub-device gets from its key alone: FNV-1, like an entity's key.
 fn zone_hash(zone: &str) -> u32 {
     zone.bytes().fold(2_166_136_261u32, |hash, byte| {
         hash.wrapping_mul(16_777_619) ^ u32::from(byte)
     })
 }
 
-/// The id of each zone's sub-device: of the zone's key, so the same at every start, never 0,
-/// which is the device's own, and of one zone alone. Of two zones whose keys give one id, the
-/// first by its key has it, and the other the next that is free: Home Assistant knows a
-/// sub-device by its id, and would make one device of the two.
+/// Each zone's sub-device id: derived from the zone's key, so the same at every start, never 0 (the
+/// device's own), and unique to one zone. When two zones' keys give the same id, the first by key
+/// gets it and the other gets the next free one: Home Assistant identifies a sub-device by its id,
+/// and would merge the two.
 fn zone_ids<'a>(
     zones: impl IntoIterator<Item = &'a str>,
     hash: impl Fn(&str) -> u32,
 ) -> BTreeMap<String, u32> {
     let zones: std::collections::BTreeSet<&str> = zones.into_iter().collect();
-    // Each zone's own id first, so that the next free one is never another zone's own.
+    // Each zone's own id first, so the next free id is never another zone's own.
     let mut taken = std::collections::BTreeSet::new();
     let mut ids = BTreeMap::new();
     let mut later = Vec::new();
@@ -287,10 +287,10 @@ fn zone_ids<'a>(
     ids
 }
 
-/// The sub-device of a zone's names, in Home Assistant. It knows an entity by its sub-device and
-/// its name, and a name is one of a zone: a name in two zones is two entities, each of its zone.
-/// Its name is the device's with the zone's, as two instances with a zone of one key are two
-/// devices.
+/// A zone's sub-device in Home Assistant, holding its names. Home Assistant identifies an entity by
+/// its sub-device and name, and a name belongs to one zone, so a name in two zones is two entities,
+/// one per zone. Its name combines the device's and the zone's, so two instances with a zone of the
+/// same key are two devices.
 fn zone_device(device: &str, zone: &str, id: u32) -> SubDevice {
     SubDevice {
         id,
@@ -298,7 +298,7 @@ fn zone_device(device: &str, zone: &str, id: u32) -> SubDevice {
     }
 }
 
-/// The zones that are configured: those of providers and those the resolvers answer.
+/// The configured zones: provider zones and those the resolvers answer.
 pub fn configured_zones(config: &config::Config) -> Vec<String> {
     config
         .zones
@@ -308,9 +308,9 @@ pub fn configured_zones(config: &config::Config) -> Vec<String> {
         .collect()
 }
 
-/// The sub-device of every configured zone, as the device lists them from its start: Home
-/// Assistant removes one that isn't listed, with its entities and their settings, and a
-/// connection may come before a zone's names are known.
+/// The sub-device of every configured zone, listed by the device from its start: Home Assistant
+/// removes an unlisted one, with its entities and their settings, and a connection may arrive
+/// before a zone's names are known.
 fn zone_devices(friendly_name: &str, zones: &[String]) -> Vec<SubDevice> {
     zone_ids(zones.iter().map(String::as_str), zone_hash)
         .into_iter()
@@ -318,7 +318,7 @@ fn zone_devices(friendly_name: &str, zones: &[String]) -> Vec<SubDevice> {
         .collect()
 }
 
-/// The entities of the state as it is now.
+/// The entities for the current state.
 pub fn entities(state: &State) -> Vec<(Entity, Now)> {
     let (now, wall) = (
         tokio::time::Instant::now(),
@@ -341,7 +341,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
             });
         }
     }
-    // The zones the resolvers answer: of each, its names once, though two resolvers answer it.
+    // The resolver zones: each one's names once, even if two resolvers answer it.
     let locals: BTreeMap<String, String> = state
         .config
         .iter()
@@ -367,7 +367,8 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
             }
         }
     }
-    // Two names of one id, as a-b and a.b of a zone, are told apart by a hash of each.
+    // Two names with the same id, such as a-b and a.b in a zone, are distinguished by a hash of
+    // each.
     let mut ids: BTreeMap<String, usize> = BTreeMap::new();
     for of in &names {
         *ids.entry(plain(&format!("{}_{}", of.zone, of.name)))
@@ -379,8 +380,8 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
         .as_ref()
         .and_then(|config| config.homeassistant.as_ref())
         .map_or("ipv6ddns", |settings| settings.friendly_name.as_str());
-    // Every zone there is has its id, with a name or not, so that a zone's id does not depend
-    // on which zones have names now.
+    // Every zone gets its id, with or without names, so a zone's id doesn't depend on which zones
+    // have names now.
     let zone_ids = zone_ids(
         state
             .zones
@@ -400,13 +401,14 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
                 hash[0], hash[1], hash[2], hash[3]
             );
         }
-        // What a name's update did is a diagnostic, beside its addresses, which are its state.
+        // A name's update result is a diagnostic, beside its addresses, which are its state.
         let entity = |suffix: &str, shown: &str, kind: Kind, diagnostic: bool| Entity {
             id: format!("{id}_{suffix}"),
             name: format!("{} {shown}", of.name),
             kind,
             diagnostic,
-            // One of each name: Home Assistant adds them off, and its user turns on those wanted.
+            // One per name: Home Assistant adds them disabled, and the user enables the ones they
+            // want.
             disabled_by_default: true,
             device: Some(zone_device(device, &of.zone, zone_ids[&of.zone])),
         };
@@ -476,8 +478,8 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
     out
 }
 
-/// The guard's entities, when it runs: a problem of each kind of alarm, on while one of it goes
-/// on, and the last alarm's text.
+/// The guard's entities, when it runs: a problem sensor per alarm kind, on while an alarm of that
+/// kind is active, and the last alarm's text.
 fn alarms(guarded: &discovery::guard::Guarded) -> Vec<(Entity, Now)> {
     if !guarded.enabled {
         return Vec::new();
@@ -503,7 +505,7 @@ fn alarms(guarded: &discovery::guard::Guarded) -> Vec<(Entity, Now)> {
             )
         })
         .collect();
-    // The alarms are the newest first: those that go on, then those that ended.
+    // The alarms are newest first: active ones, then ended ones.
     let last = guarded
         .alarms
         .iter()
@@ -513,7 +515,7 @@ fn alarms(guarded: &discovery::guard::Guarded) -> Vec<(Entity, Now)> {
             |alarm| {
                 let ended = if alarm.active { "" } else { " (ended)" };
                 let text = format!("{}{ended}: {}", alarm.kind.title(), alarm.text);
-                // A state of Home Assistant's is 255 characters at the most.
+                // A Home Assistant state is at most 255 characters.
                 text.chars().take(255).collect()
             },
         );
@@ -531,18 +533,17 @@ fn alarms(guarded: &discovery::guard::Guarded) -> Vec<(Entity, Now)> {
     out
 }
 
-/// What the device is given to make, of the configuration.
+/// What the device is built from, out of the configuration.
 pub struct Made {
     pub server: Arc<Server>,
     entities: watch::Sender<Entities>,
     told: mpsc::Receiver<Told>,
     identity: Identity,
-    /// Whether a client that has the key is connected: the sources of Home Assistant's wait
-    /// for it.
+    /// Whether a client with the key is connected: Home Assistant sources wait for it.
     pub connected: watch::Sender<bool>,
 }
 
-/// Makes the device, before anything serves it.
+/// Creates the device, before anything serves it.
 pub fn make(
     settings: &config::HomeAssistant,
     state_dir: &Path,
@@ -578,10 +579,10 @@ pub fn make(
     })
 }
 
-/// The entities shown of those there are `now`: those shown already, in their order, each with
-/// its state now, or none, of a name that went; and, when the list `may_grow`, the new ones after
-/// them. An entity is never taken away while ipv6ddns runs: Home Assistant would have to
-/// connect again, and would show it as gone, though a name that went often comes back.
+/// The entities to show, given those that exist `now`: the ones already shown, in their order, each
+/// with its current state or none for a name that went; and, when the list `may_grow`, the new ones
+/// after them. An entity is never removed while ipv6ddns runs: Home Assistant would have to
+/// reconnect and would show it as gone, though a departed name often comes back.
 fn kept(shown: &mut Vec<Entity>, now: Vec<(Entity, Now)>, may_grow: bool) -> Vec<(Entity, Now)> {
     let mut states: BTreeMap<String, (Entity, Now)> = now
         .into_iter()
@@ -603,18 +604,17 @@ fn kept(shown: &mut Vec<Entity>, now: Vec<(Entity, Now)>, may_grow: bool) -> Vec
     out
 }
 
-/// Whether the entities shown may take the new ones: while no client that has the key is
-/// connected. Home Assistant reads the list only when it connects, so a new entity while it is
-/// would mean letting it go; a name's entities wait instead for its next connection, as one
-/// after a restart of either. But while `settling`, after the start, they are taken at most
-/// every [`SETTLING_EVERY`] since they last were: Home Assistant connects again within seconds
-/// of a restart, before the names are known.
+/// Whether the shown entities may take in new ones: only while no client with the key is connected.
+/// Home Assistant reads the list only when it connects, so adding an entity while it is connected
+/// would mean disconnecting it; new entities wait for its next connection instead, such as after
+/// either side restarts. While `settling`, after the start, they are taken in at most every
+/// [`SETTLING_EVERY`]: Home Assistant reconnects within seconds of a restart, before the names are
+/// known.
 fn may_grow(new: bool, unseen: bool, settling: bool, grown: Option<Duration>) -> bool {
     new && (unseen || settling && grown.is_none_or(|since| since >= SETTLING_EVERY))
 }
 
-/// Keeps the device's entities as the state is, and does what its clients tell it, until
-/// `stop`.
+/// Keeps the device's entities in line with the state, and does what its clients ask, until `stop`.
 pub async fn run(
     made: Made,
     state: State,
@@ -664,8 +664,8 @@ pub async fn run(
                         source.tell(&value);
                     }
                 }
-                // The count is read now: of two connections that came and went together, the
-                // number told last need not be the last.
+                // The count is read now: of two connections that came and went together, the last
+                // one to report need not be the last.
                 Some(Told::Connected(_)) => {
                     let count = server.trusted.load(std::sync::atomic::Ordering::SeqCst);
                     connected.send_if_modified(|was| {
@@ -687,8 +687,8 @@ pub async fn run(
     }
 }
 
-/// Serves the device's connections on a socket, until `stop`. A client outside those the
-/// listener answers is not taken, nor one past the listener's places.
+/// Serves the device's connections on a socket until `stop`. A client outside the listener's
+/// allowed clients is not accepted, nor one past the listener's limit.
 pub async fn serve(
     listener: TcpListener,
     server: Arc<Server>,
@@ -703,7 +703,8 @@ pub async fn serve(
                 Ok(accepted) => accepted,
                 Err(error) => {
                     debug!(%error, "a connection to the device was not accepted");
-                    // Out of files, say: tried again at once, it would fail at once again.
+                    // Out of file descriptors, for example: retried at once, it would fail at once
+                    // again.
                     tokio::select! {
                         () = stop.cancelled() => return,
                         () = tokio::time::sleep(Duration::from_millis(100)) => {}
@@ -762,7 +763,7 @@ mod tests {
         let at = listener.local_addr().unwrap();
         let stop = CancellationToken::new();
         tokio::spawn(serve(listener, server, None, stop.clone()));
-        // Clients that say nothing hold their places until their handshake's time is up.
+        // Silent clients hold their slots until their handshake times out.
         let mut held = Vec::new();
         for _ in 0..PLACES {
             held.push(tokio::net::TcpStream::connect(at).await.unwrap());
@@ -775,8 +776,8 @@ mod tests {
 
     #[test]
     fn each_zone_is_a_sub_device_of_its_own() {
-        // Home Assistant makes an entity's unique id of its sub-device and its name: a name in
-        // two zones is two entities only if the zones are two sub-devices.
+        // Home Assistant builds an entity's unique id from its sub-device and name: a name in two
+        // zones is two entities only if the zones are two sub-devices.
         let ids = zone_ids(["lan", "local"], zone_hash);
         assert_ne!(ids["lan"], ids["local"]);
         assert_ne!(ids["lan"], 0, "0 is the device itself");
@@ -785,7 +786,7 @@ mod tests {
             zone_ids(["local", "lan", "lan"], zone_hash),
             "the same at every start"
         );
-        // A zone's id is its own, whatever other zones there are.
+        // A zone's id is its own, whatever other zones exist.
         assert_eq!(zone_ids(["lan"], zone_hash)["lan"], ids["lan"]);
         // Named after the device, as its user named it.
         assert_eq!(zone_device("ipv6ddns", "lan", 5).name, "ipv6ddns lan");
@@ -794,14 +795,14 @@ mod tests {
 
     #[test]
     fn two_zones_whose_keys_give_one_id_are_two_sub_devices() {
-        // Home Assistant knows a sub-device by its id: of one id, the two zones would be one
-        // device, and a name in both one entity.
+        // Home Assistant identifies a sub-device by its id: with one id, the two zones would be one
+        // device, and a name in both would be one entity.
         let ids = zone_ids(["a", "b", "c"], |_| 7);
         assert_eq!((ids["a"], ids["b"], ids["c"]), (7, 8, 9));
-        // The next that is free is not another zone's own.
+        // The next free id is not another zone's own.
         let ids = zone_ids(["a", "b", "c"], |zone| if zone == "c" { 8 } else { 7 });
         assert_eq!((ids["a"], ids["b"], ids["c"]), (7, 9, 8));
-        // Never 0, the device's own, though the id is 0 or the last there is.
+        // Never 0, the device's own, even when the hash is 0 or the maximum.
         let ids = zone_ids(
             ["a", "b", "c"],
             |zone| if zone == "a" { 0 } else { u32::MAX },
@@ -817,8 +818,8 @@ mod tests {
             "connected: it would be let go"
         );
         assert!(!may_grow(false, true, false, None));
-        // After a start, Home Assistant connects before the names are known: they are taken
-        // while it is, but not more often than every SETTLING_EVERY.
+        // After a start, Home Assistant connects before the names are known: they are taken in
+        // while it is connected, but no more often than every SETTLING_EVERY.
         assert!(may_grow(true, false, true, None));
         assert!(!may_grow(true, false, true, Some(SETTLING_EVERY / 2)));
         assert!(may_grow(true, false, true, Some(SETTLING_EVERY)));
@@ -827,8 +828,8 @@ mod tests {
 
     #[test]
     fn every_configured_zone_is_a_sub_device_from_the_start() {
-        // Home Assistant removes a sub-device not listed, with the entities a user turned on:
-        // the zones' are listed before their names are known.
+        // Home Assistant removes an unlisted sub-device, with the entities a user enabled: the
+        // zones' sub-devices are listed before their names are known.
         let zones = ["office".to_string(), "home".to_string()];
         let devices = zone_devices("DDNS", &zones);
         let names: Vec<&str> = devices.iter().map(|device| device.name.as_str()).collect();
@@ -866,8 +867,8 @@ mod tests {
             true,
         );
         assert_eq!(ids(&first), ["nas", "tv"]);
-        // The tv went and a phone came, while the list may not grow: the tv stays, with no
-        // state, and the phone waits.
+        // The tv left and a phone arrived while the list may not grow: the tv stays, with no state,
+        // and the phone waits.
         let then = kept(
             &mut shown,
             vec![(entity("phone"), text("c")), (entity("nas"), text("a2"))],
@@ -877,7 +878,7 @@ mod tests {
             then,
             [(entity("nas"), text("a2")), (entity("tv"), Now::None)]
         );
-        // Once it may, the phone comes after those there are.
+        // Once it may grow, the phone comes after the existing ones.
         let later = kept(
             &mut shown,
             vec![(entity("phone"), text("c")), (entity("tv"), text("b"))],
@@ -1004,8 +1005,8 @@ mod tests {
         assert!(told.len() <= 255 && told.ends_with(" more"), "{told}");
         let shown = told.matches("2001:").count();
         assert!(told.ends_with(&format!("+{} more", 12 - shown)), "{told}");
-        // Of the longest addresses, and many: the first is always shown, and the state has no
-        // empty start.
+        // With the longest addresses, and many of them: the first is always shown, and the state
+        // never starts empty.
         let longest: Vec<IpAddr> = (0..1000u32)
             .map(|i| {
                 IpAddr::from(std::net::Ipv6Addr::new(
@@ -1036,7 +1037,7 @@ mod tests {
         };
         let folder = std::env::temp_dir().join(format!("ipv6ddns-device-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&folder);
-        // Of a key: the same MAC each time, one of no maker's, and nothing written.
+        // From a key: the same MAC every time, no vendor's, and nothing written.
         let one = Identity::of(&settings(Some([7; 32])), &folder).unwrap();
         assert_eq!(
             one.mac,
@@ -1049,7 +1050,7 @@ mod tests {
         assert_eq!(u8::from_str_radix(&one.mac[..2], 16).unwrap() & 0x03, 0x02);
         assert!(!folder.exists());
 
-        // Of the state file: made at the first start, and the same at the next.
+        // From the state file: created at the first start, and the same at the next.
         let first = Identity::of(&settings(None), &folder).unwrap();
         assert_eq!(first.key, None);
         let error = Identity::of(&settings(None), &folder).err().unwrap();
@@ -1076,7 +1077,7 @@ mod tests {
         );
         drop(again);
 
-        // A file cut short is an error, and stays: a new identity is a new device to Home
+        // A truncated file is an error, and is kept: a new identity would be a new device to Home
         // Assistant.
         let text = std::fs::read_to_string(folder.join(STATE_FILE)).unwrap();
         let short = &text[..text.len() / 2];
@@ -1088,8 +1089,8 @@ mod tests {
             short
         );
 
-        // 0.31's file, an identity and the key Home Assistant gave, is replaced: the device is a
-        // new one, with no key yet.
+        // 0.31's file, with an identity and the key Home Assistant gave, is replaced: the device is
+        // new, with no key yet.
         std::fs::write(
             folder.join(STATE_FILE),
             r#"{"identity":"NeOz+SyXL3FmBhfU2rnS7ms68pyAReQNz5mslraoue4=","key":"CQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQk="}"#,

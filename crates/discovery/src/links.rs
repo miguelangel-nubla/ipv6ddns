@@ -1,7 +1,7 @@
-//! This machine's interfaces, with their addresses: which of them the discovery runs on, and
-//! what the system's changes of them mean for the table of hosts.
+//! This machine's interfaces and their addresses: which ones the discovery runs on, and what the
+//! system's changes to them mean for the host table.
 //!
-//! The system tells the changes, as [`Change`]s: see `sys`. Nothing here asks it.
+//! The system reports changes as [`Change`]s (see `sys`). Nothing here queries it.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::Hash;
@@ -13,10 +13,10 @@ use tokio::time::Instant;
 use crate::Mac;
 use crate::model::{Event, Interface, Listing, Origin, Reporter, Sighting};
 
-/// What the system tells of its interfaces.
+/// What the system reports about its interfaces.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
-    /// An interface is there, or changed.
+    /// An interface exists, or changed.
     Link {
         index: u32,
         name: String,
@@ -39,37 +39,37 @@ pub enum Change {
         index: u32,
         ip: IpAddr,
     },
-    /// The system's neighbor table has a host at an address, as it last confirmed `age` ago.
+    /// The system's neighbor table has a host at an address, last confirmed `age` ago.
     Neighbor {
         index: u32,
         ip: IpAddr,
         mac: Mac,
         age: Duration,
     },
-    /// Everything the system had was told: what follows are changes of it.
+    /// Everything the system had has been reported: what follows are changes to it.
     Whole,
 }
 
-/// Which interfaces the discovery runs on, each a name or a pattern of names, as [`of`] reads
-/// it: `veth*` for every interface whose name starts with `veth`.
+/// Which interfaces the discovery runs on, each a name or a name pattern, as [`of`] parses it:
+/// `veth*` matches every interface whose name starts with `veth`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selection {
-    /// These alone, when there are any.
+    /// Only these, if there are any.
     pub only: Vec<String>,
-    /// All but these.
+    /// All except these.
     pub except: Vec<String>,
 }
 
-/// A part of a pattern.
+/// One part of a pattern.
 #[derive(Debug, PartialEq, Eq)]
 enum Part {
-    /// This character.
+    /// This exact character.
     Is(char),
     /// `?`: any one character.
     One,
     /// `*`: any characters, or none.
     Any,
-    /// `[...]`: one character of these ranges, or of none of them with `!` or `^`.
+    /// `[...]`: one character in these ranges, or in none of them with `!` or `^`.
     Class {
         not: bool,
         ranges: Vec<(char, char)>,
@@ -85,7 +85,7 @@ const LONE_DASH: &str =
 
 /// The parts of a pattern, or what is wrong with it.
 fn parts(text: &str) -> Result<Vec<Part>, String> {
-    // A character of a class, as it is or after a `\`.
+    // A character of a class, literal or after a `\`.
     fn one(chars: &mut std::iter::Peekable<std::str::Chars>) -> Result<char, String> {
         match chars.next() {
             None => Err(UNCLOSED.into()),
@@ -135,15 +135,15 @@ fn parts(text: &str) -> Result<Vec<Part>, String> {
     Ok(parts)
 }
 
-/// What is wrong with a pattern of names, for the configuration's error: nothing, of one that
-/// [`of`] reads.
+/// What is wrong with a name pattern, for the configuration error: nothing for one that [`of`]
+/// accepts.
 pub fn check(pattern: &str) -> Result<(), String> {
     parts(pattern).map(|_| ())
 }
 
-/// Whether a name is of a pattern, as a shell's: `*` is any characters, `?` any one, `[abc]`
-/// one of those, `[a-z]` one of the range, `[!a-z]` or `[^a-z]` one outside it, and `\` the
-/// character after it, as it is. No name is of what is no pattern.
+/// Whether a name matches a pattern, like a shell glob: `*` is any characters, `?` any one, `[abc]`
+/// one of those, `[a-z]` one in the range, `[!a-z]` or `[^a-z]` one outside it, and `\` escapes the
+/// next character. Nothing matches an invalid pattern.
 pub fn of(pattern: &str, name: &str) -> bool {
     fn from(parts: &[Part], name: &[char]) -> bool {
         match parts.split_first() {
@@ -165,10 +165,10 @@ pub fn of(pattern: &str, name: &str) -> bool {
     parts(pattern).is_ok_and(|parts| from(&parts, &name.chars().collect::<Vec<_>>()))
 }
 
-/// The interfaces that are plainly not a LAN, by their names, which the discovery leaves out
-/// unless [`Selection::only`] names them: the bridges and virtual cables of containers and
-/// virtual machines, where nothing answers that is worth a name. `br-` is followed by the
-/// twelve hex digits of a Docker network, so that OpenWrt's `br-lan` stays in.
+/// Interfaces that are obviously not a LAN, by name, which the discovery skips unless
+/// [`Selection::only`] names them: the bridges and virtual links of containers and virtual
+/// machines, where nothing worth naming answers. `br-` is followed by a Docker network's twelve hex
+/// digits, so OpenWrt's `br-lan` is kept.
 pub const VIRTUAL: &[&str] = &[
     "docker*",
     "br-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]",
@@ -190,15 +190,14 @@ pub const VIRTUAL: &[&str] = &[
     "vmnet*",
 ];
 
-/// Whether the name is of an interface that is plainly not a LAN: see [`VIRTUAL`].
+/// Whether the name is of an interface that is obviously not a LAN: see [`VIRTUAL`].
 pub fn is_virtual(name: &str) -> bool {
     VIRTUAL.iter().any(|pattern| of(pattern, name))
 }
 
 impl Selection {
-    /// Whether the discovery runs on the interface of that name. With no `only`, the
-    /// [`VIRTUAL`] ones are left out; with `only`, it alone decides, so a virtual interface
-    /// it names is taken.
+    /// Whether the discovery runs on the named interface. Without `only`, the [`VIRTUAL`] ones are
+    /// skipped; with `only`, it alone decides, so a virtual interface it names is included.
     fn takes(&self, name: &str) -> bool {
         let chosen = if self.only.is_empty() {
             !is_virtual(name)
@@ -215,14 +214,14 @@ pub struct Link {
     pub index: u32,
     pub interface: Interface,
     pub mac: Mac,
-    /// The addresses it has and can send from, each with the length of its prefix.
+    /// The addresses it has and can send from, each with its prefix length.
     pub addresses: Vec<(IpAddr, u8)>,
-    /// Those of them that are temporary, of IPv6's privacy extensions (RFC 8981): they change.
+    /// Those that are temporary IPv6 privacy addresses (RFC 8981): they change.
     pub temporary: Vec<IpAddr>,
 }
 
 impl Link {
-    /// Whether the address is of one of the networks the interface is in: a neighbor's can be.
+    /// Whether the address is in one of the interface's networks: a neighbor's can be.
     pub fn on_link(&self, ip: IpAddr) -> bool {
         if let IpAddr::V6(v6) = ip
             && v6.is_unicast_link_local()
@@ -249,15 +248,15 @@ fn same_network(a: IpAddr, b: IpAddr, prefix_len: u8) -> bool {
     }
 }
 
-/// How long after it was swept a network, an interface or an address that is gone and back is
-/// not swept again: a link that blinks is not a new network.
+/// For how long after its sweep a network, interface or address that disappeared and came back
+/// isn't swept again: a link that flaps is not a new network.
 pub const SWEPT_AGAIN: Duration = Duration::from_secs(60);
 
-/// What was swept, asked or browsed on each interface, or each of its addresses, since it is
-/// there: what comes back within [`SWEPT_AGAIN`] of its sweep is not swept again.
+/// What was swept, asked or browsed on each interface, or each of its addresses, since it appeared:
+/// what comes back within [`SWEPT_AGAIN`] of its sweep isn't swept again.
 #[derive(Debug)]
 pub struct Swept<K> {
-    /// When each was swept, and whether it is there now.
+    /// When each was swept, and whether it is present now.
     at: HashMap<K, (Instant, bool)>,
 }
 
@@ -268,8 +267,8 @@ impl<K: Eq + Hash + Copy> Default for Swept<K> {
 }
 
 impl<K: Eq + Hash + Copy> Swept<K> {
-    /// Whether what is there is to be swept now: what was not, or what is back after it was
-    /// swept long enough ago. It counts as swept, and there, after.
+    /// Whether something present should be swept now: one not swept yet, or one back after being
+    /// swept long enough ago. Afterwards it counts as swept and present.
     pub fn first(&mut self, key: K, now: Instant) -> bool {
         match self.at.get_mut(&key) {
             Some((_, true)) => false,
@@ -289,7 +288,7 @@ impl<K: Eq + Hash + Copy> Swept<K> {
         self.at.insert(key, (now, true));
     }
 
-    /// What is no longer there is kept only while it would not be swept again on its return.
+    /// What is gone is kept only while it wouldn't be swept again on return.
     pub fn keep(&mut self, there: impl Fn(&K) -> bool, now: Instant) {
         self.at.retain(|key, (at, is)| {
             *is = there(key);
@@ -314,7 +313,7 @@ struct AddressState {
     temporary: bool,
 }
 
-/// The interfaces, as the system told them.
+/// The interfaces, as the system reported them.
 #[derive(Debug, Default)]
 pub struct Links {
     selection: Selection,
@@ -329,7 +328,7 @@ impl Links {
         }
     }
 
-    /// Takes in a change, and returns what it means for the table of hosts.
+    /// Applies a change, and returns what it means for the host table.
     pub fn apply(&mut self, change: Change) -> Vec<Event> {
         match change {
             Change::Link {
@@ -395,8 +394,8 @@ impl Links {
                 }
                 difference(before, self.owned(index))
             }
-            // Not filtered here: the table refuses a zero or group MAC and an address that is no
-            // host's, whatever told it.
+            // Not filtered here: the table refuses a zero or multicast MAC, and an address no host
+            // can have, whatever reported it.
             Change::Neighbor {
                 index,
                 ip,
@@ -422,8 +421,8 @@ impl Links {
         }
     }
 
-    /// Takes the interfaces as `now` has them, told again from nothing, and returns what that
-    /// means for the table of hosts: only what differs from what it had.
+    /// Replaces the interfaces with a full listing as of `now`, and returns what that means for the
+    /// host table: only what differs.
     pub fn replace(&mut self, now: Links) -> Vec<Event> {
         let mut events = Vec::new();
         let indices: Vec<u32> = self.links.keys().copied().collect();
@@ -463,7 +462,7 @@ impl Links {
         events
     }
 
-    /// The MACs of every interface, whether the discovery runs on it or not.
+    /// The MACs of every interface, whether or not the discovery runs on it.
     fn macs(&self) -> std::collections::BTreeSet<Mac> {
         self.links
             .values()
@@ -473,18 +472,18 @@ impl Links {
             .collect()
     }
 
-    /// The MACs of every interface, told when they differ from `before`.
+    /// The MACs of every interface, reported when they differ from `before`.
     fn macs_changed(&self, before: &std::collections::BTreeSet<Mac>) -> Option<Event> {
         let now = self.macs();
         (now != *before).then_some(Event::LocalMacs(now))
     }
 
-    /// A new, empty set of interfaces, of the same selection.
+    /// A new, empty set of interfaces with the same selection.
     pub fn empty(&self) -> Links {
         Links::new(self.selection.clone())
     }
 
-    /// The interfaces the discovery runs on, now.
+    /// The interfaces the discovery runs on now.
     pub fn usable_links(&self) -> Vec<Link> {
         self.links
             .iter()
@@ -513,8 +512,8 @@ impl Links {
             .collect()
     }
 
-    /// The interface of that index and its MAC, if the discovery runs on it: it is up, it is
-    /// not the loopback, it has a MAC, and the configuration takes it.
+    /// The interface with that index and its MAC, if the discovery runs on it: it is up, not
+    /// loopback, has a MAC, and the configuration includes it.
     fn usable(&self, index: u32) -> Option<(Interface, Mac)> {
         let link = self.links.get(&index)?;
         let mac = link.mac.filter(|mac| !mac.is_zero())?;
@@ -522,8 +521,8 @@ impl Links {
             .then(|| (Interface::new(&link.name), mac))
     }
 
-    /// The addresses of the interface that are this machine's own for the table: those it can
-    /// use. A tentative one is not its own yet: another host may have it.
+    /// The interface's addresses that count as this machine's own for the table: those it can use.
+    /// A tentative one isn't its own yet: another host may have it.
     fn owned(&self, index: u32) -> Vec<Owned> {
         let Some((interface, mac)) = self.usable(index) else {
             return Vec::new();
@@ -554,11 +553,11 @@ struct Owned {
     prefix_len: u8,
 }
 
-/// What the table is told when the own addresses of an interface went from `before` to `after`.
+/// What the table is told when an interface's own addresses went from `before` to `after`.
 fn difference(before: Vec<Owned>, after: Vec<Owned>) -> Vec<Event> {
     let mut events = Vec::new();
     for gone in &before {
-        // With another MAC or another name it is another record: the old one goes.
+        // With another MAC or name it is another record: the old one goes.
         if !after
             .iter()
             .any(|a| a.ip == gone.ip && a.mac == gone.mac && a.on == gone.on)
@@ -733,7 +732,7 @@ mod tests {
         }
     }
 
-    /// The events, without the MACs of the interfaces, which a test of its own looks at.
+    /// The events, without the interfaces' MACs, which a separate test checks.
     fn without_macs(events: Vec<Event>) -> Vec<Event> {
         events
             .into_iter()
@@ -764,7 +763,7 @@ mod tests {
             loopback: false,
         };
         assert_eq!(macs(links.apply(of(2, "eth0", true))), [vec![mac(2)]]);
-        // Of an interface the discovery doesn't run on too.
+        // Including an interface the discovery doesn't run on.
         assert_eq!(
             macs(links.apply(of(3, "kvip", true))),
             [vec![mac(2), mac(3)]]

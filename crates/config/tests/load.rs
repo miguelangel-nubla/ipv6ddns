@@ -1,4 +1,4 @@
-//! A configuration read whole: what a good one becomes, and what is said of a wrong one.
+//! Whole configurations: what a valid one loads into, and the problems an invalid one reports.
 
 use std::time::Duration;
 
@@ -83,8 +83,8 @@ fn sources() -> Sources {
     }
 }
 
-/// A path written from the root, as the loader makes it: itself, and on Windows on the drive
-/// of the configuration's folder, as C:/var/lib/ipv6ddns.
+/// An absolute path as the loader makes it: unchanged, or on Windows on the configuration
+/// folder's drive, such as C:/var/lib/ipv6ddns.
 fn absolute(path: &str) -> std::path::PathBuf {
     sources().folder.join(path)
 }
@@ -210,7 +210,7 @@ fn a_configuration_is_read_into_its_types() {
 fn a_secret_is_in_no_dump_of_the_configuration() {
     let dump = format!("{:?}", good());
     assert!(!dump.contains("t0ken") && !dump.contains("abc"), "{dump}");
-    // A key's TSIG secret and the key of Home Assistant's device, whose bytes are no text.
+    // A key's TSIG secret and Home Assistant's device key, whose bytes aren't text.
     let text = r#"
 listeners:
   home:
@@ -371,7 +371,7 @@ web:
         "discovery.lifetime: less than 30 seconds is too short a time to ask a host again in before it expires: write 30s at the least, as lifetime: 1h",
         "discovery.exclude_interfaces: eth0 is in interfaces too: write it in one of the two",
     ];
-    // Each says the providers there are, whichever they are.
+    // Each lists the available providers, whatever they are.
     let providers = providers::PROVIDERS.join(", ");
     let of_a_provider = [
         format!(
@@ -391,7 +391,7 @@ web:
             "missing: {wanted}\nsaid: {said:#?}"
         );
     }
-    // The name of a template that isn't one is said too, in the task's own words.
+    // A template that isn't valid is reported too, as written in the task.
     assert!(
         said.iter().any(|p| p.starts_with("tasks.four.names.d[0]: ")
             && p.contains("write {hostname}, {mac} or {n}")),
@@ -632,8 +632,8 @@ tasks:
         .iter()
         .map(ToString::to_string)
         .collect();
-    // A plugin's name, a type of plugin, configured or not, and kernel are each a reporter. The
-    // plugin whose settings are wrong is said once, at its own key.
+    // A plugin's name, a plugin type (configured or not) and kernel are each valid reporters.
+    // The plugin with invalid settings is reported once, at its own key.
     let choices = "write a plugin's name, one of router, ap, firewall, broken; a type of plugin, one of linux, freebsd, mikrotik, unifi, for every plugin of it; or kernel for this machine's own";
     assert_eq!(
         problems,
@@ -1257,8 +1257,8 @@ web:
     assert_eq!(problems, expected, "{problems:#?}");
 }
 
-/// The names a key keeps of a zone are in one file of the key's name and the zone: a key of
-/// that name in another resolver, with the names of that zone, would rewrite it with its own.
+/// A key's names in a zone live in one file named after the key and the zone: a key with the
+/// same name in another resolver, for the same zone, would overwrite it with its own.
 #[test]
 fn a_key_s_names_of_a_zone_are_of_one_resolver() {
     let text = r#"
@@ -1564,7 +1564,7 @@ zones:
         ]
     );
 
-    // A key may not change the challenge of a certificate of ipv6ddns's own.
+    // A key may not change the challenge of one of ipv6ddns's own certificates.
     let both = text.replace(
         "    upstream: 192.168.1.1\n",
         "    upstream: 192.168.1.1\n    updates:\n      keys:\n        nas:\n          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\n          permissions:\n            - challenges:\n                zone: public\n                names:\n                  - lan\n",
@@ -1775,7 +1775,7 @@ resolvers:
     );
 }
 
-/// Whether a problem is said at `key`, of the configuration written in `text`.
+/// Whether the configuration in `text` reports a problem at `key`.
 fn said_at(text: &str, key: &str) -> bool {
     let said = problems(text);
     let found = said.iter().any(|p| p.starts_with(&format!("{key}: ")));
@@ -1783,7 +1783,7 @@ fn said_at(text: &str, key: &str) -> bool {
     found
 }
 
-/// A resolver of the listener lan, which asks 192.168.1.1, and then `more` of its keys.
+/// A resolver on the listener lan, asking 192.168.1.1, followed by `more` of its keys.
 fn resolver(more: &str) -> String {
     format!(
         "listeners:\n  lan:\n    listen: dns://192.168.1.2\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: 192.168.1.1\n{more}"
@@ -1812,7 +1812,7 @@ fn a_device_of_home_assistant_has_its_key_one_way() {
     let provisioned = loads(&format!("{device}  key_provisioning: true\n"));
     assert_eq!(provisioned.homeassistant.unwrap().key, None);
 
-    // Read from a file, with the end of its line.
+    // Read from a file, with its trailing newline.
     let name = format!("ipv6ddns-homeassistant-key-{}", std::process::id());
     let file = std::env::temp_dir().join(&name);
     std::fs::write(&file, format!("{key}\n")).unwrap();
@@ -1854,17 +1854,17 @@ fn a_source_of_home_assistant_needs_its_device() {
 
 #[test]
 fn an_entry_of_home_assistant_is_in_a_listener_of_the_device_alone() {
-    // The device's listener without an entry of its own.
+    // The device's listener without an `esphome://` entry.
     said_at(
         "listeners:\n  device:\n    listen: http://8053\nweb:\n  listeners:\n    - device\nhomeassistant:\n  listeners:\n    - device\n  key_provisioning: true\n",
         "listeners.device.listen",
     );
-    // An entry of the device's in a listener it doesn't use.
+    // An `esphome://` entry in a listener the device doesn't use.
     said_at(
         "listeners:\n  web:\n    listen:\n      - http://8053\n      - esphome://192.168.1.0/24\nweb:\n  listeners:\n    - web\n",
         "listeners.web.listen[1]",
     );
-    // An entry of HTTPS in a listener of the device alone, which nobody serves.
+    // An HTTPS entry in a listener only the device uses, so nothing serves it.
     said_at(
         "certificates:\n  c:\n    certificate: c.pem\n    key: c.key\nlisteners:\n  device:\n    listen:\n      - esphome://127.0.0.1\n      - https://127.0.0.1:8443\n    tls: c\nhomeassistant:\n  listeners:\n    - device\n  key_provisioning: true\n",
         "listeners.device.listen[1]",
@@ -1878,8 +1878,8 @@ fn an_empty_allow_is_refused_wherever_it_is_written() {
         folder: std::env::temp_dir(),
     };
     let key = "    updates:\n      keys:\n        nas:\n          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\n          permissions:\n            - names:\n                zone: lan.example.com\n";
-    // Nothing after the colon, `~` and `null` are YAML's null: a list whose every entry is
-    // commented out is given and empty, not left out.
+    // Nothing after the colon, `~` and `null` are all YAML's null: a list with every entry
+    // commented out is given and empty, not absent.
     for value in ["[]", "\"\"", "\"  \"", "${EMPTY}", "", "~", "null"] {
         for (text, at) in [
             (
@@ -2033,7 +2033,7 @@ fn a_zone_of_resolvers_is_answered_by_those_it_names() {
         .any(|p| p.starts_with("zones.home.resolvers")),
     );
     said_at(&format!("{two}    resolvers: []\n"), "zones.home.resolvers");
-    // Every resolver named commented out is none, not all of them.
+    // With every resolver name commented out, it means none, not all of them.
     said_at(
         &format!("{two}    resolvers:\n    #  - a\n"),
         "zones.home.resolvers",
@@ -2051,7 +2051,7 @@ fn a_bootstrap_and_the_upstream_servers_it_looks_up() {
         &named("dns.example.net", "    bootstrap:\n      - dns.quad9.net\n"),
         "resolvers.lan.bootstrap[0]",
     );
-    // Encrypted or not, a host name is looked up.
+    // A host name is looked up, encrypted or not.
     said_at(
         &named("tls://dns.example.net", ""),
         "resolvers.lan.upstream",
@@ -2107,7 +2107,7 @@ fn what_is_no_domain_to_forward_is_said_at_its_key() {
         ),
         "resolvers.lan.forward[0].upstream[1]",
     );
-    // A server given by host name is looked up by the bootstrap, which it makes of use.
+    // A server given by host name is looked up through bootstrap, which it makes useful.
     let by_name = forward("      - domain: lan.example.com\n        upstream: maas.example.net\n");
     assert!(
         problems(&by_name)
@@ -2139,7 +2139,7 @@ fn a_blocked_answer_is_nxdomain_for_a_minute_without_more() {
             "resolvers.lan.block.ttl",
         );
     }
-    // `null` unquoted is YAML's null, and the answer the pages write that way.
+    // Unquoted `null` is YAML's null, and means the answer the docs write that way.
     for null in ["null", "\"null\"", "~"] {
         let config = loads(&block(&format!("      answer: {null}\n")));
         let blocked = config.resolvers["lan"].block.as_ref().unwrap();
@@ -2222,7 +2222,7 @@ zones:
         &text.replace("      zone: public\n", "      zone: near\n"),
         "certificates.home.acme.zone",
     );
-    // The account's key is kept beside the certificate, in a file of its own.
+    // The account key is kept beside the certificate, in its own file.
     said_at(
         &text.replace("    key: home.key\n", "    key: acme-account.key\n"),
         "certificates.home",
@@ -2236,7 +2236,7 @@ zones:
     );
 }
 
-/// A resolver of keys of updates, for the zone public of example.com and the push source vps.
+/// A resolver with update keys, for the zone public (example.com) and the push source vps.
 fn updates(keys: &str) -> String {
     format!(
         "sources:\n  vps:\n    type: push\n    password: x\nzones:\n  public:\n    provider: cloudflare\n    token: abc\n    zone: example.com\n{}",
@@ -2248,7 +2248,7 @@ const SECRET: &str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=";
 
 #[test]
 fn what_keys_of_updates_may_change_is_one_key_s() {
-    // A name, its wildcard and its full spelling are one challenge of one permission.
+    // A name, its wildcard and its full spelling are one challenge in one permission.
     loads(&updates(&format!(
         "        nas:\n          secret: {SECRET}\n          permissions:\n            - challenges:\n                zone: public\n                names:\n                  - apps\n                  - \"*.apps\"\n                  - apps.example.com\n"
     )));
@@ -2259,7 +2259,7 @@ fn what_keys_of_updates_may_change_is_one_key_s() {
         )),
         "resolvers.lan.updates.keys.b.permissions[0]",
     );
-    // Of two resolvers.
+    // Across two resolvers.
     let challenge = |name: &str| {
         format!(
             "    updates:\n      keys:\n        {name}:\n          secret: {SECRET}\n          permissions:\n            - challenges:\n                zone: public\n                names:\n                  - nas\n"
@@ -2353,7 +2353,7 @@ fn a_section_or_an_entry_that_is_no_mapping_is_said_at_its_key() {
             "{said:#?}"
         );
     }
-    // A section, or an entry of one, with nothing under it yet is told in the words of the file.
+    // A section or entry with nothing under it yet is reported in the file's terms.
     for text in [
         "listeners:\n  lan:\n",
         "tasks:\n  t:\n",
@@ -2379,7 +2379,7 @@ fn a_push_source_is_named_as_its_router_sends_it() {
         let key = name.replace("\\\\", "\\");
         said_at(&push(name), &format!("sources.{key}"));
     }
-    // Their files, push-<name>.json, would be one where case is not told apart.
+    // Their files, push-<name>.json, would collide on a case-insensitive filesystem.
     said_at(
         "sources:\n  Wan:\n    type: push\n    password: x\n  wan:\n    type: push\n    password: x\n",
         "sources.wan",
@@ -2466,7 +2466,7 @@ fn the_defaults_the_reference_states_are_the_loader_s() {
 
 #[test]
 fn a_section_whose_settings_are_wrong_still_uses_what_it_names() {
-    // The key is all that is wrong: the listener and the list are in use.
+    // Only the key is wrong: the listener and the list are in use.
     assert_eq!(
         problems(
             "listeners:\n  lan:\n    listen: dns://192.168.1.2\nblocklists:\n  pro:\n    url: https://lists.example/pro.txt\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstreams: 1.1.1.1\n    block:\n      lists:\n        - pro\n"
@@ -2516,8 +2516,8 @@ zones:
     );
 }
 
-/// A listener of a resolver and the web server, with `allow`, and the task laptop, whose
-/// addresses go to no name; the resolver with `more` of its keys.
+/// A listener for a resolver and the web server, with `allow`, and a task laptop whose
+/// addresses go to no name; the resolver gets `more` of its keys.
 fn served(allow: &str, more: &str) -> String {
     format!(
         "listeners:\n  lan:\n    listen:\n      - dns://192.168.1.2\n      - http://192.168.1.2\n{allow}resolvers:\n  lan:\n    listeners: [lan]\n    upstream: 192.168.1.1\n{more}web:\n  listeners: [lan]\ntasks:\n  laptop:\n    hosts:\n      - mac: 00:11:22:33:44:55\n"
@@ -2543,14 +2543,14 @@ fn an_allow_admits_a_tasks_addresses_by_its_name() {
         updates.keys["nas"].allow.as_ref().unwrap().tasks,
         ["laptop"]
     );
-    // A task that an allow names needs no names: it says whose addresses those are.
+    // A task named in an allow needs no names: it only says whose addresses those are.
     assert!(config.tasks["laptop"].names.is_empty());
 }
 
 #[test]
 fn an_allow_names_a_task_there_is() {
     let said = problems(&served("    allow:\n      - task: phone\n", ""));
-    // The task meant, laptop, has no second problem for it: of its names, say.
+    // The intended task, laptop, doesn't get a second problem, such as about its names.
     assert_eq!(
         said,
         ["listeners.lan.allow[0].task: there is no task phone: the tasks are laptop"]
@@ -2559,7 +2559,7 @@ fn an_allow_names_a_task_there_is() {
         &served("", "    allow:\n      - task: phone\n"),
         "resolvers.lan.allow[0].task",
     );
-    // A task is written alone, and by a name.
+    // A task is written alone, by name.
     said_at(
         &served(
             "    allow:\n      - task: laptop\n        mac: 00:11:22:33:44:55\n",
@@ -2575,7 +2575,7 @@ fn an_allow_names_a_task_there_is() {
         &served("    allow:\n      - true\n", ""),
         "listeners.lan.allow[0]",
     );
-    // A task no allow names still writes a name.
+    // A task no allow names still needs names.
     said_at(&served("", ""), "tasks.laptop.names");
 }
 
@@ -2597,7 +2597,7 @@ fn a_listeners_allow_may_be_of_each_server_apart() {
 
 #[test]
 fn a_listeners_allow_of_each_server_has_each_that_uses_it_and_no_other() {
-    // A server left out would answer everyone, which is not what writing allow says.
+    // A server left out would answer everyone, which is not what writing allow means.
     let said = problems(&served("    allow:\n      dns: 10.0.0.0/8\n", ""));
     assert!(
         said.iter().any(|p| p.starts_with(
@@ -2627,7 +2627,7 @@ fn a_listeners_allow_of_each_server_has_each_that_uses_it_and_no_other() {
         &served("    allow:\n      dns: 10.0.0.0/8\n      web: []\n", ""),
         "listeners.lan.allow.web",
     );
-    // The resolver's own allow replaces dns: one of the two, and then web alone.
+    // The resolver's own allow replaces dns: only one of the two, and then web alone.
     said_at(
         &served(
             "    allow:\n      dns: 10.0.0.0/8\n      web: 10.0.0.0/8\n",
@@ -2642,7 +2642,7 @@ fn a_listeners_allow_of_each_server_has_each_that_uses_it_and_no_other() {
     assert_eq!(config.listeners["lan"].allow.dns, None);
 }
 
-/// A listener of a resolver, with an encrypted entry and `announce` as written.
+/// A resolver's listener, with an encrypted entry and `announce` as written.
 fn announcing(listen: &str, announce: &str, of_resolver: bool) -> String {
     let resolvers = if of_resolver {
         "resolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: 192.168.1.1\n"
@@ -2656,7 +2656,7 @@ fn announcing(listen: &str, announce: &str, of_resolver: bool) -> String {
 
 #[test]
 fn announce_is_true_or_where_and_says_what_it_can_t_be() {
-    // Where the discovery sends no router advertisements, announce is refused as such.
+    // Where discovery sends no router advertisements, announce is refused, saying so.
     if !cfg!(any(target_os = "linux", target_vendor = "apple")) {
         let said = problems(&announcing("tls://fd00::53", "true", true));
         assert!(
@@ -2698,12 +2698,12 @@ fn announce_is_true_or_where_and_says_what_it_can_t_be() {
         &announcing("tls://fd00::53", "yes please", true),
         "listeners.lan.announce",
     );
-    // Router advertisements tell IPv6 addresses, of a resolver's encrypted entries.
+    // Router advertisements carry the IPv6 addresses of a resolver's encrypted entries.
     said_at(
         &announcing("tls://192.168.1.2", "true", true),
         "listeners.lan.announce",
     );
-    // Of IPv4 alone, the addresses written say nothing of where: the interfaces are written too.
+    // With IPv4 only, the addresses don't say where: the interfaces must be written too.
     said_at(
         &announcing("tls://192.168.1.2", "{addresses: [fd00::53]}", true),
         "listeners.lan.announce",
@@ -2753,7 +2753,7 @@ fn the_guard_runs_by_default_and_alerts_says_what_it_allows_and_where_its_alarms
         config.alerts.notify[0].url.expose(),
         "https://apprise.example.com/notify/t0ken"
     );
-    // The key is in no dump of the configuration.
+    // No dump of the configuration shows the key.
     assert!(!format!("{config:?}").contains("t0ken"));
 
     assert!(!loads("alerts:\n  enabled: false\n").discovery.guard.enabled);

@@ -1,4 +1,4 @@
-//! Gandi's LiveDNS, by its API: version 5, with a personal access token.
+//! Gandi LiveDNS, through its API (version 5), with a personal access token.
 
 use std::collections::BTreeSet;
 
@@ -14,7 +14,7 @@ use crate::{Error, Provider, Values};
 
 const API: &str = "https://api.gandi.net/v5";
 const DEFAULT_TTL: u64 = 10800;
-/// The least TTL Gandi takes, which a challenge's TXT records get.
+/// The lowest TTL Gandi accepts, used for a challenge's TXT records.
 const LEAST_TTL: u64 = 300;
 
 /// Gandi LiveDNS, through its API (version 5), with a personal access token.
@@ -62,8 +62,7 @@ impl Gandi {
         })
     }
 
-    /// Asks the API about the records of one name and type: none, of a question for records
-    /// that are not there.
+    /// Queries the API for the records of one name and type. `None` when there are no such records.
     async fn call(
         &self,
         method: Method,
@@ -90,7 +89,7 @@ impl Gandi {
             return Ok(Some(answer));
         }
         let (said, cause) = (answer.field(&["message"]), answer.field(&["cause"]));
-        // A domain that is not there says so in other words than records that are not.
+        // A missing domain is reported in different words than missing records.
         if reads && answer.status.as_u16() == 404 && !said.to_ascii_lowercase().contains("domain") {
             return Ok(None);
         }
@@ -109,7 +108,7 @@ impl Gandi {
         Err(answer.refused(&format!("{said}{hint}")))
     }
 
-    /// The records of one name and type: none, when it has none.
+    /// The records of one name and type, or `None` if it has none.
     async fn rrset(&self, sub: &str, kind: &str) -> Result<Option<Rrset>, Error> {
         match self.call(Method::GET, sub, kind, None).await? {
             Some(answer) => Ok(Some(answer.json("Gandi's API")?)),
@@ -171,7 +170,7 @@ impl Provider for Gandi {
                     .await
                     .map_err(writing)?;
             }
-            // Read back: Gandi's API lists what it wrote at once.
+            // Read back: Gandi's API lists what it wrote right away.
             let after = self.rrset(&sub, kind).await.map_err(|e| {
                 e.while_doing(format_args!(
                     "reading the {kind} records of {name} after the update"
@@ -302,7 +301,7 @@ mod tests {
             )
         );
 
-        // The same, and then another TTL at the server, which is put right.
+        // The same, then a different TTL on the server, which gets fixed.
         gandi
             .set(&name, &addresses(&["2001:db8::1", "2001:db8::2"]))
             .await
@@ -321,7 +320,7 @@ mod tests {
             .unwrap();
         assert_eq!(server.lock().unwrap().calls.len(), 2);
 
-        // The zone itself, with a text, and none.
+        // The zone apex, with a text, and then an empty set.
         let zone: Fqdn = "example.com".parse().unwrap();
         gandi
             .set(&zone, &Values::Text(["token".to_string()].into()))

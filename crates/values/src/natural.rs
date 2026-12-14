@@ -1,10 +1,10 @@
-//! Texts in the order a person reads them.
+//! Sorting text the way a person reads it.
 
 use std::cmp::Ordering;
 
-/// `a` and `b` in the order a person reads them: a run of digits by its value, so `2` before
-/// `10`, and the rest by character, without case. Two that differ only in case, or in zeros
-/// before a number, are then told apart by their bytes, so that only the same text is equal.
+/// Compares `a` and `b` the way a person reads them: runs of digits by value, so `2` before
+/// `10`, and everything else by character, ignoring case. Texts that differ only in case or in
+/// leading zeros are then ordered by their bytes, so only identical text is equal.
 pub fn natural(a: &str, b: &str) -> Ordering {
     let (mut x, mut y) = (a, b);
     loop {
@@ -28,8 +28,8 @@ pub fn natural(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// The first run of `text`, of digits or of other characters, whether it is of digits, and
-/// what is after it. None, of an empty text.
+/// Splits off the first run of `text` (all digits, or all non-digits): the run, whether it is
+/// digits, and the rest. `None` for empty text.
 fn run(text: &str) -> Option<(&str, bool, &str)> {
     let digits = text.chars().next()?.is_ascii_digit();
     let end = text

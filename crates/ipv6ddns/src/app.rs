@@ -1,5 +1,5 @@
-//! The program, whole: the discovery, the records every name should have, a task for each
-//! zone, and the web server.
+//! The whole program: discovery, the records every name should have, a task per zone, and the web
+//! server.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,84 +17,85 @@ use crate::desired::{Desired, desired};
 use crate::dns::Runtime;
 use crate::zone::{Zone, ZoneStatus};
 
-/// How long the tasks are waited for at a stop.
+/// How long a stop waits for the tasks.
 const STOP: Duration = Duration::from_secs(30);
 
 /// What the report shows: where each part of the program publishes its state.
 #[derive(Clone)]
 pub struct State {
     pub hosts: Hosts,
-    /// What the discovery sent and received.
+    /// What discovery sent and received.
     pub traffic: discovery::Traffic,
-    /// What router advertisements tell of the encrypted DNS on each interface.
+    /// What router advertisements say about the encrypted DNS on each interface.
     pub advertising: watch::Receiver<Arc<Vec<discovery::Advertising>>>,
     /// The guard's alarms, and the routers and DHCP servers it heard.
     pub guarded: watch::Receiver<Arc<discovery::guard::Guarded>>,
-    /// How the sending of the alarms to each target goes.
+    /// The state of sending alarms to each target.
     pub deliveries: crate::alerts::Deliveries,
     /// When the program started.
     pub started: tokio::time::Instant,
-    /// Each zone by the name the configuration calls it, with its provider's name.
+    /// Each zone, by its configuration name, with its provider's name.
     pub zones: IndexMap<String, (&'static str, watch::Receiver<Arc<ZoneStatus>>)>,
-    /// Each plugin by its name, with its type.
+    /// Each plugin, by name, with its type.
     pub plugins: IndexMap<String, (&'static str, watch::Receiver<plugins::Status>)>,
-    /// The sources, each with its type and how it is doing.
+    /// The sources, each with its type and status.
     pub sources: IndexMap<String, (&'static str, watch::Receiver<sources::Status>)>,
-    /// The push sources, which the web server gives their updates to.
+    /// The push sources, which the web server passes their updates to.
     pub pushes: IndexMap<String, Arc<sources::Push>>,
-    /// How many updates were asked for: see [`State::ask_update`].
+    /// How many updates were requested: see [`State::ask_update`].
     pub update_now: Arc<watch::Sender<u64>>,
-    /// The resolvers, each by its name.
+    /// The resolvers, by name.
     pub resolvers: IndexMap<String, Arc<Runtime>>,
-    /// The blocklists, each as it is now.
+    /// The blocklists, each in its current state.
     pub blocklists: IndexMap<String, watch::Receiver<crate::blocklists::Loaded>>,
     /// The certificates the encrypted entries show.
     pub certificates: Vec<Arc<crate::certs::Cert>>,
-    /// The sockets that are open now.
+    /// The currently open sockets.
     pub sockets: Arc<std::sync::RwLock<Vec<Socket>>>,
-    /// The configuration as it was read: none, of a state made for a test.
+    /// The configuration as read; none for a state made for a test.
     pub config: Option<Arc<Config>>,
-    /// The device of Home Assistant: none, without the block.
+    /// Home Assistant's device; none without the block.
     pub device: Option<Arc<esphome::Server>>,
-    /// Whether a client of the device that has its key is connected.
+    /// Whether a device client with its key is connected.
     pub home_assistant: Option<watch::Receiver<bool>>,
-    /// What happened lately, and the warnings.
+    /// Recent events, and the warnings.
     pub events: crate::events::Events,
-    /// The addresses each task that an `allow` names takes now.
+    /// The addresses each task named in an `allow` currently takes.
     pub admitted: crate::dns::Admitted,
 }
 
-/// A socket that is open: whose it is, and where.
+/// An open socket: whose it is, and where.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Socket {
     pub listener: String,
-    /// Of an encrypted one, the names a client asks to reach its listener there, each with
-    /// whether its certificate is for it.
+    /// For an encrypted socket, the names a client asks for to reach its listener there, each with
+    /// whether the certificate covers it.
     pub names: Vec<(String, bool)>,
-    /// Whether its listener is the one there of a client that asks no name, or one of none.
+    /// Whether its listener is the one that takes clients asking for no name, or for an unknown
+    /// one.
     pub default: bool,
-    /// The resolver it is of: none, of one that is the web server's alone.
+    /// The resolver it belongs to; none for a socket only the web server uses.
     pub resolver: Option<String>,
     pub scheme: &'static str,
     pub at: std::net::SocketAddr,
 }
 
 impl Socket {
-    /// As an entry is written: `tls://192.168.1.2:853`.
+    /// As the entry is written: `tls://192.168.1.2:853`.
     pub fn told(&self) -> String {
         format!("{}://{}", self.scheme, self.at)
     }
 }
 
 impl State {
-    /// Asks every zone for a pass of each of its names now. A zone whose provider is being asked
-    /// makes it once that is over: the count waits for it.
+    /// Asks every zone for a pass over each of its names now. A zone whose provider is busy makes
+    /// it once that call is over: the count waits for it.
     pub fn ask_update(&self) {
         self.update_now
             .send_modify(|count| *count = count.wrapping_add(1));
     }
 
-    /// A state with nothing in it: for the servers that are tested alone.
+    /// An empty state, for servers tested on their own.
     pub fn empty() -> Self {
         Self {
             hosts: Hosts::none(),
@@ -120,7 +121,7 @@ impl State {
         }
     }
 
-    /// The sockets that are open now.
+    /// The currently open sockets.
     pub fn listening(&self) -> Vec<Socket> {
         self.sockets
             .read()
@@ -129,20 +130,20 @@ impl State {
     }
 }
 
-/// Runs the configuration until `stop` is cancelled. It fails at once when something it needs
-/// can't be had, as a socket: nothing runs then.
+/// Runs the configuration until `stop` is cancelled. Fails at once when something it needs, such as
+/// a socket, can't be had: nothing runs then.
 pub async fn run(config: Config, stop: CancellationToken) -> Result<(), String> {
     run_with(config, stop, None).await
 }
 
-/// The same, and tells the state once everything it needs is had: for what shows it, as the
-/// terminal view.
+/// The same, and sends the state once everything it needs is in place: for whatever displays it,
+/// such as the terminal view.
 pub async fn run_with(
     config: Config,
     stop: CancellationToken,
     started: Option<tokio::sync::oneshot::Sender<State>>,
 ) -> Result<(), String> {
-    // The sockets first: an address that can't be listened on stops the start, with nothing
+    // The sockets first: an address that can't be listened on stops the start before anything has
     // started.
     let runtimes: IndexMap<String, Arc<Runtime>> = config
         .resolvers
@@ -170,7 +171,7 @@ pub async fn run_with(
     let mut sources = sources.into_iter();
     let mut asked = Vec::new();
     for (name, source) in &config.sources {
-        // A push source is not asked: it is given its addresses.
+        // A push source isn't polled: it is given its addresses.
         asked.push(match &source.settings {
             sources::Settings::Push(_) | sources::Settings::HomeAssistant(_) => None,
             settings => Some(
@@ -180,8 +181,8 @@ pub async fn run_with(
             ),
         });
     }
-    // What router advertisements tell of the listeners that announce their encrypted DNS: the
-    // listeners tell it as they serve.
+    // What router advertisements say about the listeners that announce their encrypted DNS; the
+    // listeners update it as they serve.
     let (announcements, announced) = watch::channel(Arc::new(Vec::new()));
     let mut settings = config.discovery.clone();
     if config
@@ -193,12 +194,12 @@ pub async fn run_with(
     }
     let discovery = Discovery::start(settings, stop.clone()).map_err(|error| error.to_string())?;
 
-    // An error of the start after this returns with the tasks still in the set: its drop
-    // aborts them, and main ends with a failure (with --live, the dropped `started` stops it).
+    // A start error after this returns with the tasks still in the set: dropping it aborts them,
+    // and main exits with a failure (with --live, the dropped `started` stops it).
     let mut tasks = JoinSet::new();
     let events = crate::events::Events::default();
     let (desired_tx, desired_rx) = watch::channel(Arc::new(Desired::default()));
-    // Empty until the discovery finds the tasks' hosts: till then, a task admits no one.
+    // Empty until discovery finds the tasks' hosts; until then, a task admits no one.
     let (admitted_tx, admitted) = watch::channel(Arc::default());
     let update_now = Arc::new(watch::channel(0).0);
     let mut zones = IndexMap::new();
@@ -209,8 +210,8 @@ pub async fn run_with(
         .cloned()
         .zip(providers.iter().cloned())
         .collect();
-    // A name written before the start is an orphan once the discovery would have found its
-    // host again: after its lifetime.
+    // A name written before the start is an orphan once discovery would have found its host again:
+    // after the lifetime.
     let orphans_after = [
         config.discovery.table.ipv6,
         config.discovery.table.ipv4,
@@ -220,8 +221,8 @@ pub async fn run_with(
     .flatten()
     .max()
     .unwrap_or(Duration::from_secs(3600));
-    // Each zone's state first: a zone that removes orphans asks the others whether they have
-    // the name now.
+    // Each zone's state first: a zone that removes orphans asks the others whether they have the
+    // name now.
     let statuses: Vec<_> = config
         .zones
         .keys()
@@ -289,8 +290,8 @@ pub async fn run_with(
     let mut source_states = IndexMap::new();
     let mut pushes = IndexMap::new();
     let mut watched = Vec::new();
-    // Each sender calls notify_one, which keeps a permit while no one waits: a change between
-    // the computation of the records and their wait is not missed.
+    // Each sender calls notify_one, which stores a permit while no one waits, so a change between
+    // computing the records and waiting is not missed.
     let given_changed = Arc::new(Notify::new());
     for ((name, source), asks) in config.sources.iter().zip(asked) {
         let (status_tx, status_rx) = watch::channel(sources::Status::default());
@@ -338,7 +339,7 @@ pub async fn run_with(
         warn!("{warning}");
         events.warn(warning);
     }
-    // The device of Home Assistant, which its sources are told the states of.
+    // Home Assistant's device, which passes entity states to its sources.
     let device = match &config.homeassistant {
         Some(settings) => {
             let wanted = watched
@@ -408,7 +409,7 @@ pub async fn run_with(
             tasks.spawn(crate::announce::run(state.clone(), stop.clone()));
         }
     }
-    // The keys of dynamic updates, now that what they write to is there.
+    // The dynamic update keys, now that what they write to exists.
     let mut challenge_files = std::collections::BTreeSet::new();
     for (name, settings) in &config.resolvers {
         if settings.updates.keys.is_empty() {
@@ -418,8 +419,8 @@ pub async fn run_with(
         let mut keys = Vec::new();
         for (key_name, key) in &settings.updates.keys {
             let mut grants = Vec::new();
-            // The zones of its permissions of names: a zone written twice is one grant, of
-            // one file, which two would each rewrite with their own names.
+            // The zones of its name permissions: a zone listed twice is one grant with one file,
+            // which two grants would each rewrite with their own names.
             let mut names_of = std::collections::BTreeSet::new();
             for permission in &key.permissions {
                 if let config::Permission::Names { zone } = permission
@@ -429,8 +430,8 @@ pub async fn run_with(
                 }
                 grants.push(match permission {
                     config::Permission::Challenges { zone, names } => {
-                        // Of its key, its zone and its names, and a number after a second
-                        // permission of the same.
+                        // From its key, its zone and its names, plus a number for a second
+                        // permission with the same.
                         let mut file = crate::updates::challenges_file(
                             &config.state_dir,
                             name,
@@ -502,7 +503,7 @@ pub async fn run_with(
             });
         }
     }
-    // The files of challenges no permission uses any more, with what they list at the zone.
+    // The challenge files no permission uses any more, with what they list at the zone.
     tasks.spawn(crate::updates::remove_unused(
         config.state_dir.clone(),
         challenge_files,
@@ -512,8 +513,8 @@ pub async fn run_with(
         let _ = started.send(state.clone());
     }
     bound.run(&mut tasks, state.clone(), announcements, stop.clone());
-    // The certificates ipv6ddns gets by itself, once the resolvers serve: the system's
-    // resolver, which the authority's name is asked of, may be this program.
+    // The certificates ipv6ddns obtains itself, once the resolvers serve: the system resolver,
+    // which looks up the authority's name, may be this program.
     for certificate in &state.certificates {
         let Some(files) = config
             .certificates
@@ -527,8 +528,8 @@ pub async fn run_with(
             .as_ref()
             .map(|acme| acme.zone.clone())
             .unwrap_or_default();
-        // Not reached after `started` is sent: the configuration refuses an acme.zone that is
-        // no provider's zone, or whose provider writes no TXT records.
+        // Not reached after `started` is sent: the configuration refuses an acme.zone that isn't a
+        // provider zone, or whose provider writes no TXT records.
         let Some(provider) = of_zone.get(&zone).cloned() else {
             return Err(format!(
                 "certificates.{}.acme.zone: there is no zone {zone}",
@@ -542,8 +543,8 @@ pub async fn run_with(
             stop.clone(),
         ));
     }
-    // The lists once the resolvers serve: the name of a list's server may be asked of them.
-    // The copies of the URLs no list has now go first.
+    // The lists, once the resolvers serve, since a list server's name may be looked up through
+    // them. Copies of URLs no list has now are removed first.
     let urls: Vec<&str> = config
         .blocklists
         .values()
@@ -584,9 +585,9 @@ pub async fn run_with(
     Ok(())
 }
 
-/// Keeps the records every name should have as the hosts are, and as the sources give:
-/// computed again when a host, an address, a record or a name comes or goes, or a source's
-/// addresses change, and told when they differ.
+/// Keeps the records every name should have, from the hosts and the sources: recomputed when a
+/// host, an address, a record or a name comes or goes, or a source's addresses change, and sent
+/// when they differ.
 async fn follow(
     config: Config,
     mut hosts: Hosts,
@@ -608,7 +609,7 @@ async fn follow(
         }
         let given = crate::desired::given_of(&sources);
         let now = desired(&config, &snapshot, &given);
-        // The clients the tasks admit, before the names: a host found now may ask at once.
+        // The clients the tasks admit, before the names: a newly found host may query at once.
         if !admitted_tasks.is_empty() {
             let admitted =
                 crate::desired::task_addresses(&config, &admitted_tasks, &snapshot, &given);
@@ -620,8 +621,8 @@ async fn follow(
                 changed
             });
         }
-        // The resolvers read the same records, with when each address ends: nothing is
-        // written, so nothing waits and nothing fails.
+        // The resolvers read the same records, with when each address expires: nothing is written,
+        // so nothing waits and nothing fails.
         if !resolvers.is_empty() {
             let mut ends: std::collections::HashMap<std::net::IpAddr, Option<std::time::Instant>> =
                 std::collections::HashMap::new();
@@ -631,7 +632,7 @@ async fn follow(
                 .flat_map(|host| host.addresses.values())
             {
                 let end = address.expires.map(tokio::time::Instant::into_std);
-                // Of an address two hosts have, the later end: none is never.
+                // For an address two hosts have, the later expiry; none means never.
                 ends.entry(address.ip)
                     .and_modify(|known| {
                         *known = match (*known, end) {
