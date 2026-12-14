@@ -1,6 +1,8 @@
 //! The task that owns the table of hosts.
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -8,7 +10,8 @@ use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
-use crate::model::{Config, Event, Holder, Notice, Request, Snapshot};
+use crate::model::{Config, Effects, Event, Holder, Notice, Request, Snapshot};
+use crate::remember::{self, Memory, Restore};
 use crate::table::Table;
 
 /// How many events wait for the table at most: a protocol that tells more waits for it.
@@ -70,10 +73,24 @@ impl Hosts {
     }
 }
 
+/// How often the table is written to its file, when it is kept: what was seen since is lost by
+/// a stop that can't write it, as a crash's.
+const SAVE_EVERY: Duration = Duration::from_secs(300);
+
 /// Starts the task that owns the table, until `stop` is cancelled. It returns where to tell it
 /// events, where to read the hosts, what it asks of the discovery, and the task.
 pub fn start(
     config: Config,
+    stop: CancellationToken,
+) -> (Reports, Hosts, mpsc::Receiver<Request>, JoinHandle<()>) {
+    start_keeping(config, None, stop)
+}
+
+/// As [`start`], with the table kept in `file`, when there is one: what it has is taken again
+/// at the start, and it is written every [`SAVE_EVERY`] and at the stop.
+pub(crate) fn start_keeping(
+    config: Config,
+    file: Option<PathBuf>,
     stop: CancellationToken,
 ) -> (Reports, Hosts, mpsc::Receiver<Request>, JoinHandle<()>) {
     let (events_tx, events_rx) = mpsc::channel(EVENTS);
@@ -81,6 +98,7 @@ pub fn start(
     let (snapshots_tx, snapshots_rx) = watch::channel(Arc::new(Snapshot::default()));
     let task = tokio::spawn(own(
         Table::new(config),
+        file,
         events_rx,
         requests_tx,
         snapshots_tx,
@@ -89,34 +107,110 @@ pub fn start(
     (Reports(events_tx), Hosts(snapshots_rx), requests_rx, task)
 }
 
+/// Where the table is kept, and what of the file waits to be taken again.
+struct Keeping {
+    file: PathBuf,
+    restore: Restore,
+    /// When it is next written.
+    next: Instant,
+    /// Whether the last write failed: the log says it once, and again when one works.
+    failing: bool,
+}
+
+impl Keeping {
+    /// Reads the file into the table: a file that can't be read is passed over, as it keeps
+    /// nothing that the discovery doesn't find again.
+    async fn start(file: PathBuf, table: &mut Table) -> (Self, Effects) {
+        let read = {
+            let file = file.clone();
+            tokio::task::spawn_blocking(move || remember::read(&file))
+                .await
+                .unwrap_or_else(|error| Err(error.to_string()))
+        };
+        let now = Instant::now();
+        let memory = match read {
+            Ok(None) => None,
+            Ok(Some(text)) => match Memory::from_text(&text, now, remember::wall_now()) {
+                Ok((memory, passed)) => {
+                    if passed > 0 {
+                        warn!(file = %file.display(), "{passed} entries of the discovery's file can't be read, and are passed over");
+                    }
+                    Some(memory)
+                }
+                Err(error) => {
+                    warn!(file = %file.display(), "the discovery's file is not as ipv6ddns writes it, and is passed over: {error}. It is written again within {} minutes", SAVE_EVERY.as_secs() / 60);
+                    None
+                }
+            },
+            Err(error) => {
+                warn!(file = %file.display(), "the discovery's file can't be read, and is passed over: {error}");
+                None
+            }
+        };
+        let (restore, effects) = match memory {
+            Some(memory) => {
+                let (addresses, names) = (memory.addresses.len(), memory.names.len());
+                let (restore, effects) = Restore::start(memory, table, now);
+                let hosts = table.snapshot().hosts.len();
+                info!(file = %file.display(), "the discovery takes again what it found before the start: {hosts} hosts at once, of {addresses} records of addresses and {names} of names; the addresses of an IPv6 network wait until the network is known, and each expires as it would have");
+                (restore, effects)
+            }
+            None => (Restore::default(), Effects::default()),
+        };
+        let keeping = Self {
+            file,
+            restore,
+            next: now + SAVE_EVERY,
+            failing: false,
+        };
+        (keeping, effects)
+    }
+
+    /// Writes the table to the file.
+    async fn save(&mut self, table: &Table) {
+        let now = Instant::now();
+        self.next = now + SAVE_EVERY;
+        let text = table.memory().to_text(now, remember::wall_now());
+        let file = self.file.clone();
+        let written = tokio::task::spawn_blocking(move || remember::write(&file, &text))
+            .await
+            .unwrap_or_else(|error| Err(std::io::Error::other(error)));
+        match written {
+            Ok(()) => {
+                if self.failing {
+                    info!(file = %self.file.display(), "the discovery's file is written again");
+                }
+                self.failing = false;
+            }
+            Err(error) => {
+                if !self.failing {
+                    warn!(file = %self.file.display(), "the discovery's file can't be written: {error}. A restart finds the hosts again from nothing: is state_dir a folder ipv6ddns can write?");
+                }
+                self.failing = true;
+            }
+        }
+    }
+}
+
 async fn own(
     mut table: Table,
+    file: Option<PathBuf>,
     mut events: mpsc::Receiver<Event>,
     requests: mpsc::Sender<Request>,
     snapshots: watch::Sender<Arc<Snapshot>>,
     stop: CancellationToken,
 ) {
+    let mut keeping = None;
+    let mut effects = Effects::default();
+    if let Some(file) = file {
+        let (kept, restored) = Keeping::start(file, &mut table).await;
+        keeping = Some(kept);
+        effects = restored;
+    }
+    // Nothing to show before the first change, but what the file gave.
+    let mut publish = keeping.is_some();
     let mut batch = Vec::with_capacity(EVENTS);
     loop {
-        let deadline = table.next_deadline();
-        // Not biased: a deadline that is due is taken at random against a batch of events, so a
-        // flood of them can't keep the expiry from running.
-        let mut effects = tokio::select! {
-            () = stop.cancelled() => return,
-            received = events.recv_many(&mut batch, EVENTS) => {
-                if received == 0 {
-                    // Nothing tells it any more.
-                    return;
-                }
-                let now = Instant::now();
-                let mut effects = crate::Effects::default();
-                for event in batch.drain(..) {
-                    effects.merge(table.apply(event, now));
-                }
-                effects
-            }
-            () = wait(deadline) => table.expire(Instant::now()),
-        };
         for notice in effects.notices.drain(..) {
             log(&notice);
         }
@@ -128,7 +222,48 @@ async fn own(
         }
         // Every time: a snapshot whose number is the last one's has newer times, which those
         // who read the times want.
-        snapshots.send_replace(Arc::new(table.snapshot()));
+        if publish {
+            snapshots.send_replace(Arc::new(table.snapshot()));
+        }
+        publish = true;
+
+        let deadline = table.next_deadline();
+        let save = keeping.as_ref().map(|keeping| keeping.next);
+        // Not biased: a deadline that is due is taken at random against a batch of events, so a
+        // flood of them can't keep the expiry from running.
+        effects = tokio::select! {
+            () = stop.cancelled() => break,
+            received = events.recv_many(&mut batch, EVENTS) => {
+                if received == 0 {
+                    // Nothing tells it any more.
+                    break;
+                }
+                let now = Instant::now();
+                let mut effects = crate::Effects::default();
+                for event in batch.drain(..) {
+                    effects.merge(table.apply(event, now));
+                }
+                effects
+            }
+            () = wait(deadline) => table.expire(Instant::now()),
+            () = wait(save) => {
+                if let Some(keeping) = &mut keeping {
+                    keeping.save(&table).await;
+                }
+                publish = false;
+                Effects::default()
+            }
+        };
+        // A network that came lets the addresses of it that wait be taken again.
+        if let Some(keeping) = &mut keeping
+            && !keeping.restore.is_empty()
+            && effects.changed
+        {
+            effects.merge(keeping.restore.release(&mut table, Instant::now()));
+        }
+    }
+    if let Some(keeping) = &mut keeping {
+        keeping.save(&table).await;
     }
 }
 
@@ -242,6 +377,45 @@ mod tests {
         assert_eq!(snapshot.hosts.len(), 50);
         drop(reports);
         task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_start_takes_again_what_the_stop_before_it_kept() {
+        let folder = std::env::temp_dir().join(format!("ipv6ddns-run-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("discovery.json");
+        let _ = std::fs::remove_file(&file);
+        let ipv4 = |last: u8| {
+            Event::Seen(Sighting::now(
+                Mac::new([0, 0x11, 0x22, 0x33, 0x44, last]),
+                format!("192.168.1.{last}").parse().unwrap(),
+                Origin::Protocol {
+                    protocol: Protocol::Arp,
+                    way: Way::Answered,
+                    on: Interface::new("eth0"),
+                },
+            ))
+        };
+
+        let stop = CancellationToken::new();
+        let (reports, mut hosts, _requests, task) =
+            start_keeping(Config::default(), Some(file.clone()), stop.clone());
+        reports.tell(ipv4(5)).await;
+        hosts.changed_since(0).await.unwrap();
+        // Nothing is written before the stop, nor before the first SAVE_EVERY.
+        assert!(!file.exists());
+        stop.cancel();
+        task.await.unwrap();
+        assert!(file.exists(), "the stop writes it");
+
+        let stop = CancellationToken::new();
+        let (_reports, mut hosts, _requests, task) =
+            start_keeping(Config::default(), Some(file.clone()), stop.clone());
+        let snapshot = hosts.changed_since(0).await.unwrap();
+        assert_eq!(snapshot.address_count(), 1, "taken again at the start");
+        stop.cancel();
+        task.await.unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[tokio::test(start_paused = true)]

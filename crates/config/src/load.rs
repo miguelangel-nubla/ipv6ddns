@@ -362,7 +362,11 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         }
     }
     let solicit = discovery.solicit.ipv6;
+    let remember = discovery.remember;
     let mut discovery = discovery.settings(&mut problems);
+    if remember {
+        discovery.remember = Some(state_dir.join("discovery.json"));
+    }
     if solicit {
         let mut macs: Vec<discovery::Mac> = tasks
             .values()
@@ -444,6 +448,11 @@ pub(crate) struct DiscoverySection {
     /// Asking for addresses that no traffic shows.
     #[serde(default)]
     solicit: SolicitSection,
+    /// Whether the hosts found are kept in `discovery.json` of `state_dir`, so that a restart
+    /// finds them again at once, each for what is left of its lifetime. Off by default: it
+    /// writes the file every five minutes, and at the stop.
+    #[serde(default)]
+    remember: bool,
 }
 
 /// Asking for addresses that no traffic shows.
