@@ -48,7 +48,7 @@ in
       '';
       description = ''
         The configuration of ipv6ddns, as its file has it: see
-        <https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/reference/configuration.md>.
+        <https://ipv6ddns.com/reference/configuration/>.
         Without tasks, it only discovers.
 
         It is written to the Nix store, which every user can read: keep a secret out of it,

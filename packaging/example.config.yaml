@@ -1,5 +1,5 @@
 # An example of every part of a configuration. Every key, with what it takes:
-# https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/reference/configuration.md
+# https://ipv6ddns.com/reference/configuration/
 
 log:
   level: info                   # debug, info, warn, error

@@ -2,6 +2,17 @@
 
 Issues and pull requests are welcome. For a security issue, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
 
+## How a change lands
+
+Every change, the maintainer's too, is a pull request to `main`, the only long-lived branch:
+
+1. Branch from `main`, and push the branch.
+2. Open a pull request whose title is a [conventional commit](https://www.conventionalcommits.org/): `type(scope): summary`, with a summary of 72 characters or fewer, such as `fix(providers): retry Cloudflare after a 429`. The types are `feat`, `fix`, `perf`, `build` (packaging, Nix, images), `docs`, `test`, `ci`, `refactor`, `style`, `chore` and `revert`. Mark a breaking change with `!`, as in `feat(config)!: …`, and explain it in the description.
+3. CI runs; `ci-ok` must pass, and the branch must be up to date with `main`.
+4. It is squash-merged: the title becomes the commit on `main`, and the description its body.
+
+The title decides the release: `feat` and `fix` are listed in the changelog and make a new version, while `docs`, `test`, `ci`, `refactor`, `style` and `chore` alone do not.
+
 ## Developing
 
 You need Rust, at the version pinned in [`rust-toolchain.toml`](rust-toolchain.toml); rustup installs it automatically. Before opening a pull request, run:
@@ -18,7 +29,7 @@ CI runs all three on Linux, macOS and Windows. It also runs:
 - the platform-specific lints, for every release target;
 - the live tests described below.
 
-The slow jobs run for a release, weekly, and by hand (*Actions*, *ci*, *Run workflow*): building every target, starting each Linux build under QEMU emulation of its processor, the package test, the Nix check, and UniFi OS. A push to `dev` or a pull request runs only the slow jobs its files affect, as decided by [`tools/ci-plan.sh`](tools/ci-plan.sh): the packages for `packaging/`, the Nix check for `nix/`, and the crates' hash for `Cargo.lock`. Run the full set by hand before a release whose change might build on one system and not another, such as a new crate with C code.
+The slow jobs run on the release pull request, weekly, and by hand (*Actions*, *ci*, *Run workflow*): building every target, starting each Linux build under QEMU emulation of its processor, the package test, the Nix check, and UniFi OS. A pull request or a push to `main` runs only the slow jobs its files affect, as decided by [`tools/ci-plan.sh`](tools/ci-plan.sh): the packages for `packaging/`, and the Nix package for `nix/` and `Cargo.lock`. Run the full set by hand on a branch whose change might build on one system and not another, such as a new crate with C code. `ci-ok`, the last job, passes when every other job passed or was skipped, and is the one check `main` requires.
 
 The code is a workspace of crates in [`crates/`](crates/):
 
@@ -175,15 +186,26 @@ It runs from `main`, so a change to it takes effect only once merged there.
 
 ## Releases
 
-A tag makes a release. Work goes to `dev`, where CI runs on every push, and reaches `main` when it is released.
+A release is the merge of the release pull request. Nothing is tagged by hand.
 
-- **The version is in the source.** Set it in `Cargo.toml`'s `[workspace.package]`, and tag that commit with `v` and the version, such as `v0.32.0`. The release fails when the tag and `Cargo.toml` differ, so a build from source reports the same version as the release.
-- **The tag runs all of CI, once**, and publishes exactly the binaries and packages it tested. Nothing is published when a job fails: rerun a chance failure with *Re-run failed jobs*; a real failure needs a fix and the next patch version's tag. `main` has no CI run of its own.
+- **The release pull request** is kept by [`release-pr.yaml`](.github/workflows/release-pr.yaml) on the branch `release/next`, titled `chore(release): vX.Y.Z`, and updated with each merge to `main`. [`tools/release-pr.sh`](tools/release-pr.sh) writes it with [git-cliff](https://git-cliff.org) and [`cliff.toml`](cliff.toml): the next version, from the conventional commits since the last release, set in `Cargo.toml` and `Cargo.lock` by [`tools/set-version.sh`](tools/set-version.sh), and its section at the top of [`CHANGELOG.md`](CHANGELOG.md). Edit the changelog in the pull request if a line needs it. When nothing since the last release is to be released, there is none.
+- **The version**, before 1.0: a `feat` or a breaking change makes the next minor version, and anything else released the next patch: `fix`, `perf`, `build`, `revert`.
+- **Its CI is the full set.** A pull request opened with `GITHUB_TOKEN` starts no workflow, so `release-pr.yaml` starts its CI by hand, which it may; its `ci-ok` is the check the merge waits for.
+- **Merging it releases.** [`release.yaml`](.github/workflows/release.yaml) sees a version on `main` with no tag, and builds every target with `ci.yaml` in mode `build`: no tests, which ran on the same files in the pull request. It pushes the images, attests the files and the images (`gh attestation verify <file> -R miguelangel-nubla/ipv6ddns`), and creates the release with its section of the changelog as notes; that makes the tag `vX.Y.Z`, last. Then it deploys the site, moves the `stable` branch to the tag for the flake, tells the app repository, and starts the next release pull request.
+- **A failed release** costs no version, as the tag is made last: re-run the failed jobs, or run *release* by hand on `main`. Tags and releases are never moved or rewritten.
 - **Scripts build it.** [`tools/build.sh`](tools/build.sh) builds every target with cargo-zigbuild, and [`tools/release.sh`](tools/release.sh) turns them into the archives, the packages, `checksums.txt` and the images. `SNAPSHOT=1 tools/release.sh files` makes a release's files without releasing. It needs GNU tar.
-- **A prerelease** is a tag on `dev` with a prerelease suffix: `v0.33.0-rc.1`, `-rc.2`, `-beta.1`.
+- **A prerelease** is *Actions*, *release*, *Run workflow* on `main`, with a version such as `0.36.0-rc.1`: `main` as it is, built as that version and tagged `v0.36.0-rc.1`.
   - GitHub marks it as a prerelease, not as the latest release.
   - Its images get only its own tags. `latest`, `vX` and `vX.Y` stay on the last release, so nobody gets a prerelease without asking for it.
-  - The app repository is notified only of releases, so Home Assistant users never get a prerelease.
-- **A release** is `dev` merged into `main`, and tagged there: `v0.32.0`.
+  - Neither the site, nor `stable`, nor the app repository moves, so Home Assistant and Nix users never get a prerelease.
 
-A tag whose commit message contains `[skip ci]` starts no release: GitHub skips every workflow for that push, the tag's included. Either tag a commit without it, or run the release on the tag by hand: *Actions*, *release*, *Run workflow*, with the tag under *Use workflow from*.
+### The repository's settings
+
+What the workflows rely on, set once in the repository's settings:
+
+- merging by squash alone, with the pull request's title and description as the commit; branches deleted after merge; auto-merge allowed;
+- *Actions*, *General*: GitHub Actions may create pull requests, for `release-pr.yaml`;
+- a ruleset on `main`: pull requests only, `ci-ok` required, branches up to date, linear history, no force push or deletion;
+- a ruleset on `v*` tags: no update and no deletion; one on `stable`: no force push and no deletion;
+- immutable releases;
+- the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` for the site, and `DISPATCH_TOKEN` for the app repository.

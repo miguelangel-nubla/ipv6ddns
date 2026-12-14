@@ -32,7 +32,7 @@ The strict build fails on a link to a missing page or anchor, and on a page left
 
 ## Publishing
 
-Cloudflare Workers serves the site as static assets only, as configured in `wrangler.jsonc`. `.github/workflows/site.yaml` builds it on every push and pull request that changes it. It deploys `main` to https://ipv6ddns.com, and uploads `dev` as a preview at `dev-ipv6ddns-site.<account>.workers.dev`, without changing the live site. A pull request is built but not deployed.
+Cloudflare Workers serves the site as static assets only, as configured in `wrangler.jsonc`. `.github/workflows/site.yaml` builds it on every push and pull request that changes it. It deploys a release to https://ipv6ddns.com, from `release.yaml`, so the site always documents the latest release. `main` is uploaded as a preview at `main-ipv6ddns-site.<account>.workers.dev`, and a pull request at `pr-<number>-ipv6ddns-site.<account>.workers.dev`, without changing the live site; one from a fork is only built. Running *site* by hand deploys the latest release again, or a ref given.
 
 - `_headers` lets any origin fetch the schema, at `/reference/config.schema.json`.
 - `www.ipv6ddns.com` redirects to `https://ipv6ddns.com` through a redirect rule in the Cloudflare zone, not in this repository.
