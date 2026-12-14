@@ -1,12 +1,14 @@
 //! `cargo xtask`: regenerates the files generated from the code.
 //!
-//!   cargo xtask man      writes packaging/ipv6ddns.1, from the flags and crates/xtask/man
-//!   cargo xtask schema   writes docs/reference/config.schema.json, from the configuration types
-//!   cargo xtask reference  writes docs/reference/configuration.md and providers.md, from the same
-//!   cargo xtask pictures   draws docs/images/<name>-light.svg and -dark.svg from <name>.report,
-//!                          and architecture-dark.svg from architecture-light.svg
-//!   cargo xtask oui <csv>...  writes crates/discovery/data/oui.bin from the IEEE's lists of MAC
-//!                          blocks: see crates/xtask/src/oui.rs
+//! ```text
+//! cargo xtask man      writes packaging/ipv6ddns.1, from the flags and crates/xtask/man
+//! cargo xtask schema   writes docs/reference/config.schema.json, from the configuration types
+//! cargo xtask reference  writes docs/reference/configuration.md and providers.md, from the same
+//! cargo xtask pictures   draws docs/images/<name>-light.svg and -dark.svg from <name>.report,
+//!                        and architecture-dark.svg from architecture-light.svg
+//! cargo xtask oui <csv>...  writes crates/discovery/data/oui.bin from the IEEE's lists of MAC
+//!                        blocks: see crates/xtask/src/oui.rs
+//! ```
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;

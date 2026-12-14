@@ -1133,7 +1133,7 @@ fn tasks(
                 problems.push(Problem::at(&path, "it is empty: write the names the task has in this zone, as - nas, or - \"@\" for the zone itself"));
             }
             for (i, spec) in names.iter().enumerate() {
-                // A literal name is checked in its zone now, if the zone's domain is known.
+                // A fixed name is checked in its zone now, if the zone's domain is known.
                 if let (false, Some(origin)) = (spec.is_template(), known.as_ref())
                     && let Err(message) = in_zone(spec.as_str(), origin)
                 {

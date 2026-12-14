@@ -175,7 +175,7 @@ impl Reconciler {
                 warnings.push(warning);
             }
         };
-        // Each full name, with what every spelling of it gives. A literal name keeps its own
+        // Each full name, with what every spelling of it gives. A fixed name keeps its own
         // addresses: a template's name of the same spelling is left out of it.
         let mut full: BTreeMap<Fqdn, Wanted> = BTreeMap::new();
         for (text, wanted) in desired {

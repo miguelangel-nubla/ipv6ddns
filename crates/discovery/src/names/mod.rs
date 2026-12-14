@@ -39,7 +39,7 @@ const BACKOFF: u32 = 4;
 /// The longest a host waits before a protocol asks it again, or `rediscover` if that is longer.
 const LONGEST: Duration = Duration::from_secs(6 * 3600);
 /// How many rounds a protocol is tried on a link where nobody has ever answered it, before it is
-/// tried there only every [`LONGEST`].
+/// tried there only every `LONGEST`.
 const SILENT_ROUNDS: u32 = 3;
 /// How many name-giving description documents are kept, to fetch again.
 const DOCUMENTS_MOST: usize = 1024;
@@ -98,9 +98,9 @@ struct Document {
 /// asked twice before it expires, and one lost answer doesn't lose it. This machine is never asked.
 ///
 /// A host that doesn't answer a protocol is asked by it less often: after an unanswered round, it
-/// waits [`BACKOFF`] times longer for each further round, up to [`LONGEST`], until it answers or
-/// its addresses change. A protocol nobody on a link has ever answered is, after [`SILENT_ROUNDS`]
-/// rounds, asked of each host there once every [`LONGEST`].
+/// waits `BACKOFF` times longer for each further round, up to `LONGEST`, until it answers or
+/// its addresses change. A protocol nobody on a link has ever answered is, after `SILENT_ROUNDS`
+/// rounds, asked of each host there once every `LONGEST`.
 ///
 /// The document that gave a device's name is fetched again on the same schedule.
 #[derive(Debug)]

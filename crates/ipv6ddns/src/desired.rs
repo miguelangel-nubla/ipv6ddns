@@ -41,14 +41,14 @@ pub struct Wanted {
 
 /// The records every name should have, from these hosts and what the sources give.
 ///
-/// A source's addresses go to the literal names of its tasks: a template's name belongs to a host,
+/// A source's addresses go to the fixed names of its tasks: a template's name belongs to a host,
 /// and a source has none.
 ///
-/// A literal name in a task always exists, with no address when no host matches, so a name that
+/// A fixed name in a task always exists, with no address when no host matches, so a name that
 /// lost its addresses can be told from one that never had any. A name a template makes exists while
 /// a host has it.
 ///
-/// A literal name wins: any device can claim to be called `nas`, so a template name that a task in
+/// A fixed name wins: any device can claim to be called `nas`, so a template name that a task in
 /// the zone also writes literally gets nothing from the template. It has only its own tasks'
 /// addresses.
 pub fn desired(config: &Config, hosts: &Snapshot, given: &Given) -> Desired {
@@ -73,7 +73,7 @@ fn build(
     for name in config.zones.keys().chain(config.local_zones.keys()) {
         desired.zones.insert(name.clone(), BTreeMap::new());
     }
-    // The literal names, by zone, in lower case.
+    // The fixed names, by zone, in lower case.
     let mut written: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
     for task in config.tasks.values() {
         for (zone, specs) in &task.names {
@@ -99,7 +99,7 @@ fn build(
             };
             let written_here = written.get(zone.as_str());
             for spec in specs {
-                // The name, in lower case, if it got the addresses; none if a literal name shadows
+                // The name, in lower case, if it got the addresses; none if a fixed name shadows
                 // it.
                 let mut give = |name: String, addresses: &BTreeSet<IpAddr>, is_written: bool| {
                     let name = name.to_ascii_lowercase();
@@ -170,7 +170,7 @@ pub fn admitted_tasks(config: &Config) -> BTreeSet<String> {
 }
 
 /// The addresses each of `tasks` takes now: those its filters match on every host, plus its
-/// sources'. The same addresses a task's literal names get.
+/// sources'. The same addresses a task's fixed names get.
 pub fn task_addresses(
     config: &Config,
     tasks: &BTreeSet<String>,
@@ -371,7 +371,7 @@ impl Trace {
     }
 
     /// The names this address of the host with that MAC went to, by task, zone and name; none if no
-    /// task took it, or a literal name shadows its names.
+    /// task took it, or a fixed name shadows its names.
     pub fn of(&self, mac: Mac, ip: IpAddr) -> Vec<&Taken> {
         self.taken
             .get(&(mac, ip))
@@ -1107,7 +1107,7 @@ tasks:
                 "everyone lan 1.printer.lan"
             ]
         );
-        // A literal name shadows the template's: the host's address goes only to the others.
+        // A fixed name shadows the template's: the host's address goes only to the others.
         assert_eq!(
             names(0x09, "fd00::9"),
             [

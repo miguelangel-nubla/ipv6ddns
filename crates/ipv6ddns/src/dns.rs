@@ -54,7 +54,7 @@ pub fn raise_open_files() {
 /// pause would spin a whole CPU for as long as it lasts.
 const ACCEPT_PAUSE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// Waits [`ACCEPT_PAUSE`] after a failed accept; false if `stop` comes first.
+/// Waits `ACCEPT_PAUSE` after a failed accept; false if `stop` comes first.
 pub async fn after_failed_accept(stop: &CancellationToken) -> bool {
     tokio::select! {
         () = stop.cancelled() => false,
@@ -689,7 +689,7 @@ pub fn view_of(
         .filter(|(_, zone)| zone.resolvers.iter().any(|name| name == resolver))
     {
         let mut hosts: BTreeMap<resolver::Name, Vec<Address>> = BTreeMap::new();
-        // Two spellings of one name are one name. A literal name in a task keeps its own addresses:
+        // Two spellings of one name are one name. A fixed name in a task keeps its own addresses:
         // a template name of the same spelling is left out of it, as at a provider. So literal
         // names go first.
         let mut written: std::collections::BTreeSet<resolver::Name> = Default::default();
