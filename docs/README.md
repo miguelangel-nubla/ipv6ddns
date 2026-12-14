@@ -7,20 +7,20 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 ## Getting started
 
 - [Quick start](quick-start.md): one server's name, at Cloudflare and on the LAN, in one configuration.
-- [Features](features.md): everything ipv6ddns does, each with a link to where it is told.
+- [Features](features.md): everything ipv6ddns does, each with a link to its documentation.
 - [Installation and running](installation.md): binaries, Docker, what discovery needs, flags, the web report, health and metrics, several instances at once.
-- [Upgrading](migration.md): what to change when you update, newest version first, with the configuration of 0.31 key by key in 0.32's words.
-- [Guides](guides/README.md): complete common setups, such as [every machine on the network by name](guides/network-wide-names.md) and [a public name for any device, over IPv6](guides/public-ipv6-names.md). With [your router's DNS](guides/router-dns.md), [AdGuard Home](guides/adguard-home.md) or [Pi-hole](guides/pi-hole.md), ipv6ddns writes the names into the one you already run.
+- [Upgrading](migration.md): what to change when you update, newest version first, including how each 0.31 configuration key is written in 0.32.
+- [Guides](guides/README.md): common setups from start to end, such as [every machine on the network by name](guides/network-wide-names.md) and [a public name for any device, over IPv6](guides/public-ipv6-names.md). Others write the names into the DNS you already run: [your router's DNS](guides/router-dns.md), [AdGuard Home](guides/adguard-home.md) or [Pi-hole](guides/pi-hole.md).
 - [Guides for the Home Assistant app](guides/home-assistant/README.md): what changes in each guide when ipv6ddns runs as the app.
 
 ## Configuring
 
-- [Configuration](configuration.md): the file's structure, its parts, secrets, validation.
-- [Discovery](discovery.md): how hosts are found over IPv6 and IPv4, the hosts' names, and the IPv6 networks with their routers. Also the plugins that read your routers, interfaces, and lifetimes.
+- [Configuration](configuration.md): the file's structure, its parts, secrets and validation.
+- [Discovery](discovery.md): how hosts are found over IPv6 and IPv4, the hosts' names, the IPv6 networks and their routers, the plugins that read your routers, interfaces, and lifetimes.
 - [Filtering](filtering.md): which addresses of which hosts a name gets.
-- [Names by the hosts' names](hostnames.md): a name for every host, from what the host calls itself, with `{hostname}`, `{n}` and `{mac}`.
+- [Names by the hosts' names](hostnames.md): a name for every host, from the name the host gives itself, with `{hostname}`, `{n}` and `{mac}`.
 - [Sources](sources.md): addresses without a MAC, such as the network's public IPv4.
-- [Alerts](alerts.md): alarms of rogue routers and DHCP servers, spoofed addresses and address conflicts, sent to Apprise or a webhook.
+- [Alerts](alerts.md): alarms for rogue routers and DHCP servers, spoofed addresses and address conflicts, sent to Apprise or a webhook.
 - [The resolver](resolver.md): ipv6ddns as the LAN's DNS server, with its zones, records, reverse names, cache and upstream servers.
 
 ## Home Assistant
@@ -40,7 +40,7 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 
 ## Reference
 
-- [Configuration reference](reference/configuration.md): every key, made of the code, and its [schema](reference/config.schema.json), for an editor.
+- [Configuration reference](reference/configuration.md): every key, generated from the code, and its [schema](reference/config.schema.json), for your editor.
 - [Providers reference](reference/providers.md): every DNS provider's keys.
 
 ## Background

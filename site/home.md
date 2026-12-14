@@ -36,7 +36,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     ---
 
-    A server, a camera or a container is found by its MAC, and its name kept up to date at Cloudflare, Route 53, deSEC, Hetzner, Porkbun and others, with the network's public IPv4 beside the device's IPv6. When the ISP changes the prefix, the name follows.
+    ipv6ddns finds a server, a camera or a container by its MAC, and keeps its name up to date at Cloudflare, Route 53, deSEC, Hetzner, Porkbun and others, with the network's public IPv4 next to the device's IPv6. When the ISP changes the prefix, the name follows.
 
     [:octicons-arrow-right-24: A public name for any device](docs/guides/public-ipv6-names.md)
 
@@ -60,7 +60,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     ---
 
-    The names can go into the DNS you already run: MikroTik, OpenWrt, OPNsense, pfSense, UniFi, AdGuard Home, Pi-hole, Technitium, Windows DNS, or any server of RFC 2136 updates, as BIND.
+    The names can go into the DNS you already run: MikroTik, OpenWrt, OPNsense, pfSense, UniFi, AdGuard Home, Pi-hole, Technitium, Windows DNS, or any server that takes RFC 2136 updates, such as BIND.
 
     [:octicons-arrow-right-24: Your router's DNS](docs/guides/router-dns.md)
 
@@ -68,7 +68,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     ---
 
-    certbot, lego or acme.sh on a NAS or a proxy gets its Let's Encrypt certificate through ipv6ddns, with a key that writes the challenge of its own names alone, and never holds your DNS provider's token.
+    certbot, lego or acme.sh on a NAS or a proxy gets its Let's Encrypt certificate through ipv6ddns, with a key that can only write the challenges for its own names. The machine never holds your DNS provider's token.
 
     [:octicons-arrow-right-24: Certificates for other machines](docs/guides/certificates-for-other-machines.md)
 
@@ -84,7 +84,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     ---
 
-    From what discovery already hears, it raises an alarm on a rogue router or DHCP server, ARP or NDP spoofing, and address conflicts, sent to Apprise, a webhook or Home Assistant.
+    From what discovery already hears, it raises an alarm for a rogue router or DHCP server, ARP or NDP spoofing, and address conflicts, and sends it to Apprise, a webhook or Home Assistant.
 
     [:octicons-arrow-right-24: Alerts](docs/alerts.md)
 
@@ -92,7 +92,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     ---
 
-    If you like, a restart starts from the hosts found before it, and the sources' last addresses, so the names keep their records at once. Names that nothing has any more are removed.
+    Optionally, after a restart ipv6ddns starts from the hosts it found before and the sources' last addresses, so the names keep their records from the first moment. Names that nothing has any more are removed.
 
     [:octicons-arrow-right-24: After a start](docs/discovery.md#after-a-start)
 
@@ -100,7 +100,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     ---
 
-    On a network with two internet connections, a name gets the addresses of each, or a name for each, and follows them when one goes down.
+    On a network with two internet connections, one name gets the addresses of both, or each connection gets its own name, and the names follow when a connection goes down.
 
     [:octicons-arrow-right-24: Multi-WAN](docs/guides/multi-wan.md)
 
@@ -112,7 +112,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
 === "Docker"
 
-    `compose.yaml`, on the host's network, so that discovery hears the LAN, with `./config/config.yaml` beside it:
+    `compose.yaml`, on the host's network so that discovery hears the LAN, with `./config/config.yaml` beside it:
 
     <!-- compose: the Compose file of docs/installation.md, put here by site/stage.py -->
 
@@ -138,7 +138,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
 === "Home Assistant"
 
-    Add [the repository of the apps](https://github.com/miguelangel-nubla/hassio-repository) to Home Assistant, and install ipv6ddns. It writes a starting `config.yaml`, and its page lists the hosts on your network.
+    Add [the apps repository](https://github.com/miguelangel-nubla/hassio-repository) to Home Assistant, and install ipv6ddns. It writes a starting `config.yaml`, and its page lists the hosts on your network.
 
     [The Home Assistant app](homeassistant/addon/DOCS.md#installation).
 
@@ -173,7 +173,7 @@ The web report, or `--live` in a terminal, shows every name with its addresses a
 
 -   **[Configuration reference](docs/reference/configuration.md)**
 
-    Every key of the configuration, made of the code, and [every provider's settings](docs/reference/providers.md).
+    Every configuration key, generated from the code, and [every provider's settings](docs/reference/providers.md).
 
 -   **[Upgrading](docs/migration.md)**
 
