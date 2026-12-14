@@ -18,6 +18,7 @@ The parts:
   - [The sources and the plugins: `crates/sources`, `crates/plugins`](#the-sources-and-the-plugins-cratessources-cratesplugins)
   - [ESPHome: `crates/esphome`](#esphome-cratesesphome)
   - [The packages, the release, CI, the tools and the pages](#the-packages-the-release-ci-the-tools-and-the-pages)
+  - [What came after: the privilege drop, the guard, the state kept, DNR and push](#what-came-after-the-privilege-drop-the-guard-the-state-kept-dnr-and-push)
 - [The review of 0.31, the Go (November 2026)](#the-review-of-031-the-go-november-2026)
   - [The resolver: `pkg/resolver`](#the-resolver-pkgresolver)
   - [The worker: the root package](#the-worker-the-root-package)
@@ -501,6 +502,57 @@ Nothing at present.
 - **`release.sh`'s tar pipes hid failures, and made empty archives on macOS.** Now through files, and it stops without GNU tar. No test; `tools/release.sh: files`.
 - **`report-pictures.sh` wrote an empty report over the tracked one.** Now it stops when the program doesn't answer, and copies only a report that is not empty. No test; `tools/report-pictures.sh`.
 - **`resolver.md`'s list of cache keys left out `stale.ttl`.** Now listed, and in the example. `cargo test -p xtask`.
+
+### What came after: the privilege drop, the guard, the state kept, DNR and push
+
+What landed between bedab30 and cc38627, reviewed on 2026-12-14: `privilege.rs` and the packages, `guard.rs` and `alerts`, `discovery.remember`, `remove_orphans` and a source's `remember`, `advertise.rs`, and `push`.
+
+#### Checked and fine
+
+- **The privilege drop's order.** Bounding set, ambient, the check of what is needed, inheritable, keepcaps, the groups and ids, then permitted and effective cut to what is needed, no_new_privs, and the check that root can't be taken back. Without CAP_SETPCAP it is still safe, as the permitted set is cut. Comments in `give_up` (`privilege.rs`).
+- **The walk that makes the state folder the user's.** By an `O_PATH|O_NOFOLLOW` handle with `AT_EMPTY_PATH`; links, files with more than one name and other file systems are left alone, and the top folder goes last. `--starter` writes with `create_new` and mode 0600.
+- **The guard's parsing of DHCP, RS and RA.** Every slice is taken with a check (`split_first_chunk`, `get(..len)?`); the BPF jumps of `FILTER_V4` and `FILTER_V6` are right. Memory is bounded: 64 sources, 200 alarms, and the alert service's sets are pruned. The HTTP client has a 30 s timeout and no redirects, and `told` and `without_url()` keep the secrets of a URL out of the log and the report.
+- **The state files are written whole.** Beside, `sync_all`, renamed, 0600; a file corrupt, of another version or that can't be read is passed over, never a failed start.
+- **`remove_orphans` across a crash.** A crash between the provider's write and the file's leaves the name out of it, so it is never removed; a failed removal is tried again; an orphan's timer is reset by nothing but its own name.
+- **The DNR option.** Byte for byte as radvd's; router lifetime 0, no flags nor prefixes; from the link-local address to ff02::1 at hop limit 255; an RS counts only at 255; the advertisements are withdrawn at the stop and when a listener or certificate goes.
+- **The push PUT.** Its password is checked before any change, in constant time, a 401 waits a second, the body is bounded in size and time, one bad line refuses all of it, and the read-modify-write holds the lock.
+
+#### Open questions
+
+- **A start that can't give root up has moved the files of before 0.35 already.** `prepare_state` runs before `give_up`'s checks (`apart`, a state folder that isn't private, the capabilities, group 0), so a start that exits 78 has moved them into `state/` and made them 65532's: going back to 0.34 finds no ACME certificate nor Home Assistant key. Moving those checks into `ready()` would settle it.
+- **An ACME certificate written outside the state folder.** `state_dir.join(certificate)` takes an absolute path or one with `..`, which the user 65532 may not write: the renewal fails at run time. It could be refused at load.
+- **systemd's `StateDirectory=` and `own()`.** With `state_dir: /var/lib/ipv6ddns` (the NixOS module's), systemd makes the folder root's at each start and `own()` makes it the user's again. `tmpfiles.d` in place of `StateDirectory=` would end it. Not checked under systemd.
+- **A protected address an impostor holds without a break.** The Spoofed alarm comes of a move alone: one move and then silence ends it after `quiet`, though the impostor still has it. The `Seen` path could check `owners` as it checks this machine's own addresses.
+- **A router allowed by MAC is believed on its word.** The MAC of an advertisement is its source link-layer option, which the sender writes; the ICMPv6 socket never sees the frame's. Read RAs from the packet socket, or say so in `docs/alerts.md`.
+- **Link-local addresses are compared across interfaces.** `own_ips` and `owners` are keyed by the address alone: one `fe80::1` on two watched VLANs is a Spoofed alarm for good. Rare.
+- **A flood of made-up routers logs each alarm.** About 400 lines a second while it lasts; one alarm per interface past a few would be one line.
+- **DNR across IPv6 addresses.** The instances are the listener's, not each address's: `tls://[fd00::53]` with `https://[fd00::54]` tells `h2,dot` at both. Instances by address would settle it.
+- **`announce: true` with an entry on `::`** advertises on every interface the discovery runs on, a router's WAN too, as the docs say.
+- **`/push/<source>` is matched before percent-decoding.** A push source named with a space or `%` can't be reached; its names could be refused.
+- **RAs with M and O clear on a network of DHCPv6.** Some stacks (NetworkManager, the kernel's `if_flags`) take M and O from the last RA heard. A live test on a network with M=1 would settle it.
+- **A Home Assistant source with `remember` writes its file on a worker of tokio.** Small and rare; `spawn_blocking` as the zones and the discovery do.
+- **`discovery.remember` with no address in the file and a clock behind it.** `written` bounds the file's time, from this review on; a file of before it, with names alone, still takes them at their written expiry.
+
+#### Fixed
+
+- **`remove_orphans` removed a name another zone of the same ipv6ddns wrote.** A task moved to a zone of the same domain lost its records an hour after the start. Now an orphan another zone has is let go without a pass. `a_name_written_before_the_start_that_another_zone_has_now_is_left_as_it_is` (`zone.rs`).
+- **`discovery.json` lost the addresses waiting for their network.** A write before a router advertised the network, or a stop, left them out. Now `Restore::kept` writes them too. `an_address_that_waits_for_its_network_is_written_again` (`remember.rs`).
+- **A clock behind `discovery.json` stretched its lifetimes.** A start before NTP, at 1970, gave a name 56 years. Now the file has when it was written, and a clock behind it or its newest address is taken as at that time. `a_clock_behind_the_file_stretches_nothing` (`remember.rs`).
+- **A source's name with `/` was taken.** Its file could never be written. Now it is refused at load. `a_sources_name_names_a_file_and_has_no_slash` (`tests/load.rs`).
+- **DNR told a protocol served over IPv4 alone at the IPv6 addresses.** Now the instances are of the IPv6 entries, unless the addresses are written; IPv4 entries alone need `interfaces` too, as nothing else says where. `the_usual_ports_are_one_resolver_and_each_other_port_its_own` (`listen.rs`), `announce_is_true_or_where_and_says_what_it_can_t_be` (`tests/load.rs`).
+- **A withdrawal came after what replaced it in one RA.** Now it comes first. `a_resolver_no_longer_told_is_withdrawn_once_and_an_interface_told_nothing_is_let_go` (`advertise.rs`).
+- **A flood of made-up routers ended an alarm that went on.** Past 200 alarms the oldest active went, of any kind, and its end was sent. Now the room is made from the flood's own kind. `a_flood_of_made_up_routers_ends_no_alarm_of_another_kind` (`guard.rs`).
+- **`alerts.quiet` under 10 minutes made a lasting conflict flap.** Now 10 minutes is the least (`QUIET_LEAST`, `config/src/alerts.rs`).
+- **The folders above a new state folder were made 0700, root's.** The user ipv6ddns runs as could not reach it. Now only the state folder is. Comment in `make_folder` (`privilege.rs`).
+- **The move of the files of before 0.35 took `blocklists.txt` or `homeassistant.state.bak`.** Now those two are matched by name. `the_files_of_before_move_into_state_once_and_the_configurations_own_stay` (`privilege.rs`).
+
+#### What a user can notice
+
+- A name moved to another zone of the same domain keeps its records after a restart.
+- After a power cut where the router comes up last, the next restart still has the hosts' IPv6 addresses.
+- `alerts.quiet: 5m` is refused: write 10m or more.
+- An `announce` of `tls://192.168.1.2` with `addresses` alone asks for `interfaces` too.
+- A source named `office/wan` is refused.
 
 ## The review of 0.31, the Go (November 2026)
 
