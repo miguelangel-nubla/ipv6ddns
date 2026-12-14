@@ -2012,13 +2012,14 @@ pub(crate) fn check(
                 problems.push(Problem::at(&at, "it tells the clients a resolver's encrypted DNS, and no resolver uses the listener: name it in a resolver's listeners, or leave announce out"));
             } else if encrypted.is_empty() {
                 problems.push(Problem::at(&at, "it tells the clients the encrypted entries, and the listener has none: write one, as - tls://192.168.1.2"));
-            } else if announce.addresses.is_empty()
+            } else if (announce.addresses.is_empty() || announce.interfaces.is_empty())
                 && encrypted.iter().all(|entry| {
                     matches!(&entry.at, At::Address(IpAddr::V4(_)))
                         || matches!(&entry.at, At::Network(prefix) if prefix.address().is_ipv4())
                 })
             {
-                problems.push(Problem::at(&at, "its encrypted entries are of IPv4 alone, and router advertisements tell IPv6 addresses: write the IPv6 ones the clients use, as addresses: [fd00::53]"));
+                // No IPv6 address it listens on says which interfaces to tell it on.
+                problems.push(Problem::at(&at, "its encrypted entries are of IPv4 alone, and router advertisements tell IPv6 addresses: write the IPv6 ones the clients use under addresses, and the interfaces to tell them on under interfaces"));
             }
             if !cfg!(any(target_os = "linux", target_vendor = "apple")) {
                 problems.push(Problem::at(&at, "this system's discovery sends no router advertisements: they are sent on Linux and macOS"));

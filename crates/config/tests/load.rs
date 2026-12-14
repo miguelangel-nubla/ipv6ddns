@@ -2693,6 +2693,11 @@ fn announce_is_true_or_where_and_says_what_it_can_t_be() {
         &announcing("tls://192.168.1.2", "true", true),
         "listeners.lan.announce",
     );
+    // Of IPv4 alone, the addresses written say nothing of where: the interfaces are written too.
+    said_at(
+        &announcing("tls://192.168.1.2", "{addresses: [fd00::53]}", true),
+        "listeners.lan.announce",
+    );
     said_at(
         &announcing("https://fd00::53", "true", false),
         "listeners.lan.announce",
