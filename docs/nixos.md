@@ -22,10 +22,11 @@ ssh-keygen -t ed25519 -N '' -C ipv6ddns -f router_key
     { nixpkgs, ipv6ddns, ... }:
     {
       nixosConfigurations.router = nixpkgs.lib.nixosSystem {
-        system = "x86_64-linux";
         modules = [
           ipv6ddns.nixosModules.router
           {
+            # hardware-configuration.nix sets this too, if it is in the list.
+            nixpkgs.hostPlatform = "x86_64-linux";
             services.ipv6ddns-router = {
               enable = true;
               authorizedKeys = [ "ssh-ed25519 AAAA... ipv6ddns" ];
