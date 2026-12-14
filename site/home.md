@@ -80,6 +80,30 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     [:octicons-arrow-right-24: The Home Assistant app](homeassistant/addon/DOCS.md)
 
+-   :lucide-siren: **A guard of the network**
+
+    ---
+
+    From what discovery already hears, it raises an alarm on a rogue router or DHCP server, ARP or NDP spoofing, and address conflicts, sent to Apprise, a webhook or Home Assistant.
+
+    [:octicons-arrow-right-24: Alerts](docs/alerts.md)
+
+-   :lucide-history: **Picks up where it left off**
+
+    ---
+
+    If you like, a restart starts from the hosts found before it, and the sources' last addresses, so the names keep their records at once. Names that nothing has any more are removed.
+
+    [:octicons-arrow-right-24: After a start](docs/discovery.md#after-a-start)
+
+-   :lucide-split: **Several ISPs, one name**
+
+    ---
+
+    On a network with two internet connections, a name gets the addresses of each, or a name for each, and follows them when one goes down.
+
+    [:octicons-arrow-right-24: Multi-WAN](docs/guides/multi-wan.md)
+
 </div>
 
 ## Install
