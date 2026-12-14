@@ -566,14 +566,19 @@ pub(crate) mod testing {
     use super::*;
 
     /// A UDP socket and a TCP socket on the same port. The system picks a port free for UDP, which
-    /// another test may hold for TCP; then another is requested.
+    /// another test may hold for TCP; then another is requested. Windows refuses such a port as
+    /// access denied (10013), not as in use, and a port in a range it reserves the same way.
     pub async fn udp_and_tcp() -> (UdpSocket, TcpListener, SocketAddr) {
         for _ in 0..100 {
             let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
             let at = udp.local_addr().unwrap();
             match TcpListener::bind(at).await {
                 Ok(tcp) => return (udp, tcp, at),
-                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+                    ) => {}
                 Err(error) => panic!("{at}: {error}"),
             }
         }
