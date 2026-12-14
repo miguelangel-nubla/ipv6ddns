@@ -2,69 +2,117 @@
 
 ## Getting it
 
-- **A release**: download the archive for your system from the [latest release](https://github.com/miguelangel-nubla/ipv6ddns/releases/latest), such as `ipv6ddns_Linux_arm64.tar.gz`. It contains the binary, the manual page and an example configuration. The release's `checksums.txt` lists each file's SHA-256.
-
-  | System | Processors |
-  |---|---|
-  | Linux | `x86_64`, `i386`, `arm64`, `armv5`, `armv6`, `armv7`, `riscv64`, `ppc64`, `ppc64le`, `loong64` |
-  | macOS (`Darwin`) | `arm64`, `x86_64` |
-  | Windows | `x86_64`, `i386`, `arm64` |
-  | FreeBSD | `x86_64`, `i386` |
-  | NetBSD | `x86_64` |
-
-  - **The Linux binaries are static**: they run on any distribution, including a router's own system.
-  - **On a router**, pick the build for its processor: `arm64` for most recent ones, such as UniFi gateways and newer OpenWrt devices; `armv7` for 32-bit ARM with a floating-point unit; `armv5` for ARM without one, such as the Broadcom routers that run Asuswrt-Merlin, where `armv6` and `armv7` stop with `Illegal instruction`. There is no MIPS build.
-  - **The binary is about 20 MB**, so a router with 16 MB of flash needs USB storage or similar to hold it.
-  - **On FreeBSD, NetBSD and Windows** there is no built-in discovery: [plugins](discovery.md#plugins) find the hosts, and sources, providers and resolvers work as everywhere else.
-- **A package**, from the [latest release](https://github.com/miguelangel-nubla/ipv6ddns/releases/latest), for your architecture. See [as a service](#as-a-service).
-
-  | System | Package | Install it with |
-  |---|---|---|
-  | Debian, Ubuntu and their kin | `.deb` | `sudo apt install ./ipv6ddns_*.deb` |
-  | Fedora, RHEL and theirs | `.rpm` | `sudo dnf install ./ipv6ddns_*.rpm` |
-  | Arch and its kin | `.pkg.tar.zst` | `sudo pacman -U ./ipv6ddns_*.pkg.tar.zst` |
-  | Alpine | `.apk` | `apk add --allow-untrusted ./ipv6ddns_*.apk` |
-
-  The packages are for `amd64`, `arm64`, `riscv64` and 32-bit ARM. On other architectures, use the archive.
-
-  - **On a Raspberry Pi with a 32-bit system**, use the `armv6` `.deb`, whatever the model. It is the only 32-bit ARM `.deb`, and it also runs on ARMv7.
-  - **The `.rpm` and the `.apk` come in both `armv6` and `armv7`**, because those systems tell the two apart.
-  - **Arch's package** is for `amd64`, `arm64` and `armv7`, the architectures Arch and Arch Linux ARM support.
-  - **They depend on `ca-certificates`**, which ipv6ddns uses to check every HTTPS server.
-- **With [Homebrew](https://brew.sh)**, on macOS: `brew install miguelangel-nubla/tap/ipv6ddns`. It installs the release archive for your processor. See [as a service](#as-a-service).
-- **With [Nix](https://nixos.org)**: the repository is a flake, with the package and a NixOS module. See [on NixOS](#on-nixos).
-- **Docker**: `ghcr.io/miguelangel-nubla/ipv6ddns`, for linux/386, amd64, arm/v6, arm/v7 and arm64. `:latest` follows the latest release. To stay on a version, name its tag: `:vX.Y` gets that minor version's patches, and `:vX.Y.Z` stays on that exact version.
-- **From source**, with [Rust](https://rustup.rs): `cargo install --locked --git https://github.com/miguelangel-nubla/ipv6ddns ipv6ddns`. The repository's `rust-toolchain.toml` sets the Rust version it builds with.
-- **On a MikroTik router**, as a container: see [MikroTik](mikrotik.md#running-as-a-container-on-routeros).
-- **In Home Assistant**, as an app: see [its documentation](../homeassistant/addon/DOCS.md).
+| How | |
+|---|---|
+| Docker | `ghcr.io/miguelangel-nubla/ipv6ddns`: see [with Docker Compose](#with-docker-compose) |
+| A Linux package | `.deb`, `.rpm`, Arch's `.pkg.tar.zst` or Alpine's `.apk`: see [packages](#packages) |
+| Homebrew, on macOS | `brew install miguelangel-nubla/tap/ipv6ddns`, which installs the release archive for your processor: see [as a service](#as-a-service) |
+| Nix | The repository is a flake, with the package and a NixOS module: see [on NixOS](#on-nixos) |
+| A release archive | The binary alone, for Linux, macOS, Windows, FreeBSD and NetBSD: see [release archives](#release-archives) |
+| From source | With [Rust](https://rustup.rs): `cargo install --locked --git https://github.com/miguelangel-nubla/ipv6ddns ipv6ddns`. The repository's `rust-toolchain.toml` sets the Rust version |
+| On a MikroTik router | As a container: see [MikroTik](mikrotik.md#running-as-a-container-on-routeros) |
+| In Home Assistant | As an app: see [its documentation](../homeassistant/addon/DOCS.md) |
 
 Updating from an earlier version? [Upgrading](migration.md) lists what to change.
 
-## What it runs as
+### Docker images
 
-On Linux, ipv6ddns starts as root and drops root immediately, before it opens a socket or reads anything from the network. It works this way everywhere: in a container, as the packages' service, as the Home Assistant app, and when you start it by hand with `sudo`.
+The image is `ghcr.io/miguelangel-nubla/ipv6ddns`, for linux/386, amd64, arm/v6, arm/v7 and arm64. `:latest` follows the latest release. To stay on a version, name its tag: `:vX.Y` gets that minor version's patches, and `:vX.Y.Z` stays on that exact version.
 
-1. **As root**, it reads the configuration, every [secret](configuration.md#secrets) the configuration references and each SSH login's `identity_file`, and hands its [state folder](configuration.md#state) to its user. It never reads these files as root again, so they can stay readable by root only.
-2. **Then it switches to its own user**: uid and gid 65532, or the one `--user` gives, such as `--user ipv6ddns` or `--user 1000:1000`. It never runs as root: `--user 0` is refused.
-3. **It keeps at most two capabilities**: `CAP_NET_RAW`, for discovery's raw sockets, and `CAP_NET_BIND_SERVICE`, only when a listener uses a port below the lowest one the kernel lets any user open, such as 53 or 443. It empties its bounding set and sets *no new privileges*, so it can't get root or any other capability back, not even by running a program, and it runs none.
+### Packages
 
-The log says what it became: `runs as uid 65532 and gid 65532, with CAP_NET_RAW`. To check, run `grep -E 'Uid|Cap|NoNewPrivs' /proc/$(pidof ipv6ddns)/status`.
+Download the package for your architecture from the [latest release](https://github.com/miguelangel-nubla/ipv6ddns/releases/latest), and install it as a service: see [as a service](#as-a-service).
 
-- **Started without root,** it refuses to start and says so. The same happens without the capabilities it keeps, for example in a container started with fewer.
-- **Files it reads while running must be readable by its user.** These are the files of a [certificate you provide](certificates.md#the-certificate-it-shows), which it reads again when they are renewed. Give the user, or one of its groups, read access to them. A user given by name keeps the groups the system gives it, such as `ssl-cert` on Debian: `sudo usermod -aG ssl-cert ipv6ddns`. A user given by number has only its own group.
-- **The state folder must not contain the configuration.** The user owns everything in the state folder, so it could replace the configuration that root reads at the next start. ipv6ddns refuses a state folder that contains it.
+| System | Package | Install it with |
+|---|---|---|
+| Debian, Ubuntu and derivatives | `.deb` | `sudo apt install ./ipv6ddns_*.deb` |
+| Fedora, RHEL and derivatives | `.rpm` | `sudo dnf install ./ipv6ddns_*.rpm` |
+| Arch and derivatives | `.pkg.tar.zst` | `sudo pacman -U ./ipv6ddns_*.pkg.tar.zst` |
+| Alpine | `.apk` | `apk add --allow-untrusted ./ipv6ddns_*.apk` |
 
-## What discovery needs
+- **Architectures:** `amd64`, `arm64`, `riscv64` and 32-bit ARM. Arch's package is for `amd64`, `arm64` and `armv7` only, the ones Arch and Arch Linux ARM support. On other architectures, use the archive.
+- **32-bit ARM:** the `.rpm` and `.apk` come as `armv6` and `armv7`. The `.deb` comes only as `armv6`, which also runs on ARMv7: use it on any Raspberry Pi with a 32-bit system.
+- **They depend on `ca-certificates`**, which ipv6ddns uses to check every HTTPS server.
+- **There is no package repository yet**, so `apt`, `dnf`, `pacman` and `apk` don't upgrade ipv6ddns: install the new release's package over the old one.
 
-Local discovery listens to the network and sends probes. Both need raw sockets:
+### Release archives
 
-- **On Linux:** `CAP_NET_RAW`, which ipv6ddns keeps when it drops root: see [what it runs as](#what-it-runs-as). Without it, ipv6ddns doesn't start, and says why.
-- **On macOS:** root. Without root, macOS doesn't tell ipv6ddns any other host's MAC, so it only knows this machine's own addresses and what a plugin reports: see [what discovery needs](discovery.md).
-- **In Docker:**
-  - **Use the host's network**, `network_mode: host` or `--network host`. On a Docker network of its own, the container sees none of the hosts. You don't need `"ipv6": true` in Docker's `daemon.json`: it only affects the networks Docker creates, not the host's.
-  - **Keep `NET_RAW`.** Docker grants it by default, but other runtimes, or a Kubernetes `securityContext`, can drop it.
+Download the archive for your system from the [latest release](https://github.com/miguelangel-nubla/ipv6ddns/releases/latest), such as `ipv6ddns_Linux_arm64.tar.gz`. It contains the binary, the manual page and an example configuration. The release's `checksums.txt` lists each file's SHA-256.
 
-On a machine that runs other containers, exclude their bridges from discovery: see [interfaces](discovery.md#interfaces).
+| System | Processors |
+|---|---|
+| Linux | `x86_64`, `i386`, `arm64`, `armv5`, `armv6`, `armv7`, `riscv64`, `ppc64`, `ppc64le`, `loong64` |
+| macOS (`Darwin`) | `arm64`, `x86_64` |
+| Windows | `x86_64`, `i386`, `arm64` |
+| FreeBSD | `x86_64`, `i386` |
+| NetBSD | `x86_64` |
+
+- **The Linux binaries are static**: they run on any distribution, including a router's own system.
+- **On a router**, pick the build for its processor: `arm64` for most recent ones, such as UniFi gateways and newer OpenWrt devices; `armv7` for 32-bit ARM with a floating-point unit; `armv5` for ARM without one, such as the Broadcom routers that run Asuswrt-Merlin, where `armv6` and `armv7` stop with `Illegal instruction`. There is no MIPS build.
+- **The binary is about 20 MB**, so a router with 16 MB of flash needs USB storage or similar to hold it.
+- **On FreeBSD, NetBSD and Windows** there is no built-in discovery: [plugins](discovery.md#plugins) find the hosts. Sources, providers and resolvers work as everywhere else.
+
+## With Docker Compose
+
+Run the container on the host's network, so that discovery hears the LAN: see [what discovery needs](#what-discovery-needs). Put `config.yaml` in `./config`, beside the Compose file.
+
+<!-- not ipv6ddns -->
+```yaml
+services:
+  ipv6ddns:
+    image: ghcr.io/miguelangel-nubla/ipv6ddns:latest
+    network_mode: host
+    restart: unless-stopped
+    command:
+      - "--config"
+      - "/config/config.yaml"
+    volumes:
+      - ./config:/config
+    environment:
+      CLOUDFLARE_TOKEN: ${CLOUDFLARE_TOKEN}
+    # It starts as root and drops root at once: these are what it needs to do that,
+    # plus the two it keeps. NET_BIND_SERVICE is for a port under 1024, such as a resolver's 53.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+      - NET_BIND_SERVICE
+      - SETUID
+      - SETGID
+      - SETPCAP
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    healthcheck:
+      test:
+        - "CMD"
+        - "/usr/local/bin/ipv6ddns"
+        - "--health"
+        - "http://127.0.0.1:8053/healthz"
+```
+
+`./config` holds `config.yaml`, readable by root only (`chmod 600`), and the files it references. The folder and its files must belong to root (`sudo chown -R root: config`): root in the container can't read another user's files or write in their folders. ipv6ddns keeps what it writes in `./config/state`, the [state folder](configuration.md#state), and hands that folder to its user, uid 65532, when it starts.
+
+- **The image contains only ipv6ddns** and the system's trusted certificates: no shell, no `curl`, nothing an intruder could use. The health check is ipv6ddns's own `--health`, which queries the web server, so give the web server a listener with `http://8053` or `http://127.0.0.1:8053`.
+- **What it runs as:** root at start, then uid and gid 65532 with `CAP_NET_RAW`, plus `CAP_NET_BIND_SERVICE` for a port under 1024 on the host's network: see [what it runs as](#what-it-runs-as). Don't give the container a `user:`: it must start as root to read root's files before it drops root. `SETUID` and `SETGID` let it change user, `SETPCAP` lets it empty its bounding set, and `CHOWN` lets it hand the state folder to its user when needed. None of them remains after start.
+- **A configuration mounted read-only**, such as a secret, needs a [`state_dir`](configuration.md#state) on a writable volume outside it.
+
+To make the container a [Home Assistant](home-assistant-integration.md) device, give it a key of your own, so that nothing is written to disk and the container needs no data volume. Make it once with `openssl rand -base64 32`, pass it in the container's environment as `HOMEASSISTANT_KEY: ${HOMEASSISTANT_KEY}`, and use it in the configuration:
+
+<!-- part -->
+```yaml
+listeners:
+  homeassistant:
+    listen:
+      - esphome://192.168.1.0/24    # the network Home Assistant is on
+homeassistant:
+  listeners:
+    - homeassistant
+  key: ${HOMEASSISTANT_KEY}
+```
+
+With `key_provisioning: true` instead, the key is kept in the state folder, which must then be a writable volume: see [the key](home-assistant-integration.md#the-key).
 
 ## As a service
 
@@ -87,8 +135,6 @@ The packages and Homebrew install ipv6ddns as a service, with a starting configu
 - **Under systemd, it starts with only what it needs**: the two capabilities it keeps, plus `CAP_SETUID`, `CAP_SETGID`, `CAP_SETPCAP` and `CAP_CHOWN`, which it gives up along with root. The file system is read-only to it, except `/etc/ipv6ddns`, which holds its [state folder](configuration.md#state) `/etc/ipv6ddns/state`, and `/var/lib/ipv6ddns`, for a [`state_dir`](configuration.md#state) there. To loosen these limits, use `sudo systemctl edit ipv6ddns` rather than editing the unit, which an upgrade replaces.
 - **OpenRC creates `/var/lib/ipv6ddns`**, owned by the user, as systemd does.
 - **With Homebrew, the service runs as root**: macOS gives raw sockets only to root, and ipv6ddns only drops root on Linux.
-
-The packages have no repository yet, so `apt`, `dnf`, `pacman` and `apk` don't upgrade them: install the new release's package over the old one.
 
 ## On NixOS
 
@@ -153,68 +199,6 @@ Add the flake to your system's flake, and enable the service:
 - **On a NixOS router** that ipv6ddns reads, `nixosModules.router` creates the plugin's login: see [a NixOS router](nixos.md).
 - **Without NixOS**, `nix run github:miguelangel-nubla/ipv6ddns -- --version` runs the command, and `nix profile install github:miguelangel-nubla/ipv6ddns` installs it.
 
-## With Docker Compose
-
-<!-- not ipv6ddns -->
-```yaml
-services:
-  ipv6ddns:
-    image: ghcr.io/miguelangel-nubla/ipv6ddns:latest
-    network_mode: host
-    restart: unless-stopped
-    command:
-      - "--config"
-      - "/config/config.yaml"
-    volumes:
-      - ./config:/config
-    environment:
-      CLOUDFLARE_TOKEN: ${CLOUDFLARE_TOKEN}
-    # It starts as root and drops root at once: these are what it needs to do that,
-    # plus the two it keeps. NET_BIND_SERVICE is for a port under 1024, such as a resolver's 53.
-    cap_drop:
-      - ALL
-    cap_add:
-      - NET_RAW
-      - NET_BIND_SERVICE
-      - SETUID
-      - SETGID
-      - SETPCAP
-      - CHOWN
-    security_opt:
-      - no-new-privileges:true
-    read_only: true
-    healthcheck:
-      test:
-        - "CMD"
-        - "/usr/local/bin/ipv6ddns"
-        - "--health"
-        - "http://127.0.0.1:8053/healthz"
-```
-
-`./config` holds `config.yaml`, readable by root only (`chmod 600`), and the files it references. The folder and its files must belong to root (`sudo chown -R root: config`): root in the container can't read another user's files or write in their folders. ipv6ddns keeps what it writes in `./config/state`, the [state folder](configuration.md#state), and hands that folder to its user, uid 65532, when it starts.
-
-- **The image contains only ipv6ddns** and the system's trusted certificates: no shell, no `curl`, nothing an intruder could use. The health check is ipv6ddns's own `--health`, which queries the web server, so give the web server a listener with `http://8053` or `http://127.0.0.1:8053`.
-- **What it runs as:** root at start, then uid and gid 65532 with `CAP_NET_RAW`, plus `CAP_NET_BIND_SERVICE` for a port under 1024 on the host's network: see [what it runs as](#what-it-runs-as). Don't give the container a `user:`: it must start as root to read root's files before it drops root. `SETUID` and `SETGID` let it change user, `SETPCAP` lets it empty its bounding set, and `CHOWN` lets it hand the state folder to its user when needed. None of them remains after start.
-- **A configuration mounted read-only**, such as a secret, needs a [`state_dir`](configuration.md#state) on a writable volume outside it.
-
-To make the container a [Home Assistant](home-assistant-integration.md) device, give it the device's key yourself. Generate the key once with `openssl rand -base64 32`, pass it in the container's environment as `HOMEASSISTANT_KEY: ${HOMEASSISTANT_KEY}` next to the token, and use it in the configuration:
-
-<!-- part -->
-```yaml
-listeners:
-  homeassistant:
-    listen:
-      - esphome://192.168.1.0/24    # the network Home Assistant is on
-homeassistant:
-  listeners:
-    - homeassistant
-  key: ${HOMEASSISTANT_KEY}
-```
-
-This way nothing is written to disk: the configuration stays mounted read-only, and the container needs no data volume.
-
-Alternatively, with `key_provisioning: true`, Home Assistant provides the key, and ipv6ddns keeps it in `homeassistant.state` in the state folder. That file is lost with the container unless the folder is a writable volume: see [the key](home-assistant-integration.md#the-key).
-
 ## Flags
 
 | Flag | |
@@ -230,6 +214,32 @@ Alternatively, with `key_provisioning: true`, Home Assistant provides the key, a
 Everything else is set in the [configuration file](reference/configuration.md). For example, `log.level` sets the log level, `web` and `listeners` set where the [web report](web-report.md), its health check and its metrics are served, and `discovery.lifetime` sets how long addresses last.
 
 An unknown flag is an error, which says what to write instead.
+
+## What it runs as
+
+On Linux, ipv6ddns starts as root and drops root immediately, before it opens a socket or reads anything from the network. It works this way everywhere: in a container, as the packages' service, as the Home Assistant app, and when you start it by hand with `sudo`.
+
+1. **As root**, it reads the configuration, every [secret](configuration.md#secrets) the configuration references and each SSH login's `identity_file`, and hands its [state folder](configuration.md#state) to its user. It never reads these files as root again, so they can stay readable by root only.
+2. **Then it switches to its own user**: uid and gid 65532, or the one `--user` gives, such as `--user ipv6ddns` or `--user 1000:1000`. It never runs as root: `--user 0` is refused.
+3. **It keeps at most two capabilities**: `CAP_NET_RAW`, for discovery's raw sockets, and `CAP_NET_BIND_SERVICE`, only when a listener uses a port below the lowest one the kernel lets any user open, such as 53 or 443. It empties its bounding set and sets *no new privileges*, so it can't get root or any other capability back, not even by running a program, and it runs none.
+
+The log says what it became: `runs as uid 65532 and gid 65532, with CAP_NET_RAW`. To check, run `grep -E 'Uid|Cap|NoNewPrivs' /proc/$(pidof ipv6ddns)/status`.
+
+- **Started without root,** it refuses to start and says so. The same happens without the capabilities it keeps, for example in a container started with fewer.
+- **Files it reads while running must be readable by its user.** These are the files of a [certificate you provide](certificates.md#the-certificate-it-shows), which it reads again when they are renewed. Give the user, or one of its groups, read access to them. A user given by name keeps the groups the system gives it, such as `ssl-cert` on Debian: `sudo usermod -aG ssl-cert ipv6ddns`. A user given by number has only its own group.
+- **The state folder must not contain the configuration.** The user owns everything in the state folder, so it could replace the configuration that root reads at the next start. ipv6ddns refuses a state folder that contains it.
+
+## What discovery needs
+
+Local discovery listens to the network and sends probes. Both need raw sockets:
+
+- **On Linux:** `CAP_NET_RAW`, which ipv6ddns keeps when it drops root: see [what it runs as](#what-it-runs-as). Without it, ipv6ddns doesn't start, and says why.
+- **On macOS:** root. Without root, macOS doesn't tell ipv6ddns any other host's MAC, so it only knows this machine's own addresses and what a plugin reports: see [what discovery needs](discovery.md).
+- **In Docker:**
+  - **Use the host's network**, `network_mode: host` or `--network host`. On a Docker network of its own, the container sees none of the hosts. You don't need `"ipv6": true` in Docker's `daemon.json`: it only affects the networks Docker creates, not the host's.
+  - **Keep `NET_RAW`.** Docker grants it by default, but other runtimes, or a Kubernetes `securityContext`, can drop it.
+
+On a machine that runs other containers, exclude their bridges from discovery: see [interfaces](discovery.md#interfaces).
 
 ## Several instances
 

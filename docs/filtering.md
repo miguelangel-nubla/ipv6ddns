@@ -1,27 +1,13 @@
 # Filtering
 
-A task's filters choose which addresses found by [discovery](discovery.md) go to the task's names. Every key is in the [reference](reference/configuration.md#hosts).
+A task's filters choose which of the addresses [discovery](discovery.md) finds go to the task's names. Every key is in the [reference](reference/configuration.md#hosts).
 
 ## How filters combine
 
-A task's `hosts` is a list of filters, and each filter holds rules.
+A task's `hosts` is a list of filters, and each filter holds rules:
 
-1. **Filters are alternatives (OR).** An address goes to the task if any filter in the list matches it.
-2. **Rules add up (AND).** A filter matches an address only if every rule in it matches, for example this MAC and this kind of address.
-
-```text
-Address -> [ Filter 1 ] --(Match?)--> TAKEN
-              OR
-Address -> [ Filter 2 ] --(Match?)--> TAKEN
-```
-
-Inside a filter:
-
-```text
-Filter 1:
-  MAC          == "..."  AND
-  address type == global
-```
+- **Any filter can take an address (OR).** An address goes to the task if any filter in the list matches it.
+- **Every rule in a filter must match (AND).** For example, this MAC and this kind of address.
 
 <!-- part -->
 ```yaml
@@ -43,6 +29,139 @@ tasks:
 A filter can have rules about the machine itself (`self`), the host's MAC (`mac`, `mac_type`), the services the host offers (`service`), and the address (`address`).
 
 Addresses without a MAC, such as the network's public IPv4, don't go through filters. A task gets them from the [sources](sources.md) listed in its `sources`.
+
+## Examples
+
+### 1. One device, by its MAC
+
+The most common case. The name gets every address found for this device.
+
+<!-- part -->
+```yaml
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      home:
+        - nas
+```
+
+### 2. Only the public addresses of a device
+
+The name gets only the device's global addresses. ULA addresses are left out.
+
+<!-- part -->
+```yaml
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+    names:
+      home:
+        - nas
+```
+
+### 3. A server's stable public address
+
+A server usually needs a stable address. Requiring both `global` and `eui64` (made from the MAC) leaves out the temporary privacy addresses.
+
+<!-- part -->
+```yaml
+tasks:
+  server:
+    hosts:
+      - mac: 00:11:22:33:44:55
+        address:
+          type:
+            - global
+            - eui64
+    names:
+      home:
+        - server
+```
+
+### 4. Two devices for one name
+
+The name gets the addresses of device A and of device B, whichever of them is found.
+
+<!-- part -->
+```yaml
+tasks:
+  nas:
+    hosts:
+      - mac: 00:11:22:33:44:55   # device A
+      - mac: aa:bb:cc:dd:ee:ff   # device B
+    names:
+      home:
+        - nas
+```
+
+### 5. Advanced: prefix + mask
+
+The address whose interface ID is `::5`, within your static public prefix.
+
+<!-- part -->
+```yaml
+tasks:
+  web:
+    hosts:
+      - address:
+          prefix: 2001:db8::/64
+          mask:
+            - ::5/::ffff:ffff:ffff:ffff
+    names:
+      home:
+        - web
+```
+
+If your ISP changes the prefix, put the subnet in the mask instead. `0:0:0:42::5/0:0:0:ffff:ffff:ffff:ffff:ffff` is interface ID `::5` in subnet `42`, under any prefix.
+
+### 6. This machine ipv6ddns runs on
+
+This task takes two things:
+
+- This machine's public IPv6 addresses, leaving out the temporary ones that change every day or so.
+- The network's public IPv4, from a [source](sources.md), for a server behind NAT.
+
+Home Assistant apps, and containers on the host's network, share this machine's addresses, so their names can go in the same task.
+
+```yaml
+sources:
+  wan:
+    type: dns
+tasks:
+  this-machine:
+    hosts:
+      - self: true
+        address:
+          type:
+            - global
+            - "!temporary"
+    sources:
+      - wan
+    names:
+      cloudflare:
+        - server
+        - "*.server"
+zones:
+  cloudflare:
+    provider: cloudflare
+    token: ${CLOUDFLARE_TOKEN}
+    zone: example.com
+    ttl: 1h
+discovery:
+  exclude_interfaces:
+    - docker*
+    - br-*
+    - veth*
+    - hassio
+```
+
+For a local DNS, use the machine's LAN address instead: `self: true` with `address` `family` `4` and `type` `private`.
 
 ## `self`
 
@@ -111,9 +230,7 @@ Name templates have no placeholder for a host's services: `{hostname}`, `{mac}` 
 | `mask` | A list of `VALUE/MASK` | An address that matches every one of them |
 | `seen`, `not_seen` | Lists of ways | An address by how it was seen: see [`seen`](#seen-and-not_seen) |
 
-**`family`** defaults to both, so a filter that names a device's MAC takes both its IPv4 and its IPv6 addresses. Give `4` or `6` for one family only. For a public zone, use `type` `global` instead: it keeps only addresses the internet can reach, and drops private IPv4, CGNAT, ULA and link-local addresses. For a local DNS, `family` `4` with `type` `private` takes a device's `192.168.x.x` address.
-
-**`prefix`** is a network the address must be inside: either written out, such as `2001:db8::/32`, or whichever one a router has now. See [`prefix`](#prefix).
+**`family`** defaults to both, so a filter that names a device's MAC takes its IPv4 and its IPv6 addresses. For a public zone, use `type` `global` rather than a family: it keeps only addresses the internet can reach. For a local DNS, `family` `4` with `type` `private` takes a device's `192.168.x.x` address.
 
 **`type`** takes the kinds below. Write `!kind` for "not of this kind", for example `!temporary`. The most common use is `global`, for public addresses only.
 
@@ -129,16 +246,16 @@ Name templates have no placeholder for a host's services: `{hostname}`, `{mac}` 
 | `temporary` | A privacy address of this machine, which its system marks as temporary and replaces every day or so. Known only for [`self`](#self) addresses |
 | `deprecated` | An IPv6 address in a [network](discovery.md#networks) on its way out: a router advertises the network as no longer preferred, and no router still advertises it as preferred. Left out unless asked for: see below |
 
-The report's discovery section and `--live` show each address's kinds after its times, and `/status.json` lists them as the address's `types`. They come from the same test a filter's `type` uses: an address shown as `global eui64` is taken by `type` `global` and by `type` `eui64`. An address can be of several kinds, shown in the order of this table: `global`, `private`, `ula`, `cgnat`, `link_local`, `eui64`, `random`, `temporary`, `deprecated`.
+An address can be of several kinds. The report and `--live` show them after the address's times, in the order of this table, and they come from the same test a filter uses: an address shown as `global eui64` is taken by `type` `global` and by `type` `eui64`.
 
 **Link-local addresses** go to no name unless a filter asks for them with `link_local` in its `type`. Such a name would be useless to anyone on another link.
 
-**`deprecated` addresses** go to no name either, unless a filter asks for them with `deprecated` in its `type`. You don't need to write anything for this. It handles a provider that changes the prefix, as with each new PPPoE session: the router then advertises the old network as no longer preferred for two hours or so. The hosts keep their addresses in it for that long, but nothing outside reaches them any more. Such an address leaves its names as soon as the router says so.
+**`deprecated` addresses** go to no name either, unless a filter asks for them with `deprecated`. This needs no configuration, and handles a provider that changes the prefix, as with each new PPPoE session: the router then advertises the old network as no longer preferred for two hours or so. The hosts keep their addresses in it for that long, but nothing outside reaches them any more, so they leave their names as soon as the router says so.
 
 - **It works only for networks whose router ipv6ddns hears**, on the links discovery runs on. An address in a network nobody advertised, or on a link only a plugin reaches, is never `deprecated`, and is taken as usual.
 - **A network that another router still advertises as preferred is not on its way out**, and its addresses are taken.
-- **Deprecated is not always dead.** A backup line's router may advertise its network as no longer preferred all the time, so that hosts have an address on that line but don't use it while the main line works. That address is reachable from outside through the backup line, but it is still left out by default. So a name has only the addresses of the line in use, and follows it when the lines switch.
-- **To publish a backup line's addresses**, ask for them. Like every kind, `deprecated` in `type` takes only deprecated addresses, so a name covering both lines needs two filters:
+- **Deprecated is not always dead.** A backup line's router may always advertise its network as no longer preferred, so hosts have an address on that line but don't use it while the main line works. That address is reachable from outside through the backup line, but is still left out by default: a name has only the addresses of the line in use, and follows it when the lines switch.
+- **To publish a backup line's addresses**, ask for them. `deprecated` in `type` takes only deprecated addresses, so a name covering both lines needs two filters:
 
 <!-- part -->
 ```yaml
@@ -385,13 +502,11 @@ A lease is known only once the plugin has read it, at its next read after the ad
 
 ## Why an address is taken or left
 
-The report, `--live` and `/status.json` show what the tasks made of each address, and `--explain` says why. All of them use the same code that makes the records, so what they say is what gets written.
+Three tools show what the filters did. They use the same code that writes the records, so what they say is what gets written.
 
-**Per address.** Under each address of the hosts found are the tasks that took it, as `task nas:`, each with the names the address went to, one per line. An address no task took shows `taken by no task`. A name is shown in full where the configuration writes its zone's name. `/status.json` has this as each address's `taken`: a list of `task`, `zone` (as the configuration calls it) and `name`.
+**Per address**, the report and `--live` list under each discovered address the tasks that took it, as `task nas:`, with the names it went to. An address no task took shows `taken by no task`. In `/status.json` this is each address's `taken`.
 
-**Per task.** The report's `Tasks:` section shows, for each task, how many hosts each filter took, counted under the first filter that took one of their addresses. It then lists the hosts the task took nothing from, grouped by reason. A host's reason comes from the filter that came nearest to taking one of its addresses, meaning the one that got furthest through its rules. A filter tests its rules in this order: `mac`, `mac_type`, `self`, `service`, then the address's `family`, link-local, `type`, deprecated, `prefix`, `mask`, `seen`, `not_seen`, and last `prefix`'s `source` and `plugin`.
-
-A host is shown by its first name, or by its MAC if it has none. Each list is in the order of the [discovery section](discovery.md#names): named hosts first, A to Z, then the others by address. After six hosts, a list says how many more there are.
+**Per task**, the report's `Tasks:` section shows how many hosts each filter took, then the hosts the task took nothing from, grouped by reason:
 
 ```text
 Tasks:
@@ -407,7 +522,10 @@ Tasks:
                 laptop
 ```
 
-`/status.json` has this as `tasks`. Each has its `filters`, each with the MACs of its `hosts`, in the order the task writes them, and the hosts `left`, each with its `mac`, the `filter` that came nearest (counted from 1), and the `reason`.
+- A host counts under the first filter that took one of its addresses.
+- A host left out gets the reason from the filter that came nearest to taking it, the one that got furthest through its rules. Rules are tested in this order: `mac`, `mac_type`, `self`, `service`, then the address's `family`, link-local, `type`, deprecated, `prefix`, `mask`, `seen`, `not_seen`, and last `prefix`'s `source` and `plugin`.
+- Hosts are shown by their first name, or by MAC, in the order of the [host list](discovery.md#the-hosts-in-the-report). After six, a list says how many more there are.
+- In `/status.json` this is `tasks`, each with its `filters` and the hosts `left`, with the `filter` that came nearest and the `reason`.
 
 **`--explain`** takes a host by its MAC, one of its addresses, one of its names, or a name a task gives it. For each filter of each task, it shows which of the host's addresses the filter takes, with the names they go to, and why it leaves each of the others:
 
@@ -426,136 +544,3 @@ The tasks come from the configuration as it is on disk now, so you can try a cha
 - An entry on every address, such as `http://8080`, is asked on the loopback. An entry written as a network is asked at this machine's address in that network.
 - An `https://` entry's certificate is not checked, because it is asked by address. Nothing is sent; only the report is read.
 - Without a web server, or when none answers within 5 seconds, `--explain` says so and exits with an error.
-
-## Examples
-
-### 1. One device, by its MAC
-
-The most common case. The name gets every address found for this device.
-
-<!-- part -->
-```yaml
-tasks:
-  nas:
-    hosts:
-      - mac: 00:11:22:33:44:55
-    names:
-      home:
-        - nas
-```
-
-### 2. Only the public addresses of a device
-
-The name gets only the device's global addresses. ULA addresses are left out.
-
-<!-- part -->
-```yaml
-tasks:
-  nas:
-    hosts:
-      - mac: 00:11:22:33:44:55
-        address:
-          type:
-            - global
-    names:
-      home:
-        - nas
-```
-
-### 3. A server's stable public address
-
-A server usually needs a stable address. Requiring both `global` and `eui64` (made from the MAC) leaves out the temporary privacy addresses.
-
-<!-- part -->
-```yaml
-tasks:
-  server:
-    hosts:
-      - mac: 00:11:22:33:44:55
-        address:
-          type:
-            - global
-            - eui64
-    names:
-      home:
-        - server
-```
-
-### 4. Two devices for one name
-
-The name gets the addresses of device A and of device B, whichever of them is found.
-
-<!-- part -->
-```yaml
-tasks:
-  nas:
-    hosts:
-      - mac: 00:11:22:33:44:55   # device A
-      - mac: aa:bb:cc:dd:ee:ff   # device B
-    names:
-      home:
-        - nas
-```
-
-### 5. Advanced: prefix + mask
-
-The address whose interface ID is `::5`, within your static public prefix.
-
-<!-- part -->
-```yaml
-tasks:
-  web:
-    hosts:
-      - address:
-          prefix: 2001:db8::/64
-          mask:
-            - ::5/::ffff:ffff:ffff:ffff
-    names:
-      home:
-        - web
-```
-
-If your ISP changes the prefix, put the subnet in the mask instead. `0:0:0:42::5/0:0:0:ffff:ffff:ffff:ffff:ffff` is interface ID `::5` in subnet `42`, under any prefix.
-
-### 6. This machine ipv6ddns runs on
-
-This task takes two things:
-
-- This machine's public IPv6 addresses, leaving out the temporary ones that change every day or so.
-- The network's public IPv4, from a [source](sources.md), for a server behind NAT.
-
-Home Assistant apps, and containers on the host's network, share this machine's addresses, so their names can go in the same task.
-
-```yaml
-sources:
-  wan:
-    type: dns
-tasks:
-  this-machine:
-    hosts:
-      - self: true
-        address:
-          type:
-            - global
-            - "!temporary"
-    sources:
-      - wan
-    names:
-      cloudflare:
-        - server
-        - "*.server"
-zones:
-  cloudflare:
-    provider: cloudflare
-    token: ${CLOUDFLARE_TOKEN}
-    zone: example.com
-    ttl: 1h
-discovery:
-  exclude_interfaces:
-    - docker*
-    - br-*
-    - veth*
-    - hassio
-```
-
-For a local DNS, use the machine's LAN address instead: `self: true` with `address` `family` `4` and `type` `private`.

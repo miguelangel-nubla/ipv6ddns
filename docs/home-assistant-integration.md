@@ -1,15 +1,11 @@
 # Home Assistant integration
 
-A `homeassistant` block makes ipv6ddns a device in Home Assistant. It uses the ESPHome integration, which every Home Assistant already has, so there's no custom integration to install. It works wherever ipv6ddns runs on the network: as the [app](../homeassistant/addon/DOCS.md), in Docker, or as a plain binary.
+A `homeassistant` block makes ipv6ddns a device in Home Assistant. It uses the ESPHome integration, which every Home Assistant already has, so there is no custom integration to install. It works however ipv6ddns runs: as the [app](../homeassistant/addon/DOCS.md), in Docker, or as a plain binary.
 
-- **Home Assistant gets** each name's addresses, when the name was last updated, and whether that update has a problem. It also gets the number of hosts discovered, and a button that updates every name now.
-- **ipv6ddns gets** the state of any entity, through a [`homeassistant` source](sources.md#types). For example, a router's WAN address sensor can give a name its A record, and the record follows the sensor as it changes.
+- **Home Assistant gets** each name's addresses, when the name was last updated, and whether that update failed. It also gets the number of hosts discovered, the [alarms](alerts.md), and a button that updates every name now.
+- **ipv6ddns gets** the state of any entity, through a [`homeassistant` source](sources.md#types). For example, a router's WAN address sensor can give a name its A record.
 
 ## Setting it up
-
-The block needs two things: where the device listens, and how it gets its encryption key. If either is missing, ipv6ddns doesn't start.
-
-With a key of your own:
 
 ```yaml
 listeners:
@@ -19,101 +15,67 @@ listeners:
 homeassistant:
   listeners:
     - homeassistant
-  key: ${file:homeassistant.key}      # your own: openssl rand -base64 32 > homeassistant.key
+  key: ${file:homeassistant.key}      # made with: openssl rand -base64 32 > homeassistant.key
 ```
 
-Or with a key that Home Assistant gives the device:
+The block needs two things, or ipv6ddns doesn't start:
 
-```yaml
-listeners:
-  homeassistant:
-    listen:
-      - esphome://192.168.1.0/24
-homeassistant:
-  listeners:
-    - homeassistant
-  key_provisioning: true              # Home Assistant gives the key, kept in homeassistant.state
-```
+- **Where the device listens:** one or more [listeners](listeners.md) with `esphome://` entries. See [where it listens](#where-it-listens).
+- **Its encryption key:** your own `key`, as above, or `key_provisioning: true` to let Home Assistant make one. See [the key](#the-key).
 
-- **`listeners`** are where Home Assistant connects: [listeners](listeners.md) with `esphome://` entries. Give the network Home Assistant is on, as in the examples, or the machine's address on that network. The device then listens on the machine's addresses in that network, at port 6053, and announces itself only on those interfaces. A port alone, `esphome://6053`, means every address of the machine, including a public one if the machine is a router or has one. There's no default, because no address suits everyone: see [where it listens](#where-it-listens).
-- **The key** is your own, or one that Home Assistant gives the device: see [the key](#the-key).
-
-Home Assistant finds the device by mDNS. It appears as `ipv6ddns` under *Settings → Devices & services → Discovered*. When you add it, Home Assistant asks for your key. With `key_provisioning`, Home Assistant instead makes a key and gives it to the device, as it does for ESPHome devices.
+Then add the device in Home Assistant. It finds the device by mDNS, as `ipv6ddns` under *Settings → Devices & services → Discovered*. When you add it, Home Assistant asks for your key, or, with `key_provisioning`, gives the device a new one.
 
 Where mDNS doesn't reach, such as across VLANs, or with `announce: false`, add the device by hand: add the ESPHome integration with the address of ipv6ddns and its port, 6053 by default. On Windows, FreeBSD and NetBSD the device is never announced, so you always add it this way.
 
-ipv6ddns rereads the interfaces of the addresses it listens on every 10 seconds. A network that comes up after ipv6ddns starts, or an address that changes, is announced too.
-
 Every key of the block is in the [reference](reference/configuration.md#homeassistant).
+
+### Where it listens
+
+The device listens only on the `esphome://` entries of `homeassistant.listeners`, and announces itself only on the interfaces that have those addresses, so Home Assistant connects to an address it can reach. There is no default, because no address suits everyone. An entry is one of:
+
+- **A network**, such as `esphome://192.168.1.0/24`: the machine's addresses in that network, followed as they change. Use this on a router, and on any machine that has a public address or is on networks Home Assistant isn't on, such as a container attached to several networks.
+- **An address**, such as `esphome://192.168.1.4`, or a host name: just that address.
+- **A port alone**, such as `esphome://6053`: every address of the machine. That is fine on a machine with a single network, such as the app's. On a router it includes the internet side, and with `key_provisioning: true` anyone who reaches the port before Home Assistant adds the device could give it a key first.
+
+Details:
+
+- An entry without a port uses 6053. The device announces the port it listens on, so with `esphome://192.168.1.4:7000` Home Assistant finds it at 7000. It can announce only one port: with several, it announces the lowest and logs that once.
+- The interfaces are read again every 10 seconds, so a network that comes up later, or an address that changes, is announced too.
+- If two networks share one wire, such as two macvlan networks on one bridge, an announcement on either reaches Home Assistant. List only the network Home Assistant can connect to.
 
 ### The key
 
+Give exactly one of `key` and `key_provisioning: true`; neither, or both, is an error at start. Without a `homeassistant` block there is no device, and no error.
+
 #### Your own: `key`
 
-```yaml
-listeners:
-  homeassistant:
-    listen:
-      - esphome://192.168.1.0/24
-homeassistant:
-  listeners:
-    - homeassistant
-  key: ${file:homeassistant.key}
-```
+Make a key with `openssl rand -base64 32`, and put it in the configuration like [any secret](configuration.md#secrets): written there, read from a file as in the example above, or from the environment with `key: ${HOMEASSISTANT_KEY}`. Paste the same key when Home Assistant asks for it.
 
-Make a key with `openssl rand -base64 32`, and put it in the configuration like [any secret](configuration.md#secrets): written there, read from a file as above, or read from the environment with `key: ${HOMEASSISTANT_KEY}`.
-
-- **When you add the device**, Home Assistant asks for the key. Paste it.
-- **The key is fixed.** From the start, the device only accepts connections that use it, and Home Assistant can't change it.
-- **Nothing is written to disk**: no state file, no lock file. So `key` is the right choice in a container, which then needs no data volume, and for a configuration on a read-only file system.
+- **The key is fixed.** The device only accepts connections that use it, and Home Assistant can't change it.
+- **Nothing is written to disk.** So `key` is the right choice in a container, which then needs no data volume, and with a read-only configuration.
 - **The device's MAC comes from the key.** Home Assistant knows the device by that MAC for good, so a different key makes it a different device.
 
 #### Given by Home Assistant: `key_provisioning: true`
 
+<!-- part -->
 ```yaml
-listeners:
-  homeassistant:
-    listen:
-      - esphome://192.168.1.0/24
 homeassistant:
   listeners:
     - homeassistant
   key_provisioning: true
 ```
 
-**When you add the device**, Home Assistant makes a key and gives it to the device. The device keeps the key and from then on only accepts connections that use it. Only a client that has the key can change it. Home Assistant clears it when you delete the device there, so the device is ready to be added again.
+When you add the device, Home Assistant makes a key and gives it to the device, as it does for ESPHome devices. The device keeps it in its state file, and from then on only accepts connections that use it. Home Assistant clears the key when you delete the device there, so the device is ready to be added again.
 
-**Before it has its key**, the device accepts connections without one, so that Home Assistant can give it one. Those connections can see the device's entities, but the device ignores their button presses and the states they send, so nobody can feed an address to a `homeassistant` source that way. They also don't count as Home Assistant being connected, which is what the sources wait for. Once Home Assistant has given the key, the device closes the unencrypted connection, and Home Assistant reconnects with the key.
-
-If someone else gives the device a key first, Home Assistant asks you for a key when you add the device. Delete the state file, restart ipv6ddns, and add the device again.
-
-**The state file** is `homeassistant.state`, in the [state folder](configuration.md#state). That folder is `state`, beside the configuration, unless `state_dir` names another.
-
-- It holds the device's identity, made at the first start, from which the device's MAC comes. Once Home Assistant has given the key, it holds that too.
-- It's written when the identity or the key changes, and only its owner can read it.
-- ipv6ddns must be able to write it. If it can't create the file, it doesn't start, and says why.
-- Beside it is an empty lock file, `homeassistant.state.lock`. Each running instance holds the lock, because each instance needs [a state file of its own](#several-devices).
-- In a container, the file is lost with the container unless its folder is a volume, and the device is then a new one every time. Use a `key` instead.
-
-**Deleting the state file** (with ipv6ddns stopped) makes the device a new one at the next start, with another MAC and no key. Home Assistant discovers it as a new device. The old device stays in Home Assistant, unavailable, until you delete it.
-
-#### Neither, or both
-
-Give exactly one of `key` and `key_provisioning: true`. Neither, or both, is an error at the start:
-
-```
-homeassistant.key: it is missing, and so is key_provisioning: the device needs its key in one of two ways. key: your own, made with openssl rand -base64 32, written here or read from a file or the environment, as ${file:homeassistant.key}. Or key_provisioning: true: Home Assistant gives the key when it adds the device, and it is kept in homeassistant.state of the state folder
-```
-
-```
-homeassistant.key: it is there, and so is key_provisioning: write one of the two: your own key, or the one Home Assistant gives the device
-```
-
-Without the `homeassistant` block there's no device, and no error.
+- **Before it has a key**, the device accepts connections without one, so that Home Assistant can give it one. Such a connection can see the entities, but its button presses and the states it sends are ignored, so nobody can feed an address to a `homeassistant` source that way. Once the key is given, the device closes that connection and Home Assistant reconnects with the key.
+- **If someone else gives the key first**, Home Assistant asks you for a key when you add the device. Delete the state file, restart ipv6ddns, and add the device again.
+- **The state file** is `homeassistant.state` in the [state folder](configuration.md#state). It holds the device's identity, made at the first start, from which its MAC comes, and later the key. ipv6ddns must be able to write it, or it doesn't start. Beside it is a lock file, `homeassistant.state.lock`, as each instance needs [its own state file](#several-devices).
+- **Deleting the state file**, with ipv6ddns stopped, makes the device a new one, with another MAC and no key. The old device stays in Home Assistant, unavailable, until you delete it.
+- **In a container**, the state file is lost with the container unless its folder is a volume, and the device is then a new one every time. Use a `key` there.
 
 ### Several devices
 
-Each instance with a `homeassistant` block is a separate device in Home Assistant, with its own entities and key, whether the instances share a machine or run on different machines on the same network. Each instance needs its own name, port and identity:
+Each instance with a `homeassistant` block is a separate device in Home Assistant, on one machine or on several. Each needs its own name, port and identity:
 
 ```yaml
 listeners:
@@ -128,50 +90,11 @@ homeassistant:
 state_dir: guests                        # its own state folder, when both are in one folder (or its own key)
 ```
 
-**Its own name.** Every instance is called `ipv6ddns` by default, and Home Assistant tells devices on the network apart by name. Two instances announcing the same name would look like one device, at the port of whichever answered last, and that device would vanish when either instance stops.
+- **Its own name.** Every instance is called `ipv6ddns` by default, and Home Assistant tells devices apart by name: two with the same name look like one device that moves between them. So before announcing itself, ipv6ddns looks for a second and a half for a device already announced with its name, or with its MAC under another name. If it finds one, it logs an error and doesn't announce itself; it still updates names, and you can still add it by address. This check runs only at start, and misses instances started at the same moment or that mDNS doesn't carry between.
+- **Its own port**, on one machine. The second instance on a port doesn't start.
+- **Its own identity**: its own `key`, or its own state file. The state file is always `homeassistant.state` in the [`state_dir`](configuration.md#state), so two configurations in one folder each need their own `state_dir`. An instance whose state file is locked by another doesn't start, and names the file.
 
-So before it announces itself, ipv6ddns spends a second and a half looking for a device already announced with its name, or with its MAC under another name. If it finds one, it logs an error and doesn't announce itself, leaving the first device alone. The instance still runs and updates names, and still accepts Home Assistant's connections if you add it by address.
-
-This check has limits. It runs only at start, and only on the interfaces the device announces itself on. Two instances started at the same moment don't see each other, and neither do two instances that mDNS doesn't reach between.
-
-**Its own port**, on one machine. If two instances use the same port, the second one doesn't start.
-
-**Its own identity.** The device's MAC, by which Home Assistant knows it for good, comes from the `key`, or from the state file with `key_provisioning: true`. So each instance needs its own `key` or its own state file. The file is always `homeassistant.state` in the [`state_dir`](configuration.md#state), so two configurations in one folder each need their own `state_dir`. A running instance locks its state file (the lock file sits beside it); another instance with the same file doesn't start, and says which file.
-
-Each instance announces itself separately, under its own name, and an instance that stops only withdraws its own announcement.
-
-A configuration copied whole to a second machine, with its `key` or its state file, has the same name, MAC and port there. Nothing tells the two apart, and Home Assistant sees one device at two addresses. Give the copy its own name and key.
-
-### Where it listens
-
-`homeassistant.listeners` is required. The device listens only on the `esphome://` entries of those listeners, and announces itself only on the interfaces that have those addresses, so Home Assistant connects to an address it can reach.
-
-```yaml
-listeners:
-  homeassistant:
-    listen:
-      - esphome://10.2.3.0/24
-homeassistant:
-  listeners:
-    - homeassistant
-  key: ${file:homeassistant.key}
-```
-
-Like any listener's (see [listeners](listeners.md)), an entry is one of these:
-
-- **A network**, as above. The device listens on the machine's addresses in that network, and follows them as they change. Use this on a router, and on any machine that has a public address or sits on networks Home Assistant isn't on, such as a container attached to several networks.
-- **An address**, such as `esphome://10.2.3.4`, or a host name. The device listens on just that address.
-- **A port alone**, such as `esphome://6053`. The device listens on every address of the machine. That's fine for a machine on a single network, such as the app's, which runs on Home Assistant's own machine. On a router, though, every address includes the internet side, and with `key_provisioning: true` anyone who reaches the port before Home Assistant adds the device could give it a key first.
-
-Without `listeners`, ipv6ddns doesn't start:
-
-```
-homeassistant.listeners: it is missing: write the listeners where Home Assistant connects to the device, each one of listeners:, whose entries are as esphome://192.168.1.0/24, the network Home Assistant is on
-```
-
-An entry without a port uses 6053. The device announces the port it listens on: with `esphome://10.2.3.4:7000`, Home Assistant finds it at 7000. It can announce only one port, so if the entries have several, it announces the lowest and logs that once.
-
-If two networks share one wire, such as two macvlan networks on one bridge, an announcement on either reaches Home Assistant's mDNS. List only the network Home Assistant can connect to.
+A configuration copied whole to a second machine, with its `key` or state file, has the same name, MAC and port there, and Home Assistant sees one device at two addresses. Give the copy its own name and key.
 
 ## The entities
 
@@ -245,7 +168,7 @@ zones:
     ttl: 5m
 ```
 
-The state is one or more addresses, separated by commas, semicolons or spaces. When the state changes, the new addresses replace the old ones at once. An empty state means no addresses: the old ones go at once, as they do for a [command](sources.md#runs) that prints nothing.
+The state is one or more addresses, separated by commas, semicolons or spaces. When the state changes, the new addresses replace the old ones at once. An empty state means no addresses: the old ones go at once, as they do when another source's [run](sources.md#runs) gives none.
 
 Nothing else removes the addresses. The source has no `lifetime`: Home Assistant sends a state only when it changes, so a state that stays the same for weeks is kept for weeks.
 

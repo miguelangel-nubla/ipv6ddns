@@ -2,7 +2,7 @@
 
 The Home Assistant machine is always on, and already on the network, so it makes a good DNS server for the network. The app answers `nas.lan.example.com`, `printer.lan.example.com`, and Home Assistant's own name, for every device on the network.
 
-This page is the app's side of the guide [every machine on the network by name](../network-wide-names.md). It has the configuration as it goes in the app's file, and how to check the result from Home Assistant. Pointing the network at the DNS server is the same as on any install, so that step sends you to the plain guide. The steps that every app guide shares are in [the app's side, for every guide](README.md#the-apps-side-for-every-guide).
+This is the app's side of [every machine on the network by name](../network-wide-names.md): the configuration as it goes in the app's file, and the steps that differ. Do [the steps every app guide shares](README.md#the-apps-side-for-every-guide) first.
 
 ## The configuration
 
