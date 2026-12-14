@@ -260,7 +260,7 @@ Run it as often as the address may change, such as from cron every 5 minutes, wh
 
 ## A key's updates
 
-A host can send its own addresses as RFC 2136 dynamic updates, signed with a TSIG key, to an ipv6ddns [resolver](resolver.md#dynamic-updates). Examples are a VPS whose address changes, running `nsupdate` from cron, or a router's RFC 2136 client, such as pfSense's. A key's `addresses` permission sends them to a push source:
+A host can send its own addresses as RFC 2136 dynamic updates, signed with a TSIG key, to an ipv6ddns [resolver](local-zones.md#dynamic-updates). Examples are a VPS whose address changes, running `nsupdate` from cron, or a router's RFC 2136 client, such as pfSense's. A key's `addresses` permission sends them to a push source:
 
 ```yaml
 sources:

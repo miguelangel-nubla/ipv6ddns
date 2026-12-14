@@ -83,7 +83,7 @@ With `routers` written, only those routers may advertise, from the start, and th
 
 Some details:
 
-- This machine's own router advertisements, such as those it sends with [`announce`](resolver.md#announced-by-ipv6ddns), are never an alarm when they come from one of its addresses at one of its MACs. An advertisement that carries this machine's MAC but comes from another address is an alarm.
+- This machine's own router advertisements, such as those it sends with [`announce`](dns-encryption.md#announced-by-ipv6ddns), are never an alarm when they come from one of its addresses at one of its MACs. An advertisement that carries this machine's MAC but comes from another address is an alarm.
 - A DHCP server that gives the identifier of one of yours, from another MAC, is an alarm: it is a rogue server copying your server's identifier.
 - The IPv4 DISCOVER is sent only with [`discovery.ipv4`](discovery.md#families) on, because without it this machine sends nothing over IPv4. It comes from this machine's MAC with no address, like a host that has none yet. Your DHCP server offers that MAC an address and reserves it briefly, as for any host that asks. Some servers log that the offer wasn't taken.
 

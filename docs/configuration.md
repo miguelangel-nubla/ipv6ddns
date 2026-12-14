@@ -81,8 +81,8 @@ ipv6ddns writes a few files of its own and reads them back at start, so that a r
 | The hosts the discovery found, with [`discovery.remember`](discovery.md#after-a-start) | `discovery.json` |
 | The addresses an `http`, `dns` or `homeassistant` [source](sources.md#runs) told last, with its `remember` | `source-<source>.json` |
 | The names a zone wrote addresses for, with its [`remove_orphans`](hostnames.md#when-a-host-leaves) | `published-<zone>.json` |
-| The [ACME](resolver.md#a-certificate-from-lets-encrypt) certificates and their keys, with the account's key, `acme-account.key`, and the directory each certificate came from, `<certificate>.directory`, beside them | `tls/<certificate>/`, or its `certificate` and `key` |
-| The [blocklists](resolver.md#blocking), and what their servers said about them, each named after a hash of its `url` | `blocklists/<hash>.txt` and `blocklists/<hash>.json` |
+| The [ACME](dns-encryption.md#a-certificate-from-lets-encrypt) certificates and their keys, with the account's key, `acme-account.key`, and the directory each certificate came from, `<certificate>.directory`, beside them | `tls/<certificate>/`, or its `certificate` and `key` |
+| The [blocklists](blocking.md), and what their servers said about them, each named after a hash of its `url` | `blocklists/<hash>.txt` and `blocklists/<hash>.json` |
 | The names a DHCP server sent with a key of a resolver's [dynamic updates](guides/dhcp-server-names.md) | `names-<key>,<zone>.json` |
 | The key Home Assistant gave the [device](home-assistant-integration.md) | `homeassistant.state` |
 | An ACME certificate's challenges, while they may still be in the zone, so that the next start removes them | `<certificate>.challenges`, beside its `certificate`, such as `tls/<certificate>/fullchain.pem.challenges` |
@@ -135,7 +135,7 @@ When `HTTPS_PROXY` is set (or `HTTP_PROXY`, for `http://`), some of ipv6ddns's H
 | Through the proxy | Directly |
 |---|---|
 | An [`http` source](sources.md), whose address is then the one the proxy goes out from | Every DNS provider, Cloudflare and Route 53 among them, and the plugins |
-| The [blocklists'](resolver.md#blocking) downloads | The resolver's upstream servers, DNS over HTTPS too |
+| The [blocklists'](blocking.md) downloads | The resolver's upstream servers, DNS over HTTPS too |
 
 So on a network whose only way out is a proxy, the providers can't be reached: the machine ipv6ddns runs on needs direct access to them.
 

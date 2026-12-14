@@ -77,7 +77,7 @@ web:
 What changes from the network-wide guide:
 
 - **The listener `lan`** has the three encrypted transports beside plain DNS, on the same address. They give the same answers as plain DNS. `tls` names the certificate they present.
-- **`certificates.home`** is a certificate from Let's Encrypt for `dns.lan.example.com`. ipv6ddns proves the name is yours with the DNS challenge: it writes a TXT record at Cloudflare, through the zone `public`, and removes it once Let's Encrypt has read it. It renews the certificate 30 days before it expires, and the servers pick up the new one without a restart. See [a certificate from Let's Encrypt](../resolver.md#a-certificate-from-lets-encrypt).
+- **`certificates.home`** is a certificate from Let's Encrypt for `dns.lan.example.com`. ipv6ddns proves the name is yours with the DNS challenge: it writes a TXT record at Cloudflare, through the zone `public`, and removes it once Let's Encrypt has read it. It renews the certificate 30 days before it expires, and the servers pick up the new one without a restart. See [a certificate from Let's Encrypt](../dns-encryption.md#a-certificate-from-lets-encrypt).
 - **`zones.public`** is only there for the challenge here: no task writes to it.
 - **The record `dns A 192.168.1.2`** points the certificate's name at this machine. A client given the name looks it up through the resolver, connects to the address, and checks that the certificate is for that name.
 
@@ -104,9 +104,9 @@ A device set up this way uses the resolver wherever it is. Away from home, it ca
 
 Some devices find the encrypted transports by themselves, without a setting:
 
-- **From the plain address, by DDR.** Windows 11 and Apple's systems ask the resolver what it offers besides plain DNS, and the resolver tells them; there is nothing to configure. Most of them use it only when the certificate includes the address they asked, which a Let's Encrypt certificate doesn't for a private address: see [discovery by the clients](../resolver.md#discovery-by-the-clients).
-- **From DHCP, by DNR.** The DHCP server gives the name along with the address, in DHCPv4 option 162, and the device checks the certificate for that name. macOS and Windows 11 support it. The option's bytes, and how to give them on RouterOS, are in [discovery by the network](../resolver.md#discovery-by-the-network).
-- **From ipv6ddns's own router advertisements.** With `announce: true` on the listener, ipv6ddns advertises its encrypted transports at its IPv6 addresses on the LAN, and systemd-networkd 257 and later picks them up. The listener then also needs IPv6 entries, in a ULA network, which the ISP doesn't change: see [announced by ipv6ddns](../resolver.md#announced-by-ipv6ddns).
+- **From the plain address, by DDR.** Windows 11 and Apple's systems ask the resolver what it offers besides plain DNS, and the resolver tells them; there is nothing to configure. Most of them use it only when the certificate includes the address they asked, which a Let's Encrypt certificate doesn't for a private address: see [discovery by the clients](../dns-encryption.md#discovery-by-the-clients).
+- **From DHCP, by DNR.** The DHCP server gives the name along with the address, in DHCPv4 option 162, and the device checks the certificate for that name. macOS and Windows 11 support it. The option's bytes, and how to give them on RouterOS, are in [discovery by the network](../dns-encryption.md#discovery-by-the-network).
+- **From ipv6ddns's own router advertisements.** With `announce: true` on the listener, ipv6ddns advertises its encrypted transports at its IPv6 addresses on the LAN, and systemd-networkd 257 and later picks them up. The listener then also needs IPv6 entries, in a ULA network, which the ISP doesn't change: see [announced by ipv6ddns](../dns-encryption.md#announced-by-ipv6ddns).
 
 <!-- part -->
 ```yaml
@@ -140,13 +140,13 @@ Each gives the printer's address. On a device you set up, its settings show whet
 ## Common problems
 
 - **The report shows no certificate.** It says why. With Cloudflare, check that the token may edit DNS in `example.com`, and that `zone` is the zone's own name. A failed attempt is retried an hour later; a restart retries at once.
-- **`address already in use`, of port 443.** Something else has 443, such as a reverse proxy or a router's web interface. Give DNS over HTTPS another port, such as `https://192.168.1.2:8443`, and put it in the clients' URL: `https://dns.lan.example.com:8443/dns-query`. ipv6ddns's own web report can [share the port](../resolver.md#sharing-an-https-port) with DNS over HTTPS.
+- **`address already in use`, of port 443.** Something else has 443, such as a reverse proxy or a router's web interface. Give DNS over HTTPS another port, such as `https://192.168.1.2:8443`, and put it in the clients' URL: `https://dns.lan.example.com:8443/dns-query`. ipv6ddns's own web report can [share the port](../listeners.md#sharing-an-https-port) with DNS over HTTPS.
 - **A device refuses the certificate.** It was given the address, not the name. Give it the name, `dns.lan.example.com`, or the URL with the name.
 - **Android's Private DNS says `Couldn't connect`.** The phone looks the name up through the network's DNS first: check that the network gives it ipv6ddns, and that `dig dns.lan.example.com @192.168.1.2` answers. Away from home, see [set up the devices](#set-up-the-devices).
-- **A device away from the LAN's DNS can't find the name.** Publish it at your provider too, with its private address, as [setting up the clients](../resolver.md#setting-up-the-clients) shows. Some routers' DNS servers refuse a public name that resolves to a private address, to protect against DNS rebinding: allow the name there.
+- **A device away from the LAN's DNS can't find the name.** Publish it at your provider too, with its private address, as [setting up the clients](../dns-encryption.md#setting-up-the-clients) shows. Some routers' DNS servers refuse a public name that resolves to a private address, to protect against DNS rebinding: allow the name there.
 
 ## More
 
-- [Encrypted DNS for the clients](../resolver.md#encrypted-dns-for-the-clients): every transport, the certificate, and how the clients find it.
-- [Encrypted upstream servers](../resolver.md#encrypted-upstream-servers): the resolver's own questions, over TLS or HTTPS too.
+- [Encrypted DNS for the clients](../dns-encryption.md#encrypted-dns-for-the-clients): every transport, the certificate, and how the clients find it.
+- [Encrypted upstream servers](../dns-encryption.md#encrypted-upstream-servers): the resolver's own questions, over TLS or HTTPS too.
 - [Certificates for other machines](certificates-for-other-machines.md): Let's Encrypt for the NAS or a proxy, through ipv6ddns.

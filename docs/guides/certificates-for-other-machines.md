@@ -1,6 +1,6 @@
 # Certificates for other machines
 
-Your NAS, a reverse proxy or any other machine can get a certificate from Let's Encrypt for its name, such as `nas.lan.example.com`, with the DNS challenge. Its ACME client (certbot, lego or acme.sh) sends the challenge's TXT record to ipv6ddns, signed with its own key. ipv6ddns writes the record at your public zone's provider, as it does for its [own certificates](../resolver.md#a-certificate-from-lets-encrypt).
+Your NAS, a reverse proxy or any other machine can get a certificate from Let's Encrypt for its name, such as `nas.lan.example.com`, with the DNS challenge. Its ACME client (certbot, lego or acme.sh) sends the challenge's TXT record to ipv6ddns, signed with its own key. ipv6ddns writes the record at your public zone's provider, as it does for its [own certificates](../dns-encryption.md#a-certificate-from-lets-encrypt).
 
 So the machine never holds your DNS provider's token. Its key can write the challenges for its own names, and nothing else. Nothing about the name needs to be public, except the certificate itself, which every certificate authority logs.
 
@@ -52,7 +52,7 @@ resolvers:
 
 - **`keys.nas`** is the key, under the name the client uses for it.
 - **`challenges`** lets it write the DNS challenge's TXT records, `_acme-challenge.nas.lan.example.com`, at the provider of the zone `public`. The names are relative to that zone. A wildcard shares its parent's challenge, so `*.nas.lan` allows nothing more than `nas.lan` does, but listing it records what the certificate is for.
-- **Who may send.** The key works from wherever the resolver's `allow` permits, by default anywhere that can reach the resolver. To narrow it, give the key its own `allow`: see [where updates may come from](../resolver.md#where-updates-may-come-from).
+- **Who may send.** The key works from wherever the resolver's `allow` permits, by default anywhere that can reach the resolver. To narrow it, give the key its own `allow`: see [where updates may come from](../local-zones.md#where-updates-may-come-from).
 
 Restart ipv6ddns. Its log says nothing more until the first update.
 
@@ -143,6 +143,6 @@ The web report lists the key under the resolver, with the updates applied and re
 
 ## More
 
-- [Dynamic updates](../resolver.md#dynamic-updates): the keys, the permissions, and the answers.
-- [Encrypted DNS for the clients](../resolver.md#encrypted-dns-for-the-clients): ipv6ddns's own certificate, for DNS over TLS.
+- [Dynamic updates](../local-zones.md#dynamic-updates): the keys, the permissions, and the answers.
+- [Encrypted DNS for the clients](../dns-encryption.md#encrypted-dns-for-the-clients): ipv6ddns's own certificate, for DNS over TLS.
 - [The configuration reference](../reference/configuration.md#updates): every key.

@@ -38,7 +38,7 @@ How the parts fit together:
 - **The task's filters** decide which hosts get a name, and which of each host's addresses the name has, as they do for any task.
 - **The zone** can be any: a [resolver](resolver.md) zone, a DNS provider, or both.
 
-The zone here is a subdomain of a domain you own. If you don't own one, use `home.arpa`: see [choosing a domain](resolver.md#choosing-a-domain).
+The zone here is a subdomain of a domain you own. If you don't own one, use `home.arpa`: see [choosing a domain](local-zones.md#choosing-a-domain).
 
 For a complete setup, see the guide [every machine on the network by name](guides/network-wide-names.md).
 

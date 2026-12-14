@@ -106,6 +106,6 @@ The web report lists `nas.example.com` under `DNS` in both zones: `inside` with 
 
 ## More
 
-- [A zone](../resolver.md#a-zone): the resolver's zones, and a split horizon between two resolvers, such as one for the LAN and one for a VPN.
+- [A zone](../local-zones.md#a-zone): the resolver's zones, and a split horizon between two resolvers, such as one for the LAN and one for a VPN.
 - [Filtering](../filtering.md): which addresses of the device each name gets.
 - [A public name for any device, over IPv6](public-ipv6-names.md): the outside half.

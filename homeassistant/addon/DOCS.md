@@ -184,7 +184,7 @@ containers, `hassio`, `docker0` and `veth*`, with
 
 With a certificate, the resolver can answer the network over DNS over TLS,
 HTTPS and QUIC: see
-[encrypted DNS for the clients](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/resolver.md#encrypted-dns-for-the-clients).
+[encrypted DNS for the clients](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/dns-encryption.md#encrypted-dns-for-the-clients).
 The app sees Home Assistant's `ssl` folder, where the Let's Encrypt app writes
 its certificates, at `/ssl`. Add these to the configuration:
 
@@ -218,7 +218,7 @@ which file.
 The certificate must be for the name the clients use, such as
 `dns.lan.example.com`. Ask the Let's Encrypt app for it with its DNS
 challenge. Or let ipv6ddns get and renew it itself with
-[`acme`](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/resolver.md#a-certificate-from-lets-encrypt),
+[`acme`](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/dns-encryption.md#a-certificate-from-lets-encrypt),
 which keeps it in the app's folder.
 
 Port 443 may already be taken on the Home Assistant machine, by an app such

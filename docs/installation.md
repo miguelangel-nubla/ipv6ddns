@@ -51,7 +51,7 @@ On Linux, ipv6ddns starts as root and drops root immediately, before it opens a 
 The log says what it became: `runs as uid 65532 and gid 65532, with CAP_NET_RAW`. To check, run `grep -E 'Uid|Cap|NoNewPrivs' /proc/$(pidof ipv6ddns)/status`.
 
 - **Started without root,** it refuses to start and says so. The same happens without the capabilities it keeps, for example in a container started with fewer.
-- **Files it reads while running must be readable by its user.** These are the files of a [certificate you provide](resolver.md#the-certificate-it-shows), which it reads again when they are renewed. Give the user, or one of its groups, read access to them. A user given by name keeps the groups the system gives it, such as `ssl-cert` on Debian: `sudo usermod -aG ssl-cert ipv6ddns`. A user given by number has only its own group.
+- **Files it reads while running must be readable by its user.** These are the files of a [certificate you provide](dns-encryption.md#the-certificate-it-shows), which it reads again when they are renewed. Give the user, or one of its groups, read access to them. A user given by name keeps the groups the system gives it, such as `ssl-cert` on Debian: `sudo usermod -aG ssl-cert ipv6ddns`. A user given by number has only its own group.
 - **The state folder must not contain the configuration.** The user owns everything in the state folder, so it could replace the configuration that root reads at the next start. ipv6ddns refuses a state folder that contains it.
 
 ## What discovery needs
@@ -232,7 +232,7 @@ An unknown flag is an error, which says what to write instead.
 
 ## The web report
 
-The web server, `web`, serves the report on its `listeners`. [Listeners](resolver.md#listeners) are defined under the top-level `listeners`, each with a name of your choice; a listener's `listen` takes one entry or a list. The web server serves its listeners' `http://` entries, on port 8053 by default, and their `https://` entries, on port 443:
+The web server, `web`, serves the report on its `listeners`. [Listeners](listeners.md) are defined under the top-level `listeners`, each with a name of your choice; a listener's `listen` takes one entry or a list. The web server serves its listeners' `http://` entries, on port 8053 by default, and their `https://` entries, on port 443:
 
 ```yaml
 listeners:
@@ -262,11 +262,11 @@ A port alone, or a network, follows the machine's addresses: when the machine ge
 
 The report has no authentication. Use a listener's `allow` to limit it to some networks, such as `192.168.1.0/24`; any other client gets `403`. Behind a reverse proxy, listen only on an address the proxy reaches.
 
-To serve the report on port 443 next to a resolver's DNS over HTTPS, as `https://dns.lan.example.com/`, use one [listener](resolver.md#sharing-an-https-port) for both.
+To serve the report on port 443 next to a resolver's DNS over HTTPS, as `https://dns.lan.example.com/`, use one [listener](listeners.md#sharing-an-https-port) for both.
 
 ### Over HTTPS
 
-An `https://` entry serves HTTPS, HTTP/1.1 and HTTP/2, on port 443 unless it gives another. The `http://` entries stay HTTP, so the web server can serve both: for example, HTTP on the address the Home Assistant app's page uses, and HTTPS on the LAN. The listener's `tls` names its certificate, from the top-level `certificates`, as for a resolver's [encrypted DNS](resolver.md#the-certificate-it-shows): either files you provide, or a certificate that ipv6ddns gets from Let's Encrypt by the DNS challenge and renews. A resolver and the web server can share a certificate. If port 443 is taken, give another, such as `https://192.168.1.2:8443`.
+An `https://` entry serves HTTPS, HTTP/1.1 and HTTP/2, on port 443 unless it gives another. The `http://` entries stay HTTP, so the web server can serve both: for example, HTTP on the address the Home Assistant app's page uses, and HTTPS on the LAN. The listener's `tls` names its certificate, from the top-level `certificates`, as for a resolver's [encrypted DNS](dns-encryption.md#the-certificate-it-shows): either files you provide, or a certificate that ipv6ddns gets from Let's Encrypt by the DNS challenge and renews. A resolver and the web server can share a certificate. If port 443 is taken, give another, such as `https://192.168.1.2:8443`.
 
 ```yaml
 listeners:
@@ -295,7 +295,7 @@ zones:
     ttl: 1h
 ```
 
-The keys of `acme` are described in [a certificate from Let's Encrypt](resolver.md#a-certificate-from-lets-encrypt).
+The keys of `acme` are described in [a certificate from Let's Encrypt](dns-encryption.md#a-certificate-from-lets-encrypt).
 
 - With `acme`, the certificate and its key are written to `tls/home/` in the [state folder](configuration.md#state), unless the certificate's `certificate` and `key` say otherwise. Until the first certificate arrives, the HTTPS entries refuse connections, and the report says why.
 - When a certificate's files are replaced, by ipv6ddns or anything else, the next client gets the new certificate without a restart.
@@ -309,7 +309,7 @@ The keys of `acme` are described in [a certificate from Let's Encrypt](resolver.
 | `/` | The report: see [reading the report](#reading-the-report). A browser gets it as a web page; anything else, such as `curl`, gets it as text |
 | `/status.txt` | The report as text, for a browser too |
 | `/healthz` | `ok` while the process runs and its [resolvers](resolver.md) answer; 503, with the reason, when one doesn't. For health checks |
-| `/status.json` | The same state as JSON: `warnings`, the last `events`, `zones`, `resolvers`, `blocklists`, `certificates`, `listeners`, what router advertisements say about each listener, `announced` (see [Announced by ipv6ddns](resolver.md#announced-by-ipv6ddns)), the `guard`'s `alarms`, the `routers` and `dhcp_servers` it heard, and how its alarms are sent, `notify` (see [alerts](alerts.md)), `sources`, `plugins`, `homeassistant`, the discovery's `traffic`, the `networks` of the links with who announced each, and the discovered `hosts`, each with its `addresses` and `names`. Each address has its `network`, its `types`, `found_by` and `checking`, as in the report, and the names it went to, `taken`. Last, the `tasks`, with the hosts each filter took and those it left, each with its reason: see [why an address is taken or left](filtering.md#why-an-address-is-taken-or-left) |
+| `/status.json` | The same state as JSON: `warnings`, the last `events`, `zones`, `resolvers`, `blocklists`, `certificates`, `listeners`, what router advertisements say about each listener, `announced` (see [Announced by ipv6ddns](dns-encryption.md#announced-by-ipv6ddns)), the `guard`'s `alarms`, the `routers` and `dhcp_servers` it heard, and how its alarms are sent, `notify` (see [alerts](alerts.md)), `sources`, `plugins`, `homeassistant`, the discovery's `traffic`, the `networks` of the links with who announced each, and the discovered `hosts`, each with its `addresses` and `names`. Each address has its `network`, its `types`, `found_by` and `checking`, as in the report, and the names it went to, `taken`. Last, the `tasks`, with the hosts each filter took and those it left, each with its reason: see [why an address is taken or left](filtering.md#why-an-address-is-taken-or-left) |
 | `/metrics` | Prometheus metrics: for each name, its addresses, its updates by result and its last success; for the sources, the resolvers, the blocklists, the certificates and the discovered hosts; the packets discovery sent and received, by interface and protocol, and the most it sent in one second; the guard's active alarms by kind, `ipv6ddns_guard_alarms`, and the alerts sent and given up by target, `ipv6ddns_alerts_sent_total` and `ipv6ddns_alerts_failed_total`; and on Linux, the program's `process_resident_memory_bytes` and `process_open_fds` |
 | `/nic/update` | Where a router sends a [push source](sources.md#a-routers-updates) its addresses |
 
