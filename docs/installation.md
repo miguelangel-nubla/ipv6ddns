@@ -145,7 +145,7 @@ Add the flake to your system's flake, and enable the service:
 ```nix
 {
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-  inputs.ipv6ddns.url = "github:miguelangel-nubla/ipv6ddns";
+  inputs.ipv6ddns.url = "github:miguelangel-nubla/ipv6ddns/stable";
 
   outputs =
     { nixpkgs, ipv6ddns, ... }:
@@ -195,9 +195,9 @@ Add the flake to your system's flake, and enable the service:
 
 - **Keep secrets out of `settings`.** It is written to the Nix store, which every user can read. Reference a secret as `${NAME}` and put it in `environmentFile`, as above, or use `${file:/run/secrets/name}`. In Nix, write `''${NAME}` so that Nix leaves it alone.
 - **What ipv6ddns [writes](configuration.md#state)** goes to `/var/lib/ipv6ddns`, the service's state directory, which `settings` sets as its `state_dir`. A `configFile` of your own must set `state_dir: /var/lib/ipv6ddns` itself, because the service can't write beside the file.
-- **The flake follows `main`**, which is the latest release. To stay on a version, name its tag: `github:miguelangel-nubla/ipv6ddns/vX.Y.Z`.
+- **`stable` is the latest release**: each release moves the branch to its tag. To stay on a version, name its tag instead: `github:miguelangel-nubla/ipv6ddns/vX.Y.Z`. Without either, the flake follows `main`, which has what is not released yet.
 - **On a NixOS router** that ipv6ddns reads, `nixosModules.router` creates the plugin's login: see [a NixOS router](nixos.md).
-- **Without NixOS**, `nix run github:miguelangel-nubla/ipv6ddns -- --version` runs the command, and `nix profile install github:miguelangel-nubla/ipv6ddns` installs it.
+- **Without NixOS**, `nix run github:miguelangel-nubla/ipv6ddns/stable -- --version` runs the command, and `nix profile install github:miguelangel-nubla/ipv6ddns/stable` installs it.
 
 ## Flags
 
