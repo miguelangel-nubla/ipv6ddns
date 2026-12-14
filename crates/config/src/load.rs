@@ -818,6 +818,12 @@ fn given(value: Option<Value>, problems: &mut Vec<Problem>) -> IndexMap<String, 
     };
     for (name, value) in map {
         let path = format!("sources.{name}");
+        // Its name is in the name of its file in the state folder: push-<name>.json, or
+        // source-<name>.json with remember.
+        if name.contains(['/', '\\', '\0']) {
+            problems.push(Problem::at(&path, "a source's name has no / or \\: it names its file in the state folder. Name it as wan or office_ipv6"));
+            continue;
+        }
         let Value::Object(mut settings) = value else {
             problems.push(Problem::at(&path, "not the settings of a source: write its type and what the type needs, as type: dns"));
             continue;
