@@ -2,10 +2,10 @@ name: site
 
 # The website, ipv6ddns.com, is the documentation of the latest release: release.yaml deploys it
 # with each release. main and pull requests get a preview, at main-ipv6ddns-site and
-# pr-<number>-ipv6ddns-site.<account>.workers.dev; a pull request from a fork is built alone, as
-# it has no secrets. By hand it deploys the latest release again, or the ref given: main, for a
-# fix of the docs that cannot wait for the next release, though main may document what is not
-# released yet.
+# pr-<number>-ipv6ddns-site.<account>.workers.dev; a pull request from a fork, or from
+# Dependabot, is built alone, as it has no secrets. By hand it deploys the latest release again,
+# or the ref given: main, for a fix of the docs that cannot wait for the next release, though
+# main may document what is not released yet.
 
 on:
   push:
@@ -68,7 +68,8 @@ jobs:
             target=production
           elif [ "$EVENT" = pull_request ]; then
             ref=$HEAD
-            [ "$FORK" = true ] || target=pr-$PR
+            # A fork's, or Dependabot's, has none of the secrets.
+            [ "$FORK" = true ] || [ "$GITHUB_ACTOR" = 'dependabot[bot]' ] || target=pr-$PR
           else
             target=main
           fi
