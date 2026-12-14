@@ -105,10 +105,11 @@ Add the flake to your system's flake, and enable the service:
     { nixpkgs, ipv6ddns, ... }:
     {
       nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
-        system = "x86_64-linux";
         modules = [
           ipv6ddns.nixosModules.default
           {
+            # hardware-configuration.nix sets this too, if it is in the list.
+            nixpkgs.hostPlatform = "x86_64-linux";
             services.ipv6ddns = {
               enable = true;
               environmentFile = "/run/secrets/ipv6ddns.env";
