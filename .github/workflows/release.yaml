@@ -81,10 +81,11 @@ jobs:
   ci:
     needs: version
     if: needs.version.outputs.release == 'true'
-    # What its jobs ask for: pr-title's, though it runs on pull requests alone.
+    # What its jobs ask for: pr-title's, though it runs on pull requests alone, and ci-ok's.
     permissions:
       contents: read
       pull-requests: read
+      actions: read
     uses: ./.github/workflows/ci.yaml
     with:
       mode: build
