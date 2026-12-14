@@ -78,7 +78,7 @@ discovery:
 
 This configuration differs from the plain guide's in three ways:
 
-- **The `homeassistant` task** names Home Assistant itself. `self: true` takes the addresses of the machine the app runs on, so the name doesn't depend on Home Assistant saying its name. The apps on the host's network, such as Mosquitto or Node-RED, are at the same addresses. If you want names for them, such as `mqtt`, add the names beside `homeassistant`.
+- **The `homeassistant` task** names Home Assistant itself. [`self: true`](../../filtering.md#self) takes the addresses of the machine the app runs on, so the name doesn't depend on Home Assistant saying its name. The apps on the host's network, such as Mosquitto or Node-RED, are at the same addresses. If you want names for them, such as `mqtt`, add the names beside `homeassistant`.
 - **`discovery.ipv4`** goes into the `discovery` block the file already has, beside `exclude_interfaces`.
 - **There is no new `web` block.** The plain guide's web report is the app's page here, and the starting file's listener `app` and `web` block already serve it. The guide's listener `lan` goes into the same `listeners` block.
 

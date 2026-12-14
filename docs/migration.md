@@ -122,7 +122,7 @@ tasks:
         - nas
 ```
 
-In a filter:
+In a filter, whose keys are all in [filtering](filtering.md):
 
 | 0.31 | 0.32 |
 |---|---|

@@ -50,7 +50,7 @@ Names are useful in two ways:
 - When you write a filter, they tell you which host a MAC belongs to.
 - A task can name its hosts by them, with a [template](hostnames.md) such as `{hostname}`.
 
-A name is whatever the device claims, cleaned up into a single DNS label. Nothing proves it, and two hosts can claim the same name.
+A name is whatever the device claims, written as a single DNS label: see [how a claimed name is written](hostnames.md#how-a-claimed-name-is-written). Nothing proves it, and two hosts can claim the same name. To change a name you don't want, see [when a host's name isn't the one you want](hostnames.md#when-a-hosts-name-isnt-the-one-you-want).
 
 Details:
 

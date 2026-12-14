@@ -70,7 +70,7 @@ discovery:
 
 This configuration differs from the plain guide's in three ways:
 
-- **The `homeassistant` task** gives Home Assistant itself a public name. `self: true` takes the addresses of the machine the app runs on, so there is no MAC to look up. For its own machine, the app knows which addresses are temporary, and `"!temporary"` leaves them out. Leave the task out if you don't want Home Assistant reached from outside.
+- **The `homeassistant` task** gives Home Assistant itself a public name. [`self: true`](../../filtering.md#self) takes the addresses of the machine the app runs on, so there is no MAC to look up. For its own machine, the app knows which addresses are temporary, and [`"!temporary"`](../../filtering.md#address) leaves them out. Leave the task out if you don't want Home Assistant reached from outside.
 - **The token's file** is `/config/cloudflare_token`, not a name alone.
 - **There is no new `web` block.** The plain guide's web report is the app's page here, and the `listeners` and `web` blocks of the starting file already serve it.
 

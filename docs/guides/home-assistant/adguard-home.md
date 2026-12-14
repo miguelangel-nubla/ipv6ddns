@@ -69,7 +69,7 @@ discovery:
 This configuration differs from the plain guide's in four ways:
 
 - **The `url` is `http://127.0.0.1:45158`, with no user.** Both apps are on the Home Assistant machine's own network. The AdGuard Home app has its web interface there, on that port, and asks for no login: Home Assistant does that for it.
-- **The `homeassistant` task** names Home Assistant itself. `self: true` takes the addresses of the machine the app runs on, so the name doesn't depend on Home Assistant saying its name.
+- **The `homeassistant` task** names Home Assistant itself. [`self: true`](../../filtering.md#self) takes the addresses of the machine the app runs on, so the name doesn't depend on Home Assistant saying its name.
 - **`discovery.ipv4`** goes into the `discovery` block the file already has, beside `exclude_interfaces`.
 - **There is no new `web` block.** The plain guide's web report is the app's page here, and the `listeners` and `web` blocks of the starting file already serve it.
 

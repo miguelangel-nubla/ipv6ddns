@@ -52,7 +52,7 @@ tasks:
         - "{hostname}"
 ```
 
-The keys are in the [providers reference](reference/providers.md#unifi). [Every device by name, in your router's DNS](guides/router-dns.md) is the whole setup.
+The keys are in the [providers reference](reference/providers.md#unifi). The task's [filters](filtering.md) choose which hosts get a name, and which of their addresses. [Every device by name, in your router's DNS](guides/router-dns.md) is the whole setup.
 
 ### Requirements
 
