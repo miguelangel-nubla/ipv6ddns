@@ -6,6 +6,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # A version is taken once it is a week old, a major one at two: a release published by a
+    # stolen account is most often found and yanked by then. Security updates don't wait.
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
     # fix(deps): a crate's update changes the program, and is released, under Dependencies.
     commit-message:
       prefix: fix
@@ -23,6 +28,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # A version is taken once it is a week old, a major one at two: a release published by a
+    # stolen account is most often found and yanked by then. Security updates don't wait.
+    cooldown:
+      default-days: 7
+      semver-major-days: 14
     commit-message:
       prefix: ci
       include: scope
