@@ -31,27 +31,27 @@ const FUDGE: u16 = 300;
 /// How long the server is given to serve what it took.
 const SERVED: Duration = Duration::from_secs(5);
 
-/// Any DNS server that takes dynamic updates, of RFC 2136, signed with a TSIG key or not: BIND,
-/// Knot, PowerDNS, Windows DNS, and others.
+/// Any DNS server that takes dynamic updates (RFC 2136), signed with a TSIG key or not: BIND, Knot,
+/// PowerDNS, Windows DNS and others.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The zone's primary server: a name or an address, with a port or without, as
-    /// `192.168.1.2` or `ns1.example.com:5353`.
+    /// The zone's primary server: a name or address, with an optional port, such as `192.168.1.2`
+    /// or `ns1.example.com:5353`.
     pub server: String,
-    /// The zone the names are of, as `example.com`.
+    /// The zone the names are in, such as `example.com`.
     pub zone: Fqdn,
-    /// The TTL of the records: five minutes without it.
+    /// The TTL of the records. Default: five minutes.
     #[serde(default)]
     pub ttl: Option<Span>,
-    /// The name of the TSIG key the updates are signed with. Without a key, the server must
-    /// take updates from this machine's address.
+    /// The name of the TSIG key that signs the updates. Without a key, the server must accept
+    /// updates from this machine's address.
     #[serde(default)]
     pub tsig_key: Option<String>,
-    /// The key itself, in base64, as the server's configuration has it.
+    /// The key itself, in base64, as in the server's configuration.
     #[serde(default)]
     pub tsig_secret: Option<Secret>,
-    /// `hmac-sha256`, `hmac-sha384` or `hmac-sha512`: the first without it.
+    /// `hmac-sha256`, `hmac-sha384` or `hmac-sha512`. Default: `hmac-sha256`.
     #[serde(default)]
     pub tsig_algorithm: Option<String>,
 }

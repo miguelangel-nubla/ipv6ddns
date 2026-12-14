@@ -16,24 +16,24 @@ use crate::{Error, Provider, Values, parse_address, record_type};
 
 const DEFAULT_TTL: u64 = 300;
 
-/// OPNsense, by the API of its Unbound: the names are host overrides, and Unbound is told to take
-/// them in after each change.
+/// OPNsense, through its Unbound API. The names are host overrides, and Unbound reloads them after
+/// each change.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Where its web interface is, as `https://192.168.1.1`.
+    /// The URL of its web interface, such as `https://192.168.1.1`.
     pub url: String,
-    /// The key of an API key of a user that can change Unbound's overrides.
+    /// The key of an API key, of a user that can change Unbound's overrides.
     pub key: String,
     /// The secret that came with the key.
     pub secret: Secret,
-    /// The zone the names are of, as `lan`.
+    /// The zone the names are in, such as `lan`.
     pub zone: Fqdn,
-    /// The TTL of the records: five minutes without it.
+    /// The TTL of the records. Default: five minutes.
     #[serde(default)]
     pub ttl: Option<Span>,
-    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
-    /// certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of its certificate: only that certificate is accepted. Without it,
+    /// the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }

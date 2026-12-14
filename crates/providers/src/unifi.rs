@@ -18,14 +18,14 @@ use crate::{Error, Provider, Values, parse_address, record_type};
 /// The longest TTL a record of UniFi's takes.
 const LONGEST_TTL: u64 = 86400;
 
-/// A UniFi gateway, by the API of its Network application: the names are its DNS records, which
-/// have no zone.
+/// A UniFi gateway, through the API of its Network application. The names are its DNS records,
+/// which have no zone.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`.
+    /// The controller's URL, such as `https://192.168.1.1` or `https://unifi.lan:8443`.
     pub url: String,
-    /// An API key of a UniFi OS console: in place of `username` and `password`.
+    /// An API key of a UniFi OS console, instead of `username` and `password`.
     #[serde(default)]
     pub api_key: Option<Secret>,
     /// A local user, without two-factor login.
@@ -34,17 +34,17 @@ pub struct Settings {
     /// The user's password.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The site, as the API names it: `default`, without it.
+    /// The site, as the API names it. Default: `default`.
     #[serde(default)]
     pub site: Option<String>,
-    /// The zone the names are of, as `lan`: UniFi has none, so it only completes a name
-    /// written without it.
+    /// The domain the names are in, such as `lan`. UniFi has no zones: this only completes names
+    /// written without a domain.
     pub zone: Fqdn,
-    /// The TTL of the records: a day at the most. Without it, the gateway's own.
+    /// The TTL of the records, a day at most. Default: the gateway's own.
     #[serde(default)]
     pub ttl: Option<Span>,
-    /// The SHA-256 fingerprint of the controller's certificate: no other is spoken with.
-    /// Without it the certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of the controller's certificate: only that certificate is accepted.
+    /// Without it, the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }

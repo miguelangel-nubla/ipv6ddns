@@ -12,22 +12,22 @@ use crate::{Error, Provider, Values};
 
 const DEFAULT_TTL: u64 = 300;
 
-/// Gravity, by its API: the records of a zone it hosts.
+/// Gravity, through its API: the records of a zone it hosts.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Where Gravity is, as `http://192.168.1.2:8008`.
+    /// The URL of Gravity, such as `http://192.168.1.2:8008`.
     pub url: String,
-    /// A token of its API.
+    /// An API token.
     pub token: Secret,
-    /// The zone the names are of, as `home.lan`. It should have the etcd handler alone: with
-    /// the memory handler first, Gravity answers one record of each type.
+    /// The zone the names are in, such as `home.lan`. Give it only the etcd handler: with the
+    /// memory handler first, Gravity answers one record of each type.
     pub zone: Fqdn,
-    /// The TTL of the records: five minutes without it.
+    /// The TTL of the records. Default: five minutes.
     #[serde(default)]
     pub ttl: Option<Span>,
-    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
-    /// certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of its certificate: only that certificate is accepted. Without it,
+    /// the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }

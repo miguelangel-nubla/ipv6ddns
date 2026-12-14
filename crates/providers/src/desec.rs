@@ -19,16 +19,16 @@ const API: &str = "https://desec.io/api/v1";
 /// takes one that short.
 const TEXT_TTL: u64 = 60;
 
-/// deSEC, by its API: version 1, with a token.
+/// deSEC, through its API (version 1), with a token.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// A token of the account, that can write the domain's records.
+    /// A token of the account that can write the domain's records.
     pub token: Secret,
-    /// The domain the names are of, as `example.dedyn.io`.
+    /// The domain the names are in, such as `example.dedyn.io`.
     pub zone: Fqdn,
-    /// The TTL of the records. Without it, the least the domain takes, which is an hour
-    /// unless deSEC lowered it for the account: a shorter one is raised to that.
+    /// The TTL of the records. A shorter TTL than the domain's minimum is raised to it. Default:
+    /// the domain's minimum, an hour unless deSEC lowered it for the account.
     #[serde(default)]
     pub ttl: Option<Span>,
     /// Where the API is: another than deSEC's only in the tests.

@@ -25,33 +25,33 @@ const DONE: &str = "ipv6ddns-done";
 /// How long a script may take on the server itself.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The DNS server of Windows, by its PowerShell cmdlets: run over SSH, or on the server itself when
-/// ipv6ddns runs there.
+/// Windows DNS Server, through its PowerShell cmdlets: run over SSH, or locally when ipv6ddns runs
+/// on the server itself.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The zone the names are of, as `corp.example.com`.
+    /// The zone the names are in, such as `corp.example.com`.
     pub zone: Fqdn,
-    /// The server, reached over SSH: a name or an address, with a port or without. Without
-    /// it, the cmdlets are run on this machine, which is the server itself.
+    /// The server's name or address, with an optional port, reached over SSH. Without it, the
+    /// cmdlets run on this machine, which must be the server.
     #[serde(default)]
     pub address: Option<String>,
     /// A user of the server that may change the zone's records.
     #[serde(default)]
     pub username: Option<String>,
-    /// The user's password: not needed with `identity_file`.
+    /// The user's password. Not needed with `identity_file`.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The file of a private key of the user, tried before the password: read once, at the
-    /// start, relative to the configuration's folder unless absolute.
+    /// A private key file of the user, tried before the password. Read once at start; a relative
+    /// path is relative to the configuration's folder.
     #[serde(default)]
     pub identity_file: Option<KeyFile>,
-    /// The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host
-    /// that shows none with it. Without it any host is believed, and the log tells the
+    /// The fingerprint of one of the server's host keys, such as `SHA256:...`: nothing is sent to a
+    /// host that doesn't show it. Without it, any host is trusted, and the log prints the
     /// fingerprint to write here.
     #[serde(default)]
     pub host_key: Option<String>,
-    /// The TTL of the records. Without it they get the zone's own.
+    /// The TTL of the records. Default: the zone's own.
     #[serde(default)]
     pub ttl: Option<Span>,
 }

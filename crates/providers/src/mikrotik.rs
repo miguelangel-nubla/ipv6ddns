@@ -20,28 +20,28 @@ const DEFAULT_TTL: u64 = 300;
 /// nothing is not waited for.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// A MikroTik router, by its API: the names are the static records of its DNS, which have no zone.
+/// A MikroTik router, through its API. The names are static records of its DNS, which have no zone.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The router: a name or an address, with a port or without. The API's port is 8728, or
-    /// 8729 with TLS.
+    /// The router's name or address, with an optional port. The API's port is 8728, or 8729 with
+    /// TLS.
     pub address: String,
-    /// A user of a group with the policies `read`, `write` and `api`.
+    /// A user in a group with the `read`, `write` and `api` policies.
     pub username: String,
     /// The user's password.
     pub password: Secret,
-    /// Whether the API is spoken over TLS: the service `api-ssl` of the router.
+    /// Whether to use the API over TLS: the router's `api-ssl` service.
     #[serde(default)]
     pub tls: bool,
-    /// The SHA-256 fingerprint of the router's certificate: no other is spoken with. Without
-    /// it the certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of the router's certificate: only that certificate is accepted.
+    /// Without it, the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
-    /// The zone the names are of, as `lan`: RouterOS has none, so it only completes a name
-    /// written without it.
+    /// The domain the names are in, such as `lan`. RouterOS has no zones: this only completes names
+    /// written without a domain.
     pub zone: Fqdn,
-    /// The TTL of the records: five minutes without it.
+    /// The TTL of the records. Default: five minutes.
     #[serde(default)]
     pub ttl: Option<Span>,
 }

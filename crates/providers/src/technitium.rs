@@ -11,23 +11,23 @@ use crate::http::{Http, send};
 use crate::records::verify;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
-/// Technitium DNS Server, by its HTTP API.
+/// Technitium DNS Server, through its HTTP API.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Where the server's web console is, as `http://192.168.1.2:5380`.
+    /// The URL of the server's web console, such as `http://192.168.1.2:5380`.
     pub url: String,
     /// An API token of the server: *Administration*, *Sessions*, *Create Token*.
     pub token: Secret,
-    /// The zone the names are of, as `lan.example.com`. It is there already: ipv6ddns makes no
-    /// zone.
+    /// The zone the names are in, such as `lan.example.com`. It must exist already: ipv6ddns
+    /// creates no zone.
     pub zone: Fqdn,
-    /// The TTL of the records. Without it a new record has the server's default, and the TTL of
-    /// one that is there is left as it is.
+    /// The TTL of the records. Default: new records get the server's default TTL, and existing
+    /// records keep theirs.
     #[serde(default)]
     pub ttl: Option<Span>,
-    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
-    /// certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of its certificate: only that certificate is accepted. Without it,
+    /// the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }

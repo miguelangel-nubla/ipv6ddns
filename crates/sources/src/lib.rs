@@ -87,69 +87,66 @@ fn default_families() -> Vec<u8> {
     vec![4]
 }
 
-/// The network's public address, as a service of the web tells it: asked over each family.
-/// What it told of a family stays while it can't tell it, however long.
+/// The network's public address, as reported by a web service, asked over each family. The last
+/// address of a family is kept for as long as the service can't be reached.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Http {
-    /// The families asked about, each `4` or `6`: IPv4 alone, without it.
+    /// The families to ask for, each `4` or `6`. Default: IPv4 only.
     #[serde(default = "default_families")]
     pub family: Vec<u8>,
-    /// The URLs that answer with the address of whoever asks, as text, tried in turn: three
-    /// public services, without it.
+    /// URLs that answer with the caller's address as text, tried in turn. Default: three public
+    /// services.
     #[serde(default)]
     pub urls: Vec<String>,
-    /// How often it is asked. Default: 5m.
+    /// How often to ask. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
-    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
-    /// has it at once, before it tells it again. Off by default: the file is written when the
-    /// addresses change.
+    /// Whether the last addresses are saved in `source-<name>.json` in `state_dir`, so a restart
+    /// has them at once. The file is written when the addresses change. Off by default.
     #[serde(default)]
     pub remember: bool,
 }
 
-/// The network's public address, as a public resolver tells it: asked directly, over each
-/// family. What it told of a family stays while it can't tell it, however long.
+/// The network's public address, as reported by a public DNS resolver, asked directly over each
+/// family. The last address of a family is kept for as long as the resolver can't be reached.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Dns {
-    /// The families asked about, each `4` or `6`: IPv4 alone, without it.
+    /// The families to ask for, each `4` or `6`. Default: IPv4 only.
     #[serde(default = "default_families")]
     pub family: Vec<u8>,
-    /// How often it is asked. Default: 5m.
+    /// How often to ask. Default: 5m.
     #[serde(default)]
     pub every: Option<Span>,
-    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
-    /// has it at once, before it tells it again. Off by default: the file is written when the
-    /// addresses change.
+    /// Whether the last addresses are saved in `source-<name>.json` in `state_dir`, so a restart
+    /// has them at once. The file is written when the addresses change. Off by default.
     #[serde(default)]
     pub remember: bool,
 }
 
-/// The addresses in the state of an entity of Home Assistant's, or of its attribute. They
-/// stay until a new state takes their place, however long Home Assistant is away.
+/// Addresses from the state of a Home Assistant entity, or from one of its attributes. They stay
+/// until a new state replaces them, however long Home Assistant is away.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HomeAssistant {
-    /// The entity, as `sensor.router_wan_ip`.
+    /// The entity, such as `sensor.router_wan_ip`.
     pub entity: String,
-    /// Its attribute that has the addresses: its state, without it.
+    /// The attribute that holds the addresses. Default: the entity's state.
     #[serde(default)]
     pub attribute: Option<String>,
-    /// Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart
-    /// has it at once, before it tells it again. Off by default: the file is written when the
-    /// addresses change.
+    /// Whether the last addresses are saved in `source-<name>.json` in `state_dir`, so a restart
+    /// has them at once. The file is written when the addresses change. Off by default.
     #[serde(default)]
     pub remember: bool,
 }
 
-/// Addresses written here: with a task that takes them, a name of fixed addresses, at a
-/// provider or in a zone of the resolver.
+/// Fixed addresses written here. With a task that takes them, they give a name fixed addresses, at
+/// a provider or in a resolver zone.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Static {
-    /// The addresses, which never change.
+    /// The addresses.
     pub addresses: Vec<String>,
 }
 

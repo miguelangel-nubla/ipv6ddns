@@ -21,16 +21,15 @@ const TEXT_TTL: u64 = 60;
 /// How many records a page of a list has, the most DigitalOcean gives.
 const PAGE: u32 = 200;
 
-/// DigitalOcean, by its API: version 2, with a personal access token.
+/// DigitalOcean, through its API (version 2), with a personal access token.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// A personal access token that can write: *API*, *Tokens*, with the scope of the
-    /// domains.
+    /// A personal access token with write access: *API*, *Tokens*, with the scope of the domains.
     pub token: Secret,
-    /// The domain the names are of, as `example.com`.
+    /// The domain the names are in, such as `example.com`.
     pub zone: Fqdn,
-    /// The TTL of the records: 30 seconds at the least, and an hour without it.
+    /// The TTL of the records, at least 30 seconds. Default: an hour.
     #[serde(default)]
     pub ttl: Option<Span>,
     /// Where the API is: another than DigitalOcean's only in the tests.

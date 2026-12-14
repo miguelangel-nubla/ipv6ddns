@@ -11,27 +11,26 @@ use crate::own::{Listed, OwnAddresses, assign};
 use crate::parse::linux::link_local;
 use crate::{Error, Lease, Neighbor, Report, Source, address, host_and_port, mac};
 
-/// How a MikroTik router is reached.
+/// How to reach a MikroTik router.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The router: a name or an address, with a port or without. The API's port is 8728, or
-    /// 8729 with TLS.
+    /// The router's host name or address, with an optional port. The API port is 8728, or 8729 with
+    /// TLS.
     pub address: String,
-    /// A user that may read and use the API: one of a group with the policies `read` and
-    /// `api` alone is enough.
+    /// A user that may use the API; a group with only the `read` and `api` policies is enough.
     pub username: String,
     /// The user's password.
     pub password: Secret,
-    /// Whether the API is spoken over TLS: the service `api-ssl` of the router.
+    /// Whether to use the API over TLS (the router's `api-ssl` service).
     #[serde(default)]
     pub tls: bool,
-    /// The SHA-256 fingerprint of the router's certificate: no other is spoken with. Without
-    /// it the certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of the router's certificate; any other certificate is refused.
+    /// Without it, the certificate must be one the system trusts.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
-    /// The router's own addresses: read too with `enabled: true`, from `/ip/address` and
-    /// `/ipv6/address`, each at the MAC of its interface.
+    /// Also read the router's own addresses, from `/ip/address` and `/ipv6/address`, with `enabled:
+    /// true`. Each is placed at its interface's MAC.
     #[serde(default)]
     pub own_addresses: Option<OwnAddresses>,
 }

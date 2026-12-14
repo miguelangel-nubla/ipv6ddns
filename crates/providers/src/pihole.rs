@@ -14,22 +14,22 @@ use crate::http::{Answer, Http, send, send_listing};
 use crate::records::verify;
 use crate::{Error, Provider, Values, parse_address, record_type};
 
-/// Pi-hole, by its API: version 6. The names are its local DNS records, which have no zone and no
-/// TTL.
+/// Pi-hole, through its API (version 6). The names are its local DNS records, which have no zone
+/// and no TTL.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Where its web interface is, as `http://192.168.1.2`.
+    /// The URL of its web interface, such as `http://192.168.1.2`.
     pub url: String,
-    /// The password of the web interface, or an application password, which it takes alone
-    /// when two-factor login is on. Not needed when it asks for none.
+    /// The web interface's password, or an application password, which is the only one accepted
+    /// when two-factor login is on. Not needed when it asks for no login.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The zone the names are of, as `lan`: Pi-hole has none, so it only completes a name
-    /// written without it.
+    /// The domain the names are in, such as `lan`. Pi-hole has no zones: this only completes names
+    /// written without a domain.
     pub zone: Fqdn,
-    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
-    /// certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of its certificate: only that certificate is accepted. Without it,
+    /// the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }

@@ -299,25 +299,25 @@ pub struct Certificate {
     pub acme: Option<Acme>,
 }
 
-/// A certificate got from an authority that speaks ACME, as Let's Encrypt, by the DNS
+/// A certificate obtained over ACME from an authority such as Let's Encrypt, using the DNS
 /// challenge.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Acme {
-    /// The names it is for, relative to the zone: a wildcard is one too.
+    /// The names the certificate is for, relative to the zone. Wildcards are allowed.
     pub names: Vec<String>,
-    /// The zone that writes the challenge's record, one of `zones`, of a provider that
-    /// writes TXT records.
+    /// The zone, one of `zones`, where the challenge's TXT record is written. Its provider must
+    /// support TXT records.
     pub zone: String,
-    /// An address the authority may write to about the account.
+    /// An email address the authority may contact about the account.
     #[serde(default)]
     pub email: Option<String>,
-    /// The authority: Let's Encrypt, without it. A certificate got from another directory,
-    /// as the staging one, is asked for again at the start.
+    /// The ACME directory URL of the authority. Default: Let's Encrypt. When it changes, for
+    /// example from the staging directory, the certificate is requested again at start.
     #[serde(default = "lets_encrypt")]
     pub directory: String,
-    /// The certificate that signs the directory's own, of an authority of your own: as the
-    /// system trusts certificates, without it.
+    /// For a private authority: the CA certificate that signs the directory's certificate. Default:
+    /// the system's trusted certificates.
     #[serde(default)]
     pub root: Option<std::path::PathBuf>,
 }
@@ -391,11 +391,12 @@ pub struct Resolver {
     /// The clients it answers, on all its listeners: without it, each listener's.
     pub allow: Option<Clients>,
     pub upstream: Vec<Upstream>,
-    /// The servers that look up an upstream given by host name, and nothing else.
+    /// Servers used only to look up upstream servers given by host name.
     pub bootstrap: Vec<SocketAddr>,
     /// How it keeps its upstream servers' answers.
     pub cache: resolver::Policy,
-    /// Its own records, of names outside its zones.
+    /// Records for names outside the resolver's zones, each written in full, such as
+    /// `www.example.com. CNAME nas.lan.example.com.`.
     pub records: BTreeMap<Name, Vec<Record>>,
     pub private_reverse: PrivateReverse,
     /// The domains asked of servers of their own.
@@ -411,12 +412,12 @@ pub struct Forward {
     pub upstream: Vec<Upstream>,
 }
 
-/// The names a resolver answers as blocked.
+/// Names the resolver answers as blocked.
 #[derive(Clone, Debug)]
 pub struct Block {
-    /// The lists, each one of `blocklists`.
+    /// The lists to use, each one of `blocklists`.
     pub lists: Vec<String>,
-    /// The names never blocked, each with every name below it.
+    /// Names never blocked, each with every name below it, such as `school.example.com`.
     pub allow: Vec<Name>,
     pub answer: resolver::BlockedAnswer,
     pub ttl: Duration,
@@ -585,35 +586,31 @@ impl OneOrMany {
 /// Where servers listen: a resolver, the web server, or Home Assistant's device, each naming
 /// the listeners it serves on.
 pub(crate) struct ListenerSection {
-    /// The addresses, each a URL of its scheme: `dns://`, `tls://`, `https://` and `quic://` for
-    /// a resolver, `http://` and `https://` for the web server, `esphome://` for Home
-    /// Assistant's device. Each at an address, a network, as `dns://192.168.1.0/24` for the
-    /// machine's address in it, a host name, or a port alone, as `dns://53` for every address; with
-    /// the scheme's port without one: 53, 853, 443, 8053 and 6053.
+    /// Where to listen, each entry a URL: `dns://`, `tls://`, `quic://` and `https://` for a
+    /// resolver, `http://` and `https://` for the web server, `esphome://` for Home Assistant's
+    /// device. After the scheme: an address, a network such as `dns://192.168.1.0/24` (the
+    /// machine's address in it), a host name, or a port alone such as `dns://53` (every address).
+    /// Default ports: 53, 853, 853, 443, 8053 and 6053.
     listen: OneOrMany,
-    /// The clients its servers answer: the web server's, Home Assistant's device's and the
-    /// resolver's. Each a network, as `192.168.1.0/24`, an address, or `task:` and a task's name,
-    /// for the addresses it takes now. Or the clients of each server apart, by `dns`, `web` and
-    /// `homeassistant`, one for each server that uses the listener. A resolver's own `allow`
-    /// replaces it for DNS. Without any, every client that reaches it: `listen` says where that
-    /// is.
+    /// The clients the listener's servers answer: networks such as `192.168.1.0/24`, addresses, or
+    /// `task:` and a task's name for that task's current addresses. Or a separate list per server,
+    /// under `dns`, `web` and `homeassistant`, one for each server using the listener. A resolver's
+    /// own `allow` replaces it for DNS. Default: every client that can reach `listen`.
     #[serde(default, deserialize_with = "given_value")]
     #[schemars(with = "Option<ListenerAllowSchema>")]
     allow: Option<Value>,
-    /// The certificate its encrypted addresses show, one of `certificates`.
+    /// The certificate shown on the encrypted entries, one of `certificates`.
     #[serde(default)]
     tls: Option<String>,
-    /// The name its clients ask for in the TLS handshake, which tells it from the other
-    /// listeners on the same address and port.
+    /// The name clients ask for in the TLS handshake (SNI), which picks this listener among others
+    /// on the same address and port.
     #[serde(default)]
     server_name: Option<Fqdn>,
-    /// Tell the devices of the network the resolver's encrypted DNS of this listener, in router
-    /// advertisements, by Discovery of Network-designated Resolvers (DNR, RFC 9463): `true`,
-    /// with the interfaces of the listener's IPv6 addresses and its own addresses there, or
-    /// `interfaces` and `addresses` written. Its name, protocols, ports and the path of DNS over
-    /// HTTPS are those of its entries and its certificate. A device takes it as a router's, and
-    /// checks the certificate for that name: on Linux and macOS, as ipv6ddns's discovery sends
-    /// it, with the capability CAP_NET_RAW.
+    /// Announce this listener's encrypted DNS in router advertisements, by DNR (RFC 9463). `true`
+    /// uses the interfaces of the listener's IPv6 addresses and its addresses there; or write
+    /// `interfaces` and `addresses`. The name, protocols, ports and DNS-over-HTTPS path come from
+    /// the entries and the certificate. Devices treat it like a router's announcement and check the
+    /// certificate for that name. Works on Linux and macOS, with CAP_NET_RAW, as discovery does.
     #[serde(default, deserialize_with = "given_value")]
     #[schemars(with = "Option<AnnounceSchema>")]
     announce: Option<Value>,
@@ -623,16 +620,16 @@ pub(crate) struct ListenerSection {
 #[serde(deny_unknown_fields)]
 /// A certificate: of files, or got from Let's Encrypt by ACME and renewed.
 pub(crate) struct CertificateSection {
-    /// The file of the certificate with its chain, in PEM, as Let's Encrypt's `fullchain.pem`:
-    /// relative to the configuration's folder, unless absolute. With `acme`, where it is
-    /// written, relative to `state_dir`: without it, `tls/<name>/fullchain.pem` there.
+    /// The certificate file with its chain, in PEM, such as Let's Encrypt's `fullchain.pem`,
+    /// relative to the configuration's folder unless absolute. With `acme`, where the certificate
+    /// is written, relative to `state_dir`. Default with `acme`: `tls/<name>/fullchain.pem`.
     #[serde(default)]
     certificate: Option<String>,
-    /// The file of its private key, in PEM, as Let's Encrypt's `privkey.pem`: as `certificate`
-    /// is.
+    /// The private key file, in PEM, such as Let's Encrypt's `privkey.pem`. Paths work as for
+    /// `certificate`.
     #[serde(default)]
     key: Option<String>,
-    /// Get it, and renew it, from an authority that speaks ACME, by the DNS challenge.
+    /// Obtain and renew the certificate over ACME, with the DNS challenge.
     #[serde(default)]
     acme: Option<Acme>,
 }
@@ -641,76 +638,74 @@ pub(crate) struct CertificateSection {
 #[serde(deny_unknown_fields)]
 /// A DNS server for the clients of the network.
 pub(crate) struct ResolverSection {
-    /// The listeners it answers on, each one of `listeners`.
+    /// The listeners the resolver answers on, each one of `listeners`.
     #[serde(default)]
     listeners: Vec<String>,
-    /// The clients it answers with DNS, on all its listeners: each a network, as
-    /// `192.168.1.0/24`, an address, or `task:` and a task's name, for the addresses it takes
-    /// now. Without it, each listener's. It replaces theirs, wider or narrower; the web server
-    /// keeps the listener's.
+    /// The DNS clients the resolver answers, on all its listeners: networks such as
+    /// `192.168.1.0/24`, addresses, or `task:` and a task's name. It replaces each listener's
+    /// `allow` for DNS, wider or narrower; the web server keeps the listener's. Default: each
+    /// listener's `allow`.
     #[serde(default, deserialize_with = "given")]
     #[schemars(with = "Option<ClientsSchema>")]
     allow: Option<OneOrMany>,
-    /// The servers it asks for every name outside its zones, in order: each an address, as
-    /// `1.1.1.1`, or a URL, as `tls://one.one.one.one` or `https://dns.google/dns-query`.
+    /// The servers asked for every name outside the resolver's zones, in order: an address such as
+    /// `1.1.1.1`, or a URL such as `tls://one.one.one.one` or `https://dns.google/dns-query`.
     #[serde(default)]
     upstream: Option<OneOrMany>,
-    /// The servers that look up an upstream given by host name, and nothing else: each an
-    /// address.
+    /// Servers used only to look up upstream servers given by host name, each an address.
     #[serde(default)]
     bootstrap: Option<OneOrMany>,
-    /// How it keeps the answers of its upstream servers.
+    /// How upstream answers are cached.
     #[serde(default)]
     cache: Option<CacheSection>,
-    /// Its own records, of names outside its zones, each written in full, as
+    /// Records for names outside the resolver's zones, each written in full, such as
     /// `www.example.com. CNAME nas.lan.example.com.`.
     #[serde(default)]
     records: Vec<String>,
-    /// The reverse names of private addresses it has no name for: `answer`, that there is no
-    /// such name, as RFC 6303 asks, or `forward`, to its upstream. Default: answer.
+    /// Reverse lookups of private addresses the resolver has no name for: `answer` with "no such
+    /// name", as RFC 6303 requires, or `forward` them upstream. Default: `answer`.
     #[serde(default)]
     private_reverse: Option<PrivateReverseSetting>,
-    /// Domains whose names, and those below them, are asked of servers of their own, as a
-    /// company's of its VPN.
+    /// Domains, with every name below them, sent to their own servers, such as a company's DNS over
+    /// its VPN.
     #[serde(default)]
     forward: Vec<ForwardSection>,
-    /// The names it answers as blocked, of the lists of `blocklists`.
+    /// Block names from `blocklists`.
     #[serde(default)]
     block: Option<BlockSection>,
-    /// Dynamic updates (RFC 2136), signed with TSIG keys: of a DHCP server's names, of a
-    /// router's address, or of an ACME client's challenge.
+    /// Dynamic updates (RFC 2136) signed with TSIG keys: a DHCP server's names, a router's address,
+    /// or an ACME client's challenge.
     #[serde(default)]
     updates: Option<UpdatesSection>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// The dynamic updates a resolver takes.
+/// The dynamic updates the resolver accepts.
 pub(crate) struct UpdatesSection {
-    /// Where the keys may be used from, each a network, an address, or `task:` and a task's
-    /// name: a key's own replaces it. Without either, the clients the resolver answers. It may
-    /// be wider than those: a client outside them can use a key, and is refused every other
-    /// query.
+    /// Where the keys may be used from: networks, addresses, or `task:` and a task's name. A key's
+    /// own `allow` replaces it. Default: the clients the resolver answers. It may be wider than
+    /// those: a client outside them can use a key, but gets every other query refused.
     #[serde(default, deserialize_with = "given")]
     #[schemars(with = "Option<ClientsSchema>")]
     allow: Option<OneOrMany>,
-    /// The TSIG keys, by their name, which the client signs with.
+    /// The TSIG keys, by the key name the client signs with.
     #[serde(default)]
     keys: IndexMap<String, KeySection>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// A TSIG key, of HMAC-SHA256, and what it may change.
+/// A TSIG key (HMAC-SHA256) and what it may change.
 pub(crate) struct KeySection {
-    /// The key, in base64, as `tsig-keygen` or `openssl rand -base64 32` makes it.
+    /// The key in base64, as made by `tsig-keygen` or `openssl rand -base64 32`.
     secret: values::Secret,
-    /// Where it may be used from, each a network, an address, or `task:` and a task's name,
-    /// wider or narrower than that of `updates`: without it, that of `updates`.
+    /// Where this key may be used from: networks, addresses, or `task:` and a task's name. Replaces
+    /// `updates.allow`, wider or narrower. Default: `updates.allow`.
     #[serde(default, deserialize_with = "given")]
     #[schemars(with = "Option<ClientsSchema>")]
     allow: Option<OneOrMany>,
-    /// What it may change: each one of `challenges`, `addresses` and `names`.
+    /// What the key may change: each entry one of `challenges`, `addresses` or `names`.
     #[serde(default)]
     permissions: Vec<Permission>,
 }
@@ -719,28 +714,28 @@ pub(crate) struct KeySection {
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Permission {
-    /// The TXT records of the DNS challenge, `_acme-challenge` of each name, written at the
-    /// provider of a zone.
+    /// ACME DNS-challenge TXT records (`_acme-challenge` of each name), written at a zone's
+    /// provider.
     Challenges {
-        /// The zone, one of `zones`, of a provider that writes TXT records.
+        /// The zone, one of `zones`. Its provider must support TXT records.
         zone: String,
-        /// The names a certificate may be asked for, relative to the zone.
+        /// The names a certificate may be requested for, relative to the zone.
         names: Vec<String>,
     },
-    /// The A and AAAA records of one name, which become the addresses of a push source.
+    /// The A and AAAA records of one name, which become a push source's addresses.
     Addresses {
-        /// The source the addresses go to, one of `sources`, of type push.
+        /// The push source that gets the addresses, one of `sources`.
         source: String,
-        /// The DNS zone the client updates, as `example.com`.
+        /// The DNS zone the client updates, such as `example.com`.
         zone: Fqdn,
-        /// The name the client updates, in that zone: the source's, without it.
+        /// The name the client updates, in that zone. Default: the source's name.
         #[serde(default)]
         name: Option<String>,
     },
-    /// The names of the hosts of a zone, with their addresses, which go to the hosts the
-    /// discovery found: as a DHCP server sends them.
+    /// Host names with their addresses, as a DHCP server sends them. They are given to the hosts
+    /// discovery found.
     Names {
-        /// The DNS zone the server updates, as `lan.example.com`.
+        /// The DNS zone the server updates, such as `lan.example.com`.
         zone: Fqdn,
     },
 }
@@ -775,65 +770,64 @@ impl std::fmt::Debug for UpdateKey {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// A domain asked of servers of its own.
+/// A domain sent to its own servers.
 pub(crate) struct ForwardSection {
-    /// The domain, as `corp.example.com`: it, and every name below it.
+    /// The domain, such as `corp.example.com`, with every name below it.
     domain: String,
-    /// The servers asked for it, as a resolver's `upstream` is written.
+    /// The servers asked for it, written like the resolver's `upstream`.
     #[serde(default)]
     upstream: Option<OneOrMany>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// The names a resolver answers as blocked.
+/// Names the resolver answers as blocked.
 pub(crate) struct BlockSection {
-    /// The lists, each one of `blocklists`.
+    /// The lists to use, each one of `blocklists`.
     #[serde(default)]
     lists: Vec<String>,
-    /// The names never blocked, each with every name below it, as `school.example.com`.
+    /// Names never blocked, each with every name below it, such as `school.example.com`.
     #[serde(default)]
     allow: Vec<String>,
-    /// How a blocked name is answered: `nxdomain`, that there is no such name, or `null`, the
-    /// addresses `0.0.0.0` and `::`. Default: nxdomain.
+    /// How a blocked name is answered: `nxdomain` (no such name), or `null` (the addresses
+    /// `0.0.0.0` and `::`). Default: `nxdomain`.
     #[serde(default, deserialize_with = "null_answer")]
     answer: Option<BlockedAnswerSetting>,
-    /// How long a client keeps a blocked answer, from a second to a day. Default: 1m.
+    /// How long a client may cache a blocked answer, from 1s to 1d. Default: 1m.
     #[serde(default)]
     ttl: Option<Span>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// The cache of a resolver's upstream answers.
+/// The resolver's cache of upstream answers.
 pub(crate) struct CacheSection {
-    /// How many answers it keeps, the stale with the rest: 0 for none. Default: 10000.
+    /// How many answers to keep, stale ones included; 0 for none. Default: 10000.
     #[serde(default)]
     // Only compared with how many are kept: nothing is set aside for it, however large.
     size: Option<usize>,
-    /// Whether an answer asked in the last tenth of its TTL, of 10 seconds or more, is asked
-    /// again behind it, so that it doesn't end while it is used. Default: true.
+    /// Whether an answer asked for in the last tenth of its TTL (when the TTL is 10s or more) is
+    /// refreshed in the background, so it doesn't expire while in use. Default: true.
     #[serde(default)]
     prefetch: Option<bool>,
-    /// Answers kept after their TTL ends, to tell when upstream fails (RFC 8767).
+    /// Keeping answers after their TTL ends, to use when upstream fails (RFC 8767).
     #[serde(default)]
     stale: Option<StaleSection>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-/// Answers kept stale: of records only, never that there is no such name or no data.
+/// Stale answers: only answers with records, never "no such name" or "no data".
 pub(crate) struct StaleSection {
-    /// How long an answer is kept after it ends, up to 7d: 0 for not at all. Default: 1d.
+    /// How long an answer is kept after its TTL ends, up to 7d; 0 for not at all. Default: 1d.
     #[serde(default)]
     keep: Option<Span>,
-    /// The TTL a stale answer is told with, from 1s to 5m: how long a client may keep it,
-    /// so how long one that went out of date can be used. Default: 30s, as RFC 8767 advises.
+    /// The TTL a stale answer is given with, from 1s to 5m: the longest a client may use an
+    /// out-of-date answer. Default: 30s, as RFC 8767 recommends.
     #[serde(default)]
     ttl: Option<Span>,
-    /// When one is told, with the TTL above: `on_failure`, when upstream fails or is
-    /// slower than 1.8 seconds, or `at_once`, while upstream is asked behind it. Default:
-    /// on_failure.
+    /// When a stale answer is given: `on_failure`, when upstream fails or takes longer than 1.8
+    /// seconds, or `at_once`, while upstream is asked in the background. Default: `on_failure`.
     #[serde(default)]
     answer: Option<StaleAnswerSetting>,
 }
@@ -908,9 +902,9 @@ enum BlockedAnswerSetting {
 /// A list of names that others keep, as Hagezi's or OISD's: a name a line, a hosts file, or
 /// AdGuard's rules of domains, as `||ads.example.com^`.
 pub(crate) struct BlocklistSection {
-    /// Where it is downloaded from, a URL of `http://` or `https://`.
+    /// Where the list is downloaded from: an `http://` or `https://` URL.
     url: String,
-    /// How often it is downloaded again, an hour at the least. Default: 24h.
+    /// How often the list is downloaded again, at least 1h. Default: 24h.
     #[serde(default)]
     every: Option<Span>,
 }

@@ -10,29 +10,29 @@ use crate::own::{OwnAddresses, assign};
 use crate::parse::{freebsd, linux};
 use crate::{Error, Report, Source};
 
-/// How a router is reached over SSH.
+/// How to reach a router over SSH.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The router: a name or an address, with a port or without, as `192.168.1.1` or
+    /// The router's host name or address, with an optional port, such as `192.168.1.1` or
     /// `[fd00::1]:2222`.
     pub address: String,
-    /// A user of the router that can read its tables of neighbors and of leases.
+    /// A user on the router that can read its neighbor and lease tables.
     pub username: String,
-    /// The password of the user: not needed with `identity_file`.
+    /// The user's password. Not needed with `identity_file`.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The file of a private key of the user, tried before the password: read once, at the
-    /// start, relative to the configuration's folder unless absolute.
+    /// The user's private key file, tried before the password. Read once, at start, relative to the
+    /// configuration's folder unless absolute.
     #[serde(default)]
     pub identity_file: Option<KeyFile>,
-    /// The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host
-    /// that shows none with it. Without it any host is believed, and the log tells the
-    /// fingerprint to write here.
+    /// The router's host key fingerprint, such as `SHA256:...`; nothing is sent to a host that
+    /// doesn't show it. Without it, any host key is accepted, and the log prints the fingerprint to
+    /// write here.
     #[serde(default)]
     pub host_key: Option<String>,
-    /// The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and
-    /// `ifconfig -a` on FreeBSD, each at the MAC of its interface.
+    /// Also read the router's own addresses, with `enabled: true`: by `ip -o addr` on Linux and
+    /// `ifconfig -a` on FreeBSD. Each is placed at its interface's MAC.
     #[serde(default)]
     pub own_addresses: Option<OwnAddresses>,
 }

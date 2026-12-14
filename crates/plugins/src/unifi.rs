@@ -10,26 +10,26 @@ use values::Secret;
 
 use crate::{Error, Lease, Neighbor, Report, Source, address, mac};
 
-/// How a UniFi controller is reached.
+/// How to reach a UniFi controller.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The controller's URL, as `https://192.168.1.1` or `https://unifi.lan:8443`.
+    /// The controller's URL, such as `https://192.168.1.1` or `https://unifi.lan:8443`.
     pub url: String,
-    /// An API key of a UniFi OS console: in place of `username` and `password`.
+    /// An API key of a UniFi OS console, instead of `username` and `password`.
     #[serde(default)]
     pub api_key: Option<Secret>,
-    /// A local user, without two-factor login.
+    /// A local user without two-factor login.
     #[serde(default)]
     pub username: Option<String>,
     /// The user's password.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The site, as the API names it: `default`, without it.
+    /// The site, as the API names it. Default: `default`.
     #[serde(default)]
     pub site: Option<String>,
-    /// The SHA-256 fingerprint of the controller's certificate: no other is spoken with.
-    /// Without it the certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of the controller's certificate; any other certificate is refused.
+    /// Without it, the certificate must be one the system trusts.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }
