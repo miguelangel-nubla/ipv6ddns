@@ -21,20 +21,20 @@ const TEXT_TTL: u64 = 60;
 /// How many records a page of a list has, the most Cloudflare gives.
 const PAGE: u32 = 100;
 
-/// Cloudflare, by its API: version 4, with an API token.
+/// Cloudflare, through its API (version 4), with an API token.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// An API token that can edit the zone's DNS: *My Profile*, *API Tokens*, with the template
-    /// *Edit zone DNS*.
+    /// An API token that can edit the zone's DNS: *My Profile*, *API Tokens*, template *Edit zone
+    /// DNS*.
     pub token: Secret,
-    /// The zone the names are of, as `example.com`.
+    /// The zone the names are in, such as `example.com`.
     pub zone: Fqdn,
-    /// The TTL of the records: a minute at the least. Without it, Cloudflare's automatic one.
+    /// The TTL of the records, at least a minute. Default: Cloudflare's automatic TTL.
     #[serde(default)]
     pub ttl: Option<Span>,
-    /// Whether the records go through Cloudflare's proxy, which hides the addresses and only
-    /// passes HTTP. Off by default.
+    /// Whether the records go through Cloudflare's proxy, which hides the addresses and passes only
+    /// HTTP. Off by default.
     #[serde(default)]
     pub proxied: bool,
     /// Where the API is: another than Cloudflare's only in the tests.

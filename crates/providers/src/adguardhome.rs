@@ -13,24 +13,24 @@ use crate::http::{Answer, Http, send_listing};
 use crate::records::verify_on;
 use crate::{Error, Provider, Values, parse_address};
 
-/// AdGuard Home, by the API of its web interface: the names are DNS rewrites, which have no zone
-/// and no TTL.
+/// AdGuard Home, through the API of its web interface. The names are DNS rewrites, which have no
+/// zone and no TTL.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Where its web interface is, as `http://192.168.1.2:3000`.
+    /// The URL of its web interface, such as `http://192.168.1.2:3000`.
     pub url: String,
-    /// The user of the web interface: not needed when it asks for none.
+    /// The web interface's user. Not needed when it asks for no login.
     #[serde(default)]
     pub username: Option<String>,
     /// The user's password.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The zone the names are of, as `lan`: AdGuard Home has none, so it only completes a
-    /// name written without it.
+    /// The domain the names are in, such as `lan`. AdGuard Home has no zones: this only completes
+    /// names written without a domain.
     pub zone: Fqdn,
-    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
-    /// certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of its certificate: only that certificate is accepted. Without it,
+    /// the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }

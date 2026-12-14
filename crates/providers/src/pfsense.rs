@@ -21,20 +21,19 @@ use crate::{Error, Provider, Values, parse_address, record_type};
 /// moves when one before it is deleted.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 
-/// pfSense, by the REST API package for it, version 2: the names are the host overrides of its DNS
-/// resolver, each a name with all its addresses, and the resolver is told to take them in after
-/// each change.
+/// pfSense, through its REST API package (version 2). The names are host overrides of its DNS
+/// Resolver, each a name with all its addresses, and the resolver reloads them after each change.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// Where its web interface is, as `https://192.168.1.1`.
+    /// The URL of its web interface, such as `https://192.168.1.1`.
     pub url: String,
-    /// An API key of the REST API package, of a user that can change the DNS resolver.
+    /// An API key of the REST API package, of a user that can change the DNS Resolver.
     pub key: Secret,
-    /// The zone the names are of, as `lan`.
+    /// The zone the names are in, such as `lan`.
     pub zone: Fqdn,
-    /// The SHA-256 fingerprint of its certificate: no other is spoken with. Without it the
-    /// certificate must be one the system trusts.
+    /// The SHA-256 fingerprint of its certificate: only that certificate is accepted. Without it,
+    /// the system must trust the certificate.
     #[serde(default)]
     pub tls_fingerprint: Option<String>,
 }

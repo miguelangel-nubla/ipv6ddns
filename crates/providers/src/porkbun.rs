@@ -15,18 +15,18 @@ const API: &str = "https://api.porkbun.com/api/json/v3";
 /// The least TTL Porkbun takes, which is also the one it gives without one.
 const LEAST_TTL: u64 = 600;
 
-/// Porkbun, by its API: version 3, with the two keys of an account in each request.
+/// Porkbun, through its API (version 3), with the account's two keys in each request.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The API key of the account, as `pk1_...`.
+    /// The account's API key, such as `pk1_...`.
     pub api_key: Secret,
-    /// The secret key that came with it, as `sk1_...`.
+    /// The secret key that came with it, such as `sk1_...`.
     pub secret_api_key: Secret,
-    /// The domain the names are of, as `example.com`: *API Access* must be on for it, in
-    /// *Domain Management*.
+    /// The domain the names are in, such as `example.com`. Turn on *API Access* for it, in *Domain
+    /// Management*.
     pub zone: Fqdn,
-    /// The TTL of the records: ten minutes at the least, and without it.
+    /// The TTL of the records, at least ten minutes. Default: ten minutes.
     #[serde(default)]
     pub ttl: Option<Span>,
     /// Where the API is: another than Porkbun's only in the tests.

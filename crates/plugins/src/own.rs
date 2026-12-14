@@ -10,17 +10,17 @@ use serde::Deserialize;
 
 use crate::{Neighbor, mac};
 
-/// The router's own addresses, read beside its neighbors: each a host's at the MAC of its
-/// interface, which a task takes as any host's, by `mac`.
+/// The router's own addresses, read along with its neighbors. Each appears as a host at its
+/// interface's MAC, which a task selects by `mac` like any other host.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct OwnAddresses {
-    /// Whether the router's own addresses are read too, each at the MAC of its interface. An
-    /// address the router no longer lists leaves at once.
+    /// Whether to read the router's own addresses. An address the router no longer lists is removed
+    /// at once.
     pub enabled: bool,
-    /// A MAC for each interface that has none, as WireGuard and PPPoE, by the interface's name:
-    /// its addresses are at that MAC. Each locally administered, as `02:00:00:00:00:01`, so it
-    /// is no device's. An interface that has a MAC of its own needs none.
+    /// A MAC for each interface that has none, such as WireGuard or PPPoE, by interface name; the
+    /// interface's addresses are placed at that MAC. Use a locally administered MAC, such as
+    /// `02:00:00:00:00:01`, so it matches no real device.
     #[serde(default)]
     pub virtual_macs: BTreeMap<String, String>,
 }

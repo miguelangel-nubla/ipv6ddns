@@ -13,13 +13,13 @@ use crate::{Error, Provider, Values, parse_address};
 const API: &str = "https://www.duckdns.org/update";
 const ZONE: &str = "duckdns.org";
 
-/// Duck DNS, by its update URL: one IPv4 address and one IPv6 address for each name, with no zone
-/// of one's own and no TTL. It has no way to read a name's records: the addresses are checked
-/// against the answer of the update, and the TXT record is not read back.
+/// Duck DNS, through its update URL: one IPv4 and one IPv6 address per name, with no zone of your
+/// own and no TTL. Duck DNS can't read a name's records back, so the update's answer is checked
+/// instead, and the TXT record isn't checked.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The token of the account, as its page shows it.
+    /// The account's token, as shown on its page.
     pub token: Secret,
     /// Where the API is: another than Duck DNS's only in the tests.
     #[serde(skip)]

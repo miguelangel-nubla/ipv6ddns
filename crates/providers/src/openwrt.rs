@@ -32,29 +32,29 @@ const SERVED: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
 /// it restarts, or is not where it is asked.
 const NOBODY: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 3000 });
 
-/// OpenWrt, over SSH: the names are the `domain` sections of dnsmasq's configuration, which have no
-/// zone and no TTL. A static lease of the same name is a `host` section, and is never touched.
+/// OpenWrt, over SSH. The names are `domain` sections of dnsmasq's configuration, which have no
+/// zone and no TTL. A static lease with the same name is a `host` section, and is never touched.
 #[derive(Clone, Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
-    /// The router: a name or an address, with a port or without, as `192.168.1.1`.
+    /// The router's name or address, with an optional port, such as `192.168.1.1`.
     pub address: String,
-    /// A user of the router that may change its configuration: root, as OpenWrt has it.
+    /// A user that may change the router's configuration: on OpenWrt, root.
     pub username: String,
-    /// The password of the user: not needed with `identity_file`.
+    /// The user's password. Not needed with `identity_file`.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The file of a private key of the user, tried before the password: read once, at the
-    /// start, relative to the configuration's folder unless absolute.
+    /// A private key file of the user, tried before the password. Read once at start; a relative
+    /// path is relative to the configuration's folder.
     #[serde(default)]
     pub identity_file: Option<KeyFile>,
-    /// The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host
-    /// that shows none with it. Without it any host is believed, and the log tells the
+    /// The fingerprint of one of the router's host keys, such as `SHA256:...`: nothing is sent to a
+    /// host that doesn't show it. Without it, any host is trusted, and the log prints the
     /// fingerprint to write here.
     #[serde(default)]
     pub host_key: Option<String>,
-    /// The zone the names are of, as `lan`: dnsmasq has none, so it only completes a name
-    /// written without it.
+    /// The domain the names are in, such as `lan`. dnsmasq has no zones: this only completes names
+    /// written without a domain.
     pub zone: Fqdn,
 }
 
