@@ -35,7 +35,7 @@ homeassistant:
   key_provisioning: true              # Home Assistant gives the key, kept in homeassistant.state
 ```
 
-- **`listeners`** are where Home Assistant connects: [listeners](resolver.md#listeners) with `esphome://` entries. Give the network Home Assistant is on, as in the examples, or the machine's address on that network. The device then listens on the machine's addresses in that network, at port 6053, and announces itself only on those interfaces. A port alone, `esphome://6053`, means every address of the machine, including a public one if the machine is a router or has one. There's no default, because no address suits everyone: see [where it listens](#where-it-listens).
+- **`listeners`** are where Home Assistant connects: [listeners](listeners.md) with `esphome://` entries. Give the network Home Assistant is on, as in the examples, or the machine's address on that network. The device then listens on the machine's addresses in that network, at port 6053, and announces itself only on those interfaces. A port alone, `esphome://6053`, means every address of the machine, including a public one if the machine is a router or has one. There's no default, because no address suits everyone: see [where it listens](#where-it-listens).
 - **The key** is your own, or one that Home Assistant gives the device: see [the key](#the-key).
 
 Home Assistant finds the device by mDNS. It appears as `ipv6ddns` under *Settings → Devices & services → Discovered*. When you add it, Home Assistant asks for your key. With `key_provisioning`, Home Assistant instead makes a key and gives it to the device, as it does for ESPHome devices.
@@ -157,7 +157,7 @@ homeassistant:
   key: ${file:homeassistant.key}
 ```
 
-Like any listener's (see [listeners](resolver.md#listeners)), an entry is one of these:
+Like any listener's (see [listeners](listeners.md)), an entry is one of these:
 
 - **A network**, as above. The device listens on the machine's addresses in that network, and follows them as they change. Use this on a router, and on any machine that has a public address or sits on networks Home Assistant isn't on, such as a container attached to several networks.
 - **An address**, such as `esphome://10.2.3.4`, or a host name. The device listens on just that address.

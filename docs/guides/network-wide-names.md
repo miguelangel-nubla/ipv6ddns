@@ -59,8 +59,8 @@ web:
 What each part does:
 
 - **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: true` looks for the IPv4 addresses too, by ARP, so that a name also works for devices and clients without IPv6. IPv4 addresses from a router plugin are kept even without it.
-- **`resolvers.lan`** makes ipv6ddns a DNS server. It answers on the machine's LAN address, the `dns://` entry of its [listener](../resolver.md#listeners) `lan`. Names it doesn't have itself, such as `github.com`, it asks `upstream` for, and caches the answer.
-- **`zones.home`** is the zone the resolver answers: `lan.example.com`. Write a subdomain of a domain you own there. No domain of your own? Use `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. See [choosing a domain](../resolver.md#choosing-a-domain).
+- **`resolvers.lan`** makes ipv6ddns a DNS server. It answers on the machine's LAN address, the `dns://` entry of its [listener](../listeners.md) `lan`. Names it doesn't have itself, such as `github.com`, it asks `upstream` for, and caches the answer.
+- **`zones.home`** is the zone the resolver answers: `lan.example.com`. Write a subdomain of a domain you own there. No domain of your own? Use `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. See [choosing a domain](../local-zones.md#choosing-a-domain).
 - **`tasks.lan`** gives every host a name. Its `hosts` takes every address of every host, of both families. Link-local addresses, which only work on one link, are left out unless a filter asks for them. `{hostname}` is the name the host announces. `{n}.{hostname}` gives each host a unique name, numbered from 1 in the order of their MACs: `1.printer`, `2.printer`. A host that is alone with its name still gets `1.printer` as well as `printer`.
 - **`web`** serves the [web report](../installation.md#the-web-report), on the listener `web`: the hosts found, their names, and what the resolver answers. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
 

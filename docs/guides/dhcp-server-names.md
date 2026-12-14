@@ -160,6 +160,6 @@ The web report lists the name under the device, `reported by kea`, and the resol
 
 ## More
 
-- [Dynamic updates](../resolver.md#dynamic-updates): the keys, the permissions, and the answers.
+- [Dynamic updates](../local-zones.md#dynamic-updates): the keys, the permissions, and the answers.
 - [Names by the hosts' names](../hostnames.md): how a name becomes a name of a task, and when two devices share one.
 - [The configuration reference](../reference/configuration.md#updates): every key.
