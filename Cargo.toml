@@ -69,7 +69,7 @@ schemars = { version = "1.2", default-features = false, features = ["derive", "s
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_path_to_error = "0.1"
-serde-saphyr = { version = "2", default-features = false, features = ["deserialize"] }
+serde-saphyr = { version = "3", default-features = false, features = ["deserialize"] }
 etherparse = "0.21"
 sha1 = "0.11"
 sources = { path = "crates/sources" }
