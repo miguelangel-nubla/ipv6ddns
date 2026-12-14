@@ -4,8 +4,16 @@ use std::fmt;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use icu_normalizer::DecomposingNormalizerBorrowed;
+
 /// The longest DNS label.
 const MAX_LENGTH: usize = 63;
+
+/// Names devices give when they have none.
+const PLACEHOLDERS: [&str; 3] = ["localhost", "none", "null"];
+
+/// Apostrophes, dropped rather than made hyphens: `Ana's iPhone` is `anas-iphone`, as Apple writes it.
+const APOSTROPHES: [char; 4] = ['\'', '\u{2019}', '\u{2018}', '\u{2bc}'];
 
 /// A host's name: one DNS label, lower case, of letters, digits and hyphens. It is whatever the
 /// device claims: nothing proves it, and two hosts can claim the same one.
@@ -15,40 +23,158 @@ pub struct HostName(Arc<str>);
 impl HostName {
     /// The name a device claims, as one label, or none when there is no usable host name in it.
     ///
-    /// For a dotted name, `host.domain` or `name.local.`, it is the first label. Upper case becomes
-    /// lower case. An underscore or space inside, as in the `ESP_1A2B3C` devices give their DHCP
-    /// server, becomes a hyphen, and hyphens at either end are dropped.
+    /// For a dotted name, `host.domain` or `name.local.`, it is the first label: see
+    /// [`free_text`](Self::free_text) for a name whose dots are punctuation. Upper case becomes lower
+    /// case, apostrophes are dropped, and each run of spaces, underscores or other punctuation
+    /// becomes one hyphen, as in `ESP_1A2B3C` or `Sonos - Kitchen`. Latin letters lose their accents,
+    /// `Salón` is `salon`, and a name with letters of another script is written in punycode,
+    /// `xn--j1agri5c` for `Кухня`. A name longer than 63 characters is cut, at a hyphen if it has one
+    /// near the end.
     ///
-    /// Anything else is rejected, never mapped to a name: an empty label, a label starting with an
-    /// underscore (a service's), any other character such as the `*` of a lease without a name, a
-    /// non-ASCII byte, a label longer than 63 characters, and an IP address instead of a name.
+    /// Rejected: what is left empty, a label starting with an underscore (a service's), an IP
+    /// address instead of a name, and the names devices give when they have none, such as
+    /// `localhost` or `(none)`.
     pub fn clean(claimed: &str) -> Option<Self> {
+        let claimed = claimed.trim();
         if claimed.trim_end_matches('.').parse::<IpAddr>().is_ok() {
             return None;
         }
         let label = claimed.split('.').next().unwrap_or_default();
-        if label.is_empty() || label.starts_with('_') {
+        if label.starts_with('_') {
             return None;
         }
-        let mut clean = String::with_capacity(label.len());
-        for c in label.chars() {
-            clean.push(match c {
-                'a'..='z' | '0'..='9' | '-' => c,
-                'A'..='Z' => c.to_ascii_lowercase(),
-                '_' | ' ' => '-',
-                _ => return None,
-            });
+        let name = a_label(label)
+            .or_else(|| match ascii(label) {
+                Some(name) => Some(name),
+                None => punycode(label),
+            })
+            .filter(|name| !name.is_empty() && !PLACEHOLDERS.contains(&name.as_str()))?;
+        Some(Self(name.into()))
+    }
+
+    /// A name given as free text, such as an SSDP friendly name, made ready for
+    /// [`clean`](Self::clean): its dots are punctuation, so `Philips hue (192.168.1.10)` keeps what
+    /// follows the first one. An IP address stays as it is, for `clean` to reject.
+    pub fn free_text(text: &str) -> String {
+        if text.trim().parse::<IpAddr>().is_ok() {
+            return text.to_string();
         }
-        let clean = clean.trim_matches('-');
-        if clean.is_empty() || clean.len() > MAX_LENGTH {
+        text.replace('.', " ")
+    }
+
+    /// The name in its own script, `кухня` for `xn--j1agri5c`; none for a name in ASCII.
+    pub fn unicode(&self) -> Option<String> {
+        if !self.0.starts_with("xn--") {
             return None;
         }
-        Some(Self(clean.into()))
+        let (unicode, result) = idna::domain_to_unicode(&self.0);
+        result.is_ok().then_some(unicode)
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// A label already in punycode, `xn--j1agri5c`, kept as it is, so a clean name cleans to itself.
+fn a_label(label: &str) -> Option<String> {
+    let label = label.to_ascii_lowercase();
+    let valid = label.starts_with("xn--")
+        && label.len() <= MAX_LENGTH
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && {
+            let (unicode, result) = idna::domain_to_unicode(&label);
+            result.is_ok() && idna::domain_to_ascii(&unicode).is_ok_and(|again| again == label)
+        };
+    valid.then_some(label)
+}
+
+/// The label in ASCII, or none when it has a letter with no Latin form, such as `К` or `居`.
+fn ascii(label: &str) -> Option<String> {
+    let mut name = String::with_capacity(label.len());
+    for c in DecomposingNormalizerBorrowed::new_nfkd()
+        .normalize(label)
+        .chars()
+    {
+        match c {
+            'a'..='z' | '0'..='9' => name.push(c),
+            'A'..='Z' => name.push(c.to_ascii_lowercase()),
+            // The accents a decomposed letter is followed by.
+            '\u{300}'..='\u{36f}' => {}
+            c if APOSTROPHES.contains(&c) => {}
+            c => match latin(c) {
+                Some(letters) => name.push_str(letters),
+                None if c.is_alphanumeric() => return None,
+                None => name.push('-'),
+            },
+        }
+    }
+    Some(tidy(&name, MAX_LENGTH))
+}
+
+/// The Latin letters that have no decomposition, as they are written in ASCII.
+fn latin(c: char) -> Option<&'static str> {
+    Some(match c {
+        'ß' | 'ẞ' => "ss",
+        'æ' | 'Æ' => "ae",
+        'œ' | 'Œ' => "oe",
+        'ø' | 'Ø' => "o",
+        'đ' | 'Đ' | 'ð' | 'Ð' => "d",
+        'ł' | 'Ł' => "l",
+        'ħ' | 'Ħ' => "h",
+        'ı' => "i",
+        'þ' | 'Þ' => "th",
+        _ => return None,
+    })
+}
+
+/// The label in punycode, its letters kept as they are, cut until it fits in a label.
+fn punycode(label: &str) -> Option<String> {
+    let mut text = String::with_capacity(label.len());
+    for c in label.chars() {
+        match c {
+            c if APOSTROPHES.contains(&c) => {}
+            c if c.is_alphanumeric()
+                || matches!(c, '\u{300}'..='\u{36f}' | '\u{3099}' | '\u{309a}') =>
+            {
+                text.extend(c.to_lowercase());
+            }
+            _ => text.push('-'),
+        }
+    }
+    // Each letter takes at least a character after `xn--`, so the text can't be longer than that.
+    let mut text = tidy(&text, MAX_LENGTH - 4);
+    while !text.is_empty() {
+        if let Ok(name) = idna::domain_to_ascii(&text)
+            && name.len() <= MAX_LENGTH
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Some(name);
+        }
+        text.pop();
+        text = text.trim_end_matches('-').to_string();
+    }
+    None
+}
+
+/// The name with each run of hyphens made one, none at either end, and at most `most` characters:
+/// cut at its last hyphen when that leaves at least half, so as not to end mid-word.
+fn tidy(name: &str, most: usize) -> String {
+    let mut tidy = String::with_capacity(name.len());
+    for c in name.chars() {
+        if c != '-' || !(tidy.is_empty() || tidy.ends_with('-')) {
+            tidy.push(c);
+        }
+    }
+    if tidy.chars().count() > most {
+        tidy = tidy.chars().take(most).collect();
+        if let Some(at) = tidy.rfind('-').filter(|&at| at >= tidy.len() / 2) {
+            tidy.truncate(at);
+        }
+    }
+    tidy.trim_matches('-').to_string()
 }
 
 impl fmt::Display for HostName {
@@ -87,24 +213,117 @@ mod tests {
 
     #[test]
     fn refuses_what_is_no_host_name() {
-        let long = "a".repeat(64);
         for claimed in [
             "",
             ".",
             ".local",
             "_http._tcp.local",
             "*",
-            "caf\u{e9}",
-            "a/b",
             "192.168.1.1",
             "fe80::1",
             "2001:db8::1.",
             "---",
             " ",
-            long.as_str(),
+            "(none)",
+            "localhost",
+            "localhost.localdomain",
+            "NULL",
         ] {
             assert_eq!(clean(claimed), None, "{claimed:?}");
         }
-        assert!(clean(&"a".repeat(63)).is_some());
+    }
+
+    #[test]
+    fn makes_punctuation_hyphens_and_drops_apostrophes() {
+        for (claimed, name) in [
+            ("Ana's iPhone", "anas-iphone"),
+            ("Ana\u{2019}s iPhone", "anas-iphone"),
+            ("Sonos - Kitchen", "sonos-kitchen"),
+            ("Kitchen (2)", "kitchen-2"),
+            ("a/b", "a-b"),
+            ("[TV] Samsung 7 Series (55)", "tv-samsung-7-series-55"),
+        ] {
+            assert_eq!(clean(claimed).as_deref(), Some(name), "{claimed:?}");
+        }
+    }
+
+    #[test]
+    fn writes_latin_letters_without_their_accents() {
+        for (claimed, name) in [
+            ("caf\u{e9}", "cafe"),
+            ("Sal\u{f3}n TV", "salon-tv"),
+            ("Gr\u{f6}\u{df}e", "grosse"),
+            ("\u{d8}resund", "oresund"),
+            ("\u{c6}ble", "aeble"),
+            ("\u{141}\u{f3}d\u{17a}", "lodz"),
+        ] {
+            assert_eq!(clean(claimed).as_deref(), Some(name), "{claimed:?}");
+        }
+    }
+
+    #[test]
+    fn writes_other_scripts_in_punycode() {
+        for (claimed, name) in [
+            ("\u{41a}\u{443}\u{445}\u{43d}\u{44f}", "xn--j1agri5c"),
+            (
+                "\u{5c45}\u{9593}\u{306e}\u{30c6}\u{30ec}\u{30d3}",
+                "xn--u9jxjmb3fu53w433d",
+            ),
+            (
+                "Sal\u{f3}n \u{41a}\u{443}\u{445}\u{43d}\u{44f}",
+                "xn--saln--2ta989cya7cu5i",
+            ),
+            ("xn--j1agri5c", "xn--j1agri5c"),
+        ] {
+            assert_eq!(clean(claimed).as_deref(), Some(name), "{claimed:?}");
+        }
+    }
+
+    #[test]
+    fn cuts_a_long_name_at_a_hyphen() {
+        assert_eq!(clean(&"a".repeat(70)), Some("a".repeat(63)));
+        let words = "word-".repeat(20);
+        let cut = clean(&words).unwrap();
+        assert!(cut.len() <= 63 && !cut.ends_with('-'), "{cut}");
+        assert_eq!(cut, "word-".repeat(11) + "word");
+        let long = "\u{41a}\u{443}\u{445}\u{43d}\u{44f}".repeat(20);
+        let cut = clean(&long).unwrap();
+        assert!(cut.starts_with("xn--") && cut.len() <= 63, "{cut}");
+    }
+
+    #[test]
+    fn a_free_text_name_keeps_what_follows_its_dots() {
+        let text = |s: &str| clean(&HostName::free_text(s));
+        assert_eq!(
+            text("Philips hue (192.168.1.10)").as_deref(),
+            Some("philips-hue-192-168-1-10")
+        );
+        assert_eq!(text("Mr. Smith's TV").as_deref(), Some("mr-smiths-tv"));
+        assert_eq!(text("192.168.1.10"), None);
+    }
+
+    #[test]
+    fn a_clean_name_cleans_to_itself() {
+        for claimed in [
+            "Ana's iPhone",
+            "Sal\u{f3}n \u{41a}\u{443}\u{445}\u{43d}\u{44f}",
+            "\u{5c45}\u{9593}\u{306e}\u{30c6}\u{30ec}\u{30d3}",
+            "Gr\u{f6}\u{df}e",
+            &"word-".repeat(20),
+            &"\u{41a}\u{443}\u{445}".repeat(30),
+        ] {
+            let once = clean(claimed).unwrap();
+            assert_eq!(clean(&once).as_deref(), Some(once.as_str()), "{claimed:?}");
+        }
+    }
+
+    #[test]
+    fn a_punycode_name_is_shown_in_its_script() {
+        let kitchen = HostName::clean("\u{41a}\u{443}\u{445}\u{43d}\u{44f}").unwrap();
+        assert_eq!(
+            kitchen.unicode().as_deref(),
+            Some("\u{43a}\u{443}\u{445}\u{43d}\u{44f}")
+        );
+        assert_eq!(HostName::clean("nas").unwrap().unicode(), None);
     }
 }

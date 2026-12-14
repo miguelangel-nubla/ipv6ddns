@@ -54,7 +54,7 @@ tasks:
         - nas
 ```
 
-Every key is in the reference: [`resolvers`](reference/configuration.md#resolvers), [`listeners`](reference/configuration.md#listeners), and [the zone's keys](reference/providers.md#resolver). For a complete setup, see the guide [every machine on the network by name](guides/network-wide-names.md).
+Every key is in the reference: [`resolvers`](reference/configuration.md#resolvers), [`listeners`](reference/configuration.md#listeners), and [the zone's keys](reference/providers.md#resolver). Which addresses a name gets is up to its task's [filters](filtering.md). For a complete setup, see the guide [every machine on the network by name](guides/network-wide-names.md).
 
 The resolver's other pages:
 

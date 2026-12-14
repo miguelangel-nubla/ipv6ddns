@@ -66,12 +66,15 @@ pub fn clients(answer: &Value) -> Report {
                 report.neighbors.push(Neighbor { mac, ip });
             }
         }
-        for name in [&client["hostname"], &client["name"]] {
-            if let Some(name) = name.as_str().filter(|name| !name.trim().is_empty()) {
+        // The client's host name, and the alias given it in UniFi, which is free text.
+        let hostname = client["hostname"].as_str().map(str::to_string);
+        let alias = client["name"].as_str().map(discovery::HostName::free_text);
+        for name in [hostname, alias].into_iter().flatten() {
+            if !name.trim().is_empty() {
                 report.leases.push(Lease {
                     mac: Some(mac),
                     ip: None,
-                    name: Some(name.to_string()),
+                    name: Some(name),
                 });
             }
         }
@@ -143,6 +146,20 @@ mod tests {
             site: None,
             tls_fingerprint: None,
         }
+    }
+
+    #[test]
+    fn an_alias_keeps_what_follows_its_dots() {
+        let answer = json!([
+            {"mac": "00:11:22:33:44:09", "ip": "192.168.1.10", "hostname": "tv.lan", "name": "Mr. Smith's TV"},
+        ]);
+        let names: Vec<_> = clients(&answer)
+            .leases
+            .iter()
+            .filter_map(|l| discovery::HostName::clean(l.name.as_deref()?))
+            .map(|name| name.to_string())
+            .collect();
+        assert_eq!(names, ["tv", "mr-smiths-tv"]);
     }
 
     #[test]
