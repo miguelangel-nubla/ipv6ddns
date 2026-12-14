@@ -57,7 +57,7 @@ nix = { workspace = true, features = ["dir", "fs", "process", "user"] }
 
 # Where nix's getifaddrs isn't, the machine's addresses for the listeners.
 [target.'cfg(not(unix))'.dependencies]
-if-addrs = "0.15"
+if-addrs = "0.16"
 
 [dev-dependencies]
 rcgen = { workspace = true }
