@@ -83,7 +83,7 @@ fn asker(v6: bool, hops: u32, what: &str) -> Option<Arc<LinkUdp>> {
     match open() {
         Ok(socket) => Some(Arc::new(socket)),
         Err(error) => {
-            debug!(%error, "discovery: no socket for {what}: names are not asked by it");
+            debug!(%error, "discovery: no socket for {what}: names won't be queried over it");
             None
         }
     }
@@ -107,7 +107,7 @@ async fn pump(socket: Arc<LinkUdp>, kind: Socket, heard: mpsc::Sender<Heard>) {
                 }
             }
             Err(error) => {
-                debug!(%error, ?kind, "discovery: reading a socket of the names failed");
+                debug!(%error, ?kind, "discovery: reading a name-query socket failed");
                 sleep(wait).await;
                 wait = (wait * 2).min(Duration::from_secs(1));
             }
@@ -179,7 +179,7 @@ pub(crate) async fn run(
         match LinkUdp::open(group, true) {
             Ok(socket) => sockets.group_v4 = Some(Arc::new(socket)),
             Err(error) => {
-                warn!(%error, "discovery: mDNS's port can't be opened over IPv4: the names said there are not heard");
+                warn!(%error, "discovery: can't open the mDNS port over IPv4: names announced there won't be heard");
             }
         }
     }
@@ -316,7 +316,7 @@ pub(crate) async fn run(
                                 let reader = readers.spawn(pump(Arc::new(socket), Socket::MdnsGroup, heard_tx.clone()));
                                 groups_v6.insert(link.index, reader);
                             }
-                            Err(error) => debug!(%error, on = %link.interface, "discovery: mDNS's group can't be heard over IPv6"),
+                            Err(error) => debug!(%error, on = %link.interface, "discovery: can't join the mDNS group over IPv6"),
                         }
                     }
                     if let Some(group) = &sockets.group_v4
@@ -325,7 +325,7 @@ pub(crate) async fn run(
                     {
                         match group.join(IpAddr::V4(mdns::GROUP_V4), link.index) {
                             Ok(()) => { joined_v4.insert(link.index); }
-                            Err(error) => debug!(%error, on = %link.interface, "discovery: mDNS's group can't be heard over IPv4"),
+                            Err(error) => debug!(%error, on = %link.interface, "discovery: can't join the mDNS group over IPv4"),
                         }
                     }
                     for &v6 in families {
@@ -481,6 +481,6 @@ async fn send(sockets: &Sockets, traffic: &Traffic, links: &[Link], datagram: Op
         (_, None) => return,
     };
     if let Err(error) = sent {
-        debug!(%error, to = %datagram.to, "discovery: a question for a name was not sent");
+        debug!(%error, to = %datagram.to, "discovery: a name query couldn't be sent");
     }
 }

@@ -82,8 +82,8 @@ To make a bare `printer` work too, see [point the network at it](network-wide-na
 
 ## Common problems
 
-- **`AdGuard Home refuses the user`.** Check `username` and `password`. After several failed logins, AdGuard Home blocks the address, for 15 minutes by default, and that blocks your own browser too when it runs on the same machine as ipv6ddns. Fix the password, wait, and restart ipv6ddns.
-- **`not an answer of AdGuard Home's API`.** The `url` isn't AdGuard Home's web interface. Give the address you open in the browser, with its port, and `https://` if it has a certificate. For a certificate of your own, see `tls_fingerprint` in the [providers reference](../reference/providers.md#adguardhome).
+- **`AdGuard Home refused the login`.** Check `username` and `password`. After several failed logins, AdGuard Home blocks the address, for 15 minutes by default, and that blocks your own browser too when it runs on the same machine as ipv6ddns. Fix the password, wait, and restart ipv6ddns.
+- **`not an answer from AdGuard Home's API`.** The `url` isn't AdGuard Home's web interface. Give the address you open in the browser, with its port, and `https://` if it has a certificate. For a certificate of your own, see `tls_fingerprint` in the [providers reference](../reference/providers.md#adguardhome).
 - **A device has no name, or doesn't resolve the names that are in AdGuard Home:** see [common problems](network-wide-names.md#common-problems); they are the same with any DNS server.
 
 ## More

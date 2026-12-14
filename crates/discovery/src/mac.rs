@@ -61,7 +61,7 @@ pub struct ParseMacError;
 impl fmt::Display for ParseMacError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(
-            "not a MAC address: write six pairs of hexadecimal digits, as 00:11:22:33:44:55",
+            "not a MAC address: write six pairs of hexadecimal digits, such as 00:11:22:33:44:55",
         )
     }
 }

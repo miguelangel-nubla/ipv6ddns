@@ -1,21 +1,21 @@
 #!/bin/sh
-# Runs again the jobs of a CI run that GitHub had no runner for, as it happens when its macOS
-# runners are short: such a job ends cancelled with not one of its steps run, and the run with it
-# as failed, though nothing was tested. Only when that is all that went wrong: a job that ran and
-# failed is a failure to look at, and is not run again.
+# Reruns the jobs of a CI run that GitHub had no runner for, as happens when its macOS runners
+# are short: such a job ends cancelled with none of its steps run, and fails the run, though
+# nothing was tested. Only when that is all that went wrong: a job that ran and failed is a
+# failure to look at, and is not rerun.
 #
 #	tools/ci-rerun.sh <owner/repository> <run id>
 #
-# The rerun workflow does it, when a CI run ends. DRY_RUN=1 only tells what it would do. It asks
-# GitHub with gh.
+# The rerun workflow calls this when a CI run ends. DRY_RUN=1 only says what it would do. It
+# talks to GitHub through gh.
 set -eu
 repo=$1 run=$2
 
-# The jobs of the run's last attempt that did not pass, each with whether GitHub says it had no
-# runner for it.
+# The jobs of the last attempt of the run that did not pass, each with whether GitHub says it
+# had no runner for it.
 #
-# The jobs are asked for apart from the loop over them: in a pipe, a request that failed would
-# read as no job at all, and so as every job passed.
+# The jobs are fetched apart from the loop over them: in a pipe, a failed request would read as
+# no jobs at all, and so as every job passing.
 jobs=$(gh api "repos/$repo/actions/runs/$run/jobs?per_page=100" \
 	--jq '.jobs[] | select(.conclusion != null and .conclusion != "success" and .conclusion != "skipped") | "\(.id) \(.name)"')
 verdicts=$(printf '%s\n' "$jobs" |

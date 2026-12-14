@@ -1,15 +1,15 @@
 #!/bin/sh
-# A release of the binaries tools/build.sh built in binaries/: what is published, in dist/.
+# Makes a release from the binaries tools/build.sh built in binaries/: what is published, in dist/.
 #
 #   tools/release.sh files          the archives, the packages and checksums.txt
 #   tools/release.sh images [push]  the images, of the program and of Home Assistant's app:
 #                                        built for each platform, and pushed with push
 #
-# The version is Cargo.toml's. With SNAPSHOT=1 it is that one with -snapshot after it, for a
-# build that is no release, which makes what it can of the binaries binaries has: as the
-# package test, of Linux's alone. It needs Docker: nfpm runs in its image, and the images are built by
-# buildx, whose builder must take every platform, as QEMU's emulation gives it.
-# The archives need GNU tar, as macOS's refuses their options.
+# The version is the one in Cargo.toml. With SNAPSHOT=1 it gets -snapshot appended, for a build
+# that is not a release, which makes what it can from the binaries in binaries/: for the package
+# test, only the Linux ones. It needs Docker: nfpm runs in its image, and the images are built by
+# buildx, whose builder must support every platform, as QEMU emulation provides.
+# The archives need GNU tar, as the tar of macOS refuses their options.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -23,10 +23,10 @@ version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Carg
 }
 [ -z "${SNAPSHOT:-}" ] || version=$version-snapshot
 
-# Each target, the name of its archive, of its packages' architecture, and of its image's
-# platform: - where it has none. The packages' formats of each are those of the releases before:
-# no deb of ARMv7, whose deb is ARMv6's, as Debian's armhf names both; Arch's packages of the
-# processors Arch Linux and Arch Linux ARM have.
+# Each target: the name of its archive, the architecture of its packages, and the platform of its
+# image, or - where it has none. The package formats per target are those of earlier releases: no
+# ARMv7 deb, as the ARMv6 deb serves it (Debian names both armhf); Arch packages for the
+# processors that Arch Linux and Arch Linux ARM support.
 targets="
 x86_64-unknown-linux-musl Linux_x86_64 amd64:deb,rpm,apk,archlinux linux/amd64
 i686-unknown-linux-musl Linux_i386 - linux/386
@@ -48,7 +48,7 @@ i686-unknown-freebsd Freebsd_i386 - -
 x86_64-unknown-netbsd Netbsd_x86_64 - -
 "
 
-# binary <target>: the built binary of a target: of one not built, nothing for a snapshot, and
+# binary <target>: the built binary of a target. For one not built: nothing in a snapshot, and
 # the end of a release.
 binary() {
 	for file in "binaries/$1/ipv6ddns" "binaries/$1/ipv6ddns.exe"; do
@@ -63,7 +63,7 @@ binary() {
 }
 
 files() {
-	# The archives' options (--sort, --owner, --mtime) are GNU tar's: macOS's tar refuses them.
+	# The archive options (--sort, --owner, --mtime) are GNU tar ones, which macOS tar refuses.
 	if ! tar --version 2>/dev/null | grep -q 'GNU tar'; then
 		echo "release: it needs GNU tar (on macOS: brew install gnu-tar, and gnubin first in PATH)" >&2
 		exit 1
@@ -71,25 +71,26 @@ files() {
 	rm -rf dist
 	mkdir -p dist
 	gzip -9nc packaging/ipv6ddns.1 >packaging/ipv6ddns.1.gz
-	# What each archive has beside the binary, at the paths it has here.
+	# What each archive holds besides the binary, at the same paths as here.
 	extra="LICENSE.txt README.md CONTRIBUTING.md packaging/example.config.yaml packaging/ipv6ddns.1 docs"
 	printf '%s\n' "$targets" | while read -r target archive packages _; do
 		[ -n "$target" ] || continue
-		# binary's exit 1 is this assignment's status, so set -e ends the loop's subshell; the
-		# loop is the pipeline's last command, so its status is the pipeline's, and files stops.
+		# If binary exits 1, that is the status of this assignment, so set -e ends the subshell
+		# of the loop; the loop is the last command of the pipeline, so its status is the status
+		# of the pipeline, and files stops.
 		file=$(binary "$target")
 		[ -n "$file" ] || continue
 		stage=$(mktemp -d)
 		cp "$file" "$stage/"
 		# shellcheck disable=SC2086 # The files are several arguments.
-		# Through a file and not a pipe, whose status would be the last tar's alone.
+		# Through a file, not a pipe, whose status would be that of the last tar only.
 		tar -cf "$stage.extra.tar" $extra
 		tar -xf "$stage.extra.tar" -C "$stage"
 		rm "$stage.extra.tar"
 		case $archive in
 		Windows_*) (cd "$stage" && zip -qr -X "$OLDPWD/dist/ipv6ddns_$archive.zip" .) ;;
-		# The same bytes of the same files, whoever makes them: the owner, the times and the order.
-		# Through a file, so that a tar that fails is an error and not an empty archive.
+		# The same bytes from the same files, whoever builds them: fixed owner, times and order.
+		# Through a file, so that a failing tar is an error and not an empty archive.
 		*)
 			tar --sort=name --owner=0 --group=0 --numeric-owner --mtime=@0 -C "$stage" -cf "$stage.tar" .
 			gzip -9n <"$stage.tar" >"dist/ipv6ddns_$archive.tar.gz"
@@ -106,7 +107,8 @@ files() {
 			esac
 			name=$arch
 			case $arch in arm6) name=armv6 ;; arm7) name=armv7 ;; esac
-			# nfpm takes no variable in a file's path: the configuration is written with them.
+			# nfpm takes no variables in file paths, so the configuration is written with them
+			# filled in.
 			sed -e "s|\${ARCH}|$arch|" -e "s|\${VERSION}|$version|" -e "s|\${BINARY}|$file|" packaging/nfpm.yaml >dist/nfpm.yaml
 			docker run --rm -v "$PWD":/src -w /src "$NFPM_IMAGE" \
 				package --config dist/nfpm.yaml --packager "$format" --target "dist/ipv6ddns_${version}_linux_$name.$extension" >/dev/null
@@ -132,7 +134,7 @@ images() {
 	done
 	mkdir -p "$context/homeassistant"
 	cp homeassistant/starter.config.yaml "$context/homeassistant/"
-	# The tags the releases have always had: a prerelease, as 1.0.0-rc.1, has its own alone.
+	# The tags releases have always had: a prerelease, such as 1.0.0-rc.1, gets only its own.
 	tags="--tag $IMAGE:v$version --tag $IMAGE:$version"
 	app_tags="--tag $IMAGE-addon:$version"
 	case $version in
@@ -148,7 +150,7 @@ images() {
 	output=--load
 	[ "$push" = push ] && output=--push
 	labels="--label org.opencontainers.image.version=$version --label org.opencontainers.image.revision=$(git rev-parse HEAD) --label org.opencontainers.image.source=https://github.com/miguelangel-nubla/ipv6ddns --label org.opencontainers.image.licenses=Apache-2.0"
-	# Loaded into this machine's Docker, an image is of one platform: that of this machine.
+	# Loaded into the local Docker, an image has one platform: that of this machine.
 	if [ "$output" = --load ]; then
 		platforms=linux/$(docker version --format '{{.Server.Arch}}')
 		app_platforms=$platforms

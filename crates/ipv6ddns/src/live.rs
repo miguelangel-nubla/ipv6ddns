@@ -111,7 +111,7 @@ pub fn frame(sections: &[Line], width: usize, height: usize, from: usize) -> (Ve
         .collect();
     let last = (from + room).min(all.len());
     let foot = format!(
-        "lines {}-{last} of {}   arrows and page keys move   q ends",
+        "lines {}-{last} of {}   arrows and page keys scroll   q quits",
         (from + 1).min(all.len()),
         all.len()
     );
@@ -225,7 +225,7 @@ pub async fn show(state: State, stop: CancellationToken) -> Result<(), String> {
     let mut from = 0usize;
     loop {
         from = draw(&state, from, color)
-            .map_err(|error| format!("the terminal can't be drawn on: {error}"))?;
+            .map_err(|error| format!("can't draw on the terminal: {error}"))?;
         let page = usize::from(terminal::size().map_or(24, |(_, height)| height))
             .saturating_sub(2)
             .max(1);
@@ -286,7 +286,7 @@ mod tests {
                 "    lan",
                 "        nas: a name that is long",
                 "        gone: no address",
-                "lines 1-4 of 6   arrows and page keys move   q ends"
+                "lines 1-4 of 6   arrows and page keys scroll   q quits"
             ]
         );
         assert_eq!(
@@ -309,7 +309,7 @@ mod tests {
             (
                 Paint::Mood(Mood::Fails),
                 "Resolvers: 1, 0 serving",
-                "lines 3-6 of 6   arrows and page keys move   q ends"
+                "lines 3-6 of 6   arrows and page keys scroll   q quits"
             )
         );
         // A screen taller than the report shows all of it.

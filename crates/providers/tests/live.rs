@@ -199,7 +199,10 @@ async fn openwrt() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(error.contains("is not the host of host_key"), "{error}");
+    assert!(
+        error.contains("doesn't have the key of host_key"),
+        "{error}"
+    );
 }
 
 #[tokio::test]

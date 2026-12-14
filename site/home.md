@@ -7,7 +7,7 @@ hide:
   - path
 ---
 
-<!-- The site's home page. Its links are written as the README's are, from the top of the repository: site/stage.py turns them into the site's. -->
+<!-- The site's home page. Links are written like the README's, relative to the top of the repository; site/stage.py turns them into site links. -->
 
 <div class="hero" markdown>
 
@@ -15,7 +15,7 @@ hide:
 
 <p class="hero-tagline">DNS names for every device on your network, on the LAN and on the internet, wherever its addresses move.</p>
 
-ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name pointing at each one: at your DNS provider, at your router, or in ipv6ddns itself, as the LAN's DNS server. You install nothing on the devices and need no static addresses.
+ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name pointing at each one: at your DNS provider, at your router, or in ipv6ddns itself, acting as the LAN's DNS server. You install nothing on the devices and need no static addresses.
 
 [Get started](docs/installation.md){ .md-button .md-button--primary }
 [Pick a guide](docs/guides/README.md){ .md-button }
@@ -44,7 +44,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     ---
 
-    Each host gets the name it calls itself, as `printer.lan.example.com`, heard over mDNS, DHCP, NetBIOS, LLMNR and more. Names come and go with the hosts, with nothing to write per host.
+    Each host gets the name it calls itself, such as `printer.lan.example.com`, heard over mDNS, DHCP, NetBIOS, LLMNR and more. Names come and go with the hosts, with nothing to write per host.
 
     [:octicons-arrow-right-24: Every machine on the network by name](docs/guides/network-wide-names.md)
 
@@ -52,7 +52,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     ---
 
-    ipv6ddns answers those names itself, with your own records and the reverse names, over DNS, TLS, HTTPS and QUIC. It forwards the rest, caches it, and can block lists of domains.
+    ipv6ddns answers those names itself, along with your own records and reverse names, over plain DNS, TLS, HTTPS and QUIC. It forwards everything else, caches the answers, and can block domains from lists.
 
     [:octicons-arrow-right-24: The resolver](docs/resolver.md)
 
@@ -80,7 +80,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     [:octicons-arrow-right-24: The Home Assistant app](homeassistant/addon/DOCS.md)
 
--   :lucide-siren: **A guard of the network**
+-   :lucide-siren: **A network guard**
 
     ---
 
@@ -92,7 +92,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
     ---
 
-    Optionally, after a restart ipv6ddns starts from the hosts it found before and the sources' last addresses, so the names keep their records from the first moment. Names that nothing has any more are removed.
+    Optionally, a restart picks up the hosts found before and the sources' last addresses, so names keep their records from the first moment. Names that no longer belong to anything are removed.
 
     [:octicons-arrow-right-24: After a start](docs/discovery.md#after-a-start)
 
@@ -150,7 +150,7 @@ ipv6ddns finds every host on your LAN, over IPv6 and IPv4, and keeps a DNS name 
 
 ## What it looks like
 
-The web report, or `--live` in a terminal, shows every name with its addresses and the state of its updates, then each host found, with its names, how each address was seen, and the network it is in. The same is at `/status.json`, and at `/metrics` for Prometheus.
+The web report, or `--live` in a terminal, shows every name with its addresses and the state of its updates, then each host found, with its names, how each address was seen, and its network. The same data is at `/status.json`, and at `/metrics` for Prometheus.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.svg">

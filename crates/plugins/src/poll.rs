@@ -66,7 +66,7 @@ pub async fn run(
             Ok(Ok(report)) => Ok(report),
             Ok(Err(error)) => Err(error.to_string()),
             Err(_) => Err(format!(
-                "it did not answer within {} seconds",
+                "it didn't answer within {} seconds",
                 READ_TIMEOUT.as_secs()
             )),
         };
@@ -75,7 +75,7 @@ pub async fn run(
         match result {
             Ok(report) => {
                 if failing.take().is_some() {
-                    info!(plugin = %by.name, "plugin {}: its router is read again", by.name);
+                    info!(plugin = %by.name, "plugin {}: its router can be read again", by.name);
                 }
                 now.neighbors = report.neighbors.len();
                 now.leases = report.leases.len();
@@ -106,7 +106,7 @@ pub async fn run(
             }
             Err(error) => {
                 if failing.as_ref() != Some(&error) {
-                    warn!(plugin = %by.name, "plugin {}: {error}: it is tried again every {} seconds", by.name, every.as_secs());
+                    warn!(plugin = %by.name, "plugin {}: {error}: retrying every {} seconds", by.name, every.as_secs());
                 }
                 now.error = Some(error.clone());
                 failing = Some(error);
@@ -181,7 +181,7 @@ mod tests {
         status.changed().await.unwrap();
         assert_eq!(
             status.borrow().error.as_deref(),
-            Some("it did not answer within 30 seconds")
+            Some("it didn't answer within 30 seconds")
         );
         assert_eq!(status.borrow().readings, 3);
 

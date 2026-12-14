@@ -191,8 +191,8 @@ async fn ask_at(server: SocketAddr, question: &Message) -> Result<Message, Strin
         .map_err(|error| format!("over TCP: {error}"))?;
     match Message::from_vec(&whole) {
         Ok(answer) if answers(&answer, question) => Ok(answer),
-        Ok(_) => Err("over TCP: it answered another question".into()),
-        Err(error) => Err(format!("over TCP: what it answered is no message: {error}")),
+        Ok(_) => Err("over TCP: it answered a different question".into()),
+        Err(error) => Err(format!("over TCP: its answer isn't a DNS message: {error}")),
     }
 }
 
@@ -253,8 +253,8 @@ impl Forwarder {
         let bytes = padded(question)?;
         let read = |whole: Vec<u8>| match Message::from_vec(&whole) {
             Ok(answer) if answers(&answer, question) => Ok(answer),
-            Ok(_) => Err("it answered another question".to_string()),
-            Err(error) => Err(format!("what it answered is no message: {error}")),
+            Ok(_) => Err("it answered a different question".to_string()),
+            Err(error) => Err(format!("its answer isn't a DNS message: {error}")),
         };
         // At most as many connections are kept as there were concurrent queries at the peak, and
         // those older than KEPT_OPEN are dropped at the server's next query.
@@ -282,7 +282,7 @@ impl Forwarder {
         let mut config = (**self
             .tls
             .as_ref()
-            .ok_or("TLS can't be set up: the certificates the system trusts can't be read")?)
+            .ok_or("can't set up TLS: can't read the system's trusted certificates")?)
         .clone();
         config.alpn_protocols = vec![b"dot".to_vec()];
         let name = Self::name_of(server)?;
@@ -294,7 +294,7 @@ impl Forwarder {
                 .connect(name, tcp)
                 .await
                 .map_err(|error| {
-                    format!("its certificate is not believed, or TLS failed: {error}")
+                    format!("its certificate isn't trusted, or TLS failed: {error}")
                 })?;
             let whole = exchange(&mut stream, &bytes)
                 .await
@@ -332,9 +332,10 @@ impl Forwarder {
             match &*made {
                 Some((of, client)) if of == addresses => client.clone(),
                 _ => {
-                    let tls = self.tls.as_ref().ok_or(
-                        "TLS can't be set up: the certificates the system trusts can't be read",
-                    )?;
+                    let tls = self
+                        .tls
+                        .as_ref()
+                        .ok_or("can't set up TLS: can't read the system's trusted certificates")?;
                     // HTTP/2 where the server supports it; some support only that.
                     let mut over_http = (**tls).clone();
                     over_http.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
@@ -348,7 +349,7 @@ impl Forwarder {
                     }
                     let client = builder
                         .build()
-                        .map_err(|error| format!("the HTTPS client can't be made: {error}"))?;
+                        .map_err(|error| format!("can't create the HTTPS client: {error}"))?;
                     *made = Some((addresses.to_vec(), client.clone()));
                     client
                 }
@@ -384,15 +385,15 @@ impl Forwarder {
         while let Some(chunk) = response.chunk().await.map_err(plain)? {
             body.extend_from_slice(&chunk);
             if body.len() > usize::from(u16::MAX) {
-                return Err("it answered more than a message".to_string());
+                return Err("it answered with more than one message".to_string());
             }
         }
         // Over HTTPS the id is 0, but the answer must still match the query's name and type, as on
         // the other transports.
         match Message::from_vec(&body) {
             Ok(answer) if answers(&answer, &zero) => Ok(answer),
-            Ok(_) => Err("it answered another question".to_string()),
-            Err(error) => Err(format!("what it answered is no message: {error}")),
+            Ok(_) => Err("it answered a different question".to_string()),
+            Err(error) => Err(format!("its answer isn't a DNS message: {error}")),
         }
     }
 
@@ -459,7 +460,7 @@ impl Forwarder {
                         debug!(%server, host, "a bootstrap server answered {}", answer.metadata.response_code)
                     }
                     Err(error) => {
-                        debug!(%server, host, "a bootstrap server did not tell the addresses: {error}")
+                        debug!(%server, host, "a bootstrap server didn't return the addresses: {error}")
                     }
                 }
             }
@@ -498,7 +499,7 @@ impl Forwarder {
             if addresses.is_empty() {
                 if !found.failing {
                     found.failing = true;
-                    warn!(upstream = %server.upstream.written, "the bootstrap servers did not tell the addresses of {host}: they are asked again every {} seconds, and what was found before is used meanwhile", ASK_AGAIN.as_secs());
+                    warn!(upstream = %server.upstream.written, "the bootstrap servers didn't return the addresses of {host}: asking again every {} seconds, using the previous addresses meanwhile", ASK_AGAIN.as_secs());
                 }
             } else {
                 found.addresses = addresses;
@@ -531,7 +532,7 @@ impl Forwarder {
                 match self.ask_server(server, address, &all, &question).await {
                     Ok(answer) => return Some(answer),
                     Err(error) => {
-                        debug!(upstream = %server.upstream.written, %address, "an upstream server did not answer: {error}");
+                        debug!(upstream = %server.upstream.written, %address, "an upstream server didn't answer: {error}");
                     }
                 }
                 // Over HTTPS the client tries every address itself, so one attempt covers them all.
@@ -1156,7 +1157,7 @@ mod tests {
         let warnings = || {
             String::from_utf8(buffer.0.lock().unwrap().clone())
                 .unwrap()
-                .matches("did not tell the addresses of dns.example.net")
+                .matches("didn't return the addresses of dns.example.net")
                 .count()
         };
 

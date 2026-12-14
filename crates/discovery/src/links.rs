@@ -77,11 +77,11 @@ enum Part {
 }
 
 const ENDS_IN_ESCAPE: &str =
-    "it ends in a \\, which takes the character after it as it is: write \\\\ for the \\ itself";
+    "it ends in a \\, which escapes the next character: write \\\\ for a literal \\";
 const UNCLOSED: &str =
-    "a [ is not closed by a ]: close it, as eth[01], or write \\[ for the [ itself";
+    "a [ has no closing ]: close it, such as eth[01], or write \\[ for a literal [";
 const LONE_DASH: &str =
-    "a - in [ ] is not between two characters: write a range as [0-9], or \\- for the - itself";
+    "a - in [ ] is not between two characters: write a range such as [0-9], or \\- for a literal -";
 
 /// The parts of a pattern, or what is wrong with it.
 fn parts(text: &str) -> Result<Vec<Part>, String> {
@@ -116,14 +116,14 @@ fn parts(text: &str) -> Result<Vec<Part>, String> {
                     };
                     if high < low {
                         return Err(format!(
-                            "the range {low}-{high} in [ ] is backwards: write its first character first, as {high}-{low}"
+                            "the range {low}-{high} in [ ] is backwards: write the lower character first, such as {high}-{low}"
                         ));
                     }
                     ranges.push((low, high));
                 }
                 if ranges.is_empty() {
                     return Err(
-                        "a [ ] has no character in it: write the characters it takes, as [01]"
+                        "a [ ] is empty: write the characters it matches, such as [01]"
                             .into(),
                     );
                 }
@@ -687,12 +687,12 @@ mod tests {
     fn what_is_no_pattern_says_what_to_write() {
         assert!(check("eth[0-9]").is_ok() && check("*").is_ok() && check("").is_ok());
         for (pattern, said) in [
-            ("eth[", "a [ is not closed by a ]"),
-            ("eth[01", "a [ is not closed by a ]"),
-            ("eth[0\\", "a [ is not closed by a ]"),
+            ("eth[", "a [ has no closing ]"),
+            ("eth[01", "a [ has no closing ]"),
+            ("eth[0\\", "a [ has no closing ]"),
             ("eth\\", "it ends in a \\"),
-            ("eth[]", "a [ ] has no character in it"),
-            ("eth[!]", "a [ ] has no character in it"),
+            ("eth[]", "a [ ] is empty"),
+            ("eth[!]", "a [ ] is empty"),
             ("eth[-0]", "a - in [ ] is not between two characters"),
             ("eth[0-]", "a - in [ ] is not between two characters"),
             ("eth[9-0]", "the range 9-0 in [ ] is backwards"),

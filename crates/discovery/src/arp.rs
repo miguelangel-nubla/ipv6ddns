@@ -286,7 +286,7 @@ mod worker {
                         }
                     }
                     Err(error) => {
-                        warn!(%error, "discovery: reading ARP failed: it is tried again in a second");
+                        warn!(%error, "discovery: reading ARP failed: retrying in a second");
                         sleep(Duration::from_secs(1)).await;
                     }
                 },
@@ -341,7 +341,7 @@ mod worker {
     /// Makes the socket receive the links' frames, and reports which it can't.
     fn follow(socket: &PacketSocket, links: &[Link]) {
         for (on, error) in socket.follow(links) {
-            warn!(%error, %on, "discovery: ARP can't be heard on {on}: its IPv4 hosts are not found");
+            warn!(%error, %on, "discovery: can't listen to ARP on {on}: its IPv4 hosts won't be found");
         }
     }
 
@@ -359,7 +359,7 @@ mod worker {
             traffic.sent(Some(&link.interface), Protocol::Arp);
         }
         if let Err(error) = socket.send(&packet, question.index, question.to).await {
-            debug!(%error, target = %question.target, "discovery: the ARP question was not sent");
+            debug!(%error, target = %question.target, "discovery: the ARP request couldn't be sent");
         }
     }
 
@@ -450,7 +450,7 @@ pub(crate) mod by_kernel {
         let socket = match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await {
             Ok(socket) => socket,
             Err(error) => {
-                warn!(%error, "discovery: no socket over IPv4: its addresses are not found");
+                warn!(%error, "discovery: no IPv4 socket: IPv4 addresses won't be found");
                 return;
             }
         };
@@ -526,7 +526,7 @@ pub(crate) mod by_kernel {
                     let events = table(&current).await;
                     if events.is_empty() && !waiting && !told {
                         told = true;
-                        warn!("discovery.ipv4: the system tells this program the MAC of no IPv4 host. macOS gives them to root, and to a program signed by a developer it knows, and to no other: run ipv6ddns as root to find the IPv4 addresses of the network");
+                        warn!("discovery.ipv4: the system reports no IPv4 host's MAC to this program. macOS gives them only to root and to programs signed by a developer Apple knows: run ipv6ddns as root to find the network's IPv4 addresses");
                     }
                     for event in events {
                         reports.tell(event).await;

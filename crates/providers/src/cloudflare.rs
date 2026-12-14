@@ -94,7 +94,7 @@ impl Cloudflare {
             Some(seconds) if seconds >= 60 => seconds,
             Some(seconds) => {
                 return Err(format!(
-                    "ttl: {seconds}s is a TTL Cloudflare refuses: write a minute at the least, as ttl: 5m, or leave it out for Cloudflare's automatic one"
+                    "ttl: {seconds}s is a TTL Cloudflare doesn't accept: write at least a minute, such as ttl: 5m, or leave it out for Cloudflare's automatic TTL"
                 ));
             }
         };
@@ -162,7 +162,7 @@ impl Cloudflare {
             .collect();
         let [id] = ids.as_slice() else {
             return Err(Error::new(format!(
-                "the token sees {} zones named {zone}, not one: check the zone's name, and that the token is of the account that has it and can read it",
+                "the token sees {} zones named {zone}, not one: check the zone's name, and that the token belongs to the account that has the zone and can read it",
                 ids.len()
             )));
         };
@@ -819,7 +819,7 @@ mod tests {
         let error = build("30s").unwrap_err();
         assert_eq!(
             error,
-            "ttl: 30s is a TTL Cloudflare refuses: write a minute at the least, as ttl: 5m, or leave it out for Cloudflare's automatic one"
+            "ttl: 30s is a TTL Cloudflare doesn't accept: write at least a minute, such as ttl: 5m, or leave it out for Cloudflare's automatic TTL"
         );
         assert!(build("0").is_err());
     }

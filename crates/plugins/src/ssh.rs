@@ -53,11 +53,11 @@ impl Settings {
             && (!host_key.starts_with("SHA256:") || host_key.len() < 20)
         {
             return Err(format!(
-                "host_key: {host_key:?} is not the fingerprint of a key: write it as ssh-keygen -lf prints it, as SHA256:..."
+                "host_key: {host_key:?} is not a key fingerprint: write it as ssh-keygen -lf prints it, such as SHA256:..."
             ));
         }
         if self.address.trim().is_empty() || self.username.trim().is_empty() {
-            return Err("address: it and username must not be empty".into());
+            return Err("address: it and username can't be empty".into());
         }
         Ok(())
     }
@@ -116,7 +116,7 @@ impl Source for OverSsh {
             self.told = true;
             warn!(
                 plugin = %self.name,
-                "plugins.{}.host_key: it is missing, so any host at {} is believed. Its key is {}: write host_key: {} to speak with that host alone",
+                "plugins.{}.host_key: it is missing, so any host at {} is trusted. Its key is {}: write host_key: {} to trust only that host",
                 self.name, self.ssh.address, output.fingerprint, output.fingerprint
             );
         }
@@ -135,7 +135,7 @@ impl Source for OverSsh {
                 // The forced command of a login that runs its own read, such as the NixOS module's,
                 // from an ipv6ddns older than these.
                 None => report.notes.push(
-                    "own_addresses: the router printed none, as a command of an older ipv6ddns does: update the router's read, as the NixOS module nixosModules.router".into(),
+                    "own_addresses: the router printed none, as an older ipv6ddns's command does: update the router's command, such as the NixOS module nixosModules.router".into(),
                 ),
             }
         }

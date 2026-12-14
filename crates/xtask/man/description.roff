@@ -1,6 +1,8 @@
 .SH DESCRIPTION
-ipv6ddns discovers the hosts of the network, with their addresses and names, and keeps the addresses of those its configuration chooses, IPv6 and IPv4, in the records of a DNS provider, or answers them from its own DNS server. It updates a name when its addresses change.
+ipv6ddns finds the hosts on the network, with their addresses and names, and keeps DNS names pointing at the hosts its configuration chooses, over IPv6 and IPv4: at a DNS provider, or in its own DNS server. When a host's addresses change, its names follow.
 .PP
-It runs until it is stopped. On SIGINT or SIGTERM the updates in progress get up to 30 seconds to finish, and a second signal stops it at once.
+It runs until stopped. On SIGINT or SIGTERM, updates in progress get up to 30 seconds to finish; a second signal stops it at once.
 .PP
-The discovery asks the hosts themselves with raw sockets. On Linux it needs them, and doesn't start without: run it as root, or with the CAP_NET_RAW capability. On macOS, without root, it asks the system's tables, and finds less.
+On Linux it must start as root. It reads its configuration and secrets, then switches to an unprivileged user (see \fB\-\-user\fR), keeping only CAP_NET_RAW for discovery's raw sockets, and CAP_NET_BIND_SERVICE when it listens on a port below 1024. On macOS, discovery needs root; without it, only this machine's own addresses and what a router plugin reports are found.
+.PP
+Everything else is set in the configuration file.

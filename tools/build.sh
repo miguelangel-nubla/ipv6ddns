@@ -1,17 +1,17 @@
 #!/bin/sh
-# The binaries of a release, each target's built whole by cargo-zigbuild from this one machine:
-# binaries/<target>/ipv6ddns, which tools/release.sh packages.
+# Builds the binaries of a release, each target whole, with cargo-zigbuild, from this one
+# machine: binaries/<target>/ipv6ddns, which tools/release.sh packages.
 #
 #   tools/build.sh [target ...]       every target of the release, without one
 #   tools/build.sh --list [packages]  only says the targets: all, or those that have packages
 #
-# It runs in cargo-zigbuild's image, ghcr.io/rust-cross/cargo-zigbuild, as CI and the release
-# run it: zig, cargo-zigbuild, and macOS's SDK, whose frameworks macOS's binaries link. Each
-# target's standard library is added by rustup.
+# It runs in the cargo-zigbuild image, ghcr.io/rust-cross/cargo-zigbuild, as CI and releases do:
+# zig, cargo-zigbuild, and the macOS SDK, whose frameworks the macOS binaries link. rustup adds
+# the standard library of each target.
 set -eu
 cd "$(dirname "$0")/.."
 
-# REWRITE.md's release targets.
+# The release targets, as ARCHITECTURE.md lists them.
 targets="
 x86_64-unknown-linux-musl
 i686-unknown-linux-musl
@@ -32,7 +32,7 @@ x86_64-unknown-freebsd
 i686-unknown-freebsd
 x86_64-unknown-netbsd
 "
-# Those tools/release.sh makes packages of.
+# The targets tools/release.sh makes packages for.
 packages="
 x86_64-unknown-linux-musl
 aarch64-unknown-linux-musl
@@ -54,8 +54,8 @@ printf '%s\n' "$targets" | while read -r rust; do
 	fi
 	echo "build: $rust" >&2
 	rustup target add "$rust" >/dev/null
-	# A build that fails ends the loop's subshell by set -e; the loop is the pipeline's last
-	# command, so the script ends with its status.
+	# A failing build ends the subshell of the loop through set -e; the loop is the last command of
+	# the pipeline, so the script ends with its status.
 	cargo zigbuild --locked --release -p ipv6ddns --target "$rust"
 	extension=
 	case $rust in *windows*) extension=.exe ;; esac

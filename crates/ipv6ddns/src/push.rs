@@ -109,7 +109,7 @@ pub fn update(
         .filter(|host| !host.is_empty())
         .collect();
     if hosts.is_empty() {
-        return fail(400, "notfqdn", "an update has no hostname: the router must send the name of the push source as its hostname".into());
+        return fail(400, "notfqdn", "an update has no hostname: the router must send the push source's name as the hostname".into());
     }
     let mut addresses: Vec<IpAddr> = Vec::new();
     for key in ["myip", "myipv6"] {
@@ -128,7 +128,7 @@ pub fn update(
                     return fail(
                         400,
                         "911",
-                        format!("an update has {key}={value:?}, which is not an address"),
+                        format!("an update has {key}={value:?}, which isn't an address"),
                     );
                 }
             }
@@ -149,7 +149,7 @@ pub fn update(
                 return fail(
                     400,
                     "911",
-                    format!("an update has ip6lanprefix={sent:?}, which is not an IPv6 prefix"),
+                    format!("an update has ip6lanprefix={sent:?}, which isn't an IPv6 prefix"),
                 );
             }
         }
@@ -161,7 +161,7 @@ pub fn update(
                 400,
                 "911",
                 format!(
-                    "an update has no myip, and comes from {from}, which is no public address: the router must send its address as myip"
+                    "an update has no myip, and comes from {from}, which isn't a public address: the router must send its address as myip"
                 ),
             );
         }
@@ -177,7 +177,7 @@ pub fn update(
                 404,
                 "nohost",
                 format!(
-                    "an update has the hostname {host:?}, which is no push source: the router must send the name of one of sources: as its hostname"
+                    "an update has the hostname {host:?}, which isn't a push source: the router must send the name of one of sources: as the hostname"
                 ),
             );
         };
@@ -185,7 +185,7 @@ pub fn update(
             return fail(
                 401,
                 "badauth",
-                format!("an update of the source {host} has another password than the source's"),
+                format!("an update of the source {host} has the wrong password"),
             );
         }
         taking.push((host, push));
@@ -233,11 +233,13 @@ impl Family {
                 ("family", "4") => Self::V4,
                 ("family", "6") => Self::V6,
                 ("family", other) => {
-                    return Err(format!("family={other:?}: it is 4 or 6, or none for both"));
+                    return Err(format!(
+                        "family={other:?}: use 4 or 6, or leave it out for both"
+                    ));
                 }
                 (other, _) => {
                     return Err(format!(
-                        "{other}: it is no parameter here: family is the only one"
+                        "{other}: not a parameter here: family is the only one"
                     ));
                 }
             };
@@ -280,7 +282,7 @@ pub fn put(
         return fail(
             404,
             format!(
-                "{name:?} is no push source: the path is {PUT_PREFIX}<source>, of a source of type push"
+                "{name:?} isn't a push source: the path is {PUT_PREFIX}<source>, for a source of type push"
             ),
         );
     };
@@ -288,7 +290,7 @@ pub fn put(
         return fail(
             401,
             format!(
-                "the source {name} takes the updates of its password alone, as a Bearer token or HTTP basic"
+                "the source {name} only accepts updates with its password, as a Bearer token or HTTP basic"
             ),
         );
     }
@@ -302,7 +304,7 @@ pub fn put(
             return fail(
                 400,
                 format!(
-                    "line {}, {line:?}, is not an address: write one address on each line, and nothing else",
+                    "line {}, {line:?}, isn't an address: write one address per line, and nothing else",
                     number + 1
                 ),
             );
@@ -311,7 +313,7 @@ pub fn put(
             return fail(
                 400,
                 format!(
-                    "line {}, {ip}, is not of the family the update replaces",
+                    "line {}, {ip}, isn't of the family the update replaces",
                     number + 1
                 ),
             );
@@ -728,7 +730,7 @@ mod tests {
         std::fs::remove_file(&folder).unwrap();
         assert_eq!(answer, (200, "good 198.51.100.5\n".into()));
         assert!(
-            log.contains("WARN") && log.contains("can't be kept"),
+            log.contains("WARN") && log.contains("can't be saved"),
             "{log}"
         );
     }

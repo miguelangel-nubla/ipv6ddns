@@ -72,7 +72,7 @@ fn main() -> ExitCode {
     };
     if flags.check {
         println!(
-            "{}: the configuration is fine: {} zones, {} tasks",
+            "{}: the configuration is valid: {} zones, {} tasks",
             path.display(),
             config.zones.len(),
             config.tasks.len()
@@ -135,27 +135,27 @@ fn start(config: &Config, path: &Path, run_as: &RunAs) -> Result<Vec<String>, St
     {
         let given = ipv6ddns::privilege::give_up(config, path, run_as)?;
         said.push(format!(
-            "runs as uid {} and gid {}, with {}{}",
+            "running as uid {} and gid {}, with {}{}",
             given.uid,
             given.gid,
             given.kept.join(" and "),
             // The count covers the folder and its contents.
             match given.owned {
                 0 => String::new(),
-                1 => format!("; {} made its own", config.state_dir.display()),
+                1 => format!("; took ownership of {}", config.state_dir.display()),
                 2 => format!(
-                    "; {} made its own, and the one file or folder in it",
+                    "; took ownership of {} and the one file or folder in it",
                     config.state_dir.display()
                 ),
                 owned => format!(
-                    "; {} made its own, and the {} files and folders in it",
+                    "; took ownership of {} and the {} files and folders in it",
                     config.state_dir.display(),
                     owned - 1
                 ),
             }
         ));
         for left in given.left {
-            said.push(format!("state_dir: left as it is: {left}"));
+            said.push(format!("state_dir: left unchanged: {left}"));
         }
     }
     #[cfg(not(target_os = "linux"))]
@@ -173,7 +173,7 @@ const LEFT: std::time::Duration = std::time::Duration::from_secs(1);
 fn live(config: Config) -> ExitCode {
     if !std::io::stdout().is_terminal() {
         eprintln!(
-            "ipv6ddns: --live shows the report on a terminal, and the output is none: run it in one, or without --live"
+            "ipv6ddns: --live needs a terminal, and the output isn't one: run it in a terminal, or without --live"
         );
         return ExitCode::FAILURE;
     }
@@ -204,7 +204,7 @@ fn live(config: Config) -> ExitCode {
         stop.cancel();
         let ran = program
             .await
-            .unwrap_or_else(|error| Err(format!("the program ended by itself: {error}")));
+            .unwrap_or_else(|error| Err(format!("the program stopped unexpectedly: {error}")));
         shown.and(ran)
     });
     runtime.shutdown_timeout(LEFT);
@@ -252,7 +252,7 @@ fn health(url: &str) -> Result<(), String> {
     use std::net::ToSocketAddrs;
     let rest = url
         .strip_prefix("http://")
-        .ok_or("the URL is of http://, as http://127.0.0.1:8053/healthz")?;
+        .ok_or("the URL must start with http://, such as http://127.0.0.1:8053/healthz")?;
     let (host, path) = rest
         .split_once('/')
         .map_or((rest, "/".to_string()), |(host, path)| {
@@ -290,12 +290,12 @@ fn health(url: &str) -> Result<(), String> {
         .read_exact(&mut first)
         .map_err(|error| error.to_string())?;
     if !first.starts_with(b"HTTP/1.") || first[8] != b' ' || !matches!(first[12], b' ' | b'\r') {
-        return Err("it answered what is no HTTP".into());
+        return Err("the answer is not HTTP".into());
     }
     match std::str::from_utf8(&first[9..12]).ok() {
         Some("200") => Ok(()),
         Some(status) => Err(format!("it answered {status}")),
-        None => Err("it answered what is no HTTP".into()),
+        None => Err("the answer is not HTTP".into()),
     }
 }
 
@@ -308,7 +308,7 @@ fn write_starter(config: &Path, starter: &Path) -> Result<(), String> {
     }
     let text = std::fs::read(starter).map_err(|error| {
         format!(
-            "{}: the starting configuration can't be read: {error}",
+            "{}: can't read the starting configuration: {error}",
             starter.display()
         )
     })?;
@@ -325,12 +325,12 @@ fn write_starter(config: &Path, starter: &Path) -> Result<(), String> {
         })
         .map_err(|error| {
             format!(
-                "{}: the starting configuration can't be written there: {error}",
+                "{}: can't write the starting configuration there: {error}",
                 config.display()
             )
         })?;
     eprintln!(
-        "ipv6ddns: there was no configuration yet: wrote a starting one, {}. Edit it, and restart ipv6ddns.",
+        "ipv6ddns: there was no configuration yet, so a starting one was written to {}. Edit it, then restart ipv6ddns.",
         config.display()
     );
     Ok(())
@@ -341,12 +341,12 @@ fn read(path: Option<&Path>) -> Result<(PathBuf, Config), Vec<String>> {
     let path = match path {
         Some(path) => path.to_path_buf(),
         None => DEFAULT_PATHS.iter().map(PathBuf::from).find(|path| path.exists()).ok_or_else(|| {
-            vec![format!("there is no configuration: neither {} nor {}. Write one, or say where it is with --config FILE", DEFAULT_PATHS[0], DEFAULT_PATHS[1])]
+            vec![format!("no configuration found at {} or {}. Write one, or give its path with --config FILE", DEFAULT_PATHS[0], DEFAULT_PATHS[1])]
         })?,
     };
     let text = std::fs::read_to_string(&path).map_err(|error| {
         vec![format!(
-            "{}: the configuration can't be read: {error}",
+            "{}: can't read the configuration: {error}",
             path.display()
         )]
     })?;
@@ -400,11 +400,11 @@ async fn signals(stop: CancellationToken) {
     loop {
         wait_for_signal().await;
         if asked {
-            eprintln!("ipv6ddns: asked to stop again: it ends at once");
+            eprintln!("ipv6ddns: asked to stop again: exiting now");
             std::process::exit(1);
         }
         asked = true;
-        info!("asked to stop: updates that run are let end");
+        info!("asked to stop: letting running updates finish");
         stop.cancel();
     }
 }

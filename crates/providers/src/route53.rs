@@ -196,7 +196,7 @@ fn partition(region: Option<&str>) -> Result<(&'static str, &'static str), Strin
         && region.ends_with(|c: char| c.is_ascii_digit());
     if !well_made {
         return Err(format!(
-            "region: {region:?} is not a region of AWS: write it as the console shows it, as cn-north-1 or us-gov-west-1, or leave it out"
+            "region: {region:?} is not an AWS region: write it as the console shows it, such as cn-north-1 or us-gov-west-1, or leave it out"
         ));
     }
     Ok(if region.starts_with("cn-") {
@@ -213,7 +213,7 @@ impl Route53 {
         let id = settings.hosted_zone_id.trim();
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
             return Err(format!(
-                "hosted_zone_id: {:?} is not the identifier of a hosted zone: write it as the console shows it, as Z0123456789ABCDEFGHIJ",
+                "hosted_zone_id: {:?} is not a hosted zone ID: write it as the console shows it, such as Z0123456789ABCDEFGHIJ",
                 settings.hosted_zone_id
             ));
         }
@@ -260,7 +260,7 @@ impl Route53 {
         } else {
             reqwest::Url::parse_with_params(&base, query)
         }
-        .map_err(|error| Error::new(format!("the API's URL is no URL: {error}")))?;
+        .map_err(|error| Error::new(format!("the API's URL is not valid: {error}")))?;
         let body = body.unwrap_or_default();
         let unsigned = |error: &dyn std::fmt::Display| {
             Error::new(format!("the request can't be signed: {error}"))
@@ -318,13 +318,13 @@ impl Route53 {
         let (code, message) = (of("Code"), of("Message"));
         let hint = match code.as_str() {
             "InvalidClientTokenId" | "SignatureDoesNotMatch" | "UnrecognizedClientException" => {
-                ". The keys are refused: check access_key_id and secret_access_key"
+                ". The keys were refused: check access_key_id and secret_access_key"
             }
             "AccessDenied" | "AccessDeniedException" => {
-                ". The user may not do this: it needs route53:GetHostedZone, route53:ListResourceRecordSets and route53:ChangeResourceRecordSets on the zone"
+                ". The user isn't allowed to do this: it needs route53:GetHostedZone, route53:ListResourceRecordSets and route53:ChangeResourceRecordSets on the zone"
             }
             "NoSuchHostedZone" => {
-                ". The account has no hosted zone of that identifier: check hosted_zone_id"
+                ". The account has no hosted zone with that ID: check hosted_zone_id"
             }
             _ => "",
         };
@@ -379,14 +379,14 @@ impl Provider for Route53 {
                 .map_err(|e| e.while_doing(format_args!("reading the {kind} records of {name}")))?;
             if sets.iter().any(|set| set.chosen_by) {
                 return Err(Error::new(format!(
-                    "{name} has several sets of {kind} records that Route 53 chooses among, as weighted ones: such a name is not kept by ipv6ddns"
+                    "{name} has several sets of {kind} records that Route 53 chooses between, such as weighted ones: ipv6ddns doesn't manage such a name"
                 )));
             }
             let current = sets.first();
             let mut has = BTreeSet::new();
             for value in current.iter().flat_map(|set| &set.values) {
                 has.insert(canonical(kind, value).ok_or_else(|| {
-                    Error::new(format!("{name} has a record of the type {kind} that is {value:?}, which is not of its type"))
+                    Error::new(format!("{name} has a {kind} record whose value, {value:?}, isn't valid for its type"))
                 })?);
             }
             let before = changes.len();
@@ -712,7 +712,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "asking for the hosted zone Z123: HTTP 403: InvalidClientTokenId: The security token included in the request is invalid.. The keys are refused: check access_key_id and secret_access_key"
+            "asking for the hosted zone Z123: HTTP 403: InvalidClientTokenId: The security token included in the request is invalid.. The keys were refused: check access_key_id and secret_access_key"
         );
         assert!(!error.contains("wJalr"));
         let error = provider(&fake, "AKIDEXAMPLE", "Z999")

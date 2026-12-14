@@ -159,7 +159,7 @@ The web report lists the name under the device, `reported by kea`, and the resol
 - **`NOTAUTH`, with `BADSIG` or `BADKEY`.** The secret, the key's name or its algorithm differ: they must be the same on both sides.
 - **`REFUSED`.** The log says why, such as a zone other than the permission's, or a reverse zone.
 - **A name that never reaches a device.** Discovery hasn't found the device at its address: check that IPv4 discovery is on, and that the device is in the web report.
-- **Names that go mid-lease**, with `the name ... is removed: its DHCP server did not send it again within its lease` in the log. The server doesn't send names at renewals: set Kea's `ddns-update-on-renew: true`, or dhcpd's `update-optimization false`.
+- **Names that go mid-lease**, with `removed the name ...: its DHCP server neither renewed nor deleted it within its lease` in the log. The server doesn't send names at renewals: set Kea's `ddns-update-on-renew: true`, or dhcpd's `update-optimization false`.
 
 ## More
 

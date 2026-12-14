@@ -75,7 +75,7 @@ impl FromStr for Prefix {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let wrong = || {
             ParsePrefixError(format!(
-                "{text:?} is not a network: write an address and the length of its prefix, as 2001:db8::/32 or 192.168.1.0/24"
+                "{text:?} is not a network: write an address and a prefix length, such as 2001:db8::/32 or 192.168.1.0/24"
             ))
         };
         let (address, length) = match text.split_once('/') {

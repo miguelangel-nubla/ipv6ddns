@@ -94,8 +94,8 @@ impl Pfsense {
             return Ok(answer);
         }
         let said = match answer.status.as_u16() {
-            401 | 403 => "pfSense refuses the key: check it, and that its user may change the DNS resolver".to_string(),
-            _ if json.is_null() => "not an answer of pfSense's REST API: check the URL, and that the package is installed".to_string(),
+            401 | 403 => "pfSense refused the key: check it, and that its user may change the DNS resolver".to_string(),
+            _ if json.is_null() => "not an answer from pfSense's REST API: check the URL, and that the package is installed".to_string(),
             _ => json["message"].as_str().unwrap_or_default().to_string(),
         };
         Err(answer.refused(&said))
@@ -105,7 +105,7 @@ impl Pfsense {
     async fn apply(&self) -> Result<(), Error> {
         self.call(Method::POST, "apply", &[], Some(json!({})))
             .await
-            .map_err(|e| e.while_doing("telling the DNS resolver to take in its overrides"))?;
+            .map_err(|e| e.while_doing("telling the DNS resolver to apply its overrides"))?;
         self.unapplied.store(false, Ordering::Relaxed);
         Ok(())
     }
@@ -125,11 +125,11 @@ impl Pfsense {
     async fn reconcile(&self, name: &Fqdn, wanted: &BTreeSet<IpAddr>) -> Result<(), Error> {
         if name.is_wildcard() {
             return Err(Error::new(format!(
-                "{name} is a wildcard, which an override of pfSense can't be"
+                "{name} is a wildcard, which a pfSense override can't be"
             )));
         }
         let (host, domain) = name.as_str().split_once('.').ok_or_else(|| {
-            Error::new(format!("{name} has one part alone, and an override of pfSense is a host and a domain: write a name with both, as nas.lan"))
+            Error::new(format!("{name} has only one part, but a pfSense override needs a host and a domain: write a name with both, such as nas.lan"))
         })?;
         let all = self
             .overrides()
@@ -201,7 +201,7 @@ impl Provider for Pfsense {
 
     async fn set(&self, name: &Fqdn, values: &Values) -> Result<(), Error> {
         let Values::Addresses(wanted) = values else {
-            return Err(Error::new("the overrides of pfSense have no TXT records"));
+            return Err(Error::new("pfSense's overrides have no TXT records"));
         };
         let _one = ONE_AT_A_TIME.lock().await;
         let changed = self.reconcile(name, wanted).await;
@@ -445,7 +445,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("pfSense refuses the key") && !error.contains("guess"),
+            error.contains("pfSense refused the key") && !error.contains("guess"),
             "{error}"
         );
         let pfsense = provider(&fake.url(), "rest-key");
@@ -464,7 +464,7 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(
-            elsewhere.contains("not an answer of pfSense's REST API"),
+            elsewhere.contains("not an answer from pfSense's REST API"),
             "{elsewhere}"
         );
     }

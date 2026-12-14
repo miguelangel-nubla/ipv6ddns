@@ -119,13 +119,13 @@ impl Kept {
                     .filter_map(|name| name.parse().ok())
                     .collect(),
                 Err(error) => {
-                    warn!(zone = %key, file = %file.display(), %error, "the file of the names written is not as ipv6ddns writes it, and is passed over: the records of names written before the start that nothing has now stay at the provider");
+                    warn!(zone = %key, file = %file.display(), %error, "the file of written names isn't in the format ipv6ddns writes, and is ignored: records of names written before the start that no host has now stay at the provider");
                     BTreeSet::new()
                 }
             },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
             Err(error) => {
-                warn!(zone = %key, file = %file.display(), %error, "the file of the names written can't be read: the records of names written before the start that nothing has now stay at the provider");
+                warn!(zone = %key, file = %file.display(), %error, "can't read the file of written names: records of names written before the start that no host has now stay at the provider");
                 BTreeSet::new()
             }
         };
@@ -158,13 +158,13 @@ impl Kept {
         match written {
             Ok(()) => {
                 if self.failing {
-                    info!(zone = %key, file = %self.file.display(), "the file of the names written is written again");
+                    info!(zone = %key, file = %self.file.display(), "writing the file of written names works again");
                 }
                 self.failing = false;
             }
             Err(error) => {
                 if !self.failing {
-                    warn!(zone = %key, file = %self.file.display(), %error, "the file of the names written can't be written: a restart can't remove the records of those that nothing has then. Is state_dir a folder ipv6ddns can write?");
+                    warn!(zone = %key, file = %self.file.display(), %error, "can't write the file of written names: after a restart, records of names no host has then can't be removed. Is state_dir a folder ipv6ddns can write?");
                 }
                 self.failing = true;
             }
@@ -188,13 +188,13 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                     zone.events.push(
                         Mood::Fails,
                         Line::new("zone ").part(Role::Zone, &key).text(format!(
-                            ": its name can't be asked of its provider: {}",
+                            ": can't get its name from its provider: {}",
                             short(&error.to_string())
                         )),
                     );
                     failing = true;
                 }
-                warn!(zone = %key, %error, "the zone's name can't be asked of its provider: it is asked again in {:?}", zone.retry);
+                warn!(zone = %key, %error, "can't get the zone's name from its provider: retrying in {:?}", zone.retry);
                 zone.status.send_replace(Arc::new(ZoneStatus {
                     zone: None,
                     error: Some(error.to_string()),
@@ -245,7 +245,7 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
         let taken = reconciler.orphans(read.names.iter().cloned(), Instant::now() + orphans.after);
         if !taken.is_empty() {
             let list: Vec<String> = taken.iter().map(ToString::to_string).collect();
-            info!(zone = %key, names = %list.join(" "), "written before the start, and nothing has them now: their records are removed in {:?}, unless a host has them again by then", orphans.after);
+            info!(zone = %key, names = %list.join(" "), "written before the start, and no host has them now: their records are removed in {:?}, unless a host has them again by then", orphans.after);
         }
         kept = Some(read);
     }
@@ -279,7 +279,7 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                 if reconciler.is_orphan(&name) {
                     let elsewhere = zone.orphans.as_ref().and_then(|orphans| had_elsewhere(&name, &orphans.others, &zone.desired.borrow()));
                     if let Some(other) = elsewhere {
-                        info!(zone = %key, %name, other = %other, "written before the start, and another zone has it now: its records are left as they are");
+                        info!(zone = %key, %name, other = %other, "written before the start, and another zone has it now: its records are left alone");
                         reconciler.let_go(&name);
                         if let Some(kept) = &mut kept {
                             kept.written(&key, &name, false).await;
@@ -290,7 +290,7 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                 }
                 // The report shows it being written.
                 publish(&reconciler);
-                debug!(zone = %key, %name, "making its records as they should be");
+                debug!(zone = %key, %name, "updating its records");
                 let values = Values::Addresses(addresses.clone());
                 let call = zone.provider.set(&name, &values);
                 tokio::pin!(call);
@@ -302,7 +302,7 @@ pub async fn run(mut zone: Zone, stop: CancellationToken) {
                 // A stop waits a while for the running update, and no longer.
                 let result = match finished {
                     Some(result) => result,
-                    None => timeout(STOP_GRACE, &mut call).await.unwrap_or_else(|_| Err(providers::Error::new("ipv6ddns stopped before the update ended"))),
+                    None => timeout(STOP_GRACE, &mut call).await.unwrap_or_else(|_| Err(providers::Error::new("ipv6ddns stopped before the update finished"))),
                 };
                 match &result {
                     Ok(()) => {

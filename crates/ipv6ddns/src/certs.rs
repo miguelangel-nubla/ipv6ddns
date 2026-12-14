@@ -70,7 +70,7 @@ fn read(files: &config::Certificate) -> Result<Shown, String> {
             && error.kind() == std::io::ErrorKind::PermissionDenied
         {
             return Err(format!(
-                "{} can't be read: {error}. ipv6ddns reads a certificate again when it is renewed, as the user it runs as: make the file readable by that user, or by its group",
+                "can't read {}: {error}. ipv6ddns rereads a certificate when it is renewed, as the user it runs as: make the file readable by that user or its group",
                 file.display()
             ));
         }
@@ -79,25 +79,21 @@ fn read(files: &config::Certificate) -> Result<Shown, String> {
         .and_then(Iterator::collect)
         .map_err(|error| {
             format!(
-                "{} is not read as certificates in PEM: {error}",
+                "{} isn't PEM certificates: {error}",
                 files.certificate.display()
             )
         })?;
     let Some(first) = chain.first() else {
         return Err(format!(
-            "{} has no certificate: it is the file of the certificate with its chain, in PEM, as Let's Encrypt's fullchain.pem",
+            "{} has no certificate: give the certificate with its chain, in PEM, such as Let's Encrypt's fullchain.pem",
             files.certificate.display()
         ));
     };
-    let key = PrivateKeyDer::from_pem_file(&files.key).map_err(|error| {
-        format!(
-            "{} is not read as a private key in PEM: {error}",
-            files.key.display()
-        )
-    })?;
+    let key = PrivateKeyDer::from_pem_file(&files.key)
+        .map_err(|error| format!("{} isn't a PEM private key: {error}", files.key.display()))?;
     let (_, parsed) = x509_parser::parse_x509_certificate(first).map_err(|error| {
         format!(
-            "{} has what is no certificate: {error}",
+            "{} holds something that isn't a certificate: {error}",
             files.certificate.display()
         )
     })?;
@@ -128,7 +124,7 @@ fn read(files: &config::Certificate) -> Result<Shown, String> {
     // Checked as a pair: a key from another certificate is reported now, not at a handshake.
     let key = CertifiedKey::from_der(chain, key, &provider).map_err(|error| {
         format!(
-            "{} and {} are not a pair: {error}",
+            "{} and {} don't match: {error}",
             files.certificate.display(),
             files.key.display()
         )
@@ -224,7 +220,7 @@ impl Cert {
         }
         match read(&self.files) {
             Ok(shown) => {
-                info!(certificate = %self.name, "certificate {}: its files changed, and it is shown from now on: for {}", self.name, shown.names.join(", "));
+                info!(certificate = %self.name, "certificate {}: its files changed, showing the new one from now on: for {}", self.name, shown.names.join(", "));
                 *self.shown.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(shown));
                 *error = None;
             }
@@ -232,7 +228,7 @@ impl Cert {
             Err(_) if self.shown().is_none() => {}
             Err(why) => {
                 if error.as_ref() != Some(&why) {
-                    warn!(certificate = %self.name, "certificate {}: its files changed, and don't read: {why}. The one before is shown meanwhile", self.name);
+                    warn!(certificate = %self.name, "certificate {}: its files changed, but can't be read: {why}. Still showing the previous one", self.name);
                 }
                 *error = Some(why);
             }
@@ -379,7 +375,7 @@ mod tests {
             Cert::new("mixed", &mixed)
                 .err()
                 .unwrap()
-                .contains("are not a pair")
+                .contains("don't match")
         );
         let missing = config::Certificate {
             certificate: folder.join("none.pem"),
@@ -390,7 +386,7 @@ mod tests {
             Cert::new("missing", &missing)
                 .err()
                 .unwrap()
-                .contains("is not read as certificates in PEM")
+                .contains("isn't PEM certificates")
         );
         let _ = std::fs::remove_dir_all(&folder);
     }
@@ -480,8 +476,8 @@ mod tests {
                 certificate.renew();
             }
         });
-        assert_eq!(said.matches("don't read").count(), 1, "{said}");
-        assert!(said.contains("are not a pair"), "{said}");
+        assert_eq!(said.matches("can't be read").count(), 1, "{said}");
+        assert!(said.contains("don't match"), "{said}");
         assert_eq!(certificate.shown().unwrap().names, ["old.example.com"]);
         assert!(certificate.error.lock().unwrap().is_some());
 
@@ -497,7 +493,7 @@ mod tests {
         std::fs::write(&files.certificate, &pem[..pem.len() / 2]).unwrap();
         touch(&files.certificate, 6);
         let said = logged(|| certificate.renew());
-        assert_eq!(said.matches("don't read").count(), 1, "{said}");
+        assert_eq!(said.matches("can't be read").count(), 1, "{said}");
         assert_eq!(certificate.shown().unwrap().names, ["new.example.com"]);
         assert!(certificate.error.lock().unwrap().is_some());
         let _ = std::fs::remove_dir_all(&folder);

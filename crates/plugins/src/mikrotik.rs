@@ -44,11 +44,11 @@ impl Settings {
         if let Some(fingerprint) = &self.tls_fingerprint {
             tls::fingerprint(fingerprint).map_err(|error| format!("tls_fingerprint: {error}"))?;
             if !self.tls {
-                return Err("tls_fingerprint: it is of a certificate, and tls is not on: write tls: true too, or the password is sent as it is".into());
+                return Err("tls_fingerprint: it checks a certificate, but tls is off: write tls: true too, or the password is sent unencrypted".into());
             }
         }
         if self.address.trim().is_empty() || self.username.trim().is_empty() {
-            return Err("address: it and username must not be empty".into());
+            return Err("address: it and username can't be empty".into());
         }
         Ok(())
     }
@@ -211,7 +211,7 @@ impl Source for Mikrotik {
                 }
                 Err(error) => {
                     if self.refused.insert(command) {
-                        warn!("{error}: it is read as empty");
+                        warn!("{error}: it is treated as empty");
                     }
                     Vec::new()
                 }
@@ -233,7 +233,7 @@ impl Source for Mikrotik {
                     Ok(rows) => own.push(rows),
                     Err(error) => {
                         report.notes.push(format!(
-                            "own_addresses: {command} could not be read, so no own address is told: {error}"
+                            "own_addresses: {command} couldn't be read, so the router's own addresses aren't reported: {error}"
                         ));
                         own.clear();
                         break;
@@ -390,7 +390,7 @@ mod tests {
             settings
                 .check()
                 .unwrap_err()
-                .starts_with("tls_fingerprint: it is of a certificate")
+                .starts_with("tls_fingerprint: it checks a certificate")
         );
         assert_eq!(settings.client().address, "192.168.88.1:8728");
         settings.tls = true;

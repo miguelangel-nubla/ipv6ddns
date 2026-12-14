@@ -98,7 +98,7 @@ fn expand_text(
             continue;
         }
         let close = rest[at..].find('}').ok_or_else(|| {
-            format!("a {OPEN} has no }} after it: write {OPEN}NAME}} for a variable of the environment, {OPEN}file:PATH}} for a file's text, or ${OPEN} for the characters {OPEN} themselves")
+            format!("a {OPEN} has no }} after it: write {OPEN}NAME}} for an environment variable, {OPEN}file:PATH}} for a file's text, or ${OPEN} for the characters {OPEN} themselves")
         })?;
         let inside = &rest[at + OPEN.len()..at + close];
         out.push_str(&match inside.strip_prefix("file:") {
@@ -114,7 +114,7 @@ fn expand_text(
 fn variable(name: &str, sources: &Sources) -> Result<String, String> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err(format!(
-            "{OPEN}{name}}} is not the name of a variable: write {OPEN}NAME}}, with letters, digits and underscores"
+            "{OPEN}{name}}} is not a variable name: write {OPEN}NAME}}, with letters, digits and underscores"
         ));
     }
     (sources.variable)(name).ok_or_else(|| format!("the environment has no variable {name}: set it where ipv6ddns is started, or write the value here"))
@@ -123,7 +123,7 @@ fn variable(name: &str, sources: &Sources) -> Result<String, String> {
 fn read(path: &str, sources: &Sources, files: &mut Vec<PathBuf>) -> Result<String, String> {
     if path.is_empty() {
         return Err(format!(
-            "{OPEN}file:}} names no file: write {OPEN}file:PATH}}"
+            "{OPEN}file:}} has no path: write {OPEN}file:PATH}}"
         ));
     }
     let full = sources.folder.join(path);
@@ -247,9 +247,7 @@ mod tests {
         assert_eq!(value[1], "a-abs");
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(
-            problems[0]
-                .to_string()
-                .contains("is not the name of a variable"),
+            problems[0].to_string().contains("is not a variable name"),
             "{problems:?}"
         );
     }
@@ -274,7 +272,7 @@ mod tests {
         );
         assert!(problems[2].contains("has no } after it"), "{}", problems[2]);
         assert!(
-            problems[3].contains("is not the name of a variable"),
+            problems[3].contains("is not a variable name"),
             "{}",
             problems[3]
         );

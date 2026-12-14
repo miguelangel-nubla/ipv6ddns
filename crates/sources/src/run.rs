@@ -106,9 +106,9 @@ pub async fn run(
         now.asked += 1;
         match (&outcome.error, &failing) {
             (Some(error), was) if was.as_ref() != Some(error) => {
-                warn!(source = %name, "source {name}: {error}: it keeps what it told before of what this run could not tell, and it is asked again every {} seconds", every.as_secs());
+                warn!(source = %name, "source {name}: {error}: it keeps its earlier addresses for what this run couldn't get, and is asked again every {} seconds", every.as_secs());
             }
-            (None, Some(_)) => info!(source = %name, "source {name}: it answers again"),
+            (None, Some(_)) => info!(source = %name, "source {name}: it works again"),
             _ => {}
         }
         now.failed += u64::from(outcome.error.is_some());
@@ -217,8 +217,14 @@ mod tests {
         let source = Fake(VecDeque::from([
             told(&["203.0.113.5", "2001:db8::1"], None),
             Outcome::failed("no answer"),
-            told(&["2001:db8::2"], Some("no service told the IPv4 address")),
-            told(&["203.0.113.6"], Some("no service told the IPv6 address")),
+            told(
+                &["2001:db8::2"],
+                Some("no service returned the IPv4 address"),
+            ),
+            told(
+                &["203.0.113.6"],
+                Some("no service returned the IPv6 address"),
+            ),
             told(&["203.0.113.7"], None),
         ]));
         let (tx, mut status) = watch::channel(Status::default());

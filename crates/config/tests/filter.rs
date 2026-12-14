@@ -526,9 +526,9 @@ fn a_filter_says_what_is_wrong_in_its_own_words() {
             .unwrap_err()
             .to_string()
     };
-    assert!(read("address:\n  family: [5]").contains("5 is no family of addresses: write 4 or 6"));
+    assert!(read("address:\n  family: [5]").contains("5 is not an address family: write 4 or 6"));
     assert!(read("address:\n  mask: ['::1']").contains("is not an address and a mask"));
-    assert!(read("address:\n  mask: ['::1/255.0.0.0']").contains("of one family"));
+    assert!(read("address:\n  mask: ['::1/255.0.0.0']").contains("in the same family"));
     assert!(read("mac: [zz]").contains("is not a MAC address"));
     for kind in [
         "esphomelib",
@@ -540,17 +540,17 @@ fn a_filter_says_what_is_wrong_in_its_own_words() {
     ] {
         assert!(
             read(&format!("service: {kind}")).contains(&format!(
-                "{kind:?} is not a type of service: write it as DNS-SD names it"
+                "{kind:?} is not a service type: write it as DNS-SD does"
             )),
             "{kind}"
         );
     }
-    assert!(read("service:\n  - _ipp._tcp\n  - ipp").contains("\"ipp\" is not a type of service"));
+    assert!(read("service:\n  - _ipp._tcp\n  - ipp").contains("\"ipp\" is not a service type"));
     assert!(read("service: []").contains("a service filter has no type"));
     assert!(read("service:\n  instance: tv").contains("missing field `type`"));
     assert!(
         read("service:\n  type: _ipp._tcp\n  instance: ''")
-            .contains("is no pattern of an instance's name")
+            .contains("is not an instance name pattern")
     );
     assert!(read("service:\n  type: _ipp._tcp\n  name: tv").contains("unknown field `name`"));
     assert!(read("ip:\n  type: [global]").contains("unknown field `ip`"));
@@ -731,7 +731,7 @@ fn a_filter_says_why_it_leaves_each_address_it_leaves_and_of_none_it_takes() {
     );
     assert_eq!(
         of("service: _airplay._tcp", nas),
-        "it offers no service of service"
+        "it offers none of the services in service"
     );
     assert_eq!(
         of("address:\n  family: [4]", nas),
@@ -755,7 +755,7 @@ fn a_filter_says_why_it_leaves_each_address_it_leaves_and_of_none_it_takes() {
     );
     assert_eq!(
         of("address:\n  mask: ['::5/::ffff']", nas),
-        "its bits are not those of mask ::5/::ffff"
+        "it doesn't match mask ::5/::ffff"
     );
     assert_eq!(
         of(

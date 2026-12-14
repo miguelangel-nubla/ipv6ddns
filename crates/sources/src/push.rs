@@ -172,7 +172,7 @@ impl Push {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(format!(
-                    "the file of what its router sent, {}, can't be read: {error}",
+                    "the file of the addresses its router sent, {}, can't be read: {error}",
                     file.display()
                 ));
             }
@@ -183,11 +183,11 @@ impl Push {
                 if serde_json::from_str::<serde_json::Value>(&text)
                     .is_ok_and(|kept| kept["addresses"].is_array()) =>
             {
-                warn!(source = %name, "source {name}: the file of what its router sent, {}, is of ipv6ddns 0.31, and is passed over: the router's next update fills it again", file.display());
+                warn!(source = %name, "source {name}: the file of the addresses its router sent, {}, is from ipv6ddns 0.31 and is ignored: the router's next update fills it again", file.display());
             }
             Ok(text) => {
                 let kept: Kept = serde_json::from_str(&text)
-                    .map_err(|error| format!("the file of what its router sent, {}, is not as ipv6ddns writes it: {error}. Remove it, and the router's next update fills it again", file.display()))?;
+                    .map_err(|error| format!("the file of the addresses its router sent, {}, is not in the format ipv6ddns writes: {error}. Remove it, and the router's next update fills it again", file.display()))?;
                 let (now, wall) = (Instant::now(), seconds_now());
                 // What is left of a lifetime, for something sent that long ago: none if it is over.
                 let until = |at: u64| match lifetime {
@@ -263,7 +263,7 @@ impl Push {
             .map_err(std::io::Error::other)
             .and_then(|text| write_whole(&self.file, &text));
         if let Err(error) = written {
-            warn!(source = %self.name, "source {}: what its router sent can't be kept in {}: {error}. A restart loses it until the router sends it again: is state_dir a folder ipv6ddns can write?", self.name, self.file.display());
+            warn!(source = %self.name, "source {}: the addresses its router sent can't be saved in {}: {error}. A restart loses them until the router sends them again: is state_dir a folder ipv6ddns can write?", self.name, self.file.display());
         }
     }
 
@@ -384,7 +384,7 @@ impl Push {
         let (lifetime, lapses, last) = (self.lifetime?, sent.lapses?, sent.last?);
         (now >= lapses).then(|| {
             format!(
-                "nothing was sent within its lifetime, {}: the last update was {} ago. Is what sends it still running?",
+                "nothing was sent within its lifetime, {}: the last update was {} ago. Is the sender still running?",
                 written(lifetime),
                 written(Duration::from_secs(seconds_now().saturating_sub(last)))
             )
@@ -419,10 +419,10 @@ impl Push {
                 .is_some_and(|(_, until)| until.is_some_and(|until| until <= now))
             {
                 sent.prefix = None;
-                info!(source = %self.name, "source {}: the prefix its router sent expired: the filters that take it let every address pass until it is sent again", self.name);
+                info!(source = %self.name, "source {}: the prefix its router sent expired: filters that use it let every address through until it is sent again", self.name);
             }
             if !gone.is_empty() {
-                warn!(source = %self.name, "source {}: {} expired, as it was not sent again within the lifetime", self.name, gone.join(", "));
+                warn!(source = %self.name, "source {}: {} expired, as it wasn't sent again within the lifetime", self.name, gone.join(", "));
             }
             let failed = self.status.borrow().error.is_some();
             self.publish(&sent, now);
@@ -658,7 +658,7 @@ mod tests {
             .err()
             .unwrap();
         assert!(
-            error.contains("is not as ipv6ddns writes it") && error.contains("Remove it"),
+            error.contains("is not in the format ipv6ddns writes") && error.contains("Remove it"),
             "{error}"
         );
         let _ = std::fs::remove_dir_all(&folder);

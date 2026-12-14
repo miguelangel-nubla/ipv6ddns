@@ -103,7 +103,7 @@ impl Grant {
                 let found = resolved
                     .get_or_try_init(|| async {
                         let origin = provider.zone().await.map_err(|error| {
-                            format!("the zone {zone} did not tell its name: {error}")
+                            format!("the zone {zone} didn't report its name: {error}")
                         })?;
                         let mut names = Vec::new();
                         for name in spelled {
@@ -309,7 +309,7 @@ impl Written {
                 }
             } else {
                 return Err(format!(
-                    "{}: {name} is no challenge's name. Remove it, and the TXT records of _acme-challenge its client left at the zone",
+                    "{}: {name} isn't a challenge name. Remove the file, and the _acme-challenge TXT records its client left in the zone",
                     self.file.display()
                 ));
             }
@@ -342,7 +342,7 @@ impl Written {
         };
         if let Err(error) = done {
             warn!(
-                "the challenges can't be kept in {}: {error}. After a restart, one a client leaves stays at the zone. Is state_dir a folder ipv6ddns can write?",
+                "can't save the challenges in {}: {error}. After a restart, any a client leaves behind stay in the zone. Is state_dir a folder ipv6ddns can write?",
                 self.file.display()
             );
         }
@@ -466,7 +466,7 @@ impl Written {
                         if values.is_empty() {
                             added.remove(&name);
                         }
-                        info!(key = %key, "key {key}: the challenge of {name}, which its client left, is removed, an hour after it was written");
+                        info!(key = %key, "key {key}: removed the challenge for {name} that its client left behind, an hour after it was written");
                     }
                     Err(error) => {
                         for value in &due {
@@ -476,7 +476,7 @@ impl Written {
                             );
                         }
                         drop(added);
-                        warn!(key = %key, "key {key}: the challenge of {name}, which its client left, could not be removed: {error}. It is tried again in a minute");
+                        warn!(key = %key, "key {key}: can't remove the challenge for {name} that its client left behind: {error}. Retrying in a minute");
                     }
                 }
             }
@@ -504,7 +504,7 @@ fn read_written(file: &Path) -> Result<WrittenFile, String> {
     };
     serde_json::from_str(&text).map_err(|error| {
         format!(
-            "{} is not the challenges as ipv6ddns writes them: {error}. Remove it, and the TXT records of _acme-challenge its client left at the zone",
+            "{} isn't a challenge file written by ipv6ddns: {error}. Remove it, and the _acme-challenge TXT records its client left in the zone",
             file.display()
         )
     })
@@ -580,7 +580,7 @@ pub async fn remove_unused(
                     };
                     let Some(provider) = zones.get(&read.zone) else {
                         warn!(
-                            "{}: no permission uses it, and its zone {} is not in zones any more: the TXT records of {full} it lists stay there, {}",
+                            "{}: no permission uses it, and its zone {} is no longer in zones: the TXT records of {full} it lists stay there, {}",
                             file.display(),
                             read.zone,
                             values.into_iter().collect::<Vec<_>>().join(", ")
@@ -592,7 +592,7 @@ pub async fn remove_unused(
                             .await
                     {
                         warn!(
-                            "{}: no permission uses it, and the TXT records of {full} it lists could not be removed from the zone {}: {error}. It is tried again at the next start",
+                            "{}: no permission uses it, but the TXT records of {full} it lists can't be removed from the zone {}: {error}. Retrying at the next start",
                             file.display(),
                             read.zone
                         );
@@ -602,13 +602,13 @@ pub async fn remove_unused(
             }
             // A file in another format, as an older version wrote it: what it lists is unknown.
             Err(_) => info!(
-                "{}: no permission uses it, and it is removed",
+                "{}: no permission uses it, so it is removed",
                 file.display()
             ),
         }
         if removed && let Err(error) = std::fs::remove_file(&file) {
             warn!(
-                "{} can't be removed: {error}. Is state_dir a folder ipv6ddns can write?",
+                "can't remove {}: {error}. Is state_dir a folder ipv6ddns can write?",
                 file.display()
             );
         }
@@ -881,7 +881,7 @@ fn load_names(file: &Path, origin: &Name) -> Result<Names, String> {
     };
     let wrong = |what: &str| {
         format!(
-            "{}: {what} is not what ipv6ddns writes there. Remove the file: the DHCP server's names come again as it sends them",
+            "{}: {what} isn't what ipv6ddns writes there. Remove the file: the DHCP server's names come back as it sends them again",
             file.display()
         )
     };
@@ -944,7 +944,7 @@ fn save_names(file: &Path, names: &Names) -> Result<(), String> {
     // Synced before renaming: a power cut can't leave it empty, which would stop the start.
     crate::acme::write_whole(file, &text).map_err(|error| {
         format!(
-            "the names can't be kept in {}: {error}. Is state_dir a folder ipv6ddns can write?",
+            "can't save the names in {}: {error}. Is state_dir a folder ipv6ddns can write?",
             file.display()
         )
     })
@@ -1085,7 +1085,7 @@ impl Held {
             drop(names);
             for name in due {
                 untell_name(&reports, &reporter, &name).await;
-                info!(key = %key, "key {key}: the name {name} is removed: its DHCP server did not send it again within its lease, three times its TTL, nor delete it");
+                info!(key = %key, "key {key}: removed the name {name}: its DHCP server neither renewed nor deleted it within its lease, three times its TTL");
             }
         }
     }
@@ -1118,7 +1118,7 @@ impl Updates {
         // Before any key is looked up: a signature over HTTPS or QUIC is never trusted.
         if message.signature.is_some() && !signable {
             if first_told(client, Refusal::NotSignable) {
-                warn!(%client, "an update, or a signed query, came over HTTPS or QUIC, where signatures are not checked: it is refused, and others of this client are refused without a word. Send it over plain DNS, or DNS over TLS");
+                warn!(%client, "refused an update or signed query over HTTPS or QUIC, where signatures aren't checked; further ones from this client are refused silently. Send it over plain DNS or DNS over TLS");
             }
             return unsigned(ResponseCode::Refused);
         }
@@ -1126,14 +1126,14 @@ impl Updates {
         let (at, mac) = match resolver::update::signed(bytes, message, &self.keys(), now) {
             Signed::No if update => {
                 if first_told(client, Refusal::Unsigned) {
-                    warn!(%client, "an update that is not signed is refused, and others of this client without a word: a client signs with a key of updates.keys");
+                    warn!(%client, "refused an unsigned update; further ones from this client are refused silently. A client must sign with a key from updates.keys");
                 }
                 return unsigned(ResponseCode::Refused);
             }
             Signed::No => return Handled::No,
             Signed::Refused(reply) => {
                 if first_told(client, Refusal::BadSignature) {
-                    warn!(%client, "a message signed with a key that is not known, a wrong signature, or a clock more than five minutes apart is refused, and others of this client without a word");
+                    warn!(%client, "refused a message with an unknown key, a wrong signature, or a clock more than five minutes off; further ones from this client are refused silently");
                 }
                 return Handled::Reply(reply);
             }
@@ -1159,7 +1159,7 @@ impl Updates {
             None => of_resolver,
         };
         if !allowed {
-            return refuse(format!("{client} is not where the key may be used from"));
+            return refuse(format!("{client} isn't allowed to use the key"));
         }
         if !update {
             return match self.about(key, message).await {
@@ -1171,7 +1171,7 @@ impl Updates {
             Ok(read) => read,
             Err(code) => {
                 key.refused.fetch_add(1, Ordering::Relaxed);
-                warn!(key = %key.name, %client, "key {}: an update that RFC 2136 doesn't allow, or of a name outside its zone: {code}", key.name);
+                warn!(key = %key.name, %client, "key {}: an update RFC 2136 doesn't allow, or for a name outside its zone: {code}", key.name);
                 return signed(&resolver::update::replied(message, code));
             }
         };
@@ -1201,7 +1201,7 @@ impl Updates {
         }
         let Some((grant, held)) = granted else {
             return refuse(format!(
-                "an update of the zone {} has a record that is of none of its permissions",
+                "an update of the zone {} has a record none of its permissions allow",
                 read.zone
             ));
         };
@@ -1229,7 +1229,7 @@ impl Updates {
                 return signed(&resolver::update::replied(message, code));
             }
             Err(Failed::Write(error)) => {
-                warn!(key = %key.name, %client, "key {}: an update could not be written, and changed nothing: {error}", key.name);
+                warn!(key = %key.name, %client, "key {}: an update failed to write, and changed nothing: {error}", key.name);
                 return signed(&resolver::update::replied(message, ResponseCode::ServFail));
             }
         };
@@ -1293,7 +1293,7 @@ impl Updates {
                         match texts_at(provider.as_ref(), &full, &written.values(&asked)).await {
                             Ok((values, _)) => records_of(&asked, &values),
                             Err(error) => {
-                                warn!(key = %key.name, "key {}: the TXT records of {full} can't be read: {error}", key.name);
+                                warn!(key = %key.name, "key {}: can't read the TXT records of {full}: {error}", key.name);
                                 return Some(resolver::update::replied(
                                     message,
                                     ResponseCode::ServFail,
@@ -1376,7 +1376,7 @@ async fn change_challenges(
             continue;
         }
         let full = fqdn(&name)
-            .ok_or_else(|| Failed::Write(format!("{name} is no name a provider takes")))?;
+            .ok_or_else(|| Failed::Write(format!("{name} isn't a name a provider accepts")))?;
         let (values, was_read) = texts_at(provider, &full, &written.values(&name))
             .await
             .map_err(|error| Failed::Write(format!("the challenge of {full}: {error}")))?;
@@ -1424,7 +1424,7 @@ async fn change_challenges(
                 let (full, was, _) = &had[name];
                 if let Err(error) = provider.set(full, &Values::Text(was.clone())).await {
                     warn!(
-                        "the challenge of {full} could not be put back as it was before an update that failed: {error}. Its client is told the update failed, and removes it, or sends it again"
+                        "can't restore the challenge for {full} after a failed update: {error}. Its client is told the update failed, and removes it or sends it again"
                     );
                 }
             }
@@ -2236,7 +2236,11 @@ mod tests {
             assert_eq!(send(&updates, &unsigned, client, true).await, "Refused []");
         }
         let log = String::from_utf8(writer.0.lock().unwrap().clone()).unwrap();
-        assert_eq!(log.matches("not signed is refused").count(), 2, "{log}");
+        assert_eq!(
+            log.matches("refused an unsigned update").count(),
+            2,
+            "{log}"
+        );
     }
 
     #[cfg(unix)]
@@ -2263,7 +2267,7 @@ mod tests {
             .err()
             .unwrap();
         assert!(
-            error.contains("www.example.com. is no challenge's name. Remove it"),
+            error.contains("www.example.com. isn't a challenge name. Remove the file"),
             "{error}"
         );
         std::fs::write(&file, "not json").unwrap();
@@ -2272,7 +2276,7 @@ mod tests {
             .err()
             .unwrap();
         assert!(
-            error.contains("is not the challenges as ipv6ddns writes them"),
+            error.contains("isn't a challenge file written by ipv6ddns"),
             "{error}"
         );
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
@@ -3196,7 +3200,7 @@ mod tests {
             panic!("a record of printer was read as laptop's");
         };
         assert!(
-            error.contains("is not what ipv6ddns writes there. Remove the file"),
+            error.contains("isn't what ipv6ddns writes there. Remove the file"),
             "{error}"
         );
         let _ = std::fs::remove_dir_all(&folder);

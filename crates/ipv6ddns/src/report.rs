@@ -249,7 +249,7 @@ pub(crate) fn zone_warning(key: &str, warning: &crate::reconcile::Warning) -> Li
         Warning::TheZone { name } => line
             .text("a template gives a host the name ")
             .part(Role::Zone, name.to_string())
-            .text(", which is the zone itself: the host is left out of it, and the zone's own records stay as they are. Only a name written in a task as it is can be the zone"),
+            .text(", which is the zone itself: the host is left out, and the zone's own records stay as they are. Only a fixed name in a task can be the zone itself"),
         Warning::Written { name } => line
             .part(Role::Host, name.to_string())
             .text(Warning::WRITTEN),

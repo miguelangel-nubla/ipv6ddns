@@ -52,7 +52,7 @@ impl Gandi {
         let ttl = settings.ttl.map_or(DEFAULT_TTL, |span| span.0.as_secs());
         if ttl < LEAST_TTL {
             return Err(format!(
-                "ttl: {ttl}s is a TTL Gandi refuses: write five minutes at the least, as ttl: 5m"
+                "ttl: {ttl}s is a TTL Gandi doesn't accept: write at least five minutes, such as ttl: 5m"
             ));
         }
         Ok(Self {
@@ -100,9 +100,9 @@ impl Gandi {
         };
         let hint = match answer.status.as_u16() {
             401 | 403 => {
-                ". The token is refused: it must be one that can manage the domain's technical configuration"
+                ". The token was refused: it needs permission to manage the domain's technical configuration"
             }
-            404 => ". The domain is not at Gandi's LiveDNS, or not the token's",
+            404 => ". The domain is not on Gandi's LiveDNS, or not in the token's account",
             _ => "",
         };
         Err(answer.refused(&format!("{said}{hint}")))
@@ -137,7 +137,7 @@ impl Provider for Gandi {
             let mut has = BTreeSet::new();
             for value in current.iter().flat_map(|set| &set.rrset_values) {
                 has.insert(canonical(kind, value).ok_or_else(|| {
-                    Error::new(format!("{name} has a record of the type {kind} that is {value:?}, which is not of its type"))
+                    Error::new(format!("{name} has a {kind} record whose value, {value:?}, isn't valid for its type"))
                 })?);
             }
             let writing =
@@ -357,7 +357,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            "reading the A records of nas.example.org: HTTP 404: Not Found: Unknown domain. The domain is not at Gandi's LiveDNS, or not the token's"
+            "reading the A records of nas.example.org: HTTP 404: Not Found: Unknown domain. The domain is not on Gandi's LiveDNS, or not in the token's account"
         );
         let name: Fqdn = "nas.example.com".parse().unwrap();
         let error = provider(&fake, "leaked-token", "example.com")
@@ -367,7 +367,7 @@ mod tests {
             .to_string();
         assert!(
             error.contains("HTTP 401")
-                && error.contains("The token is refused")
+                && error.contains("The token was refused")
                 && !error.contains("leaked-token"),
             "{error}"
         );
@@ -381,7 +381,7 @@ mod tests {
         let error = Gandi::new(settings, Http::new().unwrap()).err().unwrap();
         assert_eq!(
             error,
-            "ttl: 60s is a TTL Gandi refuses: write five minutes at the least, as ttl: 5m"
+            "ttl: 60s is a TTL Gandi doesn't accept: write at least five minutes, such as ttl: 5m"
         );
     }
 }

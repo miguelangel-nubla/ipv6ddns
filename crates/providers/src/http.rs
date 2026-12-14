@@ -38,7 +38,7 @@ impl Http {
             .tls_backend_preconfigured(routers::tls::for_http())
             .build()
             .map(Self)
-            .map_err(|error| format!("the HTTP client can't be made: {error}"))
+            .map_err(|error| format!("the HTTP client can't be created: {error}"))
     }
 
     /// The client for a self-hosted server at `url`: this one, or one that accepts only the
@@ -58,7 +58,7 @@ impl Http {
         let pinned = routers::tls::fingerprint(fingerprint)
             .map_err(|error| format!("tls_fingerprint: {error}"))?;
         if parsed.scheme() != "https" {
-            return Err("tls_fingerprint: it is of a certificate, and the URL is not https: write the URL with https, or the password is sent as it is".to_string());
+            return Err("tls_fingerprint: it checks a certificate, but the URL isn't https: use https, or the password is sent unencrypted".to_string());
         }
         let config = routers::tls::client(Some(pinned))?;
         Client::builder()
@@ -70,7 +70,7 @@ impl Http {
             .tls_backend_preconfigured((*config).clone())
             .build()
             .map(Self)
-            .map_err(|error| format!("the HTTP client can't be made: {error}"))
+            .map_err(|error| format!("the HTTP client can't be created: {error}"))
     }
 
     pub fn client(&self) -> &Client {
@@ -91,7 +91,7 @@ impl Answer {
     pub fn json<T: DeserializeOwned>(&self, api: &str) -> Result<T, Error> {
         serde_json::from_slice(&self.body).map_err(|error| {
             Error::new(format!(
-                "HTTP {}: not an answer of {api}: {error}",
+                "HTTP {}: not an answer from {api}: {error}",
                 self.status
             ))
         })
