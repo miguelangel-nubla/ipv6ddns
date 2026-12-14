@@ -8,6 +8,7 @@ use tokio::time::{Instant, sleep_until};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+use crate::guard::{Guard, Guarded, Guarding};
 use crate::model::{Config, Event, Holder, Notice, Request, Snapshot};
 use crate::table::Table;
 
@@ -70,35 +71,72 @@ impl Hosts {
     }
 }
 
+/// What the table's task gives: where to tell it events, where to read the hosts, what it asks
+/// of the discovery, what its guard has, and the task.
+pub(crate) type Started = (
+    Reports,
+    Hosts,
+    mpsc::Receiver<Request>,
+    watch::Receiver<Arc<Guarded>>,
+    JoinHandle<()>,
+);
+
 /// Starts the task that owns the table, until `stop` is cancelled. It returns where to tell it
 /// events, where to read the hosts, what it asks of the discovery, and the task.
 pub fn start(
     config: Config,
     stop: CancellationToken,
 ) -> (Reports, Hosts, mpsc::Receiver<Request>, JoinHandle<()>) {
+    let (reports, hosts, requests, _, task) = start_guarded(config, Guarding::default(), stop);
+    (reports, hosts, requests, task)
+}
+
+/// Starts the task that owns the table, and its guard, until `stop` is cancelled.
+pub(crate) fn start_guarded(
+    config: Config,
+    guarding: Guarding,
+    stop: CancellationToken,
+) -> Started {
     let (events_tx, events_rx) = mpsc::channel(EVENTS);
     let (requests_tx, requests_rx) = mpsc::channel(REQUESTS);
     let (snapshots_tx, snapshots_rx) = watch::channel(Arc::new(Snapshot::default()));
+    let guard = Guard::new(guarding, std::time::Instant::now());
+    let (guarded_tx, guarded_rx) =
+        watch::channel(Arc::new(guard.guarded(std::time::Instant::now())));
     let task = tokio::spawn(own(
         Table::new(config),
+        guard,
         events_rx,
         requests_tx,
-        snapshots_tx,
+        (snapshots_tx, guarded_tx),
         stop,
     ));
-    (Reports(events_tx), Hosts(snapshots_rx), requests_rx, task)
+    (
+        Reports(events_tx),
+        Hosts(snapshots_rx),
+        requests_rx,
+        guarded_rx,
+        task,
+    )
 }
 
 async fn own(
     mut table: Table,
+    mut guard: Guard,
     mut events: mpsc::Receiver<Event>,
     requests: mpsc::Sender<Request>,
-    snapshots: watch::Sender<Arc<Snapshot>>,
+    (snapshots, guarded): (watch::Sender<Arc<Snapshot>>, watch::Sender<Arc<Guarded>>),
     stop: CancellationToken,
 ) {
     let mut batch = Vec::with_capacity(EVENTS);
     loop {
-        let deadline = table.next_deadline();
+        let deadline = [
+            table.next_deadline(),
+            guard.next_deadline().map(Instant::from_std),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         // Not biased: a deadline that is due is taken at random against a batch of events, so a
         // flood of them can't keep the expiry from running.
         let mut effects = tokio::select! {
@@ -111,14 +149,28 @@ async fn own(
                 let now = Instant::now();
                 let mut effects = crate::Effects::default();
                 for event in batch.drain(..) {
+                    // The guard sees each as it came, before the table makes anything of it.
+                    match &event {
+                        Event::DhcpServer(heard) => guard.server(heard, now.into_std()),
+                        event => guard.event(event, now.into_std()),
+                    }
                     effects.merge(table.apply(event, now));
                 }
                 effects
             }
-            () = wait(deadline) => table.expire(Instant::now()),
+            () = wait(deadline) => {
+                let now = Instant::now();
+                guard.expire(now.into_std());
+                table.expire(now)
+            }
         };
+        let now = Instant::now();
         for notice in effects.notices.drain(..) {
+            guard.notice(&notice, now.into_std());
             log(&notice);
+        }
+        if guard.take_changed(now.into_std()) {
+            guarded.send_replace(Arc::new(guard.guarded(now.into_std())));
         }
         for request in effects.requests.drain(..) {
             // Nothing takes them any more once the discovery stopped.

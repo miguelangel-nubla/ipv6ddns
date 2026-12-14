@@ -20,6 +20,7 @@ The configuration file is YAML. Every text takes `${NAME}`, an environment varia
 | [`tasks`](#tasks) | by name | Which hosts' addresses go to which names: by a name of your choice. A task without hosts takes those of its sources alone. |
 | [`web`](#web) | object | The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources. |
 | [`homeassistant`](#homeassistant) | object | Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems. |
+| [`alerts`](#alerts) | object | The guard of the network, which the discovery runs: alarms of a rogue router advertisement, a rogue DHCP server, an address answered for from a MAC that isn't its own, as ARP and NDP spoofing do, and two hosts that claim one address. What it allows, and where its alarms are sent besides the log, the report and Home Assistant. |
 | `state_dir` | string | The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as: it must be private, of mode 700, or empty, and hold no file root reads at the start, as the configuration. |
 
 ## log
@@ -488,3 +489,18 @@ Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows eac
 | `key` | secret | The key the connection is encrypted with: 32 bytes in base64, as `openssl rand -base64 32` makes them. Home Assistant asks for it when it adds the device. |
 | `key_provisioning` | boolean | In place of `key`: Home Assistant gives the device its key when it adds it, and it is kept in `state_dir`. |
 | `announce` | boolean | Whether the device is announced by mDNS, for Home Assistant to find it by itself. Default: true. |
+
+## alerts
+
+`alerts`
+
+The guard of the network, which the discovery runs: alarms of a rogue router advertisement, a rogue DHCP server, an address answered for from a MAC that isn't its own, as ARP and NDP spoofing do, and two hosts that claim one address. What it allows, and where its alarms are sent besides the log, the report and Home Assistant.
+
+| Key | Takes | |
+|---|---|---|
+| `enabled` | boolean | Whether the guard runs. On by default, wherever the discovery runs. |
+| `notify` | list of secret | Where each alarm is sent, as it begins and as it ends, besides the log, the report, `/status.json`, the metrics and Home Assistant's device. Each a URL: `apprise://` or `apprises://`, of an Apprise API server, which sends it on to any of its services, as `apprises://apprise.example.com/KEY?tags=security`; or `https://` and `http://`, where it is posted as JSON. |
+| `routers` | list of string | The routers that may advertise themselves, each a MAC or the address they advertise from, as `fe80::1`. Without them, those heard in the guard's first 10 minutes, which it asks for at once. |
+| `dhcp_servers` | list of string | The DHCP servers that may answer, each a MAC or the server's address, as `192.168.1.1`. Without them, those heard in the guard's first 10 minutes. |
+| `protected` | list of string | The addresses no other MAC may answer for, besides each router's: each an address, and the MACs that may have it after it, as `192.168.1.1 00:00:5e:00:01:01`. Without MACs, the first it is seen at. A VRRP group's virtual MACs may have any of them. |
+| `quiet` | duration | How long an alarm lasts without another of it. Default: 1h. |

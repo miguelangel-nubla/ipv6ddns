@@ -7,6 +7,7 @@
 pub mod advertise;
 pub mod arp;
 mod discover;
+pub mod guard;
 mod hostname;
 pub mod links;
 pub mod listen;

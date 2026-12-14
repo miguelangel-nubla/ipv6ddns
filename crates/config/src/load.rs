@@ -110,6 +110,10 @@ pub(crate) const TOP: &[(&str, &str)] = &[
         "Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems.",
     ),
     (
+        "alerts",
+        "The guard of the network, which the discovery runs: alarms of a rogue router advertisement, a rogue DHCP server, an address answered for from a MAC that isn't its own, as ARP and NDP spoofing do, and two hosts that claim one address. What it allows, and where its alarms are sent besides the log, the report and Home Assistant.",
+    ),
+    (
         "state_dir",
         "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as: it must be private, of mode 700, or empty, and hold no file root reads at the start, as the configuration.",
     ),
@@ -363,6 +367,10 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
     }
     let solicit = discovery.solicit.ipv6;
     let mut discovery = discovery.settings(&mut problems);
+    let alerts_section: crate::alerts::AlertsSection =
+        section(&mut top, "alerts", &mut problems).unwrap_or_default();
+    let (guarding, alerts) = alerts_section.read(&mut problems);
+    discovery.guard = guarding;
     if solicit {
         let mut macs: Vec<discovery::Mac> = tasks
             .values()
@@ -396,6 +404,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         sources: given,
         web,
         homeassistant: device,
+        alerts,
         state_dir,
         state_dir_written,
         files_read,
