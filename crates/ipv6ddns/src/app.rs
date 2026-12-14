@@ -220,9 +220,31 @@ pub async fn run_with(
     .flatten()
     .max()
     .unwrap_or(Duration::from_secs(3600));
-    for ((name, zone), provider) in config.zones.iter().zip(providers) {
-        let (status_tx, status_rx) = watch::channel(Arc::new(ZoneStatus::default()));
+    // Each zone's state first: a zone that removes orphans asks the others whether they have
+    // the name now.
+    let statuses: Vec<_> = config
+        .zones
+        .keys()
+        .map(|name| {
+            (
+                name.clone(),
+                watch::channel(Arc::new(ZoneStatus::default())),
+            )
+        })
+        .collect();
+    let all: Vec<(String, watch::Receiver<Arc<ZoneStatus>>)> = statuses
+        .iter()
+        .map(|(name, (_, status_rx))| (name.clone(), status_rx.clone()))
+        .collect();
+    for (((name, zone), provider), (_, (status_tx, status_rx))) in
+        config.zones.iter().zip(providers).zip(statuses)
+    {
         zones.insert(name.clone(), (zone.settings.provider(), status_rx));
+        let others = all
+            .iter()
+            .filter(|(other, _)| other != name)
+            .cloned()
+            .collect();
         let zone = Zone {
             key: name.clone(),
             provider,
@@ -235,6 +257,7 @@ pub async fn run_with(
             orphans: zone.remove_orphans.then(|| crate::zone::Orphans {
                 file: crate::zone::published_file(&config.state_dir, name),
                 after: orphans_after,
+                others,
             }),
         };
         tasks.spawn(crate::zone::run(zone, stop.clone()));
