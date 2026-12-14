@@ -1833,3 +1833,111 @@ async fn it_asks_the_dhcp_servers_and_raises_the_alarms_of_a_rogue_router_server
     stop.cancel();
     timeout(SOON, discovery.stopped()).await.expect("it stops");
 }
+
+#[tokio::test]
+async fn a_dhcp_server_of_a_vlan_this_machine_is_not_of_is_no_alarm() {
+    use discovery::guard::{Allowed, Guarding, Kind};
+    use discovery::sys::PacketSocket;
+
+    let lan = Lan::new();
+    let ours = format!("10.81.{}.1", lan.n % 250);
+    let theirs = format!("10.81.{}.2", lan.n % 250);
+    ip(&["addr", "add", &format!("{ours}/24"), "dev", &lan.ours]);
+    lan.peer(&["addr", "add", &format!("{theirs}/24"), "dev", &lan.theirs]);
+    // The other host is of VLAN 100 too, as a router of a port that carries it tagged: its
+    // frames there come to this machine with the tag, and no interface here is of it.
+    let tagged = format!("{}.100", lan.theirs);
+    lan.peer(&[
+        "link",
+        "add",
+        "link",
+        &lan.theirs,
+        "name",
+        &tagged,
+        "type",
+        "vlan",
+        "id",
+        "100",
+    ]);
+    lan.peer(&["link", "set", &tagged, "up"]);
+    let (names, runtime) = (
+        (lan.theirs.clone(), tagged.clone()),
+        tokio::runtime::Handle::current(),
+    );
+    let (socket, untagged_index, tagged_index) = as_the_peer(&lan, move || {
+        let _in = runtime.enter();
+        (
+            PacketSocket::open(0x0800).unwrap(),
+            nix::net::if_::if_nametoindex(names.0.as_str()).unwrap(),
+            nix::net::if_::if_nametoindex(names.1.as_str()).unwrap(),
+        )
+    });
+    // No server is learned: one is allowed, and the other host is not it.
+    let someone_else = Allowed::Mac(Mac::new([0x02, 0, 0, 0, 0xee, 0xee]));
+    let stop = CancellationToken::new();
+    let settings = Settings {
+        ipv4: true,
+        guard: Guarding {
+            dhcp_servers: vec![someone_else],
+            ..Guarding::on()
+        },
+        ..quick(&lan)
+    };
+    let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
+
+    // An OFFER of the other host's, broadcast: its first 236 bytes, the magic cookie, its
+    // message type and its server's identifier.
+    let their_v4: std::net::Ipv4Addr = theirs.parse().unwrap();
+    let mut offer = vec![0u8; 236];
+    offer[0] = 2;
+    offer[1] = 1;
+    offer[2] = 6;
+    offer[16..20].copy_from_slice(&[10, 81, (lan.n % 250) as u8, 50]);
+    offer[28..34].copy_from_slice(&[0x02, 0, 0, 0, 0x99, 0x99]);
+    offer.extend_from_slice(&[99, 130, 83, 99, 53, 1, 2, 54, 4]);
+    offer.extend_from_slice(&their_v4.octets());
+    offer.push(255);
+    let mut packet = Vec::new();
+    etherparse::PacketBuilder::ipv4(their_v4.octets(), [255; 4], 64)
+        .udp(67, 68)
+        .write(&mut packet, &offer)
+        .unwrap();
+    let raised = |discovery: &Discovery| {
+        alarms(&discovery.guarded.borrow())
+            .iter()
+            .any(|(kind, _)| *kind == Kind::RogueDhcp)
+    };
+
+    // Of VLAN 100: heard by no one here.
+    for _ in 0..8 {
+        socket
+            .send(&packet, tagged_index, Mac::new([0xff; 6]))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(
+        !raised(&discovery),
+        "a server of another VLAN: {:#?}",
+        discovery.guarded.borrow().alarms
+    );
+
+    // The same, of the link's own network: an alarm, so the one before was heard and let go.
+    let alarm = timeout(SOON, async {
+        loop {
+            socket
+                .send(&packet, untagged_index, Mac::new([0xff; 6]))
+                .await
+                .unwrap();
+            if raised(&discovery) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await;
+    assert!(alarm.is_ok(), "the server of the link is an alarm");
+    let _ = &mut discovery;
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
