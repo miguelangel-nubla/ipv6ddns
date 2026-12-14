@@ -33,6 +33,7 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Build
         run: |
+          sudo apt-get install -y --no-install-recommends librsvg2-bin   # rsvg-convert, for the icon's PNGs
           uv venv site/.build/venv
           uv pip install --python site/.build/venv/bin/python -r site/requirements.txt
           python3 site/stage.py
