@@ -45,6 +45,8 @@ pub enum Message {
         router: Duration,
         /// The hosts get their addresses over DHCPv6.
         managed: bool,
+        /// The hosts get the rest of their configuration, as their DNS, over DHCPv6.
+        other: bool,
         /// The networks, each once, as it said them last: no more than [`PREFIXES_EACH`].
         prefixes: Vec<Advertised>,
     },
@@ -129,6 +131,7 @@ impl Message {
                     source_mac: link_layer_option(options, true)?,
                     router: Duration::from_secs(u64::from(header.router_lifetime)),
                     managed: header.managed_address_config,
+                    other: header.other_config,
                     prefixes,
                 })
             }
@@ -285,14 +288,26 @@ pub fn dnr_option(dnr: &Dnr, lifetime: Duration) -> Option<Vec<u8>> {
     Some(option)
 }
 
+/// The flags of DHCPv6 of a link's routers, as their advertisements say them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flags {
+    /// M: the hosts get their addresses over DHCPv6.
+    pub managed: bool,
+    /// O: the hosts get the rest of their configuration over DHCPv6.
+    pub other: bool,
+}
+
 /// A router advertisement of `options` alone, from the host of `source_mac`: of a router that
 /// is no default router, with a lifetime of zero, and that says nothing else of the link, no
-/// network, no hop limit, no flag of DHCPv6, which the link's routers say.
-pub fn router_advertisement(options: &[Vec<u8>], source_mac: Mac) -> Vec<u8> {
+/// network, no hop limit. Its flags of DHCPv6 are the link's routers' own: a host takes them of
+/// the last advertisement it heard, as Linux and NetworkManager do, and one with none on a link
+/// of DHCPv6 would stop its client.
+pub fn router_advertisement(options: &[Vec<u8>], source_mac: Mac, flags: Flags) -> Vec<u8> {
     // Its type, its code, the checksum, the hop limit, the flags, the router's lifetime, and
-    // the two times: all zero but the type.
+    // the two times: all zero but the type and the flags.
     let mut packet = vec![0u8; 16];
     packet[0] = ROUTER_ADVERTISEMENT;
+    packet[5] = (u8::from(flags.managed) << 7) | (u8::from(flags.other) << 6);
     for option in options {
         packet.extend_from_slice(option);
     }
@@ -370,7 +385,8 @@ pub(crate) mod tests {
     #[test]
     fn an_advertisement_says_nothing_but_its_options_and_its_mac() {
         let option = vec![OPTION_DNR, 1, 0, 0, 0, 0, 0, 0];
-        let packet = super::router_advertisement(std::slice::from_ref(&option), mac());
+        let packet =
+            super::router_advertisement(std::slice::from_ref(&option), mac(), Flags::default());
         assert_eq!(packet[0], 134);
         // No hop limit, no flag, no router's lifetime, no time.
         assert!(packet[1..16].iter().all(|byte| *byte == 0));
@@ -607,6 +623,7 @@ pub(crate) mod tests {
                 source_mac: Some(Mac::new([2, 0, 0, 0, 0, 9])),
                 router: Duration::from_secs(1800),
                 managed: true,
+                other: false,
                 prefixes: vec![
                     Advertised {
                         network: network("2001:db8:1::"),
@@ -631,6 +648,7 @@ pub(crate) mod tests {
                 source_mac: None,
                 router: Duration::ZERO,
                 managed: false,
+                other: false,
                 prefixes: Vec::new(),
             })
         );

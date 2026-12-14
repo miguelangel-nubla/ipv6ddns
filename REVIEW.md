@@ -519,7 +519,6 @@ What landed between bedab30 and cc38627, reviewed on 2026-12-14: `privilege.rs` 
 
 #### Open questions
 
-- **A start that can't give root up has moved the files of before 0.35 already.** `prepare_state` runs before `give_up`'s checks (`apart`, a state folder that isn't private, the capabilities, group 0), so a start that exits 78 has moved them into `state/` and made them 65532's: going back to 0.34 finds no ACME certificate nor Home Assistant key. Moving those checks into `ready()` would settle it.
 - **An ACME certificate written outside the state folder.** `state_dir.join(certificate)` takes an absolute path or one with `..`, which the user 65532 may not write: the renewal fails at run time. It could be refused at load.
 - **systemd's `StateDirectory=` and `own()`.** With `state_dir: /var/lib/ipv6ddns` (the NixOS module's), systemd makes the folder root's at each start and `own()` makes it the user's again. `tmpfiles.d` in place of `StateDirectory=` would end it. Not checked under systemd.
 - **A protected address an impostor holds without a break.** The Spoofed alarm comes of a move alone: one move and then silence ends it after `quiet`, though the impostor still has it. The `Seen` path could check `owners` as it checks this machine's own addresses.
@@ -529,7 +528,6 @@ What landed between bedab30 and cc38627, reviewed on 2026-12-14: `privilege.rs` 
 - **DNR across IPv6 addresses.** The instances are the listener's, not each address's: `tls://[fd00::53]` with `https://[fd00::54]` tells `h2,dot` at both. Instances by address would settle it.
 - **`announce: true` with an entry on `::`** advertises on every interface the discovery runs on, a router's WAN too, as the docs say.
 - **`/push/<source>` is matched before percent-decoding.** A push source named with a space or `%` can't be reached; its names could be refused.
-- **RAs with M and O clear on a network of DHCPv6.** Some stacks (NetworkManager, the kernel's `if_flags`) take M and O from the last RA heard. A live test on a network with M=1 would settle it.
 - **A Home Assistant source with `remember` writes its file on a worker of tokio.** Small and rare; `spawn_blocking` as the zones and the discovery do.
 - **`discovery.remember` with no address in the file and a clock behind it.** `written` bounds the file's time, from this review on; a file of before it, with names alone, still takes them at their written expiry.
 
@@ -544,6 +542,8 @@ What landed between bedab30 and cc38627, reviewed on 2026-12-14: `privilege.rs` 
 - **A flood of made-up routers ended an alarm that went on.** Past 200 alarms the oldest active went, of any kind, and its end was sent. Now the room is made from the flood's own kind. `a_flood_of_made_up_routers_ends_no_alarm_of_another_kind` (`guard.rs`).
 - **`alerts.quiet` under 10 minutes made a lasting conflict flap.** Now 10 minutes is the least (`QUIET_LEAST`, `config/src/alerts.rs`).
 - **The folders above a new state folder were made 0700, root's.** The user ipv6ddns runs as could not reach it. Now only the state folder is. Comment in `make_folder` (`privilege.rs`).
+- **A start that couldn't give root up had moved the files of before 0.35 already.** `prepare_state` ran before `give_up`'s checks, so a start that exited 78 had moved them into `state/` and made them 65532's: going back to 0.34 found no ACME certificate nor Home Assistant key. Now `ready()` checks the capabilities, the user's groups and where the state folder is (of the nearest folder that is, when it isn't made yet) before anything is done. The check of a state folder that isn't private needs none: the files of before move only into a state folder not made yet. `a_start_that_cant_give_root_up_moves_nothing_of_before` (`tests/live.rs`), `a_folder_not_made_yet_is_where_its_nearest_one_that_is_says` (`privilege.rs`).
+- **The router advertisements of DNR had M and O clear.** Linux takes them of the last RA heard (`ndisc_router_discovery`, "Remember the managed/otherconf flags from most recently received RA message"), and NetworkManager's ndisc as well, so on a network of DHCPv6 ours turned the hosts' DHCPv6 off until the router's next. Now they carry the flags a router of the link said last, a router being one with a lifetime or a network, and the first waits up to 4 seconds for them (`ROUTERS_WAIT`). `what_is_sent_has_the_flags_of_dhcpv6_of_the_links_routers` (`advertise.rs`), `the_flags_of_dhcpv6_are_taken_of_a_router_that_is_one` (`ndp.rs`), and the live `it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks_and_withdraws_it_at_its_stop`.
 - **The move of the files of before 0.35 took `blocklists.txt` or `homeassistant.state.bak`.** Now those two are matched by name. `the_files_of_before_move_into_state_once_and_the_configurations_own_stay` (`privilege.rs`).
 
 #### What a user can notice
@@ -553,6 +553,8 @@ What landed between bedab30 and cc38627, reviewed on 2026-12-14: `privilege.rs` 
 - `alerts.quiet: 5m` is refused: write 10m or more.
 - An `announce` of `tls://192.168.1.2` with `addresses` alone asks for `interfaces` too.
 - A source named `office/wan` is refused.
+- A start without a capability it needs, or with `--user` of root's group, moves nothing of before 0.35.
+- On a network of DHCPv6, the hosts keep it while ipv6ddns announces its resolver.
 
 ## The review of 0.31, the Go (November 2026)
 
