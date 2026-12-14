@@ -33,7 +33,7 @@
   - **They depend on `ca-certificates`**, which ipv6ddns uses to check every HTTPS server.
 - **With [Homebrew](https://brew.sh)**, on macOS: `brew install miguelangel-nubla/tap/ipv6ddns`. It installs the release archive for your processor. See [as a service](#as-a-service).
 - **With [Nix](https://nixos.org)**: the repository is a flake, with the package and a NixOS module. See [on NixOS](#on-nixos).
-- **Docker**: `ghcr.io/miguelangel-nubla/ipv6ddns`, for linux/386, amd64, arm/v6, arm/v7 and arm64. `:latest` and `:v0` follow the latest release, `:v0.32` gets that minor version's patches, and `:v0.32.0` stays on that exact version.
+- **Docker**: `ghcr.io/miguelangel-nubla/ipv6ddns`, for linux/386, amd64, arm/v6, arm/v7 and arm64. `:latest` follows the latest release. To stay on a version, name its tag: `:vX.Y` gets that minor version's patches, and `:vX.Y.Z` stays on that exact version.
 - **From source**, with [Rust](https://rustup.rs): `cargo install --locked --git https://github.com/miguelangel-nubla/ipv6ddns ipv6ddns`. The repository's `rust-toolchain.toml` sets the Rust version it builds with.
 - **On a MikroTik router**, as a container: see [MikroTik](mikrotik.md#running-as-a-container-on-routeros).
 - **In Home Assistant**, as an app: see [its documentation](../homeassistant/addon/DOCS.md).
@@ -148,7 +148,7 @@ Add the flake to your system's flake, and enable the service:
 
 - **Keep secrets out of `settings`.** It is written to the Nix store, which every user can read. Reference a secret as `${NAME}` and put it in `environmentFile`, as above, or use `${file:/run/secrets/name}`. In Nix, write `''${NAME}` so that Nix leaves it alone.
 - **What ipv6ddns [writes](configuration.md#state)** goes to `/var/lib/ipv6ddns`, the service's state directory, which `settings` sets as its `state_dir`. A `configFile` of your own must set `state_dir: /var/lib/ipv6ddns` itself, because the service can't write beside the file.
-- **The flake follows `main`**, which is the latest release. To stay on a version, name its tag: `github:miguelangel-nubla/ipv6ddns/v0.32.0`.
+- **The flake follows `main`**, which is the latest release. To stay on a version, name its tag: `github:miguelangel-nubla/ipv6ddns/vX.Y.Z`.
 - **On a NixOS router** that ipv6ddns reads, `nixosModules.router` creates the plugin's login: see [a NixOS router](nixos.md).
 - **Without NixOS**, `nix run github:miguelangel-nubla/ipv6ddns -- --version` runs the command, and `nix profile install github:miguelangel-nubla/ipv6ddns` installs it.
 
@@ -158,7 +158,7 @@ Add the flake to your system's flake, and enable the service:
 ```yaml
 services:
   ipv6ddns:
-    image: ghcr.io/miguelangel-nubla/ipv6ddns:v0
+    image: ghcr.io/miguelangel-nubla/ipv6ddns:latest
     network_mode: host
     restart: unless-stopped
     command:
