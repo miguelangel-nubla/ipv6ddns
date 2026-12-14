@@ -84,7 +84,7 @@ pub async fn fetch(config: &Config) -> Result<Value, String> {
     if urls.is_empty() {
         return Err("the configuration has no web server to reach the running ipv6ddns at: --explain reads the hosts from /status.json, so add the web: block, with a listener that has an http:// entry".to_string());
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = routers::tls::provider().install_default();
     // Its certificate is for a name and we connect to an address. That is acceptable here: we only
     // read the report and send nothing.
     let client = reqwest::Client::builder()
