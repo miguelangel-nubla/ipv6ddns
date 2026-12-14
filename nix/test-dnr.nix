@@ -106,7 +106,13 @@ pkgs.testers.runNixOSTest {
     client.wait_for_unit("systemd-networkd.service")
     client.wait_until_succeeds("resolvectl dns eth1 | grep -F dns.test", timeout=120)
     print(client.succeed("resolvectl dns eth1; networkctl status eth1"))
-    assert announced()[0]["solicited"] >= 1, announced()
+    # Its answer may wait up to 3 seconds after the advertisement before, and the status
+    # counts it once it is sent.
+    machine.wait_until_succeeds(
+        "curl -fsS http://127.0.0.1:8053/status.json"
+        " | jq -e '.announced[] | select(.interface == \"eth1\" and .solicited >= 1)'",
+        timeout=30,
+    )
 
     # It asks it over TLS, checking the certificate for the name told: there is nothing else.
     client.wait_until_succeeds("resolvectl query probe.test | grep -F 2001:db8::7", timeout=60)

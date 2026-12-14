@@ -353,7 +353,7 @@ Two instances can keep the same name at the same provider. For example, a second
 
 An update makes a name's records exactly the addresses its instance has. It only runs when those addresses change, never just to check. So two instances that find the same addresses end up with the same records. Each writes only what's missing, and then both leave the records alone.
 
-- **An instance that starts** writes the addresses it has found so far, and removes the ones it hasn't found yet. A single instance does the same when it restarts. Finding an address takes seconds if its host is using it, and longer if the host keeps it quiet: see [after a start](discovery.md#after-a-start).
+- **An instance that starts** writes the addresses it has found so far, and removes the ones it hasn't found yet. A single instance does the same when it restarts. Finding an address takes seconds if its host is using it, and longer if the host keeps it quiet: see [after a start](discovery.md#after-a-start). With `discovery.remember`, an instance starts from what it found before it stopped.
 - **A host that leaves** disappears from the name as soon as the first instance drops it, which is after the shorter of the two lifetimes.
 - **Two updates at the same moment** can collide at the provider. The instance that is refused logs the error, tries again after its `retry`, and finds the records already there.
 
@@ -364,6 +364,8 @@ This doesn't work when the instances would give the name different addresses:
 - hosts that only one of the instances reaches.
 
 Nothing merges the two sets of addresses. The records are whatever was written last, and they flip whenever either instance's addresses change. To give one name the addresses of two machines, let a single instance take both, each with its own `mac` filter.
+
+Leave a zone's [`remove_orphans`](hostnames.md#when-a-host-leaves) off in both. An instance that starts removes the names that it alone doesn't have, and the other one, whose addresses didn't change, doesn't write them again.
 
 ## Stopping
 

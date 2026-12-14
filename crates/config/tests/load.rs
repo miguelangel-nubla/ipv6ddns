@@ -804,10 +804,10 @@ tasks:
             "sources.a.type: it is missing: write the source's type, one of static, http, dns, push, homeassistant",
             "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, push, homeassistant",
             "sources.g,h: the name of a push source is the hostname its router sends: it has no comma, no slash, no backslash and no space around it",
-            "sources.c.addresses: there is no such key here: the keys are family, urls, every",
+            "sources.c.addresses: there is no such key here: the keys are family, urls, every, remember",
             "sources.d.family: 5 is no family of addresses: write 4 or 6",
             "sources.e.addresses: \"home\" is not an address: write it as 203.0.113.5 or 2001:db8::1",
-            "sources.f.lifetime: there is no such key here: the keys are family, every",
+            "sources.f.lifetime: there is no such key here: the keys are family, every, remember",
             "sources.k.type: command sources are gone: ipv6ddns runs no program. Make the source type: push, and send what the script prints to its /push/<source>, from cron or a timer, as docs/migration.md says under \"Upgrading to 0.35\"",
             "sources.i.password: it is missing, and no key's permission of addresses names the source: write the password its router sends, or such a permission",
             "tasks.none.hosts: it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:",
@@ -1579,6 +1579,51 @@ zones:
         [
             "resolvers.lan.updates.keys.nas.permissions[0]: _acme-challenge.lan.example.com is what certificates.home.acme may change already: a name is changed by one key alone"
         ]
+    );
+}
+
+#[test]
+fn the_discovery_is_kept_in_the_state_folder_when_it_is_asked() {
+    let kept = load(
+        "discovery:\n  remember: true\nstate_dir: /var/lib/ipv6ddns\n",
+        &sources(),
+    )
+    .unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert_eq!(
+        kept.discovery.remember,
+        Some(absolute("/var/lib/ipv6ddns").join("discovery.json"))
+    );
+    let beside = load("discovery:\n  remember: true\n", &sources())
+        .unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert_eq!(
+        beside.discovery.remember,
+        Some(sources().folder.join("state").join("discovery.json"))
+    );
+    assert_eq!(
+        good().discovery.remember,
+        None,
+        "nothing is written unless asked"
+    );
+}
+
+#[test]
+fn a_zone_removes_orphans_when_it_is_asked_and_a_resolver_s_never() {
+    let config = good();
+    assert!(
+        config.zones.values().all(|zone| !zone.remove_orphans),
+        "off by default"
+    );
+    let text = "zones:\n  home:\n    provider: cloudflare\n    zone: example.com\n    token: t\n    remove_orphans: true\n";
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert!(config.zones["home"].remove_orphans);
+
+    let text = "zones:\n  home:\n    provider: resolver\n    zone: lan.example.com\n    remove_orphans: true\nresolvers:\n  lan:\n    listeners: [lan]\n    upstream: 192.168.1.1\nlisteners:\n  lan:\n    listen: dns://127.0.0.1:5300\n";
+    assert!(
+        problems(text)
+            .iter()
+            .any(|p| p.starts_with("zones.home.remove_orphans: a zone of a resolver has none")),
+        "{:?}",
+        problems(text)
     );
 }
 

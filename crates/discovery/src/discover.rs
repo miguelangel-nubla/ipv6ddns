@@ -36,6 +36,9 @@ pub struct Settings {
     pub announcements: Option<watch::Receiver<Arc<Vec<crate::advertise::Announcement>>>>,
     /// What the guard allows, and whether it runs.
     pub guard: crate::guard::Guarding,
+    /// The file the table is kept in, so that a start finds again what the one before it
+    /// found: none, without it.
+    pub remember: Option<std::path::PathBuf>,
 }
 
 impl Default for Settings {
@@ -50,6 +53,7 @@ impl Default for Settings {
             solicit: Vec::new(),
             announcements: None,
             guard: crate::guard::Guarding::on(),
+            remember: None,
         }
     }
 }
@@ -74,8 +78,12 @@ impl Discovery {
     /// it needs, as a socket it has no permission for.
     pub fn start(settings: Settings, stop: CancellationToken) -> io::Result<Self> {
         let mut tasks = JoinSet::new();
-        let (reports, hosts, requests, guarded, table) =
-            crate::run::start_guarded(settings.table, settings.guard.clone(), stop.clone());
+        let (reports, hosts, requests, guarded, table) = crate::run::start_guarded(
+            settings.table,
+            settings.guard.clone(),
+            settings.remember.clone(),
+            stop.clone(),
+        );
         tasks.spawn(async move {
             let _ = table.await;
         });

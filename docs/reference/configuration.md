@@ -49,6 +49,7 @@ How the hosts of the network are found: on which interfaces, by which protocols,
 | `ipv4` | boolean | Whether this machine looks for the IPv4 hosts itself: asks every address of its networks over ARP, hears ARP, and asks their names over IPv4. Off by default. The IPv4 addresses told otherwise are kept either way: by the system's own neighbor table, a plugin's neighbors and leases, and a DHCP server's updates. |
 | `name_servers` | list of string | The DNS servers asked for the name of an address: each an address, with a port or without, as `192.168.1.1` or `[fd00::1]:5353`. |
 | `solicit` | object | Asking for addresses that no traffic shows. |
+| `remember` | boolean | Whether the hosts found are kept in `discovery.json` of `state_dir`, so that a restart finds them again at once, each for what is left of its lifetime. Off by default: it writes the file every five minutes, and at the stop. |
 
 ### solicit
 
@@ -176,6 +177,7 @@ The network's public address, as a service of the web tells it: asked over each 
 | `family` | list of number | The families asked about, each `4` or `6`: IPv4 alone, without it. |
 | `urls` | list of string | The URLs that answer with the address of whoever asks, as text, tried in turn: three public services, without it. |
 | `every` | duration | How often it is asked. Default: 5m. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ### type: dns
 
@@ -186,6 +188,7 @@ The network's public address, as a public resolver tells it: asked directly, ove
 | `type` | string | **Required:** `dns`. |
 | `family` | list of number | The families asked about, each `4` or `6`: IPv4 alone, without it. |
 | `every` | duration | How often it is asked. Default: 5m. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ### type: push
 
@@ -206,6 +209,7 @@ The addresses in the state of an entity of Home Assistant's, or of its attribute
 | `type` | string | **Required:** `homeassistant`. |
 | `entity` | string | **Required.** The entity, as `sensor.router_wan_ip`. |
 | `attribute` | string | Its attribute that has the addresses: its state, without it. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ## zones
 
@@ -219,6 +223,7 @@ Each zone's `provider` is one of [the providers](providers.md), with that provid
 |---|---|---|
 | `debounce` | duration | How long a change waits for others, to send them to the provider together. Default: 10s. |
 | `retry` | duration | How long after an update that failed it is tried again. Default: 1m. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 
 ## listeners
 
