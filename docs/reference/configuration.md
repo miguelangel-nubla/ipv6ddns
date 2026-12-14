@@ -231,6 +231,7 @@ Where the resolvers, the web server and Home Assistant's device listen: each a l
 | `allow` | clients, or by server | The clients its servers answer: the web server's, Home Assistant's device's and the resolver's. Each a network, as `192.168.1.0/24`, an address, or `task:` and a task's name, for the addresses it takes now. Or the clients of each server apart, by `dns`, `web` and `homeassistant`, one for each server that uses the listener. A resolver's own `allow` replaces it for DNS. Without any, every client that reaches it: `listen` says where that is. |
 | `tls` | string | The certificate its encrypted addresses show, one of `certificates`. |
 | `server_name` | DNS name | The name its clients ask for in the TLS handshake, which tells it from the other listeners on the same address and port. |
+| `announce` | `true`, or where | Tell the devices of the network the resolver's encrypted DNS of this listener, in router advertisements, by Discovery of Network-designated Resolvers (DNR, RFC 9463): `true`, with the interfaces of the listener's IPv6 addresses and its own addresses there, or `interfaces` and `addresses` written. Its name, protocols, ports and the path of DNS over HTTPS are those of its entries and its certificate. A device takes it as a router's, and checks the certificate for that name: on Linux and macOS, as ipv6ddns's discovery sends it, with the capability CAP_NET_RAW. |
 
 ## resolvers
 

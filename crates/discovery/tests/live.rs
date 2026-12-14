@@ -1466,3 +1466,176 @@ async fn a_group_joined_before_the_link_dropped_is_joined_once_it_is_back() {
         .join(group, index)
         .expect("a group still joined is joined");
 }
+
+/// The DNR options of a router advertisement, each as its lifetime, its name and its addresses.
+fn dnr_options(packet: &[u8]) -> Vec<(u32, String, Vec<std::net::Ipv6Addr>)> {
+    let mut found = Vec::new();
+    let mut at = 16;
+    while at + 8 <= packet.len() {
+        let length = usize::from(packet[at + 1]) * 8;
+        if length == 0 || at + length > packet.len() {
+            break;
+        }
+        let option = &packet[at..at + length];
+        if option[0] == 144 {
+            let lifetime = u32::from_be_bytes(option[4..8].try_into().unwrap());
+            let name_length = usize::from(u16::from_be_bytes([option[8], option[9]]));
+            let mut name = Vec::new();
+            let mut label = 10;
+            while option[label] != 0 {
+                let size = usize::from(option[label]);
+                name.push(
+                    String::from_utf8_lossy(&option[label + 1..label + 1 + size]).into_owned(),
+                );
+                label += 1 + size;
+            }
+            let after = 10 + name_length;
+            let count = usize::from(u16::from_be_bytes([option[after], option[after + 1]])) / 16;
+            let addresses = (0..count)
+                .map(|i| {
+                    let start = after + 2 + i * 16;
+                    let octets: [u8; 16] = option[start..start + 16].try_into().unwrap();
+                    std::net::Ipv6Addr::from(octets)
+                })
+                .collect();
+            found.push((lifetime, name.join("."), addresses));
+        }
+        at += length;
+    }
+    found
+}
+
+#[tokio::test]
+async fn it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks_and_withdraws_it_at_its_stop()
+ {
+    use discovery::sys::Icmp6Socket;
+    use discovery::{Announcement, Instance, Place};
+
+    let lan = Lan::new();
+    // A ULA beside the global address: it is the one told, as it doesn't change.
+    let ula: std::net::Ipv6Addr = format!("fd00:{:x}::53", lan.n).parse().unwrap();
+    ip(&[
+        "addr",
+        "add",
+        &format!("{ula}/64"),
+        "dev",
+        &lan.ours,
+        "nodad",
+    ]);
+    let (theirs, runtime) = (lan.theirs.clone(), tokio::runtime::Handle::current());
+    let (host, index) = as_the_peer(&lan, move || {
+        let _in = runtime.enter();
+        let index = nix::net::if_::if_nametoindex(theirs.as_str()).unwrap();
+        (Icmp6Socket::open().unwrap(), index)
+    });
+    let host_from: std::net::Ipv6Addr = format!("fe80::ff:fe00:{:02x}02", lan.n as u8)
+        .parse()
+        .unwrap();
+
+    let announcement = Announcement {
+        listener: "lan".to_string(),
+        interfaces: Vec::new(),
+        addresses: Vec::new(),
+        at: vec![Place::Every],
+        instances: vec![Instance {
+            priority: 1,
+            name: "dns.lan.example.com".to_string(),
+            alpn: vec!["dot".to_string()],
+            port: None,
+            dohpath: None,
+        }],
+    };
+    let (_announcements, announced) = tokio::sync::watch::channel(Arc::new(vec![announcement]));
+    let stop = CancellationToken::new();
+    let settings = Settings {
+        announcements: Some(announced),
+        ..lan.settings()
+    };
+    let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
+
+    let advertisement = |within: Duration| {
+        let host = &host;
+        async move {
+            timeout(within, async {
+                loop {
+                    let packet = host.receive().await.unwrap();
+                    if packet.data.first() == Some(&134) && !dnr_options(&packet.data).is_empty() {
+                        return packet;
+                    }
+                }
+            })
+            .await
+        }
+    };
+
+    // The first comes at once: of no router, from this machine's address of the link.
+    let first = advertisement(SOON)
+        .await
+        .expect("the resolver is advertised");
+    assert_eq!(first.hop_limit, 255);
+    assert!(first.from.is_unicast_link_local(), "{first:?}");
+    assert_eq!(
+        first.data[4..16],
+        [0; 12],
+        "no hop limit, flag, lifetime or time: {first:?}"
+    );
+    assert_eq!(
+        dnr_options(&first.data),
+        [(600, "dns.lan.example.com".to_string(), vec![ula])]
+    );
+    timeout(SOON, async {
+        while discovery
+            .advertising
+            .borrow()
+            .first()
+            .is_none_or(|of| of.sent == 0)
+        {
+            discovery.advertising.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the status says it was sent");
+    let status = discovery.advertising.borrow().clone();
+    assert_eq!(status.len(), 1, "{status:?}");
+    assert_eq!(status[0].interface.as_deref(), Some(lan.ours.as_str()));
+    assert_eq!(status[0].problem, None);
+
+    // A host that comes asks the routers: it is answered within seconds, not at the next of
+    // the first three, 16 seconds after.
+    let solicitation = [133, 0, 0, 0, 0, 0, 0, 0];
+    let all_routers = "ff02::2".parse().unwrap();
+    // Its address of the link may still be checked: sent again until it can be.
+    timeout(SOON, async {
+        while host
+            .send(&solicitation, all_routers, index, host_from)
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the host asks the routers");
+    let answer = advertisement(Duration::from_secs(5))
+        .await
+        .expect("a host that asks is answered");
+    assert_eq!(dnr_options(&answer.data)[0].0, 600);
+    timeout(SOON, async {
+        while discovery.advertising.borrow()[0].solicited == 0 {
+            discovery.advertising.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the status counts the host that asked");
+
+    // At its stop, it withdraws what it told.
+    stop.cancel();
+    let last = advertisement(SOON)
+        .await
+        .expect("the resolver is withdrawn");
+    assert_eq!(
+        dnr_options(&last.data),
+        [(0, "dns.lan.example.com".to_string(), vec![ula])]
+    );
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}

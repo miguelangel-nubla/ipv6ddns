@@ -63,6 +63,17 @@ impl Icmp6Socket {
         })
     }
 
+    /// Hears the messages to `group` on the interface of that index, as the routers' group,
+    /// where the hosts ask for the routers' advertisements.
+    pub fn join(&self, group: Ipv6Addr, index: u32) -> io::Result<()> {
+        self.socket.join_multicast_v6(&group, index)
+    }
+
+    /// No longer hears them.
+    pub fn leave(&self, group: Ipv6Addr, index: u32) -> io::Result<()> {
+        self.socket.leave_multicast_v6(&group, index)
+    }
+
     /// Whether a neighbor solicitation can be sent: with a raw socket alone.
     pub fn can_solicit(&self) -> bool {
         self.raw

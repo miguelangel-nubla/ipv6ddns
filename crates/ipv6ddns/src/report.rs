@@ -771,6 +771,64 @@ fn listeners(state: &State) -> Option<Line> {
     Some(Line::section("Listeners").with(under))
 }
 
+/// What router advertisements tell of each listener's encrypted DNS, on each interface, or why
+/// they don't.
+fn advertised(state: &State) -> Option<Line> {
+    let advertising = std::sync::Arc::clone(&state.advertising.borrow());
+    if advertising.is_empty() {
+        return None;
+    }
+    let now = seconds_now();
+    let under = advertising
+        .iter()
+        .map(|of| {
+            let head = Line::empty().part(Role::Object, &of.listener);
+            let head = match &of.interface {
+                Some(interface) => head.text(" on ").part(Role::Interface, interface),
+                None => head,
+            };
+            if let Some(problem) = &of.problem {
+                return head
+                    .text(format!(": not told: {problem}"))
+                    .mood(Mood::Waits);
+            }
+            let last = of.last.map_or_else(
+                || "none sent yet".to_string(),
+                |at| {
+                    let at = at
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |at| i64::try_from(at.as_secs()).unwrap_or(i64::MAX));
+                    format!("{} sent, the last {}s ago", of.sent, now.saturating_sub(at))
+                },
+            );
+            let solicited = match of.solicited {
+                0 => String::new(),
+                n => format!(", {n} asked for by hosts"),
+            };
+            let resolvers = of.told.iter().map(|dnr| {
+                let mut line = Line::empty()
+                    .text(format!("{} ", dnr.priority))
+                    .part(Role::Host, &dnr.name)
+                    .text(format!(" {}", dnr.alpn.join(",")));
+                if let Some(port) = dnr.port {
+                    line = line.text(format!(" port {port}"));
+                }
+                line.text(" at ").each_of(
+                    Role::Address,
+                    dnr.addresses
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                )
+            });
+            head.text(format!(": {last}{solicited}"))
+                .mood(Mood::Works)
+                .with(resolvers.collect())
+        })
+        .collect();
+    Some(Line::section("Router advertisements of encrypted DNS").with(under))
+}
+
 /// A socket as it is told: where, and of an encrypted one, the names it is reached by, each with
 /// whether its certificate has it, and none for a client that gives no name.
 type Told = (String, Option<Vec<(Option<String>, bool)>>);
@@ -1802,6 +1860,7 @@ pub fn report(state: &State) -> Vec<Line> {
     // The services, and the program itself.
     sections.extend(resolvers(state));
     sections.extend(listeners(state));
+    sections.extend(advertised(state));
     sections.extend(certificates(state));
     sections.extend(blocklists(state));
     sections.extend(device(state));

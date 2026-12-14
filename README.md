@@ -56,7 +56,7 @@ It runs on one machine on the network. It can also run as a [Home Assistant app]
 - **Zones of the names it finds**, changed in memory the moment an address does, with records of your own: [a zone](docs/resolver.md#a-zone).
 - **DNS over TLS, over HTTPS (HTTP/1.1 and HTTP/2), and over QUIC** for the clients: [encrypted DNS](docs/resolver.md#encrypted-dns-for-the-clients).
 - **DDR** (RFC 9462): a client set to the plain address finds the encrypted transports by itself: [discovery by the clients](docs/resolver.md#discovery-by-the-clients).
-- **DNR** (RFC 9463): what to tell the clients by DHCP and in the routers' advertisements, so they check the certificate for the resolver's name: [discovery by the network](docs/resolver.md#discovery-by-the-network).
+- **DNR** (RFC 9463): ipv6ddns tells the clients its encrypted resolver in router advertisements of its own, beside the router's, with `announce: true`, and the docs give what to tell them by DHCP, so they check the certificate for the resolver's name: [announced by ipv6ddns](docs/resolver.md#announced-by-ipv6ddns), [discovery by the network](docs/resolver.md#discovery-by-the-network).
 - **Several resolvers on one port**, each for the name the client asks in its TLS handshake, as one for the children with its own blocking: [several listeners on one port](docs/resolver.md#several-listeners-on-one-port).
 - **Encrypted upstream servers**, over TLS or HTTPS: [encrypted upstream servers](docs/resolver.md#encrypted-upstream-servers).
 - **A cache that asks again before an answer expires, and answers stale when upstream fails**: [the cache](docs/resolver.md#the-cache).

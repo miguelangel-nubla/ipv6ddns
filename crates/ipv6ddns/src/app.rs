@@ -26,6 +26,8 @@ pub struct State {
     pub hosts: Hosts,
     /// What the discovery sent and received.
     pub traffic: discovery::Traffic,
+    /// What router advertisements tell of the encrypted DNS on each interface.
+    pub advertising: watch::Receiver<Arc<Vec<discovery::Advertising>>>,
     /// When the program started.
     pub started: tokio::time::Instant,
     /// Each zone by the name the configuration calls it, with its provider's name.
@@ -93,6 +95,7 @@ impl State {
         Self {
             hosts: Hosts::none(),
             traffic: discovery::Traffic::new(),
+            advertising: watch::channel(Arc::new(Vec::new())).1,
             started: tokio::time::Instant::now(),
             zones: IndexMap::new(),
             plugins: IndexMap::new(),
@@ -171,8 +174,18 @@ pub async fn run_with(
             ),
         });
     }
-    let discovery = Discovery::start(config.discovery.clone(), stop.clone())
-        .map_err(|error| error.to_string())?;
+    // What router advertisements tell of the listeners that announce their encrypted DNS: the
+    // listeners tell it as they serve.
+    let (announcements, announced) = watch::channel(Arc::new(Vec::new()));
+    let mut settings = config.discovery.clone();
+    if config
+        .listeners
+        .values()
+        .any(|listener| listener.announce.is_some())
+    {
+        settings.announcements = Some(announced);
+    }
+    let discovery = Discovery::start(settings, stop.clone()).map_err(|error| error.to_string())?;
 
     // An error of the start after this returns with the tasks still in the set: its drop
     // aborts them, and main ends with a failure (with --live, the dropped `started` stops it).
@@ -297,6 +310,7 @@ pub async fn run_with(
     let state = State {
         hosts: discovery.hosts.clone(),
         traffic: discovery.traffic.clone(),
+        advertising: discovery.advertising.clone(),
         started: tokio::time::Instant::now(),
         plugins: plugin_states,
         sources: source_states,
@@ -435,7 +449,7 @@ pub async fn run_with(
     if let Some(started) = started {
         let _ = started.send(state.clone());
     }
-    bound.run(&mut tasks, state.clone(), stop.clone());
+    bound.run(&mut tasks, state.clone(), announcements, stop.clone());
     // The certificates ipv6ddns gets by itself, once the resolvers serve: the system's
     // resolver, which the authority's name is asked of, may be this program.
     for certificate in &state.certificates {

@@ -4,6 +4,7 @@
 //! of hosts, takes the events in, and publishes a [`Snapshot`] after each change: see [`run`].
 //! Nothing else reads or writes the table.
 
+pub mod advertise;
 pub mod arp;
 mod discover;
 mod hostname;
@@ -24,6 +25,7 @@ pub mod traffic;
 pub mod vendor;
 pub mod wire;
 
+pub use advertise::{Advertising, Announcement, Instance, Place};
 pub use discover::{Discovery, Settings};
 pub use hostname::HostName;
 pub use mac::{Mac, ParseMacError};
@@ -36,3 +38,4 @@ pub use model::{
 pub use run::{Hosts, Reports, start};
 pub use table::Table;
 pub use traffic::Traffic;
+pub use wire::icmp6::Dnr;

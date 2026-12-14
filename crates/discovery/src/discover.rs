@@ -3,6 +3,9 @@
 use std::io;
 use std::time::Duration;
 
+use std::sync::Arc;
+
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
@@ -28,6 +31,9 @@ pub struct Settings {
     /// The MACs whose stable IPv6 address, the one made of the MAC, is asked for in each
     /// network every minute: none, without solicitation.
     pub solicit: Vec<crate::Mac>,
+    /// The encrypted DNS resolvers that router advertisements tell, as they are at each
+    /// moment: none, without any.
+    pub announcements: Option<watch::Receiver<Arc<Vec<crate::advertise::Announcement>>>>,
 }
 
 impl Default for Settings {
@@ -40,6 +46,7 @@ impl Default for Settings {
             rediscover: Duration::from_secs(1200),
             name_servers: Vec::new(),
             solicit: Vec::new(),
+            announcements: None,
         }
     }
 }
@@ -52,6 +59,8 @@ pub struct Discovery {
     pub reports: Reports,
     /// What it sent and received.
     pub traffic: crate::traffic::Traffic,
+    /// What the router advertisements of the encrypted DNS tell on each interface.
+    pub advertising: watch::Receiver<Arc<Vec<crate::advertise::Advertising>>>,
     tasks: JoinSet<()>,
 }
 
@@ -65,13 +74,22 @@ impl Discovery {
             let _ = table.await;
         });
         let traffic = crate::traffic::Traffic::new();
+        let (advertising_tx, advertising) = watch::channel(Arc::new(Vec::new()));
         system::start(
-            &settings, &reports, &hosts, &traffic, requests, &stop, &mut tasks,
+            &settings,
+            &reports,
+            &hosts,
+            &traffic,
+            requests,
+            advertising_tx,
+            &stop,
+            &mut tasks,
         )?;
         Ok(Self {
             hosts,
             reports,
             traffic,
+            advertising,
             tasks,
         })
     }
@@ -105,12 +123,14 @@ mod system {
     /// How many requests wait for a protocol at most.
     const REQUESTS: usize = 256;
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start(
         settings: &Settings,
         reports: &Reports,
         hosts: &Hosts,
         traffic: &Traffic,
         requests: mpsc::Receiver<Request>,
+        advertising: watch::Sender<Arc<Vec<crate::advertise::Advertising>>>,
         stop: &CancellationToken,
         tasks: &mut JoinSet<()>,
     ) -> io::Result<()> {
@@ -157,6 +177,13 @@ mod system {
             (traffic.clone(), budget.clone()),
             ndp_requests,
             settings.rediscover,
+            (
+                settings
+                    .announcements
+                    .clone()
+                    .unwrap_or_else(|| watch::channel(Arc::new(Vec::new())).1),
+                advertising,
+            ),
             stop.clone(),
         ));
         if let Some(lifetime) = settings.table.names {
@@ -421,6 +448,7 @@ mod system {
         _: &Hosts,
         _: &crate::traffic::Traffic,
         mut requests: mpsc::Receiver<Request>,
+        _: tokio::sync::watch::Sender<std::sync::Arc<Vec<crate::advertise::Advertising>>>,
         stop: &CancellationToken,
         tasks: &mut JoinSet<()>,
     ) -> io::Result<()> {
