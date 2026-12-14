@@ -360,7 +360,7 @@ mod tests {
         let made = rcgen::generate_simple_self_signed(vec!["router".to_string()]).unwrap();
         let certificate = made.cert.der().to_vec();
         let key = PrivateKeyDer::try_from(made.signing_key.serialize_der()).unwrap();
-        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let provider = std::sync::Arc::new(crate::tls::provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()

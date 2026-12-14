@@ -28,7 +28,7 @@ pub struct Http(Client);
 impl Http {
     pub fn new() -> Result<Self, String> {
         // TLS is rustls with ring, set once per process: whoever sets it first wins.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = routers::tls::provider().install_default();
         Self::build(routers::tls::for_http())
     }
 
@@ -207,7 +207,7 @@ mod tests {
         let made = rcgen::generate_simple_self_signed(vec!["router.invalid".to_string()]).unwrap();
         let certificate = made.cert.der().to_vec();
         let key = PrivateKeyDer::try_from(made.signing_key.serialize_der()).unwrap();
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let provider = Arc::new(routers::tls::provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()
