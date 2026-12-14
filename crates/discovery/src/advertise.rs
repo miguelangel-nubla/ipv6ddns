@@ -373,15 +373,17 @@ impl Advertiser {
                 state.next = now + LEAST_INTERVAL;
                 continue;
             };
+            // What is withdrawn first: a client that keys a resolver by less than the whole
+            // option takes the one told again after it, and keeps it.
             let options: Vec<Vec<u8>> = state
-                .told
-                .iter()
-                .filter_map(|(_, dnr)| dnr_option(dnr, LIFETIME))
+                .withdrawn
+                .drain(..)
+                .filter_map(|dnr| dnr_option(&dnr, Duration::ZERO))
                 .chain(
                     state
-                        .withdrawn
-                        .drain(..)
-                        .filter_map(|dnr| dnr_option(&dnr, Duration::ZERO)),
+                        .told
+                        .iter()
+                        .filter_map(|(_, dnr)| dnr_option(dnr, LIFETIME)),
                 )
                 .collect();
             if !options.is_empty() {
@@ -670,7 +672,11 @@ mod tests {
         advertiser.update(&announcements, &links, later);
         assert_eq!(advertiser.due(), Some(start + LEAST_APART));
         let sent = advertiser.take(start + LEAST_APART);
-        assert_eq!(told_lifetimes(&sent[0].packet), vec![600, 0]);
+        assert_eq!(
+            told_lifetimes(&sent[0].packet),
+            vec![0, 600],
+            "the old one withdrawn before the new one is told"
+        );
         let next = advertiser.due().unwrap();
         assert_eq!(told_lifetimes(&advertiser.take(next)[0].packet), vec![600]);
 

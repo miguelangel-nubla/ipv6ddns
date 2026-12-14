@@ -892,16 +892,31 @@ fn announced(
             let name = shown.and_then(|shown| {
                 crate::dns::designated_name(plan.server_name.as_deref(), &shown.names)
             });
+            let told = told(served, !announce.addresses.is_empty());
             discovery::Announcement {
                 listener: plan.listener.clone(),
                 interfaces: announce.interfaces,
                 addresses: announce.addresses,
                 at,
-                instances: name
-                    .map(|name| instances(&name, &served))
-                    .unwrap_or_default(),
+                instances: name.map(|name| instances(&name, &told)).unwrap_or_default(),
             }
         })
+        .collect()
+}
+
+/// The entries a listener's resolvers are told of: the addresses told are the IPv6 ones it
+/// listens on, unless they are `written`, so a protocol it serves over IPv4 alone is not told
+/// at them.
+fn told(
+    served: Vec<(Scheme, std::net::SocketAddr)>,
+    written: bool,
+) -> Vec<(Scheme, std::net::SocketAddr)> {
+    if written {
+        return served;
+    }
+    served
+        .into_iter()
+        .filter(|(_, address)| address.is_ipv6())
         .collect()
 }
 
@@ -994,6 +1009,19 @@ mod tests {
                 r#"2 dns.lan.example.com ["h2"] Some(8443) Some("/dns-query{?dns}")"#,
             ]
         );
+        // DNS over TLS on IPv4 alone is not told at the IPv6 addresses it listens on, unless
+        // the addresses told are written.
+        let v4_tls = vec![
+            (Scheme::Tls, at("192.168.1.2:853")),
+            (Scheme::Https, at("[fd00::53]:443")),
+        ];
+        let alpn = |written| {
+            instances("dns.lan.example.com", &super::told(v4_tls.clone(), written))[0]
+                .alpn
+                .clone()
+        };
+        assert_eq!(alpn(false), ["h2"]);
+        assert_eq!(alpn(true), ["h2", "dot"]);
         let other = instances(
             "dns.lan.example.com",
             &[(Scheme::Tls, at("[fd00::53]:8853"))],
