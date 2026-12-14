@@ -368,7 +368,7 @@ plugins:
     type: mikrotik
     address: 192.168.88.1:8729
     username: ipv6ddns
-    password: "{{secret:router_password}}"
+    password: ${file:router_password}
     tls: true
     own_addresses:
       enabled: true

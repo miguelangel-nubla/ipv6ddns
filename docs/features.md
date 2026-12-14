@@ -7,7 +7,7 @@ Everything ipv6ddns does, each with a link to where the documentation tells it.
 - **Nothing on the devices, no static addresses.** Each host is found by its MAC, over IPv6 and IPv4: [discovery](discovery.md#families).
 - **The names the hosts call themselves**, heard over mDNS, LLMNR, NetBIOS, SSDP, WS-Discovery, DHCP and LLDP: [names](discovery.md#names).
 - **A name for every host, with nothing to write per host**, by `{hostname}`, `{n}` and `{mac}`: [names by the hosts' names](hostnames.md).
-- **Plugins for the routers**, MikroTik, OpenWrt, pfSense, OPNsense, UniFi, and Linux and NixOS, which find the hosts of other VLANs and read the DHCP leases: [plugins](discovery.md#plugins).
+- **Plugins for the routers**, MikroTik, OpenWrt, pfSense, OPNsense, UniFi, and Linux and NixOS, which find the hosts of other VLANs and read the DHCP leases: [plugins](discovery.md#plugins), [the guide](guides/other-vlans.md).
 - **The networks and their routers**, from the routers' advertisements: [networks](discovery.md#networks).
 - **The services each host announces** over mDNS, as `_ipp._tcp` or `_googlecast._tcp`, which filters can ask for: [services](discovery.md#services).
 
@@ -21,7 +21,7 @@ Everything ipv6ddns does, each with a link to where the documentation tells it.
 ## Where the names go
 
 - **DNS providers**: Cloudflare, Route 53, deSEC, Hetzner, Porkbun, DigitalOcean, Gandi, OVH and DuckDNS, and any server of RFC 2136 updates, as BIND: [providers](reference/providers.md).
-- **The DNS of your router or your DNS server**: MikroTik, OpenWrt, OPNsense, pfSense, UniFi, AdGuard Home, Pi-hole, Technitium, Windows DNS and Gravity: [your router's DNS instead](guides/network-wide-names.md#your-routers-dns-instead).
+- **The DNS of your router or your DNS server**: MikroTik, OpenWrt, OPNsense, pfSense, UniFi, AdGuard Home, Pi-hole, Technitium, Windows DNS and Gravity: [every device by name, in your router's DNS](guides/router-dns.md).
 - **Your own records are left alone**, and a record you disabled stays as you left it: [disabled records](configuration.md#disabled-records).
 - **Two instances can keep one name**, so that one stands in for the other: [one name kept by two instances](installation.md#one-name-kept-by-two-instances).
 
@@ -36,7 +36,8 @@ Everything ipv6ddns does, each with a link to where the documentation tells it.
 ## Its own DNS server
 
 - **Zones of the names it finds**, changed in memory the moment an address does, with records of your own: [a zone](resolver.md#a-zone).
-- **DNS over TLS, over HTTPS (HTTP/1.1 and HTTP/2), and over QUIC** for the clients: [encrypted DNS](resolver.md#encrypted-dns-for-the-clients).
+- **The same name inside and outside**: the LAN gets a public name's LAN addresses from the resolver, and the internet its public ones, with no NAT loopback: [the guide](guides/same-name-inside-and-outside.md).
+- **DNS over TLS, over HTTPS (HTTP/1.1 and HTTP/2), and over QUIC** for the clients: [encrypted DNS](resolver.md#encrypted-dns-for-the-clients), [the guide](guides/encrypted-dns.md).
 - **DDR** (RFC 9462): a client set to the plain address finds the encrypted transports by itself: [discovery by the clients](resolver.md#discovery-by-the-clients).
 - **DNR** (RFC 9463): ipv6ddns tells the clients its encrypted resolver in router advertisements of its own, beside the router's, with `announce: true`, and the docs give what to tell them by DHCP, so they check the certificate for the resolver's name: [announced by ipv6ddns](resolver.md#announced-by-ipv6ddns), [discovery by the network](resolver.md#discovery-by-the-network).
 - **Several resolvers on one port**, each for the name the client asks in its TLS handshake, as one for the children with its own blocking: [several listeners on one port](resolver.md#several-listeners-on-one-port).

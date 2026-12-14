@@ -125,6 +125,7 @@ It gives the device's global address. To check from outside, use a connection th
 - **It works from some places only.** The place you connect from has no IPv6. The name has only an IPv6 address, so such a client can't reach it. [IPv4 too](#ipv4-too) adds an address for those.
 - **The update fails.** The web report and the log give the provider's answer. With Cloudflare, check that the token may edit DNS in this zone, and that `zone` is the zone's own name, not a subdomain of it.
 - **The name answers with an old address for a while.** Others keep an answer for the record's `ttl`. Lower it.
+- **A name stays at the provider after you took its task out, or after its device left while ipv6ddns was stopped.** Without more, ipv6ddns removes only the records of names it has now. With `remove_orphans: true` in the zone, it keeps a list of what it wrote, and removes the rest an hour after a start: see [when a host leaves](../hostnames.md#when-a-host-leaves).
 
 ## IPv4 too
 
@@ -190,3 +191,5 @@ The settings of Route 53 and of every other provider are in the [providers refer
 - [Filtering](../filtering.md): every way to choose a device's addresses.
 - [Sources](../sources.md): addresses that have no MAC, such as the network's public IPv4.
 - [Every machine on the network by name](network-wide-names.md): names inside the network, for every device, with nothing set per host.
+- [The same name inside and outside](same-name-inside-and-outside.md): `nas.example.com` from the LAN too, at the device's LAN address.
+- [Multi-WAN](multi-wan.md): the same name on a network with several ISPs.

@@ -53,7 +53,7 @@ tasks:
         - "{hostname}"
 ```
 
-The keys are in the [providers reference](reference/providers.md#unifi). [Every machine on the network by name](guides/network-wide-names.md#your-routers-dns-instead) is the whole setup.
+The keys are in the [providers reference](reference/providers.md#unifi). [Every device by name, in your router's DNS](guides/router-dns.md) is the whole setup.
 
 ### Requirements
 

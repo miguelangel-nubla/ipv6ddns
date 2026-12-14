@@ -130,4 +130,4 @@ The ipv6ddns device in Home Assistant has entities for each name of the zone, su
 
 - [A name that matters](../network-wide-names.md#a-name-that-matters): a fixed name for a device, by its MAC.
 - [Common problems](../network-wide-names.md#common-problems).
-- [Your router's DNS instead](../network-wide-names.md#your-routers-dns-instead). In the app, the password file there is `${file:/config/mikrotik_password}`.
+- [Every device by name, in your router's DNS](../router-dns.md). In the app, the password file there is `${file:/config/mikrotik_password}`.
