@@ -7,6 +7,31 @@ use crate::links::Link;
 use crate::model::{Advertisement, Event, Hint, Origin, Protocol, Sighting, Way};
 use crate::wire::icmp6::{Message, NEIGHBOR_HOP_LIMIT};
 
+/// The flags of DHCPv6 of a router's advertisement, as one of ipv6ddns's own tells them on
+/// the link: of a router that is one, a default router or one that tells a network. Another
+/// ipv6ddns's, which is neither, says only what it heard.
+#[cfg_attr(
+    not(any(target_os = "linux", target_vendor = "apple")),
+    allow(dead_code)
+)]
+fn router_flags(data: &[u8], from: Ipv6Addr, hop_limit: u8) -> Option<crate::wire::icmp6::Flags> {
+    if hop_limit != NEIGHBOR_HOP_LIMIT || !from.is_unicast_link_local() {
+        return None;
+    }
+    match Message::parse(data)? {
+        Message::RouterAdvertisement {
+            router,
+            managed,
+            other,
+            prefixes,
+            ..
+        } if !router.is_zero() || !prefixes.is_empty() => {
+            Some(crate::wire::icmp6::Flags { managed, other })
+        }
+        _ => None,
+    }
+}
+
 /// What an ICMPv6 message that came by `link`, from `from`, tells the table of hosts.
 ///
 /// - **An advertisement** says its sender has the target, and at which MAC. Without the MAC,
@@ -103,6 +128,7 @@ pub fn interpret(
             router,
             managed,
             prefixes,
+            ..
         } => {
             // A router sends them from its address of the link alone (RFC 4861, 6.1.2).
             if hop_limit != NEIGHBOR_HOP_LIMIT || !from.is_unicast_link_local() {
@@ -200,7 +226,8 @@ mod worker {
     use tokio_util::sync::CancellationToken;
     use tracing::{debug, warn};
 
-    use super::{interpret, source_for};
+    use super::{interpret, router_flags, source_for};
+    use crate::advertise::{Advertiser, Advertising, Announcement};
     use crate::links::{Link, Swept};
     use crate::model::Protocol;
     use crate::model::Request;
@@ -209,10 +236,19 @@ mod worker {
     use crate::sys::Icmp6Socket;
     use crate::traffic::Traffic;
     use crate::wire::icmp6::{
-        ALL_NODES, ALL_ROUTERS, echo_request, router_solicitation, solicitation, solicited_node,
+        ALL_NODES, ALL_ROUTERS, NEIGHBOR_HOP_LIMIT, echo_request, is_router_solicitation,
+        router_solicitation, solicitation, solicited_node,
     };
 
+    /// What the router advertisements of the encrypted DNS are to tell, and where what they
+    /// tell is said.
+    pub(crate) type Advertise = (
+        watch::Receiver<Arc<Vec<Announcement>>>,
+        watch::Sender<Arc<Vec<Advertising>>>,
+    );
+
     /// Runs neighbor discovery and the pings on the interfaces `links` has, until `stop`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn run(
         socket: Icmp6Socket,
         mut links: watch::Receiver<Arc<Vec<Link>>>,
@@ -220,8 +256,28 @@ mod worker {
         (traffic, budget): (Traffic, Budget),
         mut requests: mpsc::Receiver<Request>,
         rediscover: Duration,
+        (mut announcements, advertising): Advertise,
         stop: CancellationToken,
     ) {
+        let mut advertiser = if socket.can_solicit() {
+            Advertiser::default()
+        } else {
+            Advertiser::unable(
+                "router advertisements need a raw socket: run ipv6ddns as root".to_string(),
+            )
+        };
+        // The interfaces whose hosts' solicitations of the routers are heard.
+        let mut joined: HashSet<u32> = HashSet::new();
+        // Whoever tells the announcements may be gone, and then they stay as they are.
+        let mut told = true;
+        replan(
+            &mut advertiser,
+            &announcements.borrow_and_update(),
+            &links.borrow(),
+            &socket,
+            &mut joined,
+            &advertising,
+        );
         // Told from the pings of anything else on this machine by their identifier.
         let echo_id = (std::process::id() as u16) ^ 0x6dd6;
         let mut sequence = 0u16;
@@ -243,8 +299,27 @@ mod worker {
         retry.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             let current = Arc::clone(&links.borrow());
+            let due = advertiser.due();
             tokio::select! {
-                () = stop.cancelled() => return,
+                () = stop.cancelled() => break,
+                () = tokio::time::sleep_until(due.map_or_else(Instant::now, Instant::from_std)), if due.is_some() => {
+                    for send in advertiser.take(std::time::Instant::now()) {
+                        let on = current.iter().find(|link| link.index == send.index).map(|link| link.interface.clone());
+                        traffic.sent(on.as_ref(), Protocol::Ndp);
+                        if let Err(error) = socket.send(&send.packet, ALL_NODES, send.index, send.from).await {
+                            warn!(%error, on = ?on, "discovery: a router advertisement of the encrypted DNS was not sent");
+                        }
+                    }
+                    advertising.send_replace(Arc::new(advertiser.status()));
+                }
+                changed = announcements.changed(), if told => {
+                    if changed.is_err() {
+                        told = false;
+                        continue;
+                    }
+                    let wanted = Arc::clone(&announcements.borrow_and_update());
+                    replan(&mut advertiser, &wanted, &current, &socket, &mut joined, &advertising);
+                }
                 _ = look.tick(), if !wanted.is_empty() => {
                     for event in from_the_kernel(&current, std::mem::take(&mut wanted)).await {
                         reports.tell(event).await;
@@ -254,6 +329,12 @@ mod worker {
                     Ok(packet) => {
                         let Some(link) = current.iter().find(|l| l.index == packet.index) else { continue };
                         traffic.received(Some(&link.interface), of(&packet.data));
+                        if packet.hop_limit == NEIGHBOR_HOP_LIMIT && is_router_solicitation(&packet.data) {
+                            advertiser.solicited(packet.index, std::time::Instant::now());
+                        }
+                        if let Some(flags) = router_flags(&packet.data, packet.from, packet.hop_limit) {
+                            advertiser.heard(packet.index, flags, std::time::Instant::now());
+                        }
                         if let Some(event) = interpret(&packet.data, packet.from, packet.hop_limit, link, echo_id) {
                             reports.tell(event).await;
                         }
@@ -295,13 +376,15 @@ mod worker {
                             }
                         }
                     }
-                    None => return,
+                    // The discovery stops: the table ends with it.
+                    None => break,
                 }},
                 changed = links.changed() => {
                     if changed.is_err() {
-                        return;
+                        break;
                     }
                     let current = Arc::clone(&links.borrow_and_update());
+                    replan(&mut advertiser, &announcements.borrow(), &current, &socket, &mut joined, &advertising);
                     let now: HashSet<(u32, Ipv6Addr)> = sources(&current).map(|(link, from)| (link.index, from)).collect();
                     swept.keep(|pair| now.contains(pair), Instant::now());
                     unsent.retain(|pair, _| now.contains(pair));
@@ -345,6 +428,46 @@ mod worker {
                 }
             }
         }
+        // The hosts drop at once what is no longer told, however the discovery stops: its
+        // links and its table end with it, and either may be seen gone before `stop` is.
+        for send in advertiser.stop() {
+            if let Err(error) = socket
+                .send(&send.packet, ALL_NODES, send.index, send.from)
+                .await
+            {
+                debug!(%error, "discovery: the last router advertisement was not sent");
+            }
+        }
+    }
+
+    /// Takes what is to be told as it is now, hears the routers' group where something is told,
+    /// and says what is told.
+    fn replan(
+        advertiser: &mut Advertiser,
+        announcements: &[Announcement],
+        links: &[Link],
+        socket: &Icmp6Socket,
+        joined: &mut HashSet<u32>,
+        advertising: &watch::Sender<Arc<Vec<Advertising>>>,
+    ) {
+        advertiser.update(announcements, links, std::time::Instant::now());
+        let wanted: HashSet<u32> = advertiser.indexes().collect();
+        for index in joined.difference(&wanted).copied().collect::<Vec<_>>() {
+            // Of an interface that went, there is nothing to leave.
+            let _ = socket.leave(ALL_ROUTERS, index);
+            joined.remove(&index);
+        }
+        for index in wanted.difference(&joined.clone()) {
+            match socket.join(ALL_ROUTERS, *index) {
+                Ok(()) => {
+                    joined.insert(*index);
+                }
+                Err(error) => {
+                    debug!(%error, index, "discovery: the routers' group can't be heard: hosts that come are told at the next advertisement")
+                }
+            }
+        }
+        advertising.send_replace(Arc::new(advertiser.status()));
     }
 
     /// What the system's neighbor table says of the addresses whose MAC is wanted. Each was
@@ -522,6 +645,7 @@ mod tests {
     fn link() -> Link {
         Link {
             index: 2,
+            temporary: Vec::new(),
             interface: Interface::new("eth0"),
             mac: Mac::new([2, 0, 0, 0, 0, 1]),
             addresses: vec![
@@ -592,6 +716,43 @@ mod tests {
             )
             .as_deref(),
             Some("hint 2001:db8:1::9 ndp:answered on eth0")
+        );
+    }
+
+    #[test]
+    fn the_flags_of_dhcpv6_are_taken_of_a_router_that_is_one() {
+        use crate::wire::icmp6::Flags;
+        use crate::wire::icmp6::tests::{prefix_option, router_advertisement};
+        let network = prefix_option("2001:db8:1::", 64, 0xc0, 86400, 14400);
+        let flags =
+            |packet: &[u8], from: &str, hop_limit| router_flags(packet, v6(from), hop_limit);
+        // A default router of DHCPv6, and one that tells a network alone.
+        assert_eq!(
+            flags(&router_advertisement(0xc0, 1800, &[]), "fe80::1", 255),
+            Some(Flags {
+                managed: true,
+                other: true
+            })
+        );
+        assert_eq!(
+            flags(&router_advertisement(0x40, 0, &network), "fe80::1", 255),
+            Some(Flags {
+                managed: false,
+                other: true
+            })
+        );
+        // Another ipv6ddns's, which is neither; one that passed a router; one not of the link.
+        assert_eq!(
+            flags(&router_advertisement(0, 0, &[]), "fe80::1", 255),
+            None
+        );
+        assert_eq!(
+            flags(&router_advertisement(0xc0, 1800, &[]), "fe80::1", 64),
+            None
+        );
+        assert_eq!(
+            flags(&router_advertisement(0xc0, 1800, &[]), "2001:db8::1", 255),
+            None
         );
     }
 

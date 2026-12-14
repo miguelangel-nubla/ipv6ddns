@@ -171,7 +171,12 @@ fn receive(socket: &UdpSocket) -> io::Result<Option<Frame>> {
         return Ok(None);
     };
     let kind = from.pkttype();
-    if kind == libc::PACKET_OUTGOING {
+    // What this machine sent, and what came for another host: a frame the kernel took in by
+    // the interface's promiscuity, or of a VLAN that no interface here is of. The kernel takes
+    // such a frame's tag off, marks it of another host, and still gives it to the interface it
+    // came by: on a port that carries VLANs tagged, the frames of every VLAN would seem of the
+    // interface's own network, as a DHCP server of another VLAN a rogue one of this.
+    if kind == libc::PACKET_OUTGOING || kind == libc::PACKET_OTHERHOST {
         return Ok(None);
     }
     let (Some(mac), Ok(index)) = (from.addr(), u32::try_from(from.ifindex())) else {

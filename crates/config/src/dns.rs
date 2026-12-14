@@ -1,7 +1,7 @@
 //! The listeners, the resolvers and the zones they answer: their types, and how they are read.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use indexmap::IndexMap;
@@ -90,17 +90,201 @@ pub struct Entry {
     pub written: String,
 }
 
+/// The clients an `allow` admits: networks and addresses as written, and the addresses tasks
+/// take, as they are at each moment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Clients {
+    pub networks: Vec<Prefix>,
+    /// The tasks whose addresses it admits, each one of `tasks`.
+    pub tasks: Vec<String>,
+}
+
+/// The clients a listener's servers answer: none written, of each, is every client.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListenerAllow {
+    /// The resolver's: its own `allow` replaces it.
+    pub dns: Option<Clients>,
+    /// The web server's.
+    pub web: Option<Clients>,
+    /// Home Assistant's device's.
+    pub homeassistant: Option<Clients>,
+    /// Whether it was written of each server apart, as `allow: {dns: …, web: …}`, and not as
+    /// one list for all of them.
+    pub apart: bool,
+}
+
+/// The tasks some `allow` names, of the listeners and the resolvers, each once.
+pub fn admitted_tasks<'a>(
+    listeners: impl IntoIterator<Item = &'a Listener>,
+    resolvers: impl IntoIterator<Item = &'a Resolver>,
+) -> std::collections::BTreeSet<String> {
+    let of_listeners = listeners.into_iter().flat_map(|listener| {
+        let allow = &listener.allow;
+        [&allow.dns, &allow.web, &allow.homeassistant]
+    });
+    let of_resolvers = resolvers.into_iter().flat_map(|resolver| {
+        [&resolver.allow, &resolver.updates.allow]
+            .into_iter()
+            .chain(resolver.updates.keys.values().map(|key| &key.allow))
+    });
+    of_listeners
+        .chain(of_resolvers)
+        .flatten()
+        .flat_map(|clients| clients.tasks.iter().cloned())
+        .collect()
+}
+
 /// Where servers listen, and the clients they answer there.
 #[derive(Clone, Debug)]
 pub struct Listener {
     pub listen: Vec<Entry>,
-    /// The clients its servers answer: a resolver's own replaces it for DNS.
-    pub allow: Option<Vec<Prefix>>,
+    /// The clients its servers answer: a resolver's own replaces them for DNS.
+    pub allow: ListenerAllow,
     /// The certificate of its encrypted entries, one of `certificates`.
     pub tls: Option<String>,
     /// The name its clients ask in the TLS handshake, which tells it from the other listeners
     /// of the same address and port.
     pub server_name: Option<Fqdn>,
+    /// Whether its encrypted DNS is told in router advertisements, and where.
+    pub announce: Option<Announce>,
+}
+
+/// Where a listener's encrypted DNS is told in router advertisements (DNR, RFC 9463): what is
+/// not written is the listener's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Announce {
+    /// The interfaces, by name: none, those of the listener's IPv6 addresses.
+    pub interfaces: Vec<String>,
+    /// The addresses told: none, the listener's own on each interface.
+    pub addresses: Vec<Ipv6Addr>,
+}
+
+struct AnnounceSchema;
+
+impl schemars::JsonSchema for AnnounceSchema {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Announce".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "anyOf": [
+                { "type": "boolean" },
+                {
+                    "type": "object",
+                    "properties": {
+                        "interfaces": {
+                            "description": "The interfaces it is told on, by name, each one discovery runs on. Without them, each interface where the listener has an IPv6 address.",
+                            "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }]
+                        },
+                        "addresses": {
+                            "description": "The IPv6 addresses told, where the clients reach the resolver, as an address several machines share. Without them, the listener's own on each interface: its ULA, or else its global one, never a temporary or link-local one.",
+                            "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }]
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            ]
+        })
+    }
+}
+
+/// `announce`, as it is written: `true`, `false`, or where.
+fn announce(value: Option<Value>, path: &str, problems: &mut Vec<Problem>) -> Option<Announce> {
+    let shape = "write true, or where: interfaces and addresses, as interfaces: [eth0]";
+    match value? {
+        Value::Bool(false) | Value::Null => None,
+        Value::Bool(true) => Some(Announce::default()),
+        Value::Object(map) => {
+            let mut announce = Announce::default();
+            for (key, value) in map {
+                let at = format!("{path}.{key}");
+                let texts: Vec<Option<String>> = OneOrMany::of(value)
+                    .0
+                    .into_iter()
+                    .map(|one| one.as_str().map(str::to_string))
+                    .collect();
+                match key.as_str() {
+                    "interfaces" => {
+                        for (i, text) in texts.into_iter().enumerate() {
+                            match text.filter(|name| !name.trim().is_empty()) {
+                                Some(name) => announce.interfaces.push(name.trim().to_string()),
+                                None => problems.push(Problem::at(
+                                    &format!("{at}[{i}]"),
+                                    "write an interface's name, as eth0",
+                                )),
+                            }
+                        }
+                    }
+                    "addresses" => {
+                        for (i, text) in texts.into_iter().enumerate() {
+                            let at = format!("{at}[{i}]");
+                            match text.as_deref().map(str::trim).map(str::parse::<Ipv6Addr>) {
+                                Some(Ok(ip)) if ip.is_unicast_link_local() || ip.is_multicast() || ip.is_loopback() || ip.is_unspecified() => {
+                                    problems.push(Problem::at(&at, format!("{ip} is no address a client reaches the resolver at from its network: write a global or a ULA one, as fd00::53")));
+                                }
+                                Some(Ok(ip)) => announce.addresses.push(ip),
+                                _ => problems.push(Problem::at(&at, "write an IPv6 address, as fd00::53: router advertisements tell IPv6 ones alone")),
+                            }
+                        }
+                    }
+                    other => problems.push(Problem::at(
+                        &at,
+                        format!("{other} is no key of announce: {shape}"),
+                    )),
+                }
+            }
+            Some(announce)
+        }
+        _ => {
+            problems.push(Problem::at(path, shape));
+            None
+        }
+    }
+}
+
+/// An `allow` written by server has the clients of each server that uses the listener, and of
+/// no other: a server left out would answer everyone, which is the default of no `allow` at
+/// all, and not what writing one says.
+pub(crate) fn apart(
+    listeners: &IndexMap<String, Listener>,
+    // The listeners each server names, as written, also of a server whose settings are wrong.
+    resolvers: &[String],
+    web: &[String],
+    device: &[String],
+    // The listeners of a resolver that has an allow of its own.
+    own_allow: &[String],
+    problems: &mut Vec<Problem>,
+) {
+    for (name, listener) in listeners.iter().filter(|(_, l)| l.allow.apart) {
+        let (of_resolver, of_web, of_device) = (
+            resolvers.contains(name),
+            web.contains(name),
+            device.contains(name),
+        );
+        // A listener no server uses has its problem already.
+        if !of_resolver && !of_web && !of_device {
+            continue;
+        }
+        let at = format!("listeners.{name}.allow");
+        let allow = &listener.allow;
+        match (allow.dns.is_some(), of_resolver, own_allow.contains(name)) {
+            (true, false, _) => problems.push(Problem::at(&format!("{at}.dns"), "no resolver uses the listener: leave dns out")),
+            (true, true, true) => problems.push(Problem::at(&format!("{at}.dns"), "the resolver has an allow of its own, which replaces this one for DNS: write the clients in one of the two, and leave the other out")),
+            (false, true, false) => problems.push(Problem::at(&at, "a resolver uses the listener, and allow has no dns: write its clients, as dns: [192.168.1.0/24], or write allow as one list for all the servers")),
+            _ => {}
+        }
+        match (allow.web.is_some(), of_web) {
+            (true, false) => problems.push(Problem::at(&format!("{at}.web"), "the web server doesn't use the listener: leave web out")),
+            (false, true) => problems.push(Problem::at(&at, "the web server uses the listener, and allow has no web: write its clients, as web: [192.168.1.0/24], or write allow as one list for all the servers")),
+            _ => {}
+        }
+        match (allow.homeassistant.is_some(), of_device) {
+            (true, false) => problems.push(Problem::at(&format!("{at}.homeassistant"), "the device of Home Assistant doesn't use the listener: leave homeassistant out")),
+            (false, true) => problems.push(Problem::at(&at, "the device of Home Assistant uses the listener, and allow has no homeassistant: write its clients, as homeassistant: [192.168.1.0/24], or write allow as one list for all the servers")),
+            _ => {}
+        }
+    }
 }
 
 /// The file of the ACME account's key, beside each certificate got by ACME.
@@ -205,7 +389,7 @@ pub enum UpstreamHost {
 pub struct Resolver {
     pub listeners: Vec<String>,
     /// The clients it answers, on all its listeners: without it, each listener's.
-    pub allow: Option<Vec<Prefix>>,
+    pub allow: Option<Clients>,
     pub upstream: Vec<Upstream>,
     /// The servers that look up an upstream given by host name, and nothing else.
     pub bootstrap: Vec<SocketAddr>,
@@ -302,7 +486,88 @@ impl schemars::JsonSchema for OneOrMany {
     }
 }
 
+/// The schema of an `allow`: a client, or a list of them, each a network, an address, or a
+/// task.
+struct ClientsSchema;
+
+impl schemars::JsonSchema for ClientsSchema {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Clients".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let client = serde_json::json!({
+            "anyOf": [
+                { "type": ["string", "number"] },
+                {
+                    "type": "object",
+                    "properties": {
+                        "task": {
+                            "type": "string",
+                            "description": "A task, one of `tasks`: the addresses it takes now, of its hosts and its sources. While it takes none, as after a start until the discovery finds its hosts, it admits no one."
+                        }
+                    },
+                    "required": ["task"],
+                    "additionalProperties": false
+                }
+            ]
+        });
+        schemars::json_schema!({
+            "anyOf": [client.clone(), { "type": "array", "items": client }]
+        })
+    }
+}
+
+/// The schema of a listener's `allow`: the clients of all its servers, or of each apart.
+struct ListenerAllowSchema;
+
+impl schemars::JsonSchema for ListenerAllowSchema {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ListenerAllow".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let clients = generator.subschema_for::<ClientsSchema>();
+        schemars::json_schema!({
+            "anyOf": [
+                clients,
+                {
+                    "type": "object",
+                    "properties": {
+                        "dns": with(&clients, "The clients the resolver answers on the listener, DNS over HTTPS included. Written when a resolver uses the listener and has no `allow` of its own."),
+                        "web": with(&clients, "The clients the web server answers on the listener. Written when the web server uses it."),
+                        "homeassistant": with(&clients, "The clients Home Assistant's device answers on the listener. Written when the device uses it.")
+                    },
+                    "minProperties": 1,
+                    "additionalProperties": false
+                }
+            ]
+        })
+    }
+}
+
+/// A schema, with its description.
+fn with(schema: &schemars::Schema, description: &str) -> schemars::Schema {
+    let mut schema = schemars::json_schema!({ "allOf": [schema] });
+    schema.insert("description".into(), description.into());
+    schema
+}
+
+/// As `given`, of any value.
+fn given_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
+}
+
 impl OneOrMany {
+    /// As it is read from the file.
+    fn of(value: Value) -> Self {
+        match value {
+            Value::Array(many) => Self(many),
+            Value::Null => Self(Vec::new()),
+            one => Self(vec![one]),
+        }
+    }
+
     fn texts(self) -> Vec<String> {
         self.0
             .into_iter()
@@ -326,11 +591,15 @@ pub(crate) struct ListenerSection {
     /// machine's address in it, a host name, or a port alone, as `dns://53` for every address; with
     /// the scheme's port without one: 53, 853, 443, 8053 and 6053.
     listen: OneOrMany,
-    /// The clients its servers answer, each a network, as `192.168.1.0/24`: the web server's,
-    /// Home Assistant's device's and the resolver's. A resolver's own `allow` replaces it for
-    /// DNS. Without any, every client that reaches it: `listen` says where that is.
-    #[serde(default, deserialize_with = "given")]
-    allow: Option<OneOrMany>,
+    /// The clients its servers answer: the web server's, Home Assistant's device's and the
+    /// resolver's. Each a network, as `192.168.1.0/24`, an address, or `task:` and a task's name,
+    /// for the addresses it takes now. Or the clients of each server apart, by `dns`, `web` and
+    /// `homeassistant`, one for each server that uses the listener. A resolver's own `allow`
+    /// replaces it for DNS. Without any, every client that reaches it: `listen` says where that
+    /// is.
+    #[serde(default, deserialize_with = "given_value")]
+    #[schemars(with = "Option<ListenerAllowSchema>")]
+    allow: Option<Value>,
     /// The certificate its encrypted addresses show, one of `certificates`.
     #[serde(default)]
     tls: Option<String>,
@@ -338,6 +607,16 @@ pub(crate) struct ListenerSection {
     /// listeners on the same address and port.
     #[serde(default)]
     server_name: Option<Fqdn>,
+    /// Tell the devices of the network the resolver's encrypted DNS of this listener, in router
+    /// advertisements, by Discovery of Network-designated Resolvers (DNR, RFC 9463): `true`,
+    /// with the interfaces of the listener's IPv6 addresses and its own addresses there, or
+    /// `interfaces` and `addresses` written. Its name, protocols, ports and the path of DNS over
+    /// HTTPS are those of its entries and its certificate. A device takes it as a router's, and
+    /// checks the certificate for that name: on Linux and macOS, as ipv6ddns's discovery sends
+    /// it, with the capability CAP_NET_RAW.
+    #[serde(default, deserialize_with = "given_value")]
+    #[schemars(with = "Option<AnnounceSchema>")]
+    announce: Option<Value>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -365,10 +644,12 @@ pub(crate) struct ResolverSection {
     /// The listeners it answers on, each one of `listeners`.
     #[serde(default)]
     listeners: Vec<String>,
-    /// The clients it answers with DNS, on all its listeners, each a network, as
-    /// `192.168.1.0/24`: without it, each listener's. It replaces theirs, wider or narrower; the
-    /// web server keeps the listener's.
+    /// The clients it answers with DNS, on all its listeners: each a network, as
+    /// `192.168.1.0/24`, an address, or `task:` and a task's name, for the addresses it takes
+    /// now. Without it, each listener's. It replaces theirs, wider or narrower; the web server
+    /// keeps the listener's.
     #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<ClientsSchema>")]
     allow: Option<OneOrMany>,
     /// The servers it asks for every name outside its zones, in order: each an address, as
     /// `1.1.1.1`, or a URL, as `tls://one.one.one.one` or `https://dns.google/dns-query`.
@@ -406,10 +687,12 @@ pub(crate) struct ResolverSection {
 #[serde(deny_unknown_fields)]
 /// The dynamic updates a resolver takes.
 pub(crate) struct UpdatesSection {
-    /// Where the keys may be used from, each a network: a key's own replaces it. Without
-    /// either, the clients the resolver answers. It may be wider than those: a client outside
-    /// them can use a key, and is refused every other query.
+    /// Where the keys may be used from, each a network, an address, or `task:` and a task's
+    /// name: a key's own replaces it. Without either, the clients the resolver answers. It may
+    /// be wider than those: a client outside them can use a key, and is refused every other
+    /// query.
     #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<ClientsSchema>")]
     allow: Option<OneOrMany>,
     /// The TSIG keys, by their name, which the client signs with.
     #[serde(default)]
@@ -422,9 +705,10 @@ pub(crate) struct UpdatesSection {
 pub(crate) struct KeySection {
     /// The key, in base64, as `tsig-keygen` or `openssl rand -base64 32` makes it.
     secret: values::Secret,
-    /// Where it may be used from, each a network, wider or narrower than that of `updates`:
-    /// without it, that of `updates`.
+    /// Where it may be used from, each a network, an address, or `task:` and a task's name,
+    /// wider or narrower than that of `updates`: without it, that of `updates`.
     #[serde(default, deserialize_with = "given")]
+    #[schemars(with = "Option<ClientsSchema>")]
     allow: Option<OneOrMany>,
     /// What it may change: each one of `challenges`, `addresses` and `names`.
     #[serde(default)]
@@ -466,7 +750,7 @@ pub enum Permission {
 pub struct Updates {
     /// Where the keys may be used from: a key's own replaces it, and the resolver's is used
     /// without either.
-    pub allow: Option<Vec<Prefix>>,
+    pub allow: Option<Clients>,
     pub keys: IndexMap<String, UpdateKey>,
 }
 
@@ -474,7 +758,7 @@ pub struct Updates {
 pub struct UpdateKey {
     /// The key itself, as its bytes.
     pub secret: Vec<u8>,
-    pub allow: Option<Vec<Prefix>>,
+    pub allow: Option<Clients>,
     pub permissions: Vec<Permission>,
 }
 
@@ -761,34 +1045,120 @@ fn entry(text: &str) -> Result<Entry, String> {
     })
 }
 
-/// The clients of an `allow`: networks, or addresses. One given empty is an error, and not
-/// the default: as `allow: ${ALLOWED}` of a variable that is empty.
-fn allow(given: Option<OneOrMany>, path: &str, problems: &mut Vec<Problem>) -> Option<Vec<Prefix>> {
-    let texts: Vec<String> = given?
-        .texts()
+/// The clients of an `allow`: networks, addresses, and tasks, each one of `tasks`, as written.
+/// One given empty is an error, and not the default: as `allow: ${ALLOWED}` of a variable that
+/// is empty.
+fn clients(
+    given: Option<OneOrMany>,
+    path: &str,
+    tasks: &[String],
+    problems: &mut Vec<Problem>,
+) -> Option<Clients> {
+    let given: Vec<(usize, Value)> = given?
+        .0
         .into_iter()
-        .filter(|text| !text.trim().is_empty())
+        .enumerate()
+        .filter(|(_, value)| !matches!(value, Value::String(text) if text.trim().is_empty()))
         .collect();
-    if texts.is_empty() {
+    if given.is_empty() {
         problems.push(Problem::at(path, "it is empty: write the clients, as - 192.168.1.0/24, or leave allow out for the default"));
         return None;
     }
-    let mut networks = Vec::new();
-    for (i, text) in texts.iter().enumerate() {
+    let mut clients = Clients::default();
+    for (i, value) in given {
+        let at = format!("{path}[{i}]");
+        let text = match value {
+            Value::String(text) => text,
+            Value::Number(number) => number.to_string().trim_end_matches(".0").to_string(),
+            Value::Object(map) if map.contains_key("task") => {
+                match (map.len(), map.get("task")) {
+                    (1, Some(Value::String(task))) if !task.trim().is_empty() => {
+                        let task = task.trim();
+                        // Kept when there is no such task, as the configuration isn't run then:
+                        // the task meant has no second problem for it.
+                        clients.tasks.push(task.to_string());
+                        if !tasks.iter().any(|known| known == task) {
+                            let which = if tasks.is_empty() {
+                                "there are no tasks: write one under tasks:".to_string()
+                            } else {
+                                format!("the tasks are {}", tasks.join(", "))
+                            };
+                            problems.push(Problem::at(
+                                &format!("{at}.task"),
+                                format!("there is no task {task}: {which}"),
+                            ));
+                        }
+                    }
+                    (1, _) => problems.push(Problem::at(&format!("{at}.task"), "it is the name of a task, whose addresses are admitted: write it as task: nas")),
+                    _ => problems.push(Problem::at(&at, "a task is written alone: write task: and its name, as task: nas, and each other client as an entry of its own")),
+                }
+                continue;
+            }
+            other => {
+                problems.push(Problem::at(&at, format!("{other} is not a client: write a network, as 192.168.1.0/24, an address, as 192.168.1.9, or task: and a task's name, as task: nas")));
+                continue;
+            }
+        };
         let parsed = text.parse::<Prefix>().ok().or_else(|| {
             let ip: IpAddr = text.parse().ok()?;
             Prefix::new(ip, if ip.is_ipv4() { 32 } else { 128 })
         });
         match parsed {
-            Some(prefix) => networks.push(prefix),
-            None => problems.push(Problem::at(&format!("{path}[{i}]"), format!("{text:?} is not a network or an address: write it as 192.168.1.0/24, fd00::/64 or 192.168.1.9"))),
+            Some(prefix) => clients.networks.push(prefix),
+            None => problems.push(Problem::at(&at, format!("{text:?} is not a network, an address or a task: write it as 192.168.1.0/24, fd00::/64, 192.168.1.9 or task: nas"))),
         }
     }
-    Some(networks)
+    Some(clients)
+}
+
+/// The clients of a listener's servers: one list for all of them, or by server, as
+/// `allow: {dns: …, web: …}`.
+fn listener_allow(
+    given: Option<Value>,
+    path: &str,
+    tasks: &[String],
+    problems: &mut Vec<Problem>,
+) -> ListenerAllow {
+    let Some(given) = given else {
+        return ListenerAllow::default();
+    };
+    match given {
+        Value::Object(map) if !map.contains_key("task") => {
+            let mut allow = ListenerAllow {
+                apart: true,
+                ..ListenerAllow::default()
+            };
+            if map.is_empty() {
+                problems.push(Problem::at(path, "it is empty: write the clients, as - 192.168.1.0/24, or leave allow out for the default"));
+            }
+            for (server, value) in map {
+                let at = format!("{path}.{server}");
+                let of = clients(Some(OneOrMany::of(value)), &at, tasks, problems);
+                match server.as_str() {
+                    "dns" => allow.dns = of,
+                    "web" => allow.web = of,
+                    "homeassistant" => allow.homeassistant = of,
+                    _ => problems.push(Problem::at(&at, "it is not a server of a listener: write dns, web or homeassistant, each with its clients, or write allow as one list for all the servers, as - 192.168.1.0/24")),
+                }
+            }
+            allow
+        }
+        one_or_many => {
+            let of = clients(Some(OneOrMany::of(one_or_many)), path, tasks, problems);
+            ListenerAllow {
+                dns: of.clone(),
+                web: of.clone(),
+                homeassistant: of,
+                apart: false,
+            }
+        }
+    }
 }
 
 pub(crate) fn listeners(
     value: Option<Value>,
+    // Each task written, which an allow may name.
+    tasks: &[String],
     problems: &mut Vec<Problem>,
 ) -> IndexMap<String, Listener> {
     let mut listeners = IndexMap::new();
@@ -814,7 +1184,8 @@ pub(crate) fn listeners(
                 Err(message) => problems.push(Problem::at(&format!("{path}.listen[{i}]"), message)),
             }
         }
-        let allow = allow(section.allow, &format!("{path}.allow"), problems);
+        let allow = listener_allow(section.allow, &format!("{path}.allow"), tasks, problems);
+        let announce = announce(section.announce, &format!("{path}.announce"), problems);
         listeners.insert(
             name,
             Listener {
@@ -822,6 +1193,7 @@ pub(crate) fn listeners(
                 allow,
                 tls: section.tls,
                 server_name: section.server_name,
+                announce,
             },
         );
     }
@@ -1029,6 +1401,8 @@ pub(crate) fn resolvers(
     value: Option<Value>,
     listeners: &IndexMap<String, Listener>,
     blocklists: &IndexMap<String, Blocklist>,
+    // Each task written, which an allow may name.
+    tasks: &[String],
     problems: &mut Vec<Problem>,
 ) -> IndexMap<String, Resolver> {
     let mut resolvers = IndexMap::new();
@@ -1145,7 +1519,7 @@ pub(crate) fn resolvers(
         let mut updates = Updates::default();
         if let Some(section) = section.updates {
             let at = format!("{path}.updates");
-            updates.allow = allow(section.allow, &format!("{at}.allow"), problems);
+            updates.allow = clients(section.allow, &format!("{at}.allow"), tasks, problems);
             if section.keys.is_empty() {
                 problems.push(Problem::at(&format!("{at}.keys"), "it is empty: write the keys that may send updates, each with its secret and its permissions, or leave updates out"));
             }
@@ -1181,7 +1555,7 @@ pub(crate) fn resolvers(
                 if key.permissions.is_empty() {
                     problems.push(Problem::at(&format!("{at}.permissions"), "it is empty, so the key may change nothing: write what it may, as - challenges:, - addresses: or - names:"));
                 }
-                let key_allow = allow(key.allow, &format!("{at}.allow"), problems);
+                let key_allow = clients(key.allow, &format!("{at}.allow"), tasks, problems);
                 updates.keys.insert(
                     key_name,
                     UpdateKey {
@@ -1212,7 +1586,7 @@ pub(crate) fn resolvers(
                 BTreeMap::new()
             }
         };
-        let allow = allow(section.allow, &format!("{path}.allow"), problems);
+        let allow = clients(section.allow, &format!("{path}.allow"), tasks, problems);
         let cache = cache(section.cache, &path, problems);
         resolvers.insert(
             name,
@@ -1266,6 +1640,9 @@ pub(crate) fn zones(
             if settings.remove(key).is_some() {
                 problems.push(Problem::at(&format!("{path}.{key}"), "a zone of a resolver has none: a change is answered at once, and nothing can fail. Leave it out"));
             }
+        }
+        if settings.remove("remove_orphans").is_some() {
+            problems.push(Problem::at(&format!("{path}.remove_orphans"), "a zone of a resolver has none: its names are in memory, and a restart leaves none behind. Leave it out"));
         }
         if resolvers.is_empty() {
             problems.push(Problem::at(&path, "the provider resolver is a zone that the resolvers answer, and there are none: write one under resolvers:, with its listeners and its upstream"));
@@ -1623,6 +2000,30 @@ pub(crate) fn check(
         }
         if listener.server_name.is_some() && !encrypted {
             problems.push(Problem::at(&format!("listeners.{name}.server_name"), "it is the name the clients of the encrypted entries ask, and there is none: leave it out"));
+        }
+        if let Some(announce) = &listener.announce {
+            let at = format!("listeners.{name}.announce");
+            let encrypted: Vec<&Entry> = listener
+                .listen
+                .iter()
+                .filter(|entry| entry.scheme.encrypted())
+                .collect();
+            if !of_resolver {
+                problems.push(Problem::at(&at, "it tells the clients a resolver's encrypted DNS, and no resolver uses the listener: name it in a resolver's listeners, or leave announce out"));
+            } else if encrypted.is_empty() {
+                problems.push(Problem::at(&at, "it tells the clients the encrypted entries, and the listener has none: write one, as - tls://192.168.1.2"));
+            } else if (announce.addresses.is_empty() || announce.interfaces.is_empty())
+                && encrypted.iter().all(|entry| {
+                    matches!(&entry.at, At::Address(IpAddr::V4(_)))
+                        || matches!(&entry.at, At::Network(prefix) if prefix.address().is_ipv4())
+                })
+            {
+                // No IPv6 address it listens on says which interfaces to tell it on.
+                problems.push(Problem::at(&at, "its encrypted entries are of IPv4 alone, and router advertisements tell IPv6 addresses: write the IPv6 ones the clients use under addresses, and the interfaces to tell them on under interfaces"));
+            }
+            if !cfg!(any(target_os = "linux", target_vendor = "apple")) {
+                problems.push(Problem::at(&at, "this system's discovery sends no router advertisements: they are sent on Linux and macOS"));
+            }
         }
     }
     // A certificate no server shows is a name written wrong somewhere.

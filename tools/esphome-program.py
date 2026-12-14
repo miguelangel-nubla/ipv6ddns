@@ -41,11 +41,14 @@ async def main():
     assert by_id["update_now"].device_id == 0, by_id["update_now"]
     mac = info.mac_address
     assert build_device_unique_id(mac, name, version=3) == f"{mac}/{zone}/text_sensor/vpn.lan.example.com addresses"
-    assert sorted(by_id) == ["discovered_hosts", "home_vpn_lan_example_com_addresses", "update_now"], sorted(by_id)
+    # The guard's, as it runs wherever the discovery does: a problem of each kind of alarm, and
+    # the last alarm.
+    guard = ["alarm_address_conflict", "alarm_rogue_dhcp", "alarm_rogue_router", "alarm_spoofed_address", "last_alarm"]
+    assert sorted(by_id) == sorted(["discovered_hosts", "home_vpn_lan_example_com_addresses", "update_now", *guard]), sorted(by_id)
     assert by_id["home_vpn_lan_example_com_addresses"].name == "vpn.lan.example.com addresses"
     # A name's entities are many: Home Assistant adds them off. The device's own are on.
     disabled = {key: entity.disabled_by_default for key, entity in by_id.items()}
-    assert disabled == {"discovered_hosts": False, "home_vpn_lan_example_com_addresses": True, "update_now": False}, disabled
+    assert disabled == {"discovered_hosts": False, "home_vpn_lan_example_com_addresses": True, "update_now": False, **{key: False for key in guard}}, disabled
     states = {}
     client.subscribe_states(lambda state: states.__setitem__(state.key, state))
     asked = []

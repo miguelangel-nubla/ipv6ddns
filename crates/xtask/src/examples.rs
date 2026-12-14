@@ -150,6 +150,14 @@ fn every_example_of_the_documentation_is_read() {
             };
             if let Err(problems) = config::load(&text, &sources) {
                 for problem in problems {
+                    // Of the system the test runs on, not of the example: an announce of the
+                    // router advertisements is refused where the discovery sends none.
+                    if problem
+                        .to_string()
+                        .contains("this system's discovery sends no router advertisements")
+                    {
+                        continue;
+                    }
                     wrong.push(format!("{at}: {problem}"));
                 }
             }

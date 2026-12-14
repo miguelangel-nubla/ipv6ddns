@@ -56,6 +56,9 @@ impl Schema {
                 "AddressKind" => Some("kind of address"),
                 "Family" => Some("`4` or `6`"),
                 "OneOrMany" => Some("one or a list"),
+                "Clients" => Some("one or a list of clients"),
+                "ListenerAllow" => Some("clients, or by server"),
+                "Announce" => Some("`true`, or where"),
                 _ => None,
             };
             if let Some(words) = words {
@@ -317,7 +320,7 @@ pub fn configuration() -> String {
     let mut out = String::new();
     out.push_str("# Configuration reference\n\n");
     out.push_str(MADE);
-    out.push_str("\n\nThe configuration file is YAML. Every text takes `${NAME}`, an environment variable, and `${file:PATH}`, a file's content: see [secrets](../configuration.md#secrets). A duration is `90s`, `5m`, `1h30m` or `2d`, or a number of seconds written as a number. A key that is not here is an error. The schema is [`config.schema.json`](config.schema.json), for an editor: put `# yaml-language-server: $schema=https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/reference/config.schema.json` at the top of the file.\n\n");
+    out.push_str("\n\nThe configuration file is YAML. Every text takes `${NAME}`, an environment variable, and `${file:PATH}`, a file's content: see [secrets](../configuration.md#secrets). A duration is `90s`, `5m`, `1h30m` or `2d`, or a number of seconds written as a number. A key that is not here is an error. The schema is [`config.schema.json`](config.schema.json), for an editor: put `# yaml-language-server: $schema=https://ipv6ddns.com/reference/config.schema.json` at the top of the file.\n\n");
     out.push_str("## Top level\n\n");
     let top = &schema.root;
     schema_table_top(&schema, &mut out, top);

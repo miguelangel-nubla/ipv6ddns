@@ -1,6 +1,5 @@
 //! A command run on a router over SSH, at a host whose key can be pinned.
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -8,7 +7,7 @@ use russh::client::{self, AuthResult, Handle};
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect, Preferred};
 use tokio::time::timeout;
-use values::Secret;
+use values::{KeyFile, Secret};
 
 /// How long the connection and the exchange of keys may take.
 const CONNECT: Duration = Duration::from_secs(10);
@@ -25,7 +24,7 @@ pub struct Ssh {
     pub username: String,
     pub password: Option<Secret>,
     /// A private key, tried before the password.
-    pub identity_file: Option<PathBuf>,
+    pub identity_file: Option<KeyFile>,
     /// The fingerprint of a key of the host, as `SHA256:...`: a host that shows none with
     /// it is not spoken with. Without it, any host is.
     pub host_key: Option<String>,
@@ -94,7 +93,7 @@ impl Ssh {
         address: String,
         username: String,
         password: Option<Secret>,
-        identity_file: Option<PathBuf>,
+        identity_file: Option<KeyFile>,
         host_key: Option<String>,
     ) -> Self {
         Self {
@@ -196,11 +195,14 @@ impl Ssh {
         let failed = |what: &str, error: russh::Error| format!("{}: {what}: {error}", self.address);
         let mut accepted = false;
         let mut tried = Vec::new();
-        if let Some(path) = &self.identity_file {
-            let key = russh::keys::load_secret_key(path, None).map_err(|error| {
+        if let Some(file) = &self.identity_file {
+            let text = file
+                .key()
+                .map_err(|error| format!("identity_file: {error}"))?;
+            let key = russh::keys::decode_secret_key(text.expose(), None).map_err(|error| {
                 format!(
                     "the key of identity_file, {}, can't be read: {error}",
-                    path.display()
+                    file.path.display()
                 )
             })?;
             let hash = session

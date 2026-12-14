@@ -533,7 +533,7 @@ mod tests {
             server_name: server_name.map(str::to_string),
             certificate: Cert::new(listener, &write(folder, listener, names)).unwrap(),
             resolver: Some(resolver(listener)),
-            dns_allow: Arc::new(vec!["127.0.0.0/8".parse().unwrap()]),
+            dns_allow: Arc::new(vec!["127.0.0.0/8".parse().unwrap()].into()),
             web: false,
             web_allow: None,
         }
@@ -657,7 +657,7 @@ mod tests {
     async fn dns_over_https_is_at_its_path_by_get_and_by_post() {
         let folder = folder("https");
         let mut lan = member(&folder, "lan", &["dns.lan.example.com"], None);
-        lan.dns_allow = Arc::new(vec!["127.0.0.0/8".parse().unwrap()]);
+        lan.dns_allow = Arc::new(vec!["127.0.0.0/8".parse().unwrap()].into());
         let members = vec![lan];
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let at = listener.local_addr().unwrap();
@@ -1017,7 +1017,7 @@ mod tests {
             protocol: resolver::ddr::Protocol::Https,
             at: https,
             every: false,
-            allow: Arc::new(vec!["127.0.0.0/8".parse().unwrap()]),
+            allow: Arc::new(vec!["127.0.0.0/8".parse().unwrap()].into()),
             certificate: Arc::clone(&members[0].certificate),
             server_name: None,
         }]);
@@ -1060,7 +1060,7 @@ mod tests {
             &[],
             &upstream.local_addr().unwrap().to_string(),
         ));
-        lan.dns_allow = Arc::new(vec!["10.0.0.0/8".parse().unwrap()]);
+        lan.dns_allow = Arc::new(vec!["10.0.0.0/8".parse().unwrap()].into());
         let members = vec![lan];
         let stop = CancellationToken::new();
         let [tls, https, quic] = serve_all(&members, &stop).await;
@@ -1108,7 +1108,7 @@ mod tests {
             &["*.dns.local.example.com"],
             Some("kids.dns.local.example.com"),
         );
-        kids.dns_allow = Arc::new(vec!["10.0.0.0/8".parse().unwrap()]);
+        kids.dns_allow = Arc::new(vec!["10.0.0.0/8".parse().unwrap()].into());
         let members = vec![member(&folder, "lan", &["dns.lan.example.com"], None), kids];
         let stop = CancellationToken::new();
         let [tls, https, quic] = serve_all(&members, &stop).await;
@@ -1148,7 +1148,7 @@ mod tests {
         let mut lan = member(&folder, "lan", &[name], None);
         lan.web = true;
         let mut refusing = lan.clone();
-        refusing.web_allow = Some(Arc::new(vec!["10.0.0.0/8".parse().unwrap()]));
+        refusing.web_allow = Some(Arc::new(vec!["10.0.0.0/8".parse().unwrap()].into()));
         for (members, web_status) in [(vec![lan], 200), (vec![refusing], 403)] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let at = listener.local_addr().unwrap();

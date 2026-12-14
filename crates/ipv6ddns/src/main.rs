@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use config::{Config, LogFormat, LogLevel, Sources};
 use ipv6ddns::flags::Flags;
+use ipv6ddns::privilege::RunAs;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info};
 
@@ -26,12 +27,46 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> ExitCode {
     let flags = Flags::parse();
-    let (path, config) = match read(flags.config.as_deref()) {
+    if let Some(url) = flags.health.as_deref() {
+        return match health(url) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(problem) => {
+                eprintln!("ipv6ddns: {url}: {problem}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let (Some(config), Some(starter)) = (&flags.config, &flags.starter)
+        && let Err(problem) = write_starter(config, starter)
+    {
+        eprintln!("ipv6ddns: {problem}");
+        return ExitCode::from(EXIT_CONFIGURATION);
+    }
+    let (path, mut config) = match read(flags.config.as_deref()) {
         Ok(read) => read,
         Err(problems) => {
             for problem in problems {
                 eprintln!("ipv6ddns: {problem}");
             }
+            return ExitCode::from(EXIT_CONFIGURATION);
+        }
+    };
+    if let Some(query) = flags.explain.as_deref() {
+        return explain(&config, query);
+    }
+    // The keys are read now, while ipv6ddns still has the rights to: --check says what it
+    // can't read, as the start would.
+    let problems = config.read_keys(&folder_of(&path));
+    if !problems.is_empty() {
+        for problem in problems {
+            eprintln!("ipv6ddns: {}: {problem}", path.display());
+        }
+        return ExitCode::from(EXIT_CONFIGURATION);
+    }
+    let run_as = match RunAs::parse(&flags.user) {
+        Ok(run_as) => run_as,
+        Err(problem) => {
+            eprintln!("ipv6ddns: {problem}");
             return ExitCode::from(EXIT_CONFIGURATION);
         }
     };
@@ -44,15 +79,23 @@ fn main() -> ExitCode {
         );
         return ExitCode::SUCCESS;
     }
-    if let Some(query) = flags.explain.as_deref() {
-        return explain(&config, query);
-    }
+    // As root, before a socket is open and before a second thread: then root is given up.
+    ipv6ddns::dns::raise_open_files();
+    let started = match start(&config, &path, &run_as) {
+        Ok(started) => started,
+        Err(problem) => {
+            eprintln!("ipv6ddns: {problem}");
+            return ExitCode::from(EXIT_CONFIGURATION);
+        }
+    };
     if flags.live {
         return live(config);
     }
     log(&config);
-    ipv6ddns::dns::raise_open_files();
     info!(version = env!("CARGO_PKG_VERSION"), configuration = %path.display(), "ipv6ddns starts");
+    for said in started {
+        info!("{said}");
+    }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -78,6 +121,46 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// What ipv6ddns does as root: its state folder made ready, and, on Linux, root given up for
+/// the user it runs as. It returns what it did, for the log, which starts after it.
+fn start(config: &Config, path: &Path, run_as: &RunAs) -> Result<Vec<String>, String> {
+    // Nothing is done as root that a start which can't give it up would leave done.
+    #[cfg(target_os = "linux")]
+    ipv6ddns::privilege::ready(config, path, run_as)?;
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut said = ipv6ddns::privilege::prepare_state(config, &folder_of(path))?;
+    #[cfg(target_os = "linux")]
+    {
+        let given = ipv6ddns::privilege::give_up(config, path, run_as)?;
+        said.push(format!(
+            "runs as uid {} and gid {}, with {}{}",
+            given.uid,
+            given.gid,
+            given.kept.join(" and "),
+            // The count is of the folder and of what is in it.
+            match given.owned {
+                0 => String::new(),
+                1 => format!("; {} made its own", config.state_dir.display()),
+                2 => format!(
+                    "; {} made its own, and the one file or folder in it",
+                    config.state_dir.display()
+                ),
+                owned => format!(
+                    "; {} made its own, and the {} files and folders in it",
+                    config.state_dir.display(),
+                    owned - 1
+                ),
+            }
+        ));
+        for left in given.left {
+            said.push(format!("state_dir: left as it is: {left}"));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = run_as;
+    Ok(said)
 }
 
 /// How long the end waits for blocking work still running (a lookup of a host name, on Apple a
@@ -159,6 +242,100 @@ fn explain(config: &Config, query: &str) -> ExitCode {
     }
 }
 
+/// How long the health check waits for the answer, all of it.
+const HEALTH_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Asks a web server of http:// for that URL, and whether it answered 200. No TLS, no
+/// redirect: the health check asks its own machine's web server.
+fn health(url: &str) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::net::ToSocketAddrs;
+    let rest = url
+        .strip_prefix("http://")
+        .ok_or("the URL is of http://, as http://127.0.0.1:8053/healthz")?;
+    let (host, path) = rest
+        .split_once('/')
+        .map_or((rest, "/".to_string()), |(host, path)| {
+            (host, format!("/{path}"))
+        });
+    let at = if host
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
+        && !host.ends_with(']')
+    {
+        host.to_string()
+    } else {
+        format!("{host}:80")
+    };
+    let address = at
+        .to_socket_addrs()
+        .map_err(|error| error.to_string())?
+        .next()
+        .ok_or("the host has no address")?;
+    let mut stream = std::net::TcpStream::connect_timeout(&address, HEALTH_WAIT)
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_read_timeout(Some(HEALTH_WAIT))
+        .and_then(|()| stream.set_write_timeout(Some(HEALTH_WAIT)))
+        .map_err(|error| error.to_string())?;
+    // In one write: a request in pieces is read in pieces.
+    let request = format!("GET {path} HTTP/1.0\r\nHost: {host}\r\n\r\n");
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|error| error.to_string())?;
+    // "HTTP/1.1 200 ", to the end of the status: of three digits, and then a space or the
+    // line's end.
+    let mut first = [0u8; 13];
+    stream
+        .read_exact(&mut first)
+        .map_err(|error| error.to_string())?;
+    if !first.starts_with(b"HTTP/1.") || first[8] != b' ' || !matches!(first[12], b' ' | b'\r') {
+        return Err("it answered what is no HTTP".into());
+    }
+    match std::str::from_utf8(&first[9..12]).ok() {
+        Some("200") => Ok(()),
+        Some(status) => Err(format!("it answered {status}")),
+        None => Err("it answered what is no HTTP".into()),
+    }
+}
+
+/// Writes the starting configuration at `config`, where there is none yet: readable by the
+/// owner alone, as it will have secrets. One already there is left as it is, whatever it has.
+fn write_starter(config: &Path, starter: &Path) -> Result<(), String> {
+    use std::io::Write;
+    if config.exists() {
+        return Ok(());
+    }
+    let text = std::fs::read(starter).map_err(|error| {
+        format!(
+            "{}: the starting configuration can't be read: {error}",
+            starter.display()
+        )
+    })?;
+    let mut options = std::fs::OpenOptions::new();
+    // Never over a file that came between: the user's is theirs.
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options
+        .open(config)
+        .and_then(|mut file| {
+            file.write_all(&text)?;
+            file.sync_all()
+        })
+        .map_err(|error| {
+            format!(
+                "{}: the starting configuration can't be written there: {error}",
+                config.display()
+            )
+        })?;
+    eprintln!(
+        "ipv6ddns: there was no configuration yet: wrote a starting one, {}. Edit it, and restart ipv6ddns.",
+        config.display()
+    );
+    Ok(())
+}
+
 /// Reads the configuration of that path, or of the first of the default ones that is there.
 fn read(path: Option<&Path>) -> Result<(PathBuf, Config), Vec<String>> {
     let path = match path {
@@ -183,9 +360,9 @@ fn read(path: Option<&Path>) -> Result<(PathBuf, Config), Vec<String>> {
     }
 }
 
-/// The folder of the configuration, which its relative paths and a command source's run are of:
-/// of `config.yaml`, given without one, the folder ipv6ddns runs in, as `.`. The empty path
-/// `Path::parent` gives there is no folder a program can be run in.
+/// The folder of the configuration, which its relative paths are of: of `config.yaml`, given
+/// without one, the folder ipv6ddns runs in, as `.`. The empty path `Path::parent` gives is no
+/// folder a path can be joined to and opened.
 fn folder_of(path: &Path) -> PathBuf {
     match path.parent() {
         Some(folder) if !folder.as_os_str().is_empty() => folder.to_path_buf(),
@@ -259,16 +436,71 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_configuration_given_without_its_folder_is_of_the_folder_ipv6ddns_runs_in() {
-        // The empty path, which Path::parent gives of config.yaml, is no folder a command
-        // source's program can be run in: every run failed with "No such file or directory".
-        assert_eq!(folder_of(Path::new("config.yaml")), PathBuf::from("."));
-        assert!(
-            std::process::Command::new("true")
-                .current_dir(folder_of(Path::new("config.yaml")))
-                .status()
-                .is_ok()
+    fn the_health_check_is_well_of_200_alone() {
+        let serve = |status: &'static str| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || {
+                use std::io::{Read, Write};
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut asked = [0u8; 256];
+                let read = stream.read(&mut asked).unwrap();
+                assert!(
+                    String::from_utf8_lossy(&asked[..read])
+                        .starts_with("GET /healthz HTTP/1.0\r\n")
+                );
+                let _ = write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\n\r\n");
+            });
+            format!("http://127.0.0.1:{port}/healthz")
+        };
+        assert_eq!(health(&serve("200 OK")), Ok(()));
+        assert_eq!(
+            health(&serve("503 Service Unavailable")),
+            Err("it answered 503".into())
         );
+        assert!(health("https://127.0.0.1/healthz").is_err());
+        let closed = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        assert!(health(&format!("http://{closed}/healthz")).is_err());
+    }
+
+    #[test]
+    fn a_starter_is_written_where_there_is_no_configuration_and_never_over_one() {
+        let folder = std::env::temp_dir().join(format!("ipv6ddns-starter-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let (config, starter) = (folder.join("config.yaml"), folder.join("starter.yaml"));
+        std::fs::write(&starter, "log:\n  level: info\n").unwrap();
+        write_starter(&config, &starter).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            "log:\n  level: info\n"
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(
+                &std::fs::metadata(&config).unwrap().permissions()
+            ) & 0o777,
+            0o600
+        );
+        std::fs::write(&config, "mine\n").unwrap();
+        write_starter(&config, &starter).unwrap();
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "mine\n");
+        // A starter that isn't there stops the start only where it would be written.
+        let missing = folder.join("none.yaml");
+        assert!(write_starter(&config, &missing).is_ok());
+        let error = write_starter(&folder.join("other.yaml"), &missing).unwrap_err();
+        assert!(error.contains("none.yaml"), "{error}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_configuration_given_without_its_folder_is_of_the_folder_ipv6ddns_runs_in() {
+        // The empty path, which Path::parent gives of config.yaml, is no folder: a command
+        // source's program, of before, could not be run in it.
+        assert_eq!(folder_of(Path::new("config.yaml")), PathBuf::from("."));
         assert_eq!(
             folder_of(Path::new("/etc/ipv6ddns/config.yaml")),
             PathBuf::from("/etc/ipv6ddns")

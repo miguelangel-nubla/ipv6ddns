@@ -48,7 +48,12 @@ values = { workspace = true }
 mimalloc = "0.1"
 
 [target.'cfg(unix)'.dependencies]
-nix = { workspace = true, features = ["net", "resource"] }
+nix = { workspace = true, features = ["hostname", "net", "resource", "user"] }
+
+# Giving root up at the start: the user, the capabilities kept, the state folder made the user's.
+[target.'cfg(target_os = "linux")'.dependencies]
+caps = "0.5"
+nix = { workspace = true, features = ["dir", "fs", "process", "user"] }
 
 # Where nix's getifaddrs isn't, the machine's addresses for the listeners.
 [target.'cfg(not(unix))'.dependencies]

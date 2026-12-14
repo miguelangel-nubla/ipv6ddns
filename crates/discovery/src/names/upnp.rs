@@ -364,6 +364,7 @@ mod tests {
     fn link() -> Link {
         Link {
             index: 2,
+            temporary: Vec::new(),
             interface: Interface::new("eth0"),
             mac: Mac::new([2, 0, 0, 0, 0, 1]),
             addresses: vec![("2001:db8:1::1".parse().unwrap(), 64)],
