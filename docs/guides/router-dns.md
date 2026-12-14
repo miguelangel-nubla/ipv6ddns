@@ -52,15 +52,12 @@ web:
     - web
 ```
 
-What each part does:
+What's new compared with [every machine on the network by name](network-wide-names.md#the-configuration), whose `discovery`, `tasks.lan` and `web` are the same here:
 
-- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: true` looks for the IPv4 addresses too, by ARP, so that a name also works for devices and clients without IPv6.
-- **`zones.home`** is the router, and `zone` is the domain the names go under. RouterOS has no zones, so any domain works: a subdomain of a domain you own, or `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. [MikroTik as a DNS provider](../mikrotik.md#dns-provider) says which user ipv6ddns needs on the router.
-- **`remove_orphans`** keeps a list of the names ipv6ddns wrote, in its [state folder](../configuration.md#state). The router keeps the records ipv6ddns made, so without this setting, a host that left while ipv6ddns was stopped keeps its name on the router until you remove it. With it, such names are removed an hour after the start, once the hosts still present have been found again: see [when a host leaves](../hostnames.md#when-a-host-leaves).
-- **`tasks.lan`** gives every host a name, as in [every machine on the network by name](network-wide-names.md#the-configuration), which says how a host gets its name and what to do for one that says none.
-- **`web`** serves the [web report](../web-report.md): the hosts found, their names, and the state of each update. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
+- **`zones.home`** is the router, and `zone` is the domain the names go under. RouterOS has no zones, so any domain works: a subdomain of a domain you own, or `home.arpa`. Don't use `.local`. [MikroTik as a DNS provider](../mikrotik.md#dns-provider) says which user ipv6ddns needs on the router.
+- **`remove_orphans`** cleans up after hosts that left while ipv6ddns was stopped. The router keeps every record ipv6ddns wrote, so without it such a name stays until you delete it by hand. With it, ipv6ddns keeps a list of what it wrote, in its [state folder](../configuration.md#state), and removes the leftovers an hour after starting: see [when a host leaves](../hostnames.md#when-a-host-leaves).
 
-To give a device a name of your choice, by its MAC, see [a name that matters](network-wide-names.md#a-name-that-matters): the task there works here, with `home` as its zone.
+To give a device a name of your choice, by its MAC, use [a name that matters](network-wide-names.md#a-name-that-matters) with `home` as the zone.
 
 ## Which router or DNS server
 
@@ -144,5 +141,5 @@ To make a bare `printer` work too, set the router's local domain, or DHCP's doma
 ## More
 
 - [Every machine on the network by name](network-wide-names.md): with ipv6ddns answering DNS itself, without a router's DNS.
-- [Names by the hosts' names](../hostnames.md): the placeholders, and what happens when hosts share a name.
+- [Names from host names](../hostnames.md): the placeholders, and what happens when hosts share a name.
 - [Names for the devices of other VLANs](other-vlans.md): the hosts the router sees on every network, read by a plugin.

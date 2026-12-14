@@ -49,14 +49,9 @@ web:
     - web
 ```
 
-What each part does:
+**`zones.pihole`** is your Pi-hole, at the `url` of its web interface. `zone` is the domain the names go under. Pi-hole has no zones, so any domain works: a subdomain of a domain you own, or `home.arpa`. Don't use `.local`.
 
-- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: true` looks for the IPv4 addresses too, by ARP, so that a name also works for devices and clients without IPv6. IPv4 addresses from a router plugin are kept even without it.
-- **`zones.pihole`** is your Pi-hole, at the `url` of its web interface. `zone` is the domain the names are under. Pi-hole has no zones, so any domain works: a subdomain of a domain you own, or `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`.
-- **`tasks.lan`** gives every host a name. Its `hosts` takes every address of every host, of both families. Link-local addresses, which only work on one link, are left out unless a filter asks for them. `{hostname}` is the name the host announces. `{n}.{hostname}` gives each host a unique name, numbered from 1 in the order of their MACs: `1.printer`, `2.printer`. A host that is alone with its name still gets `1.printer` as well as `printer`.
-- **`web`** serves the [web report](../web-report.md), on the listener `web`: the hosts found, their names, and the state of each update. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
-
-How a host gets its name, and what to do about one that announces none, is in [every machine on the network by name](network-wide-names.md#the-configuration). To give a device a name of your choice, by its MAC, see [a name that matters](network-wide-names.md#a-name-that-matters): the task there works here, with `pihole` as its zone under `names`.
+`discovery`, `tasks.lan` and `web` are the same as in [every machine on the network by name](network-wide-names.md#the-configuration), which also explains where host names come from. To give a device a name of your choice, by its MAC, use [a name that matters](network-wide-names.md#a-name-that-matters) with `pihole` as the zone.
 
 ## Check that it works
 
@@ -93,6 +88,6 @@ To make a bare `printer` work too, see [point the network at it](network-wide-na
 
 ## More
 
-- [Names by the hosts' names](../hostnames.md): the placeholders, and what happens when hosts share a name.
+- [Names from host names](../hostnames.md): the placeholders, and what happens when hosts share a name.
 - [A public name for any device, over IPv6](public-ipv6-names.md): the same devices, by name from the internet.
 - [Every machine on the network by name](network-wide-names.md): without Pi-hole, with ipv6ddns answering DNS itself.

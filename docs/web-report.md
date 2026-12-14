@@ -1,36 +1,25 @@
 # The web report
 
-The web server, `web`, serves the report on its `listeners`. [Listeners](listeners.md) are defined under the top-level `listeners`, each with a name of your choice; a listener's `listen` takes one entry or a list. The web server serves its listeners' `http://` entries, on port 8053 by default, and their `https://` entries, on port 443:
+The web server shows the report: every name with its addresses, what each task took, the hosts found, and the state of every part of ipv6ddns. It also serves `/healthz` for health checks, `/status.json` and Prometheus `/metrics`.
+
+Turn it on by naming a [listener](listeners.md) in `web.listeners`. It serves the listener's `http://` entries, port 8053 by default, and its `https://` entries, port 443:
 
 ```yaml
 listeners:
   web:
     listen:
-      - http://127.0.0.1:8053
-      - http://10.2.3.0/24
+      - http://192.168.1.0/24     # this machine's address in the LAN, port 8053
+    allow:                        # anyone else gets 403
+      - 192.168.1.0/24
 
 web:
   listeners:
     - web
 ```
 
-After the scheme, an `http://` entry is one of these:
+The report has no login. Limit who can read it with the listener's [`allow`](listeners.md#allow), or, behind a reverse proxy, listen only on an address the proxy reaches. The configuration it shows contains no secrets.
 
-| Entry | Listens on |
-|---|---|
-| `8053` | that port, on every address of the machine |
-| `192.0.2.1:8053`, `[2001:db8::1]:8053` | that address and port |
-| `192.0.2.1`, `2001:db8::1`, `[2001:db8::1]` | that address, port 8053 |
-| `10.2.3.0/24`, `10.2.3.0/24:8080` | each address the machine has in that network, port 8053, or the one given |
-| `myhost:8053`, `myhost` | every address the name resolves to, looked up again every 10 seconds |
-
-A port alone, or a network, follows the machine's addresses: when the machine gets a new address, for example from DHCP or a new prefix, ipv6ddns listens on it within seconds. Each address gets its own socket, so an answer leaves from the address the request came to. A host name is looked up again every 10 seconds; if it isn't found, the listener keeps the addresses it had.
-
-[Home Assistant's device](home-assistant-integration.md#where-it-listens) listens on `esphome://` entries, with its own default port, 6053.
-
-The report has no authentication. Use a listener's `allow` to limit it to some networks, such as `192.168.1.0/24`; any other client gets `403`. Behind a reverse proxy, listen only on an address the proxy reaches.
-
-To serve the report on port 443 next to a resolver's DNS over HTTPS, as `https://dns.lan.example.com/`, use one [listener](listeners.md#sharing-an-https-port) for both.
+To serve the report on port 443 next to a resolver's DNS over HTTPS, as `https://dns.lan.example.com/`, use one [listener for both](listeners.md#sharing-an-https-port).
 
 ## Over HTTPS
 
@@ -76,9 +65,22 @@ zones:
 | `/` | The report: see [reading the report](#reading-the-report). A browser gets it as a web page; anything else, such as `curl`, gets it as text |
 | `/status.txt` | The report as text, for a browser too |
 | `/healthz` | `ok` while the process runs and its [resolvers](resolver.md) answer; 503, with the reason, when one doesn't. For health checks |
-| `/status.json` | The same state as JSON: `warnings`, the last `events`, `zones`, `resolvers`, `blocklists`, `certificates`, `listeners`, what router advertisements say about each listener, `announced` (see [Announced by ipv6ddns](dns-encryption.md#announced-by-ipv6ddns)), the `guard`'s `alarms`, the `routers` and `dhcp_servers` it heard, and how its alarms are sent, `notify` (see [alerts](alerts.md)), `sources`, `plugins`, `homeassistant`, the discovery's `traffic`, the `networks` of the links with who announced each, and the discovered `hosts`, each with its `addresses` and `names`. Each address has its `network`, its `types`, `found_by` and `checking`, as in the report, and the names it went to, `taken`. Last, the `tasks`, with the hosts each filter took and those it left, each with its reason: see [why an address is taken or left](filtering.md#why-an-address-is-taken-or-left) |
-| `/metrics` | Prometheus metrics: for each name, its addresses, its updates by result and its last success; for the sources, the resolvers, the blocklists, the certificates and the discovered hosts; the packets discovery sent and received, by interface and protocol, and the most it sent in one second; the guard's active alarms by kind, `ipv6ddns_guard_alarms`, and the alerts sent and given up by target, `ipv6ddns_alerts_sent_total` and `ipv6ddns_alerts_failed_total`; and on Linux, the program's `process_resident_memory_bytes` and `process_open_fds` |
+| `/status.json` | Everything in the report, as JSON: see below |
+| `/metrics` | Prometheus metrics: see below |
 | `/nic/update` | Where a router sends a [push source](sources.md#a-routers-updates) its addresses |
+
+`/status.json` has, at the top level:
+
+- `warnings` and the last `events`, as in the report;
+- `zones`, with each name's addresses and the state of its updates;
+- `tasks`, with the hosts each filter took and left, and [why](filtering.md#why-an-address-is-taken-or-left);
+- `hosts`, the discovered hosts with their `names`, `services` and `addresses`. Each address has its `network`, `types`, `found_by`, `checking`, and the names it went to, `taken`;
+- `networks`, the IPv6 networks of the links and who announced each, and the discovery's `traffic`;
+- `sources`, `plugins` and `homeassistant`;
+- `resolvers`, `listeners`, `certificates`, `blocklists`, and `announced`, the [encrypted DNS ipv6ddns announces](dns-encryption.md#announced-by-ipv6ddns);
+- the guard's `alarms`, the `routers` and `dhcp_servers` it heard, and `notify`, how [alerts](alerts.md) are sent.
+
+`/metrics` has, for each name, its addresses, its updates by result and its last success; metrics for the sources, the [resolvers](resolver.md#in-the-report), the blocklists, the certificates and the discovered hosts; the packets discovery sent and received, by interface and protocol; the guard's active alarms, `ipv6ddns_guard_alarms`, and the alerts sent and failed, `ipv6ddns_alerts_sent_total` and `ipv6ddns_alerts_failed_total`; and on Linux, `process_resident_memory_bytes` and `process_open_fds`.
 
 ## Reading the report
 
@@ -91,13 +93,13 @@ The web report, or `--live` in a terminal, shows each name with its addresses, t
 
 From top to bottom:
 
-- **Warnings** are parts of the configuration that run but do nothing, such as a name a task gives that isn't in its zone. Each is listed once, with when it was first reported. The log shows them too, but `--live` shows no log. In `/status.json` they are `warnings`, each with its `text` and `since`.
-- **The names**: each zone's names and their addresses, in the order of the zone's tree. A name comes before the names under it, and names at the same level are sorted A to Z, with numbers by value: `example.com`, `2.a.example.com`, `10.a.example.com`, `b.example.com`. Each name says which tasks give it, and why its next update waits: `writing now`, `next update in 8s, after a change`, `retry in 40s, after an error`, or `next update now, as asked`. In `/status.json`, each name has `tasks`, `writing`, and `next_update_reason`, which is `change`, `retry`, `asked`, or `null` when none waits.
-- **Recent** is the last 30 events, newest first, each with its time in UTC: a name written, or its update failed; a host given a name, or no longer named; a source's addresses changed, or it failed or works again; a plugin's reading failed or works again; a certificate obtained, renewed, or failing; a blocklist downloaded, or its download failed; Home Assistant connected or gone; and the warnings. A host seen again is not an event. In `/status.json` they are `events`, each with `at`, `mood` (`info`, `works`, `waits` or `fails`), and `text`.
-- **Why**: the tasks, with the hosts each took and left, the sources, the plugins, the networks of the links, and the discovered hosts with their [names](discovery.md#names). The **two times** beside a host's name or address are how long ago it was first seen, and how long it has left before it expires.
+- **Warnings** are parts of the configuration that run but do nothing, such as a name a task gives that isn't in its zone. Each is listed once, with when it was first reported; the log has them too.
+- **The names**: each zone's names and their addresses, in the order of the zone's tree. A name comes before the names under it, and names at the same level are sorted A to Z, with numbers by value: `example.com`, `2.a.example.com`, `10.a.example.com`, `b.example.com`. Each name says which tasks give it, and why its next update waits: `writing now`, `next update in 8s, after a change`, `retry in 40s, after an error`, or `next update now, as asked`.
+- **Recent** is the last 30 events, newest first, each with its time in UTC: a name written, or its update failed; a host given a name, or no longer named; a source's addresses changed, or it failed or works again; a plugin's reading failed or works again; a certificate obtained, renewed, or failing; a blocklist downloaded, or its download failed; Home Assistant connected or gone; and the warnings. A host seen again is not an event.
+- **Why**: the tasks, with the hosts each took and left, the sources, the plugins, the networks of the links, and the [discovered hosts](discovery.md#the-hosts-in-the-report) with their names. The **two times** beside a host's name or address are how long ago it was first seen, and how long it has left before it expires.
 - **The services and the program**: the resolvers, the listeners, the certificates, the blocklists, Home Assistant's device, the **traffic** discovery [sent and received](discovery.md#what-it-sends), the configuration as read, and the version, with how long it has been running.
 
-Anything that fails has its last error on the line below it, in the report and in `--live`, worded as the provider, the service or the program gave it. The configuration in the report contains no secrets. Limit who can read the report with the listener's `allow`, as above.
+Anything that fails has its last error on the line below it, worded as the provider, the service or the program gave it.
 
 In a browser:
 
@@ -107,4 +109,3 @@ In a browser:
 - **The filter** box at the top shows only the lines directly under a title, and a zone's names, that contain the text you type: for example, a host by part of its name, its MAC or an address.
 - **Refresh:** the page redraws itself every 5 seconds, and waits while you select text. Without JavaScript it stays as it was sent, with nothing folded.
 
-The same state is at `/status.json` as JSON, and at `/metrics` for Prometheus: see [what it serves](#what-it-serves).

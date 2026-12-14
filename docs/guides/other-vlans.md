@@ -36,15 +36,19 @@ plugins:
 - **`type: linux`** reads the router's neighbor table (`ip neigh`) for every network the router is on, and its DHCP leases from dnsmasq, odhcpd and Kea. The other routers have types of their own: see [plugins](../discovery.md#plugins).
 - **`host_key`** is the router's fingerprint, so nothing in between can pose as the router. Without it, the log shows the fingerprint to write there.
 
-Nothing else changes. The task `lan` of the network-wide guide takes every host, so the hosts the plugin finds get their names like the others: `{hostname}` is the name in the host's DHCP lease. A plugin's IPv4 addresses are taken even without `discovery.ipv4`.
+Nothing else changes: the task `lan` takes every host, so the hosts the plugin finds are named like the others. A plugin's IPv4 addresses are taken even without `discovery.ipv4`.
 
-A device on another VLAN announces its mDNS name only on its own link, which ipv6ddns doesn't hear from here, so the name in its lease is the only one it has. A device with a fixed address and no lease has no name: write one for it by its MAC, as in [a name that matters](network-wide-names.md#a-name-that-matters).
+On another VLAN, `{hostname}` can only be the name in the device's DHCP lease, since its mDNS announcements don't reach this machine. A device with a fixed address has no lease, so no name: write one by its MAC, as in [a name that matters](network-wide-names.md#a-name-that-matters).
 
-## The devices of the VLAN ask too
+## Let the VLAN's devices resolve the names
 
-With ipv6ddns as the DNS server, give the devices on the other VLANs its address in their DHCP settings too, and let them reach it. On most routers, a VLAN such as an IoT or guest network can't reach the LAN, so add a firewall rule that lets it reach `192.168.1.2` on port 53, over UDP and TCP. The resolver answers every client that reaches it, unless an [`allow`](../resolver.md#allow) narrows it; if you have one, add the VLAN's network to it.
+With the names in your router's DNS, the VLAN's devices already ask the router: nothing to do.
 
-With the names in your router's DNS, the VLAN's devices ask the router as they already do, and nothing changes.
+With ipv6ddns as the DNS server:
+
+1. In the router's DHCP settings for each VLAN, give `192.168.1.2` as the DNS server.
+2. Most routers block an IoT or guest VLAN from the LAN: add a firewall rule that lets the VLAN reach `192.168.1.2` on port 53, UDP and TCP.
+3. If your resolver or listener has an [`allow`](../listeners.md#allow), add the VLAN's network to it.
 
 ## A domain for each VLAN
 

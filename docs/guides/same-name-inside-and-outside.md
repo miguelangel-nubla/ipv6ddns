@@ -2,7 +2,7 @@
 
 Reach a device by one name, such as `nas.example.com`, from the internet and from your own network. From the internet, the name has the device's public addresses, at your DNS provider. From the LAN, ipv6ddns answers the same name itself, with the device's addresses on the LAN, its private IPv4 included. This is called a split horizon, or split DNS.
 
-Without it, a device on the LAN that asks for `nas.example.com` gets the public answer. Over IPv6 that works, because the public address is the device's own. Over IPv4, the public address is the router's. A connection to it from inside reaches the device only if the router sends it back in, which is called NAT loopback or hairpin NAT, and many routers don't do that. A client without IPv6, or one that tries IPv4 first, then can't connect from home. With a split horizon, the LAN gets the device's own addresses, and its traffic stays on the LAN. One name means the same bookmarks, apps and certificates wherever the client is.
+Why: without it, a LAN client gets the public answer. Over IPv6 that's fine, since the public address is the device's own. But the public IPv4 is the router's, and reaching it from inside needs NAT loopback (hairpin NAT), which many routers don't do. Clients without IPv6, or that try IPv4 first, then can't connect from home. With a split horizon the LAN gets the device's own addresses and the traffic stays local, while bookmarks, apps and certificates use one name everywhere.
 
 ## What you need
 
@@ -71,10 +71,10 @@ web:
 
 What each part does:
 
-- **Two zones for the same domain.** `public` is `example.com` at Cloudflare, which the internet asks. `inside` is also `example.com`, answered by the resolver to the clients that ask it. Each zone has its own key under `zones`, so a task says which one it writes to.
-- **Two tasks for the same device.** A task applies one set of filters to all its names, and the two answers need different addresses. `nas` takes the device's `global` addresses, for the internet. `nas-inside` takes every address of both families, the private IPv4 and the IPv6 addresses, as [every machine on the network by name](network-wide-names.md#the-configuration) does. Link-local addresses are left out, as always.
-- **The domain's other names still answer.** The `inside` zone answers only the names its tasks give it. For a name it doesn't have, such as `www.example.com`, the resolver doesn't answer "no such name": it asks `upstream`, as for any other name. So the LAN still reaches everything else in the domain, as the internet sees it. See [names in a zone](../resolver.md#names-in-a-zone).
-- **`ttl`** of the `inside` zone is a minute by default, so a laptop that leaves home stops using the inside answer within a minute and asks its new network's DNS.
+- **Two zones for the same domain.** `public` is `example.com` at Cloudflare, for the internet. `inside` is also `example.com`, answered by the resolver to LAN clients. A task names the zone it writes to.
+- **Two tasks for the same device**, because the two answers need different addresses and a task applies one filter to all its names. `nas` takes the `global` addresses, for the internet. `nas-inside` takes every address of both families, including the private IPv4. Link-local addresses are left out, as always.
+- **The domain's other names still answer.** For a name the `inside` zone doesn't have, such as `www.example.com`, the resolver asks `upstream` instead of answering "no such name", so the LAN sees the rest of the domain as the internet does. See [names in a zone](../resolver.md#names-in-a-zone).
+- **`ttl`** of the `inside` zone defaults to a minute, so a laptop that leaves home stops using the inside answer within a minute.
 
 The `lan.example.com` zone of the network-wide guide works alongside these: a name belongs to the deepest zone that contains it, so `printer.lan.example.com` stays in that zone.
 

@@ -58,30 +58,29 @@ web:
 
 What each part does:
 
-- **`discovery`** finds the hosts. IPv6 is on by default. `ipv4: true` looks for the IPv4 addresses too, by ARP, so that a name also works for devices and clients without IPv6. IPv4 addresses from a router plugin are kept even without it.
-- **`resolvers.lan`** makes ipv6ddns a DNS server. It answers on the machine's LAN address, the `dns://` entry of its [listener](../listeners.md) `lan`. Names it doesn't have itself, such as `github.com`, it asks `upstream` for, and caches the answer.
-- **`zones.home`** is the zone the resolver answers: `lan.example.com`. Write a subdomain of a domain you own there. No domain of your own? Use `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. See [choosing a domain](../local-zones.md#choosing-a-domain).
-- **`tasks.lan`** gives every host a name. Its `hosts` takes every address of every host, of both families. Link-local addresses, which only work on one link, are left out unless a filter asks for them. `{hostname}` is the name the host announces. `{n}.{hostname}` gives each host a unique name, numbered from 1 in the order of their MACs: `1.printer`, `2.printer`. A host that is alone with its name still gets `1.printer` as well as `printer`.
-- **`web`** serves the [web report](../web-report.md), on the listener `web`: the hosts found, their names, and what the resolver answers. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
+- **`discovery`** finds the hosts. IPv6 is on by default; `ipv4: true` adds IPv4, by ARP, so names also work for devices and clients without IPv6. (IPv4 addresses from a router plugin are kept even without it.)
+- **`resolvers.lan`** makes ipv6ddns a DNS server, on the machine's LAN address (the `dns://` entry of the [listener](../listeners.md) `lan`). Any name it doesn't have, such as `github.com`, it asks `upstream` and caches.
+- **`zones.home`** is the zone it answers: `lan.example.com`. Use a subdomain of a domain you own, or `home.arpa`, which is [set aside for home networks](https://www.rfc-editor.org/rfc/rfc8375). Don't use `.local`. See [choosing a domain](../local-zones.md#choosing-a-domain).
+- **`tasks.lan`** names every host. Its filter takes every address of both families; link-local addresses are left out unless a filter asks for them. `{hostname}` is the name the host announces. `{n}.{hostname}` numbers hosts in MAC order, `1.printer`, `2.printer`, so each has a unique name even when two announce the same one. A host alone with its name gets both `printer` and `1.printer`.
+- **`web`** serves the [web report](../web-report.md): the hosts found, their names, and what the resolver answers. The report has no password: if the machine faces the internet, listen on a LAN address only, such as `http://192.168.1.2:8053`.
 
-Each host is named by the name it announces:
+Where host names come from:
 
-- Most hosts say their name over mDNS, which discovery listens to by default: computers, phones, printers, Home Assistant, and most smart devices.
-- ipv6ddns also hears the names that hosts send in their DHCP requests and LLDP announcements, on Linux, and their NetBIOS, LLMNR, SSDP and WS-Discovery names.
-- Some devices, often IoT ones, announce their name in none of these ways. Name such a device from your router's DHCP leases, with a [plugin](../discovery.md#plugins), or by its MAC, as [below](#a-name-that-matters).
+- Most hosts announce their name over mDNS: computers, phones, printers, Home Assistant and most smart devices.
+- ipv6ddns also hears names in DHCP requests and LLDP (on Linux), and NetBIOS, LLMNR, SSDP and WS-Discovery names.
+- Some devices, often IoT ones, announce no name at all. Name them from your router's DHCP leases with a [plugin](../discovery.md#plugins), or by MAC, as [below](#a-name-that-matters).
 
 ## Point the network at it
 
-Give the devices `192.168.1.2` as their DNS server, in your router's DHCP settings. The setting is the DNS server option, DHCP option 6. Leave the router's own address out of that list: a client given both servers may ask either, and the router doesn't know these names.
+In your router's settings:
 
-To make a bare `nas` work too, and not only `nas.lan.example.com`, set the router's local domain, or DHCP's domain search option, to `lan.example.com`.
+1. **Set the DHCP DNS server** (DHCP option 6) to `192.168.1.2`, and to nothing else. A client given the router as well may ask either one, and the router doesn't know these names.
+2. **Optional: set the local domain**, or DHCP's domain search option, to `lan.example.com`, so that a bare `nas` works too.
+3. **Handle IPv6 DNS.** Devices also get a DNS server from the router's advertisements (RDNSS) or from DHCPv6, and then ask the router, which doesn't know these names. Either:
+   - turn the router's IPv6 DNS advertisement off, so the devices use the IPv4 server above; or
+   - answer over IPv6 too: add the machine's IPv6 network to the listener, as `dns://fd00::/64`, and advertise the machine's address there instead of the router's. Use a stable ULA network such as `fd00::/64`, because a global prefix changes with the ISP.
 
-Devices can also get a DNS server over IPv6, from the router's advertisements (RDNSS) or from DHCPv6. They then ask the router at its IPv6 address, which doesn't know these names. Choose one of these:
-
-- **Turn the router's IPv6 DNS advertisement off.** The resolver above answers on IPv4 only, and the devices then use the IPv4 DNS server.
-- **Answer over IPv6 too.** Add the machine's IPv6 network to the listener's `listen`, as `dns://fd00::/64`, and advertise the machine's address in that network in place of the router's. Use a stable ULA network, such as `fd00::/64`, because a global prefix changes with the ISP.
-
-The devices take the new settings when they renew their lease. To check now, reconnect one.
+Devices pick up the new settings when they renew their lease. To check one now, reconnect it.
 
 ## Check that it works
 
@@ -150,7 +149,7 @@ Instead of answering the names itself, ipv6ddns can put them in your router's ow
 
 ## More
 
-- [Names by the hosts' names](../hostnames.md): the placeholders, and what happens when hosts share a name.
+- [Names from host names](../hostnames.md): the placeholders, and what happens when hosts share a name.
 - [A name with fixed addresses](../sources.md#a-name-with-fixed-addresses): your own name for a service, in the router's DNS or the resolver's.
 - [The resolver](../resolver.md): more zones, records of your own (`files CNAME nas`), encrypted upstream servers, and the cache.
 - [Discovery](../discovery.md): how hosts and their names are found.

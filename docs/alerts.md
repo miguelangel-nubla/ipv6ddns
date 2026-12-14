@@ -1,6 +1,6 @@
 # Alerts
 
-ipv6ddns already hears every router advertisement, ARP message, neighbor advertisement and DHCP message on the links it runs on. The guard uses them to raise an alarm when a device on the network pretends to be something it isn't:
+The guard raises an alarm when a device on the network pretends to be something it isn't. It needs no setup: it uses the router advertisements, ARP messages, neighbor advertisements and DHCP messages that discovery already hears.
 
 | Alarm | What it means |
 |---|---|
@@ -9,7 +9,7 @@ ipv6ddns already hears every router advertisement, ARP message, neighbor adverti
 | **Spoofed address** | Another MAC answered for a router's address, an address you protect, or this machine's own address. This is ARP or NDP spoofing, done to get the hosts' traffic sent to the spoofer. |
 | **Address conflict** | An address went back and forth between two MACs: two hosts claim it. |
 
-The guard runs wherever discovery runs, with no configuration. All its keys are in the [configuration reference](reference/configuration.md#alerts).
+The guard runs wherever discovery runs. All its keys are in the [configuration reference](reference/configuration.md#alerts).
 
 ## Where the alarms go
 
@@ -32,7 +32,12 @@ alerts:
 
 Each target is a [secret](configuration.md#secrets), since it often holds a key. Two kinds of target work:
 
-- **`apprise://` or `apprises://`** sends to an [Apprise API](https://github.com/caronc/apprise-api) server, which passes the message on to Discord, Slack, Telegram, Gotify, ntfy, email, Pushover or any of the hundred other services Apprise supports. ipv6ddns knows none of them: the Apprise server holds their URLs and keys, under a configuration key that you write after the host. `apprises://` uses HTTPS. A path before the key is kept, for a server behind a proxy: `apprises://example.com/apprise/KEY`. A login in the URL, as in `apprises://user:password@apprise.example.com/KEY`, is sent as basic authentication. `?tags=` chooses which of the configuration's services get the message. ipv6ddns posts `{"title", "body", "type", "tag"}` to `/notify/KEY`, with type `failure` when an alarm begins and `success` when it ends.
+- **`apprise://` or `apprises://`** sends to an [Apprise API](https://github.com/caronc/apprise-api) server, which passes the message on to Discord, Slack, Telegram, Gotify, ntfy, email, Pushover or any of the other services Apprise supports. The Apprise server holds those services' URLs and keys, under a configuration key that you write after the host: `apprises://apprise.example.com/KEY`.
+  - `apprises://` uses HTTPS, `apprise://` plain HTTP.
+  - A path before the key is kept, for a server behind a proxy: `apprises://example.com/apprise/KEY`.
+  - A login, as in `apprises://user:password@apprise.example.com/KEY`, is sent as basic authentication.
+  - `?tags=` chooses which of the configuration's services get the message.
+  - ipv6ddns posts `{"title", "body", "type", "tag"}` to `/notify/KEY`, with type `failure` when an alarm begins and `success` when it ends.
 - **`https://` or `http://`** is a webhook: the alarm is posted as JSON for a program to read, such as Home Assistant's webhook trigger, n8n or Node-RED:
 
 ```json

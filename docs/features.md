@@ -6,7 +6,7 @@ Everything ipv6ddns does, each with a link to its documentation.
 
 - **Nothing on the devices, no static addresses.** Each host is found by its MAC, over IPv6 and IPv4: [discovery](discovery.md#families).
 - **The names the hosts call themselves**, heard over mDNS, LLMNR, NetBIOS, SSDP, WS-Discovery, DHCP and LLDP: [names](discovery.md#names).
-- **A name for every host, with nothing to write per host**, by `{hostname}`, `{n}` and `{mac}`: [names by the hosts' names](hostnames.md).
+- **A name for every host, with nothing to write per host**, by `{hostname}`, `{n}` and `{mac}`: [names from host names](hostnames.md).
 - **Router plugins** for MikroTik, OpenWrt, pfSense, OPNsense, UniFi, Linux and NixOS, which find hosts on other VLANs and read the DHCP leases: [plugins](discovery.md#plugins), [the guide](guides/other-vlans.md).
 - **The networks and their routers**, from the routers' advertisements: [networks](discovery.md#networks).
 - **The services each host announces** over mDNS, such as `_ipp._tcp` or `_googlecast._tcp`, which filters can select on: [services](discovery.md#services).
@@ -39,14 +39,14 @@ Everything ipv6ddns does, each with a link to its documentation.
 - **The same name inside and outside**: the resolver gives the LAN a public name's LAN addresses, and the internet gets its public ones, with no NAT loopback: [the guide](guides/same-name-inside-and-outside.md).
 - **DNS over TLS, over HTTPS (HTTP/1.1 and HTTP/2), and over QUIC** for the clients: [encrypted DNS](dns-encryption.md#encrypted-dns-for-the-clients), [the guide](guides/encrypted-dns.md).
 - **DDR** (RFC 9462): a client set to the plain address finds the encrypted transports by itself: [discovery by the clients](dns-encryption.md#discovery-by-the-clients).
-- **DNR** (RFC 9463): with `announce: true`, ipv6ddns sends router advertisements of its own, beside the router's, that tell clients about its encrypted resolver, so they check the certificate for the resolver's name. The docs also show what to send them by DHCP: [announced by ipv6ddns](dns-encryption.md#announced-by-ipv6ddns), [discovery by the network](dns-encryption.md#discovery-by-the-network).
+- **DNR** (RFC 9463): with `announce: true`, ipv6ddns sends router advertisements of its own that point clients at its encrypted resolver, by name, so they can check its certificate. Or send the same by DHCP: [announced by ipv6ddns](dns-encryption.md#announced-by-ipv6ddns), [discovery by the network](dns-encryption.md#discovery-by-the-network).
 - **Several resolvers on one port**, chosen by the name the client asks for in its TLS handshake, such as one for the children with its own blocking: [several listeners on one port](listeners.md#several-listeners-on-one-port).
 - **Encrypted upstream servers**, over TLS or HTTPS: [encrypted upstream servers](dns-encryption.md#encrypted-upstream-servers).
 - **A cache that refreshes answers before they expire, and serves stale answers when upstream fails**: [the cache](resolver.md#the-cache).
 - **Blocklists**, downloaded and kept up to date: [blocking](blocking.md).
 - **Reverse names** of every address it has a name for: [reverse names](resolver.md#reverse-names).
 - **A domain forwarded** to the server that knows it: [forwarding a domain](resolver.md#forwarding-a-domain).
-- **Who it answers**, by network, or by the addresses a task currently has, such as a laptop's, wherever it is: [`allow`](resolver.md#allow).
+- **Who it answers**, by network, or by the addresses a task currently has, such as a laptop's, wherever it is: [`allow`](listeners.md#allow).
 - **RFC 2136 dynamic updates signed with TSIG**, each key allowed only what its permissions say: [dynamic updates](local-zones.md#dynamic-updates).
 - **The names your DHCP server gives**, from Kea or ISC dhcpd: [the guide](guides/dhcp-server-names.md).
 - **Two or more instances as one DNS service**, in case a machine is down: [several resolvers](resolver.md#several-resolvers).
@@ -54,11 +54,11 @@ Everything ipv6ddns does, each with a link to its documentation.
 ## Certificates
 
 - **Its own, from Let's Encrypt**, by the DNS challenge, renewed and reloaded without a restart: [a certificate from Let's Encrypt](certificates.md#a-certificate-from-lets-encrypt).
-- **Your other machines' certificates, each for its own names only.** certbot, lego or acme.sh on a NAS or a reverse proxy gets its certificate through ipv6ddns, with a key of its own. The machine never holds your DNS provider's token, which can change the whole zone, and its key can only write the challenges for its own names: `a.example.com` can't get a certificate for `b.example.com`: [certificates for other machines](guides/certificates-for-other-machines.md), [permissions](local-zones.md#permissions).
+- **Your other machines' certificates, each for its own names only.** certbot, lego or acme.sh on a NAS or a reverse proxy gets its certificate through ipv6ddns, with a key that can only write the challenges for its own names. The machine never holds your DNS provider's token: [certificates for other machines](guides/certificates-for-other-machines.md), [permissions](local-zones.md#permissions).
 
 ## Running it
 
-- **Alerts for rogue routers and DHCP servers, ARP and NDP spoofing, and address conflicts**, from what discovery already hears. They go to an [Apprise API](https://github.com/caronc/apprise-api) server, and from there to Discord, Slack, Telegram, Gotify, ntfy, email and the rest, or to a webhook as JSON, and show as problems on the Home Assistant device: [alerts](alerts.md).
+- **Alerts for rogue routers and DHCP servers, ARP and NDP spoofing, and address conflicts**, from what discovery already hears, sent through [Apprise](https://github.com/caronc/apprise-api) (Discord, Slack, Telegram, ntfy, email…) or to a webhook, and shown on the Home Assistant device: [alerts](alerts.md).
 - **Least privilege**: it drops root at start, and keeps only `CAP_NET_RAW`, plus `CAP_NET_BIND_SERVICE` for a port under 1024 on the host's network: [what it runs as](installation.md#what-it-runs-as).
 - **An image with only ipv6ddns in it**, no shell, and its own health check, `--health`: [with Docker Compose](installation.md#with-docker-compose), [flags](installation.md#flags).
 - **A web report, the same in the terminal with `--live`, `/status.json`, and Prometheus metrics at `/metrics`**: [the web report](web-report.md).

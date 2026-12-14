@@ -52,11 +52,11 @@ web:
 
 What each part does:
 
-- **`zones.cloudflare`** is where the names are kept: the zone `example.com` at Cloudflare. `proxied: false` makes the name answer with the device's own address. `ttl` is how long others keep an answer, so a short one makes a new prefix take effect sooner.
-- **`tasks.nas`** gives the name `nas` the addresses of one device. Its `hosts` filter takes the `global` addresses found for this MAC, which leaves out link-local and private ones. A filter takes both families unless `family` says otherwise: `global` drops a private IPv4, but a host with a public IPv4 gets an A record too.
-- **`web`** serves the [web report](../web-report.md), on the listener `web`: the hosts found, the names, and the state of their updates. The report has no password. If the machine also faces the internet, give a LAN address, such as `http://192.168.1.2:8053`.
+- **`zones.cloudflare`** is the zone `example.com` at Cloudflare. `proxied: false` makes the name answer with the device's own address. `ttl` is how long resolvers cache the answer: shorter means a new prefix takes effect sooner.
+- **`tasks.nas`** gives the name `nas` the `global` addresses found for this MAC, which leaves out link-local and private ones. It covers both families: a private IPv4 is dropped, but a device with a public IPv4 gets an A record too.
+- **`web`** serves the [web report](../web-report.md): the hosts found, the names, and their updates. It has no password: if the machine faces the internet, listen on a LAN address only, such as `http://192.168.1.2:8053`.
 
-For another device, add another task with its MAC and name. A task can have several names: list them all under the zone in `names`.
+For another device, add another task with its MAC and name. A task can have several names: list them all under the zone.
 
 ## Which of the device's addresses
 
@@ -92,11 +92,11 @@ The web report shows each of the device's addresses and how it was seen, so you 
 
 ## When the provider changes the prefix
 
-Many providers give another prefix now and then, or with every new connection. The device then makes addresses in the new network, and ipv6ddns finds them and updates the name.
+Nothing to configure here. When the ISP hands out a new prefix, the device makes addresses in it, and ipv6ddns finds them and updates the name.
 
-The device keeps its old addresses for a while, two hours or so, although nothing reaches them from outside any more. The router signals this by advertising the old network as no longer preferred. ipv6ddns hears that, shows those addresses as `deprecated`, and takes them out of the name at once. You don't need to configure anything for this.
+The device also keeps its old addresses for about two hours, though they no longer work from outside. The router marks the old network as no longer preferred; ipv6ddns hears that, shows those addresses as `deprecated`, and drops them from the name at once.
 
-With two internet lines, the backup line's router may advertise its network as no longer preferred all the time. The name then has only the address of the line in use, and follows it when the lines switch. To publish the backup line's addresses too, see [`deprecated`](../filtering.md#address).
+With two internet lines, see [multi-WAN](multi-wan.md).
 
 ## Open the firewall
 

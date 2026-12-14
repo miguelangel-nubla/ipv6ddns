@@ -66,13 +66,41 @@ web:
     - app
 ```
 
-## Upgrading
+## The app's page
 
-Before you update the app, read
-[upgrading](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/migration.md)
-for what to change, newest version first. Coming from 0.31, the app doesn't
-start until you rewrite `config.yaml`, or remove it so the app writes the
-starting one.
+The app's page shows the ipv6ddns report: the names and their records, and
+the hosts discovered.
+
+The report is served only to Home Assistant, not to your network, at
+`172.30.32.1:8053`: the address where Home Assistant's Supervisor reaches the
+app. The `app` listener in the starting `config.yaml` sets that address.
+
+## In Home Assistant
+
+The starting configuration makes ipv6ddns an ESPHome device in Home
+Assistant, with `key_provisioning: true`. Home Assistant finds the device
+under *Settings → Devices & services → Discovered*. When you add it, Home
+Assistant makes an encryption key and gives it to the device, as it does for
+ESPHome devices. The app keeps the key in `homeassistant.state`, in the
+`state` folder inside its folder, so it survives restarts and updates.
+
+The device shows each name's addresses, its last update and any problem with
+the update. It also shows the number of hosts discovered, and has a button to
+update now. In the other direction, `homeassistant` sources can read your
+entities, such as a router's WAN address. See the
+[integration](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/home-assistant-integration.md).
+
+## Network
+
+The app runs on the host's network, with the `NET_RAW` capability, so
+discovery hears and probes the network just as ipv6ddns would running directly
+on the host. The
+[plugins](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/discovery.md#plugins)
+can read your routers' tables as well.
+
+The starting configuration excludes the bridges of Home Assistant's own
+containers, `hassio`, `docker0` and `veth*`, with
+`discovery.exclude_interfaces`. Keep that setting.
 
 ## Publishing Home Assistant itself
 
@@ -144,42 +172,6 @@ For a local DNS, use the machine's LAN address instead: `self: true` with
 `address` `family` `4` and `type` `private`. The other filters and options are in
 [filtering](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/filtering.md).
 
-## In Home Assistant
-
-The starting configuration makes ipv6ddns an ESPHome device in Home
-Assistant, with `key_provisioning: true`. Home Assistant finds the device
-under *Settings → Devices & services → Discovered*. When you add it, Home
-Assistant makes an encryption key and gives it to the device, as it does for
-ESPHome devices. The app keeps the key in `homeassistant.state`, in the
-`state` folder inside its folder, so it survives restarts and updates.
-
-The device shows each name's addresses, its last update and any problem with
-the update. It also shows the number of hosts discovered, and has a button to
-update now. In the other direction, `homeassistant` sources can read your
-entities, such as a router's WAN address. See the
-[integration](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/home-assistant-integration.md).
-
-## The app's page
-
-The app's page shows the ipv6ddns report: the names and their records, and
-the hosts discovered.
-
-The report is served only to Home Assistant, not to your network, at
-`172.30.32.1:8053`: the address where Home Assistant's Supervisor reaches the
-app. The `app` listener in the starting `config.yaml` sets that address.
-
-## Network
-
-The app runs on the host's network, with the `NET_RAW` capability, so
-discovery hears and probes the network just as ipv6ddns would running directly
-on the host. The
-[plugins](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/discovery.md#plugins)
-can read your routers' tables as well.
-
-The starting configuration excludes the bridges of Home Assistant's own
-containers, `hassio`, `docker0` and `veth*`, with
-`discovery.exclude_interfaces`. Keep that setting.
-
 ## Encrypted DNS
 
 With a certificate, the resolver can answer the network over DNS over TLS,
@@ -244,3 +236,11 @@ web:
   listeners:
     - app
 ```
+
+## Upgrading
+
+Before you update the app, read
+[upgrading](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/migration.md)
+for what to change, newest version first. Coming from 0.31, the app doesn't
+start until you rewrite `config.yaml`, or remove it so the app writes the
+starting one.
