@@ -23,6 +23,7 @@ from __future__ import annotations
 import posixpath
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -142,9 +143,14 @@ def main() -> int:
     # the repository's, as if it stood at the top of it.
     stage_page("README.md", "index.md", SITE / "home.md")
 
-    for name in ("icon.png",):
-        shutil.copy2(ROOT / "homeassistant/addon" / name, OUT / "images" / name)
     shutil.copy2(SITE / "_headers", OUT / "_headers")
+    # The icon as PNG, for what doesn't take SVG: made of docs/images/icon.svg.
+    for size in (32, 180):
+        subprocess.run(
+            ["rsvg-convert", "-w", str(size), "-h", str(size), "-o", str(OUT / "images" / f"icon-{size}.png"),
+             str(ROOT / "docs/images/icon.svg")],
+            check=True,
+        )
     extra = SITE / "assets"
     if extra.exists():
         shutil.copytree(extra, OUT / "assets", dirs_exist_ok=True)
