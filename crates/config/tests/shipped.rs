@@ -13,7 +13,11 @@ fn read(file: &str) -> Result<config::Config, Vec<String>> {
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let variables = Sources {
-        variable: Box::new(|name| (name == "ROUTER_PASSWORD").then(|| "password".to_string())),
+        variable: Box::new(|name| {
+            ["ROUTER_PASSWORD", "WAN_SCRIPT_TOKEN"]
+                .contains(&name)
+                .then(|| "password".to_string())
+        }),
         folder: path.parent().unwrap().to_path_buf(),
     };
     load(&text, &variables).map_err(|problems| problems.iter().map(ToString::to_string).collect())

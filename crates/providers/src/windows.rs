@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
-use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -16,7 +15,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::time::timeout;
 use tracing::warn;
-use values::{Fqdn, Secret, Span};
+use values::{Fqdn, KeyFile, Secret, Span};
 
 use crate::records::{relative, verify};
 use crate::{Error, Provider, Values, parse_address, record_type};
@@ -43,9 +42,10 @@ pub struct Settings {
     /// The user's password: not needed with `identity_file`.
     #[serde(default)]
     pub password: Option<Secret>,
-    /// The file of a private key of the user, tried before the password.
+    /// The file of a private key of the user, tried before the password: read once, at the
+    /// start, relative to the configuration's folder unless absolute.
     #[serde(default)]
-    pub identity_file: Option<PathBuf>,
+    pub identity_file: Option<KeyFile>,
     /// The fingerprint of a key of the server, as `SHA256:...`: nothing is sent to a host
     /// that shows none with it. Without it any host is believed, and the log tells the
     /// fingerprint to write here.

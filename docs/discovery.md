@@ -19,7 +19,7 @@ The IPv4 addresses told otherwise are kept either way: those of the kernel's nei
 
 The protocols have no switches: each runs where the system has it. What they need:
 
-- **On Linux**, the right to raw sockets: run ipv6ddns as root, as the packages' service does, or give it the capability `CAP_NET_RAW`. Without it, ipv6ddns doesn't start, and says why.
+- **On Linux**, the right to raw sockets, the capability `CAP_NET_RAW`, which ipv6ddns keeps when it gives root up at its start: see [what it runs as](installation.md#what-it-runs-as). Without it, ipv6ddns doesn't start, and says why.
 - **On macOS**, root, for the packet filter that ARP and what is heard of DHCP and LLDP use, and for the neighbors' MACs: macOS gives those to root alone, and to a program signed by a developer Apple knows, which the releases are not. Without root, ipv6ddns has this machine's own addresses and what a [plugin](#plugins) reports, and the log says why.
 
 ## Names
@@ -274,6 +274,7 @@ Discovery asks the network, so it sends. It keeps that small, and spread out, so
 | An mDNS browse, of the types of services | At the start, then every `rediscover` | One on each interface, over each family; then one for each type of [service](#services) the answers tell, once a round, up to 256 types remembered at once |
 | A [solicitation](#solicitation) | Every minute, when on, and for a new network | One for each MAC in each network, with the checks: 100 a second together |
 | A router solicitation, for the link's [networks](#networks) | When an interface comes, then every `rediscover` | One on each interface, to its routers alone |
+| A question to the DHCP servers, for the [guard](alerts.md#routers-and-dhcp-servers) | 5 seconds, 2 minutes and 8 minutes after the start, and after an interface comes, then every hour | One on each interface: an INFORMATION-REQUEST over IPv6, and with `ipv4` on, a DISCOVER over IPv4 |
 
 Whatever each of these paces itself to, an interface is sent at most 80 of the ARP requests, pings, checks and solicitations, of hosts and of routers, a second together, after a first 16 at once: past that they wait their turn.
 
@@ -307,11 +308,27 @@ A name's records are not touched before its first address is found. After a star
 
 ### After a start
 
-After a start, ipv6ddns knows nothing of what it found before. It publishes only what it has found since.
+After a start, ipv6ddns knows nothing of what it found before, unless `remember` is on (below). It publishes only what it has found since.
 
 This matters for a host with several addresses. A host answers the ping from one address, its preferred one, and sends nothing from the others. So an address the host keeps beside the one it uses, such as a stable address beside temporary ones, is found only when the host sends from it. Until then, that address's record is removed, and the name has only the addresses found so far.
 
 Probing more often, or sooner, doesn't help, because every ping is answered from the same address. A router [plugin](#plugins) does: the router's neighbor table has every address in use on the link, quiet ones included, and the plugin finds them at its next read.
+
+With `remember`, a restart starts from what was found before it instead:
+
+```yaml
+discovery:
+  remember: true
+```
+
+- **The hosts are kept** in `discovery.json` of the [state folder](configuration.md#state): each address with how it was found and when it was last seen, and each name with what said it. The file is written every five minutes, and when ipv6ddns stops.
+- **At the start**, each comes back for what is left of its lifetime, as if ipv6ddns had kept running: one whose lifetime ended while it was stopped is not taken. One not seen again is asked for, as any address is before it expires, and goes at the end of its lifetime if it doesn't answer.
+- **An address of an IPv6 network waits until the network is known** again, from a router's advertisement, a [plugin](#plugins), or this machine's own addresses. If the ISP changed the prefix while ipv6ddns was stopped, the old network is never known again, and its addresses are never published.
+- **An address another device took since** stays with that device: what was seen after the start counts over what the file says.
+- **A file that can't be read** is passed over, and the log says why: the discovery finds the hosts again, as without `remember`.
+- **Two instances** that keep the same names each keep their own file, and agree again sooner after a restart. See [one name kept by two instances](installation.md#one-name-kept-by-two-instances).
+
+It is off by default, as it writes to disk every five minutes: on a router's internal flash, that is wear to weigh.
 
 ## Plugins
 
@@ -351,7 +368,7 @@ plugins:
     type: mikrotik
     address: 192.168.88.1:8729
     username: ipv6ddns
-    password: "{{secret:router_password}}"
+    password: ${file:router_password}
     tls: true
     own_addresses:
       enabled: true

@@ -355,7 +355,7 @@ web:
     );
     let expected = [
         "zones.a.token: the environment has no variable MISSING: set it where ipv6ddns is started, or write the value here",
-        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, certificates, tasks, web, homeassistant, state_dir",
+        "zone: there is no such key: the keys of a configuration are log, discovery, plugins, sources, zones, listeners, resolvers, blocklists, certificates, tasks, web, homeassistant, alerts, state_dir",
         "log.level: \"loud\" is none of: debug, info, warn, error",
         "zones.a.adress: there is no such key here: the keys are url, token, zone, ttl, tls_fingerprint",
         "zones.d.retry: less than a second asks a provider that fails again and again without a pause: write a second at the least, as retry: 1m",
@@ -661,11 +661,6 @@ sources:
       - 4
       - 6
     every: 1m
-  script:
-    type: command
-    command: ./wan.sh
-    args:
-      - --json
   fixed:
     type: static
     addresses:
@@ -694,14 +689,13 @@ tasks:
 "#;
     let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
     let kinds: Vec<&str> = config.sources.values().map(|s| s.settings.kind()).collect();
-    assert_eq!(kinds, ["dns", "http", "command", "static", "push"]);
+    assert_eq!(kinds, ["dns", "http", "static", "push"]);
     let times = |name: &str| {
         let settings = &config.sources[name].settings;
         settings.every().as_secs()
     };
     assert_eq!(times("wan"), 300);
     assert_eq!(times("both"), 60);
-    assert_eq!(times("script"), 300);
     assert_eq!(config.tasks["web"].sources, ["wan", "fixed"]);
     assert_eq!(
         config.tasks["web"].hosts[0]
@@ -740,12 +734,14 @@ sources:
     addresses:
       - home
   f:
-    type: command
-    command: ./wan.sh
+    type: dns
     every: 10m
     lifetime: 1h
   j:
     type: dns
+  k:
+    type: command
+    command: ./wan.sh
 zones:
   public:
     provider: cloudflare
@@ -805,16 +801,17 @@ tasks:
     assert_eq!(
         problems,
         [
-            "sources.a.type: it is missing: write the source's type, one of static, http, dns, command, push, homeassistant",
-            "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, command, push, homeassistant",
+            "sources.a.type: it is missing: write the source's type, one of static, http, dns, push, homeassistant",
+            "sources.b.type: \"ping\" is no type of source: write one of static, http, dns, push, homeassistant",
             "sources.g,h: the name of a push source is the hostname its router sends: it has no comma, no slash, no backslash and no space around it",
-            "sources.c.addresses: there is no such key here: the keys are family, urls, every",
+            "sources.c.addresses: there is no such key here: the keys are family, urls, every, remember",
             "sources.d.family: 5 is no family of addresses: write 4 or 6",
             "sources.e.addresses: \"home\" is not an address: write it as 203.0.113.5 or 2001:db8::1",
-            "sources.f.lifetime: there is no such key here: the keys are command, args, every",
+            "sources.f.lifetime: there is no such key here: the keys are family, every, remember",
+            "sources.k.type: command sources are gone: ipv6ddns runs no program. Make the source type: push, and send what the script prints to its /push/<source>, from cron or a timer, as docs/migration.md says under \"Upgrading to 0.35\"",
             "sources.i.password: it is missing, and no key's permission of addresses names the source: write the password its router sends, or such a permission",
             "tasks.none.hosts: it is empty, and so is sources, so the task takes no address: write a filter, as - mac: 00:11:22:33:44:55, or a source of sources:",
-            "tasks.other.sources[0]: there is no source wan: the sources are a, b, g,h, i, c, d, e, f, j",
+            "tasks.other.sources[0]: there is no source wan: the sources are a, b, g,h, i, c, d, e, f, j, k",
             "tasks.rule.hosts[0].address.prefix.source: the source j is of type dns, which has no prefix: only a push source has one, sent by its router",
             "tasks.rule.hosts[1].address.prefix.plugin: there is no plugin router: there are no plugins: write one under plugins:",
             "tasks.rule.hosts[1].address.prefix.source: there is no source lan: write the name of a push source of sources:",
@@ -878,7 +875,10 @@ web:
     assert_eq!(resolver.bootstrap, ["9.9.9.9:53".parse().unwrap()]);
     assert_eq!((resolver.cache.size, resolver.records.len()), (10000, 1));
     assert_eq!(resolver.private_reverse, resolver::PrivateReverse::Forward);
-    assert_eq!(config.listeners["lan"].allow.as_ref().unwrap().len(), 2);
+    let allow = &config.listeners["lan"].allow;
+    assert_eq!(allow.dns.as_ref().unwrap().networks.len(), 2);
+    assert!(!allow.apart);
+    assert_eq!((&allow.web, &allow.homeassistant), (&allow.dns, &allow.dns));
     let home = &config.local_zones["home"];
     assert_eq!(
         (home.zone.as_str(), home.ttl, home.records.len()),
@@ -1357,8 +1357,8 @@ tasks:
     );
     assert_eq!(
         (
-            updates.allow.as_ref().unwrap().len(),
-            updates.keys["vps"].allow.as_ref().unwrap().len()
+            updates.allow.as_ref().unwrap().networks.len(),
+            updates.keys["vps"].allow.as_ref().unwrap().networks.len()
         ),
         (1, 1)
     );
@@ -1579,6 +1579,51 @@ zones:
         [
             "resolvers.lan.updates.keys.nas.permissions[0]: _acme-challenge.lan.example.com is what certificates.home.acme may change already: a name is changed by one key alone"
         ]
+    );
+}
+
+#[test]
+fn the_discovery_is_kept_in_the_state_folder_when_it_is_asked() {
+    let kept = load(
+        "discovery:\n  remember: true\nstate_dir: /var/lib/ipv6ddns\n",
+        &sources(),
+    )
+    .unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert_eq!(
+        kept.discovery.remember,
+        Some(absolute("/var/lib/ipv6ddns").join("discovery.json"))
+    );
+    let beside = load("discovery:\n  remember: true\n", &sources())
+        .unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert_eq!(
+        beside.discovery.remember,
+        Some(sources().folder.join("state").join("discovery.json"))
+    );
+    assert_eq!(
+        good().discovery.remember,
+        None,
+        "nothing is written unless asked"
+    );
+}
+
+#[test]
+fn a_zone_removes_orphans_when_it_is_asked_and_a_resolver_s_never() {
+    let config = good();
+    assert!(
+        config.zones.values().all(|zone| !zone.remove_orphans),
+        "off by default"
+    );
+    let text = "zones:\n  home:\n    provider: cloudflare\n    zone: example.com\n    token: t\n    remove_orphans: true\n";
+    let config = load(text, &sources()).unwrap_or_else(|problems| panic!("{problems:#?}"));
+    assert!(config.zones["home"].remove_orphans);
+
+    let text = "zones:\n  home:\n    provider: resolver\n    zone: lan.example.com\n    remove_orphans: true\nresolvers:\n  lan:\n    listeners: [lan]\n    upstream: 192.168.1.1\nlisteners:\n  lan:\n    listen: dns://127.0.0.1:5300\n";
+    assert!(
+        problems(text)
+            .iter()
+            .any(|p| p.starts_with("zones.home.remove_orphans: a zone of a resolver has none")),
+        "{:?}",
+        problems(text)
     );
 }
 
@@ -1877,13 +1922,17 @@ fn an_address_of_allow_is_that_address_alone() {
     )));
     let resolver_ = &config.resolvers["lan"];
     assert_eq!(
-        format!("{:?}", resolver_.allow.as_ref().unwrap()),
+        format!("{:?}", resolver_.allow.as_ref().unwrap().networks),
         "[10.0.0.7/32, fd00::7/128]"
     );
     assert_eq!(
         format!(
             "{:?}",
-            resolver_.updates.keys["nas"].allow.as_ref().unwrap()
+            resolver_.updates.keys["nas"]
+                .allow
+                .as_ref()
+                .unwrap()
+                .networks
         ),
         "[192.168.1.1/32]"
     );
@@ -2464,5 +2513,279 @@ zones:
         [
             "zones.lan.records: a zone at a provider has no records of its own, as a zone of the resolver has: a name with fixed addresses there is a task's, whose source is of type static, with the addresses"
         ]
+    );
+}
+
+/// A listener of a resolver and the web server, with `allow`, and the task laptop, whose
+/// addresses go to no name; the resolver with `more` of its keys.
+fn served(allow: &str, more: &str) -> String {
+    format!(
+        "listeners:\n  lan:\n    listen:\n      - dns://192.168.1.2\n      - http://192.168.1.2\n{allow}resolvers:\n  lan:\n    listeners: [lan]\n    upstream: 192.168.1.1\n{more}web:\n  listeners: [lan]\ntasks:\n  laptop:\n    hosts:\n      - mac: 00:11:22:33:44:55\n"
+    )
+}
+
+#[test]
+fn an_allow_admits_a_tasks_addresses_by_its_name() {
+    let config = loads(&served(
+        "    allow:\n      - 10.0.0.0/8\n      - task: laptop\n",
+        "    updates:\n      allow:\n        task: laptop\n      keys:\n        nas:\n          secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=\n          allow:\n            - task: laptop\n          permissions:\n            - names:\n                zone: lan.example.com\n",
+    ));
+    let allow = &config.listeners["lan"].allow;
+    let dns = allow.dns.as_ref().unwrap();
+    assert_eq!(
+        (dns.networks.len(), dns.tasks.as_slice()),
+        (1, ["laptop".to_string()].as_slice())
+    );
+    assert_eq!((&allow.web, allow.apart), (&allow.dns, false));
+    let updates = &config.resolvers["lan"].updates;
+    assert_eq!(updates.allow.as_ref().unwrap().tasks, ["laptop"]);
+    assert_eq!(
+        updates.keys["nas"].allow.as_ref().unwrap().tasks,
+        ["laptop"]
+    );
+    // A task that an allow names needs no names: it says whose addresses those are.
+    assert!(config.tasks["laptop"].names.is_empty());
+}
+
+#[test]
+fn an_allow_names_a_task_there_is() {
+    let said = problems(&served("    allow:\n      - task: phone\n", ""));
+    // The task meant, laptop, has no second problem for it: of its names, say.
+    assert_eq!(
+        said,
+        ["listeners.lan.allow[0].task: there is no task phone: the tasks are laptop"]
+    );
+    said_at(
+        &served("", "    allow:\n      - task: phone\n"),
+        "resolvers.lan.allow[0].task",
+    );
+    // A task is written alone, and by a name.
+    said_at(
+        &served(
+            "    allow:\n      - task: laptop\n        mac: 00:11:22:33:44:55\n",
+            "",
+        ),
+        "listeners.lan.allow[0]",
+    );
+    said_at(
+        &served("    allow:\n      - task: [laptop]\n", ""),
+        "listeners.lan.allow[0].task",
+    );
+    said_at(
+        &served("    allow:\n      - true\n", ""),
+        "listeners.lan.allow[0]",
+    );
+    // A task no allow names still writes a name.
+    said_at(&served("", ""), "tasks.laptop.names");
+}
+
+#[test]
+fn a_listeners_allow_may_be_of_each_server_apart() {
+    let config = loads(&served(
+        "    allow:\n      dns: [10.0.0.0/8, task: laptop]\n      web: 10.2.3.0/24\n",
+        "",
+    ));
+    let allow = &config.listeners["lan"].allow;
+    assert!(allow.apart);
+    assert_eq!(allow.dns.as_ref().unwrap().tasks, ["laptop"]);
+    assert_eq!(
+        allow.web.as_ref().unwrap().networks,
+        ["10.2.3.0/24".parse().unwrap()]
+    );
+    assert_eq!(allow.homeassistant, None);
+}
+
+#[test]
+fn a_listeners_allow_of_each_server_has_each_that_uses_it_and_no_other() {
+    // A server left out would answer everyone, which is not what writing allow says.
+    let said = problems(&served("    allow:\n      dns: 10.0.0.0/8\n", ""));
+    assert!(
+        said.iter().any(|p| p.starts_with(
+            "listeners.lan.allow: the web server uses the listener, and allow has no web"
+        )),
+        "{said:#?}"
+    );
+    said_at(
+        &served("    allow:\n      web: 10.0.0.0/8\n", ""),
+        "listeners.lan.allow",
+    );
+    said_at(
+        &served(
+            "    allow:\n      dns: 10.0.0.0/8\n      web: 10.0.0.0/8\n      homeassistant: 10.0.0.0/8\n",
+            "",
+        ),
+        "listeners.lan.allow.homeassistant",
+    );
+    said_at(
+        &served(
+            "    allow:\n      dns: 10.0.0.0/8\n      web: 10.0.0.0/8\n      mqtt: 10.0.0.0/8\n",
+            "",
+        ),
+        "listeners.lan.allow.mqtt",
+    );
+    said_at(
+        &served("    allow:\n      dns: 10.0.0.0/8\n      web: []\n", ""),
+        "listeners.lan.allow.web",
+    );
+    // The resolver's own allow replaces dns: one of the two, and then web alone.
+    said_at(
+        &served(
+            "    allow:\n      dns: 10.0.0.0/8\n      web: 10.0.0.0/8\n",
+            "    allow: 10.0.0.0/8\n",
+        ),
+        "listeners.lan.allow.dns",
+    );
+    let config = loads(&served(
+        "    allow:\n      web: 10.0.0.0/8\n",
+        "    allow: [10.2.3.0/24, task: laptop]\n",
+    ));
+    assert_eq!(config.listeners["lan"].allow.dns, None);
+}
+
+/// A listener of a resolver, with an encrypted entry and `announce` as written.
+fn announcing(listen: &str, announce: &str, of_resolver: bool) -> String {
+    let resolvers = if of_resolver {
+        "resolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: 192.168.1.1\n"
+    } else {
+        "web:\n  listeners:\n    - lan\n"
+    };
+    format!(
+        "listeners:\n  lan:\n    listen:\n      - {listen}\n    tls: home\n    announce: {announce}\n{resolvers}certificates:\n  home:\n    certificate: fullchain.pem\n    key: privkey.pem\n"
+    )
+}
+
+#[test]
+fn announce_is_true_or_where_and_says_what_it_can_t_be() {
+    // Where the discovery sends no router advertisements, announce is refused as such.
+    if !cfg!(any(target_os = "linux", target_vendor = "apple")) {
+        let said = problems(&announcing("tls://fd00::53", "true", true));
+        assert!(
+            said.iter()
+                .any(|p| p.contains("sends no router advertisements")),
+            "{said:#?}"
+        );
+        return;
+    }
+    let listener = |config: config::Config| config.listeners["lan"].announce.clone();
+    let every = listener(loads(&announcing("tls://fd00::53", "true", true)));
+    assert_eq!(every, Some(config::Announce::default()));
+    assert_eq!(
+        listener(loads(&announcing("tls://fd00::53", "false", true))),
+        None
+    );
+    let written = listener(loads(&announcing(
+        "tls://192.168.1.2",
+        "{interfaces: eth0, addresses: [fd00::53, 2001:db8::53]}",
+        true,
+    )))
+    .unwrap();
+    assert_eq!(written.interfaces, ["eth0"]);
+    assert_eq!(written.addresses.len(), 2);
+
+    said_at(
+        &announcing("tls://fd00::53", "{addresses: [fe80::1]}", true),
+        "listeners.lan.announce.addresses[0]",
+    );
+    said_at(
+        &announcing("tls://fd00::53", "{addresses: [192.168.1.2]}", true),
+        "listeners.lan.announce.addresses[0]",
+    );
+    said_at(
+        &announcing("tls://fd00::53", "{interface: eth0}", true),
+        "listeners.lan.announce.interface",
+    );
+    said_at(
+        &announcing("tls://fd00::53", "yes please", true),
+        "listeners.lan.announce",
+    );
+    // Router advertisements tell IPv6 addresses, of a resolver's encrypted entries.
+    said_at(
+        &announcing("tls://192.168.1.2", "true", true),
+        "listeners.lan.announce",
+    );
+    // Of IPv4 alone, the addresses written say nothing of where: the interfaces are written too.
+    said_at(
+        &announcing("tls://192.168.1.2", "{addresses: [fd00::53]}", true),
+        "listeners.lan.announce",
+    );
+    said_at(
+        &announcing("https://fd00::53", "true", false),
+        "listeners.lan.announce",
+    );
+    let plain = "listeners:\n  lan:\n    listen:\n      - dns://fd00::53\n    announce: true\nresolvers:\n  lan:\n    listeners:\n      - lan\n    upstream: 192.168.1.1\n";
+    said_at(plain, "listeners.lan.announce");
+}
+
+#[test]
+fn the_guard_runs_by_default_and_alerts_says_what_it_allows_and_where_its_alarms_go() {
+    let guard = loads("").discovery.guard;
+    assert!(guard.enabled);
+    assert!(guard.routers.is_empty());
+
+    let config = loads(
+        "alerts:\n  notify:\n    - apprises://apprise.example.com/${TECHNITIUM_TOKEN}?tags=security\n    - https://hooks.example.com/ipv6ddns\n  routers:\n    - fe80::1\n    - 00:00:5e:00:02:01\n  dhcp_servers:\n    - 192.168.1.1\n  protected:\n    - 192.168.1.53 02:11:22:33:44:55\n  quiet: 15m\n",
+    );
+    let guard = &config.discovery.guard;
+    assert_eq!(
+        guard.routers,
+        [
+            discovery::guard::Allowed::Address("fe80::1".parse().unwrap()),
+            discovery::guard::Allowed::Mac("00:00:5e:00:02:01".parse().unwrap()),
+        ]
+    );
+    assert_eq!(guard.dhcp_servers.len(), 1);
+    assert_eq!(guard.protected[0].macs.len(), 1);
+    assert_eq!(guard.quiet, std::time::Duration::from_secs(15 * 60));
+    let told: Vec<&str> = config
+        .alerts
+        .notify
+        .iter()
+        .map(|n| n.told.as_str())
+        .collect();
+    assert_eq!(
+        told,
+        [
+            "apprises://apprise.example.com",
+            "https://hooks.example.com"
+        ]
+    );
+    assert_eq!(
+        config.alerts.notify[0].url.expose(),
+        "https://apprise.example.com/notify/t0ken"
+    );
+    // The key is in no dump of the configuration.
+    assert!(!format!("{config:?}").contains("t0ken"));
+
+    assert!(!loads("alerts:\n  enabled: false\n").discovery.guard.enabled);
+    said_at(
+        "alerts:\n  notify:\n    - gotify://x/y\n",
+        "alerts.notify[0]",
+    );
+    said_at(
+        "alerts:\n  routers:\n    - the router\n",
+        "alerts.routers[0]",
+    );
+    said_at(
+        "alerts:\n  enabled: false\n  notify:\n    - https://example.com\n",
+        "alerts.notify",
+    );
+}
+
+#[test]
+fn a_sources_name_names_a_file_and_has_no_slash() {
+    let found = problems(
+        r#"
+sources:
+  office/wan:
+    type: static
+    addresses:
+      - 203.0.113.5
+"#,
+    );
+    assert!(
+        found
+            .iter()
+            .any(|p| p.contains("sources.office/wan") && p.contains("no / or")),
+        "{found:#?}"
     );
 }

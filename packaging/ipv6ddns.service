@@ -3,12 +3,12 @@
 # To change it, don't edit this file, which an upgrade replaces: systemctl edit ipv6ddns.
 [Unit]
 Description=ipv6ddns: DNS names for every device on your network, on the LAN and on the internet, wherever its addresses move
-Documentation=man:ipv6ddns(1) https://github.com/miguelangel-nubla/ipv6ddns/blob/main/docs/README.md
+Documentation=man:ipv6ddns(1) https://ipv6ddns.com/documentation/
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/ipv6ddns --config /etc/ipv6ddns/config.yaml
+ExecStart=/usr/bin/ipv6ddns --config /etc/ipv6ddns/config.yaml --user ipv6ddns
 Restart=on-failure
 RestartSec=5s
 # But not of a configuration that can't be used, which it ends with 78: the same one would fail
@@ -17,15 +17,17 @@ RestartPreventExitStatus=78
 # The updates running get 30 seconds to end, and then the process ends by itself.
 TimeoutStopSec=40s
 
-# It runs as root with two capabilities, and no other: raw sockets, which discovery listens and
-# probes with, and the ports under 1024, for a resolver at 53. So its configuration, which has
-# the credentials, is root's alone to read.
-CapabilityBoundingSet=CAP_NET_RAW CAP_NET_BIND_SERVICE
+# It starts as root, reads its configuration, which has the credentials and is root's alone to
+# read, and gives root up at once for the user ipv6ddns, the package's: with raw sockets, which
+# discovery listens and probes with, and the ports under 1024 when a listener has one, as a
+# resolver's 53, and nothing else. It gives itself up the rest of these: changing its user and
+# its group, emptying this set, and making its state folder its user's.
+CapabilityBoundingSet=CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_CHOWN
 NoNewPrivileges=yes
 
-# The file system is read only, but for the configuration's folder, where it keeps what it
-# writes: the certificates, the blocklists' copies, the key Home Assistant gives. And for
-# /var/lib/ipv6ddns, for a state_dir there.
+# The file system is read only, but for the configuration's folder, where its state folder is:
+# the certificates, the blocklists' copies, the key Home Assistant gives. And for
+# /var/lib/ipv6ddns, for a state_dir there. Only the state folder is its user's.
 ProtectSystem=strict
 ReadWritePaths=/etc/ipv6ddns
 StateDirectory=ipv6ddns

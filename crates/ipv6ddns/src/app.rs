@@ -26,6 +26,12 @@ pub struct State {
     pub hosts: Hosts,
     /// What the discovery sent and received.
     pub traffic: discovery::Traffic,
+    /// What router advertisements tell of the encrypted DNS on each interface.
+    pub advertising: watch::Receiver<Arc<Vec<discovery::Advertising>>>,
+    /// The guard's alarms, and the routers and DHCP servers it heard.
+    pub guarded: watch::Receiver<Arc<discovery::guard::Guarded>>,
+    /// How the sending of the alarms to each target goes.
+    pub deliveries: crate::alerts::Deliveries,
     /// When the program started.
     pub started: tokio::time::Instant,
     /// Each zone by the name the configuration calls it, with its provider's name.
@@ -54,6 +60,8 @@ pub struct State {
     pub home_assistant: Option<watch::Receiver<bool>>,
     /// What happened lately, and the warnings.
     pub events: crate::events::Events,
+    /// The addresses each task that an `allow` names takes now.
+    pub admitted: crate::dns::Admitted,
 }
 
 /// A socket that is open: whose it is, and where.
@@ -91,6 +99,9 @@ impl State {
         Self {
             hosts: Hosts::none(),
             traffic: discovery::Traffic::new(),
+            advertising: watch::channel(Arc::new(Vec::new())).1,
+            guarded: watch::channel(Arc::default()).1,
+            deliveries: crate::alerts::Deliveries::default(),
             started: tokio::time::Instant::now(),
             zones: IndexMap::new(),
             plugins: IndexMap::new(),
@@ -105,6 +116,7 @@ impl State {
             device: None,
             home_assistant: None,
             events: crate::events::Events::default(),
+            admitted: watch::channel(Arc::default()).1,
         }
     }
 
@@ -163,19 +175,31 @@ pub async fn run_with(
             sources::Settings::Push(_) | sources::Settings::HomeAssistant(_) => None,
             settings => Some(
                 settings
-                    .source(&source.folder)
+                    .source()
                     .map_err(|error| format!("sources.{name}: {error}"))?,
             ),
         });
     }
-    let discovery = Discovery::start(config.discovery.clone(), stop.clone())
-        .map_err(|error| error.to_string())?;
+    // What router advertisements tell of the listeners that announce their encrypted DNS: the
+    // listeners tell it as they serve.
+    let (announcements, announced) = watch::channel(Arc::new(Vec::new()));
+    let mut settings = config.discovery.clone();
+    if config
+        .listeners
+        .values()
+        .any(|listener| listener.announce.is_some())
+    {
+        settings.announcements = Some(announced);
+    }
+    let discovery = Discovery::start(settings, stop.clone()).map_err(|error| error.to_string())?;
 
     // An error of the start after this returns with the tasks still in the set: its drop
     // aborts them, and main ends with a failure (with --live, the dropped `started` stops it).
     let mut tasks = JoinSet::new();
     let events = crate::events::Events::default();
     let (desired_tx, desired_rx) = watch::channel(Arc::new(Desired::default()));
+    // Empty until the discovery finds the tasks' hosts: till then, a task admits no one.
+    let (admitted_tx, admitted) = watch::channel(Arc::default());
     let update_now = Arc::new(watch::channel(0).0);
     let mut zones = IndexMap::new();
     // Each zone's provider, for the keys that write challenges there.
@@ -185,9 +209,42 @@ pub async fn run_with(
         .cloned()
         .zip(providers.iter().cloned())
         .collect();
-    for ((name, zone), provider) in config.zones.iter().zip(providers) {
-        let (status_tx, status_rx) = watch::channel(Arc::new(ZoneStatus::default()));
+    // A name written before the start is an orphan once the discovery would have found its
+    // host again: after its lifetime.
+    let orphans_after = [
+        config.discovery.table.ipv6,
+        config.discovery.table.ipv4,
+        config.discovery.table.names,
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or(Duration::from_secs(3600));
+    // Each zone's state first: a zone that removes orphans asks the others whether they have
+    // the name now.
+    let statuses: Vec<_> = config
+        .zones
+        .keys()
+        .map(|name| {
+            (
+                name.clone(),
+                watch::channel(Arc::new(ZoneStatus::default())),
+            )
+        })
+        .collect();
+    let all: Vec<(String, watch::Receiver<Arc<ZoneStatus>>)> = statuses
+        .iter()
+        .map(|(name, (_, status_rx))| (name.clone(), status_rx.clone()))
+        .collect();
+    for (((name, zone), provider), (_, (status_tx, status_rx))) in
+        config.zones.iter().zip(providers).zip(statuses)
+    {
         zones.insert(name.clone(), (zone.settings.provider(), status_rx));
+        let others = all
+            .iter()
+            .filter(|(other, _)| other != name)
+            .cloned()
+            .collect();
         let zone = Zone {
             key: name.clone(),
             provider,
@@ -197,6 +254,11 @@ pub async fn run_with(
             status: status_tx,
             update_now: update_now.subscribe(),
             events: events.clone(),
+            orphans: zone.remove_orphans.then(|| crate::zone::Orphans {
+                file: crate::zone::published_file(&config.state_dir, name),
+                after: orphans_after,
+                others,
+            }),
         };
         tasks.spawn(crate::zone::run(zone, stop.clone()));
     }
@@ -233,6 +295,10 @@ pub async fn run_with(
     for ((name, source), asks) in config.sources.iter().zip(asked) {
         let (status_tx, status_rx) = watch::channel(sources::Status::default());
         source_states.insert(name.clone(), (source.settings.kind(), status_rx));
+        let remembered = source
+            .settings
+            .remember()
+            .then(|| sources::Remembered::new(name, &config.state_dir));
         let Some(asks) = asks else {
             if let sources::Settings::Push(settings) = &source.settings {
                 let push = sources::Push::new(
@@ -251,6 +317,7 @@ pub async fn run_with(
                     settings,
                     status_tx,
                     Arc::clone(&given_changed),
+                    remembered,
                 ));
             }
             continue;
@@ -261,6 +328,7 @@ pub async fn run_with(
             source.settings.every(),
             status_tx,
             Arc::clone(&given_changed),
+            remembered,
             stop.clone(),
         ));
     }
@@ -292,6 +360,9 @@ pub async fn run_with(
     let state = State {
         hosts: discovery.hosts.clone(),
         traffic: discovery.traffic.clone(),
+        advertising: discovery.advertising.clone(),
+        guarded: discovery.guarded.clone(),
+        deliveries: crate::alerts::Deliveries::default(),
         started: tokio::time::Instant::now(),
         plugins: plugin_states,
         sources: source_states,
@@ -306,8 +377,19 @@ pub async fn run_with(
         device: device.as_ref().map(|made| Arc::clone(&made.server)),
         home_assistant: device.as_ref().map(|made| made.connected.subscribe()),
         events,
+        admitted,
     };
     tasks.spawn(crate::events::follow(state.clone(), stop.clone()));
+    if config.discovery.guard.enabled {
+        tasks.spawn(crate::alerts::run(
+            state.guarded.clone(),
+            config.alerts.notify.clone(),
+            http.client().clone(),
+            state.events.clone(),
+            state.deliveries.clone(),
+            stop.clone(),
+        ));
+    }
     if let Some(made) = device {
         for source in &watched {
             tasks.spawn(Arc::clone(source).run(made.connected.subscribe(), stop.clone()));
@@ -405,7 +487,7 @@ pub async fn run_with(
                     }
                 });
             }
-            let allow = key.allow.clone().map(Arc::new);
+            let allow = crate::dns::allow_of(key.allow.as_ref(), &state.admitted);
             let key = crate::updates::KeyAtWork::new(key_name, key.secret.clone(), allow, grants)
                 .map_err(|error| format!("{}: {error}", at(key_name)))?;
             for expiry in key.expiries(&stop) {
@@ -416,7 +498,7 @@ pub async fn run_with(
         if let Some(runtime) = state.resolvers.get(name) {
             runtime.set_updates(crate::updates::Updates {
                 keys,
-                allow: settings.updates.allow.clone().map(Arc::new),
+                allow: crate::dns::allow_of(settings.updates.allow.as_ref(), &state.admitted),
             });
         }
     }
@@ -429,7 +511,7 @@ pub async fn run_with(
     if let Some(started) = started {
         let _ = started.send(state.clone());
     }
-    bound.run(&mut tasks, state.clone(), stop.clone());
+    bound.run(&mut tasks, state.clone(), announcements, stop.clone());
     // The certificates ipv6ddns gets by itself, once the resolvers serve: the system's
     // resolver, which the authority's name is asked of, may be this program.
     for certificate in &state.certificates {
@@ -484,6 +566,7 @@ pub async fn run_with(
         state.clone(),
         given_changed,
         desired_tx,
+        admitted_tx,
         stop.clone(),
     ));
     if state.zones.is_empty() && state.resolvers.is_empty() {
@@ -510,9 +593,11 @@ async fn follow(
     state: State,
     given_changed: Arc<Notify>,
     desired_tx: watch::Sender<Arc<Desired>>,
+    admitted_tx: watch::Sender<Arc<crate::dns::TaskAddresses>>,
     stop: CancellationToken,
 ) {
     let (sources, resolvers, lists) = (state.sources, state.resolvers, state.blocklists);
+    let admitted_tasks = crate::desired::admitted_tasks(&config);
     let mut snapshot = hosts.now();
     let mut names = std::collections::BTreeMap::new();
     loop {
@@ -523,6 +608,18 @@ async fn follow(
         }
         let given = crate::desired::given_of(&sources);
         let now = desired(&config, &snapshot, &given);
+        // The clients the tasks admit, before the names: a host found now may ask at once.
+        if !admitted_tasks.is_empty() {
+            let admitted =
+                crate::desired::task_addresses(&config, &admitted_tasks, &snapshot, &given);
+            admitted_tx.send_if_modified(|current| {
+                let changed = **current != admitted;
+                if changed {
+                    *current = Arc::new(admitted);
+                }
+                changed
+            });
+        }
         // The resolvers read the same records, with when each address ends: nothing is
         // written, so nothing waits and nothing fails.
         if !resolvers.is_empty() {

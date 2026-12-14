@@ -17,6 +17,7 @@ zones:
     token: ${file:/config/cloudflare_token}
     zone: example.com
     ttl: 5m
+    proxied: false
 
 tasks:
   nas:

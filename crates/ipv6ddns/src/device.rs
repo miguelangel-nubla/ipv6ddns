@@ -16,7 +16,6 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
-use values::Prefix;
 
 use crate::app::State;
 
@@ -460,6 +459,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
         },
         Now::Number(hosts as f32),
     ));
+    out.extend(alarms(&state.guarded.borrow()));
     out.push((
         Entity {
             id: "update_now".into(),
@@ -472,6 +472,61 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
             device: None,
         },
         Now::None,
+    ));
+    out
+}
+
+/// The guard's entities, when it runs: a problem of each kind of alarm, on while one of it goes
+/// on, and the last alarm's text.
+fn alarms(guarded: &discovery::guard::Guarded) -> Vec<(Entity, Now)> {
+    if !guarded.enabled {
+        return Vec::new();
+    }
+    let entity = |id: String, name: &str, kind: Kind| Entity {
+        id,
+        name: name.to_string(),
+        kind,
+        diagnostic: false,
+        disabled_by_default: false,
+        device: None,
+    };
+    let mut out: Vec<(Entity, Now)> = discovery::guard::Kind::ALL
+        .iter()
+        .map(|of| {
+            let on = guarded
+                .alarms
+                .iter()
+                .any(|alarm| alarm.kind == *of && alarm.active);
+            (
+                entity(format!("alarm_{}", of.name()), of.title(), Kind::Problem),
+                Now::On(on),
+            )
+        })
+        .collect();
+    // The alarms are the newest first: those that go on, then those that ended.
+    let last = guarded
+        .alarms
+        .iter()
+        .max_by_key(|alarm| alarm.last)
+        .map_or_else(
+            || "none".to_string(),
+            |alarm| {
+                let ended = if alarm.active { "" } else { " (ended)" };
+                let text = format!("{}{ended}: {}", alarm.kind.title(), alarm.text);
+                // A state of Home Assistant's is 255 characters at the most.
+                text.chars().take(255).collect()
+            },
+        );
+    out.push((
+        entity(
+            "last_alarm".to_string(),
+            "Last alarm",
+            Kind::Text {
+                device_class: "",
+                icon: "mdi:shield-alert-outline",
+            },
+        ),
+        Now::Text(last),
     ));
     out
 }
@@ -637,7 +692,7 @@ pub async fn run(
 pub async fn serve(
     listener: TcpListener,
     server: Arc<Server>,
-    allow: Option<Arc<Vec<Prefix>>>,
+    allow: Option<crate::dns::Allow>,
     stop: CancellationToken,
 ) {
     let places = Arc::new(tokio::sync::Semaphore::new(PLACES));
@@ -886,6 +941,49 @@ mod tests {
         assert_ne!(first[0], first[1]);
         assert_eq!(first[2], "lan_nas_lan_example_com_addresses");
         assert_eq!(ids(), first, "the same at each look");
+    }
+
+    #[test]
+    fn the_guard_has_a_problem_of_each_kind_of_alarm_and_the_last_alarms_text() {
+        let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_765_000_000);
+        let alarm = |kind, subject: &str, active, later: u64| {
+            discovery::guard::Alarm::example(
+                kind,
+                subject,
+                Some("eth0"),
+                &format!("{subject} was seen"),
+                at + Duration::from_secs(later),
+                1,
+                active,
+            )
+        };
+        let mut guarded = discovery::guard::Guarded {
+            enabled: true,
+            alarms: vec![
+                alarm(discovery::guard::Kind::RogueRouter, "fe80::66", true, 0),
+                alarm(discovery::guard::Kind::Conflict, "192.168.1.9", false, 5),
+            ],
+            ..Default::default()
+        };
+        let shown: Vec<(String, Now)> = alarms(&guarded)
+            .into_iter()
+            .map(|(entity, now)| (entity.id, now))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("alarm_rogue_router".to_string(), Now::On(true)),
+                ("alarm_rogue_dhcp".to_string(), Now::On(false)),
+                ("alarm_spoofed_address".to_string(), Now::On(false)),
+                ("alarm_address_conflict".to_string(), Now::On(false)),
+                (
+                    "last_alarm".to_string(),
+                    Now::Text("Address conflict (ended): 192.168.1.9 was seen".to_string())
+                ),
+            ]
+        );
+        guarded.enabled = false;
+        assert!(alarms(&guarded).is_empty());
     }
 
     #[test]

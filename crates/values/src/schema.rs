@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 
-use crate::{Fqdn, Prefix, Secret, Span};
+use crate::{Fqdn, KeyFile, Prefix, Secret, Span};
 
 impl JsonSchema for Span {
     fn schema_name() -> Cow<'static, str> {
@@ -31,6 +31,19 @@ impl JsonSchema for Fqdn {
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
             "description": "A DNS name in full, as `nas.example.com`, without the dot at its end.",
+            "type": "string"
+        })
+    }
+}
+
+impl JsonSchema for KeyFile {
+    fn schema_name() -> Cow<'static, str> {
+        "KeyFile".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "The path of a file of a private key, relative to the configuration's folder unless absolute: read once, at the start.",
             "type": "string"
         })
     }

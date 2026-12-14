@@ -18,6 +18,7 @@ The parts:
   - [The sources and the plugins: `crates/sources`, `crates/plugins`](#the-sources-and-the-plugins-cratessources-cratesplugins)
   - [ESPHome: `crates/esphome`](#esphome-cratesesphome)
   - [The packages, the release, CI, the tools and the pages](#the-packages-the-release-ci-the-tools-and-the-pages)
+  - [What came after: the privilege drop, the guard, the state kept, DNR and push](#what-came-after-the-privilege-drop-the-guard-the-state-kept-dnr-and-push)
 - [The review of 0.31, the Go (November 2026)](#the-review-of-031-the-go-november-2026)
   - [The resolver: `pkg/resolver`](#the-resolver-pkgresolver)
   - [The worker: the root package](#the-worker-the-root-package)
@@ -93,6 +94,8 @@ The parts:
 - **A TCP answer past 65535 bytes.** `to_vec` cuts it and sets TC. `an_answer_past_65535_bytes_is_sent_truncated_over_tcp` (`dns.rs`).
 - **A TCP client that says nothing, or half a frame.** Every read and write has `IDLE`. `clients_of_tcp_that_say_nothing_or_half_hold_up_no_one_and_are_let_go`.
 - **A client outside `allow`.** Checked per datagram and per connection; nothing goes upstream. `a_client_outside_the_allow_is_refused_over_tcp_and_nothing_goes_upstream`; `a_resolver_without_an_allow_answers_every_client_that_reaches_it` (no `allow` is everyone, and IPv4-mapped clients are made canonical first).
+- **A task in `allow`.** It admits the addresses the task takes at each query, which `follow` publishes on its own channel, so a change of them doesn't wake the zones. A task with none admits no one: after a start, until the discovery finds its hosts. It is as strong as its filters: a MAC can be copied on its network, a host name is what the device says, which the docs say. `an_allow_of_a_task_admits_its_addresses_as_they_are_at_each_question` (`dns.rs`), `a_task_an_allow_names_admits_the_addresses_its_names_get` (`desired.rs`).
+- **A listener's `allow` by server.** Each server that uses the listener has its key and no other does, as one left out would answer everyone; `dns` and a resolver's own `allow` are one or the other. `a_listeners_allow_of_each_server_has_each_that_uses_it_and_no_other` (`tests/load.rs`).
 - **A flood of queries or connections.** 1024 UDP queries in flight and 256 TCP connections; stale and prefetch asks share 64 places. Comments at `AT_ONCE` and `CONNECTIONS` (`dns.rs`); `a_burst_of_answers_to_ask_again_asks_upstream_so_many_at_once_at_the_most`.
 - **A stale ask cut short leaves `refreshing` set.** Outside `at_once` it is never set; inside, an ask with no place lets go. Comment in `Runtime::ask`.
 - **Upstream answers: case, no question, wrong replies, extended codes.** Names compare without case, an answer must match a random id on a connected socket, reads are under `EACH`, and a code above 15 is a failure. `a_server_that_echoes_the_question_or_answers_another_is_no_answer`, `an_extended_code_upstream_is_counted_a_failure_and_its_client_told_servfail` (`forward.rs`); comments in `answers()` and at `new_id`.
@@ -499,6 +502,61 @@ Nothing at present.
 - **`release.sh`'s tar pipes hid failures, and made empty archives on macOS.** Now through files, and it stops without GNU tar. No test; `tools/release.sh: files`.
 - **`report-pictures.sh` wrote an empty report over the tracked one.** Now it stops when the program doesn't answer, and copies only a report that is not empty. No test; `tools/report-pictures.sh`.
 - **`resolver.md`'s list of cache keys left out `stale.ttl`.** Now listed, and in the example. `cargo test -p xtask`.
+
+### What came after: the privilege drop, the guard, the state kept, DNR and push
+
+What landed between bedab30 and cc38627, reviewed on 2026-12-14: `privilege.rs` and the packages, `guard.rs` and `alerts`, `discovery.remember`, `remove_orphans` and a source's `remember`, `advertise.rs`, and `push`.
+
+#### Checked and fine
+
+- **The privilege drop's order.** Bounding set, ambient, the check of what is needed, inheritable, keepcaps, the groups and ids, then permitted and effective cut to what is needed, no_new_privs, and the check that root can't be taken back. Without CAP_SETPCAP it is still safe, as the permitted set is cut. Comments in `give_up` (`privilege.rs`).
+- **The walk that makes the state folder the user's.** By an `O_PATH|O_NOFOLLOW` handle with `AT_EMPTY_PATH`; links, files with more than one name and other file systems are left alone, and the top folder goes last. `--starter` writes with `create_new` and mode 0600.
+- **The guard's parsing of DHCP, RS and RA.** Every slice is taken with a check (`split_first_chunk`, `get(..len)?`); the BPF jumps of `FILTER_V4` and `FILTER_V6` are right. Memory is bounded: 64 sources, 200 alarms, and the alert service's sets are pruned. The HTTP client has a 30 s timeout and no redirects, and `told` and `without_url()` keep the secrets of a URL out of the log and the report.
+- **The state files are written whole.** Beside, `sync_all`, renamed, 0600; a file corrupt, of another version or that can't be read is passed over, never a failed start.
+- **`remove_orphans` across a crash.** A crash between the provider's write and the file's leaves the name out of it, so it is never removed; a failed removal is tried again; an orphan's timer is reset by nothing but its own name.
+- **The DNR option.** Byte for byte as radvd's; router lifetime 0, no flags nor prefixes; from the link-local address to ff02::1 at hop limit 255; an RS counts only at 255; the advertisements are withdrawn at the stop and when a listener or certificate goes.
+- **The push PUT.** Its password is checked before any change, in constant time, a 401 waits a second, the body is bounded in size and time, one bad line refuses all of it, and the read-modify-write holds the lock.
+
+#### Open questions
+
+- **An ACME certificate written outside the state folder.** `state_dir.join(certificate)` takes an absolute path or one with `..`, which the user 65532 may not write: the renewal fails at run time. It could be refused at load.
+- **systemd's `StateDirectory=` and `own()`.** With `state_dir: /var/lib/ipv6ddns` (the NixOS module's), systemd makes the folder root's at each start and `own()` makes it the user's again. `tmpfiles.d` in place of `StateDirectory=` would end it. Not checked under systemd.
+- **A protected address an impostor holds without a break.** The Spoofed alarm comes of a move alone: one move and then silence ends it after `quiet`, though the impostor still has it. The `Seen` path could check `owners` as it checks this machine's own addresses.
+- **A router allowed by MAC is believed on its word.** The MAC of an advertisement is its source link-layer option, which the sender writes; the ICMPv6 socket never sees the frame's. Read RAs from the packet socket, or say so in `docs/alerts.md`.
+- **Link-local addresses are compared across interfaces.** `own_ips` and `owners` are keyed by the address alone: one `fe80::1` on two watched VLANs is a Spoofed alarm for good. Rare.
+- **A flood of made-up routers logs each alarm.** About 400 lines a second while it lasts; one alarm per interface past a few would be one line.
+- **DNR across IPv6 addresses.** The instances are the listener's, not each address's: `tls://[fd00::53]` with `https://[fd00::54]` tells `h2,dot` at both. Instances by address would settle it.
+- **`announce: true` with an entry on `::`** advertises on every interface the discovery runs on, a router's WAN too, as the docs say.
+- **`/push/<source>` is matched before percent-decoding.** A push source named with a space or `%` can't be reached; its names could be refused.
+- **A Home Assistant source with `remember` writes its file on a worker of tokio.** Small and rare; `spawn_blocking` as the zones and the discovery do.
+- **`discovery.remember` with no address in the file and a clock behind it.** `written` bounds the file's time, from this review on; a file of before it, with names alone, still takes them at their written expiry.
+
+#### Fixed
+
+- **`remove_orphans` removed a name another zone of the same ipv6ddns wrote.** A task moved to a zone of the same domain lost its records an hour after the start. Now an orphan another zone has is let go without a pass. `a_name_written_before_the_start_that_another_zone_has_now_is_left_as_it_is` (`zone.rs`).
+- **`discovery.json` lost the addresses waiting for their network.** A write before a router advertised the network, or a stop, left them out. Now `Restore::kept` writes them too. `an_address_that_waits_for_its_network_is_written_again` (`remember.rs`).
+- **A clock behind `discovery.json` stretched its lifetimes.** A start before NTP, at 1970, gave a name 56 years. Now the file has when it was written, and a clock behind it or its newest address is taken as at that time. `a_clock_behind_the_file_stretches_nothing` (`remember.rs`).
+- **A source's name with `/` was taken.** Its file could never be written. Now it is refused at load. `a_sources_name_names_a_file_and_has_no_slash` (`tests/load.rs`).
+- **DNR told a protocol served over IPv4 alone at the IPv6 addresses.** Now the instances are of the IPv6 entries, unless the addresses are written; IPv4 entries alone need `interfaces` too, as nothing else says where. `the_usual_ports_are_one_resolver_and_each_other_port_its_own` (`listen.rs`), `announce_is_true_or_where_and_says_what_it_can_t_be` (`tests/load.rs`).
+- **A withdrawal came after what replaced it in one RA.** Now it comes first. `a_resolver_no_longer_told_is_withdrawn_once_and_an_interface_told_nothing_is_let_go` (`advertise.rs`).
+- **A flood of made-up routers ended an alarm that went on.** Past 200 alarms the oldest active went, of any kind, and its end was sent. Now the room is made from the flood's own kind. `a_flood_of_made_up_routers_ends_no_alarm_of_another_kind` (`guard.rs`).
+- **`alerts.quiet` under 10 minutes made a lasting conflict flap.** Now 10 minutes is the least (`QUIET_LEAST`, `config/src/alerts.rs`).
+- **The folders above a new state folder were made 0700, root's.** The user ipv6ddns runs as could not reach it. Now only the state folder is. Comment in `make_folder` (`privilege.rs`).
+- **A start that couldn't give root up had moved the files of before 0.35 already.** `prepare_state` ran before `give_up`'s checks, so a start that exited 78 had moved them into `state/` and made them 65532's: going back to 0.34 found no ACME certificate nor Home Assistant key. Now `ready()` checks the capabilities, the user's groups and where the state folder is (of the nearest folder that is, when it isn't made yet) before anything is done. The check of a state folder that isn't private needs none: the files of before move only into a state folder not made yet. `a_start_that_cant_give_root_up_moves_nothing_of_before` (`tests/live.rs`), `a_folder_not_made_yet_is_where_its_nearest_one_that_is_says` (`privilege.rs`).
+- **The router advertisements of DNR had M and O clear.** Linux takes them of the last RA heard (`ndisc_router_discovery`, "Remember the managed/otherconf flags from most recently received RA message"), and NetworkManager's ndisc as well, so on a network of DHCPv6 ours turned the hosts' DHCPv6 off until the router's next. Now they carry the flags a router of the link said last, a router being one with a lifetime or a network, and the first waits up to 4 seconds for them (`ROUTERS_WAIT`). `what_is_sent_has_the_flags_of_dhcpv6_of_the_links_routers` (`advertise.rs`), `the_flags_of_dhcpv6_are_taken_of_a_router_that_is_one` (`ndp.rs`), and the live `it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks_and_withdraws_it_at_its_stop`.
+- **A frame of another VLAN seemed of the interface's own network.** On a port that carries VLANs tagged, with no interface of this machine of one of them, Linux takes the tag off, marks the frame of another host and still gives it to a packet socket of its protocol, and to the macvlans of the interface: the NAS's guard took the house's DHCP server of VLAN 100, answering a host there, for a rogue one of the LAN. Now a frame of another host, `PACKET_OTHERHOST`, is passed over, as one this machine sent is. A filter on the tag can't do it: the kernel clears the tag before a socket bound to a protocol sees the frame. `a_dhcp_server_of_a_vlan_this_machine_is_not_of_is_no_alarm` (`tests/live.rs`), which raised the alarm before.
+- **The move of the files of before 0.35 took `blocklists.txt` or `homeassistant.state.bak`.** Now those two are matched by name. `the_files_of_before_move_into_state_once_and_the_configurations_own_stay` (`privilege.rs`).
+
+#### What a user can notice
+
+- A name moved to another zone of the same domain keeps its records after a restart.
+- After a power cut where the router comes up last, the next restart still has the hosts' IPv6 addresses.
+- `alerts.quiet: 5m` is refused: write 10m or more.
+- An `announce` of `tls://192.168.1.2` with `addresses` alone asks for `interfaces` too.
+- A source named `office/wan` is refused.
+- A start without a capability it needs, or with `--user` of root's group, moves nothing of before 0.35.
+- On a network of DHCPv6, the hosts keep it while ipv6ddns announces its resolver.
+- On a port that carries VLANs tagged, the guard and the discovery hear the interface's own network alone: a DHCP server of another VLAN is no alarm.
 
 ## The review of 0.31, the Go (November 2026)
 

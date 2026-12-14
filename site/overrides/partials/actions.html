@@ -1,0 +1,33 @@
+{#-
+  The theme's buttons of a page, with the address of its edit from the page's own edit_url,
+  which site/stage.py writes: the file of the repository the page is made of, or "none" for
+  a page made of the code, as the reference. Otherwise as the theme's partials/actions.html.
+-#}
+{% set edit_url = page.meta.edit_url if page.meta and page.meta.edit_url else page.edit_url %}
+{% if edit_url == "none" %}{% set edit_url = None %}{% endif %}
+{% if "content.action.copy" in features and page.markdown_url %}
+  <button type="button" title="{{ lang.t('action.copy') }}" aria-label="{{ lang.t('action.copy') }}" class="md-content__button md-icon" data-md-copy-url="{{ page.markdown_url | url }}">
+    {% set icon = config.theme.icon.copy or "material/content-copy" %}
+    {% include ".icons/" ~ icon ~ ".svg" %}
+  </button>
+{% endif %}
+{% if edit_url %}
+  {% if "content.action.edit" in features %}
+    <a href="{{ edit_url }}" title="{{ lang.t('action.edit') }}" class="md-content__button md-icon" rel="edit">
+      {% set icon = config.theme.icon.edit or "material/file-edit-outline" %}
+      <span aria-hidden="true">
+        {% include ".icons/" ~ icon ~ ".svg" %}
+      </span>
+      <span class="md-visually-hidden">{{ lang.t('action.edit') }}</span>
+    </a>
+  {% endif %}
+  {% if "content.action.view" in features %}
+    <a href="{{ edit_url | replace('/edit/', '/raw/') }}" title="{{ lang.t('action.view') }}" class="md-content__button md-icon">
+      {% set icon = config.theme.icon.view or "material/file-eye-outline" %}
+      <span aria-hidden="true">
+        {% include ".icons/" ~ icon ~ ".svg" %}
+      </span>
+      <span class="md-visually-hidden">{{ lang.t('action.view') }}</span>
+    </a>
+  {% endif %}
+{% endif %}

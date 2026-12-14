@@ -118,6 +118,83 @@ Here:
 
 A key's `allow`, or that of `updates`, can be wider than the resolver's: a client outside the resolver's `allow` can then use the key, and gets `REFUSED` for every other query.
 
+#### A device by its task
+
+A client whose address changes, as a laptop with temporary IPv6 addresses, is written as `task:` and the name of a [task](configuration.md) that takes its addresses. The `allow` admits the addresses the task takes at the moment of each query: those its filters match, of every host, and those of its sources. They are the same addresses its names get. Any `allow` can name a task, beside networks and addresses.
+
+```yaml
+listeners:
+  lan:
+    listen:
+      - dns://192.168.1.2
+      - http://192.168.1.2
+    allow:
+      - 192.168.1.0/24
+      - task: laptop            # wherever the laptop is: its VPN address too
+
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream:
+      - 192.168.1.1
+
+web:
+  listeners:
+    - lan
+
+tasks:
+  laptop:
+    hosts:
+      - mac: 00:11:22:33:44:55
+```
+
+Some things to know:
+
+- **A task named in an `allow` needs no `names`.** It can say whose addresses those are and nothing more, as `laptop` does here. One with names gives them its addresses as well.
+- **It is the MAC that admits.** A filter by MAC takes the addresses the discovery finds for that MAC, so a device on the same network that copies the MAC is admitted too. A filter by host name is weaker: a device tells its own name, and any device can tell any name.
+- **After a start, a task admits no one** until the discovery finds its hosts again: see [after a start](discovery.md#after-a-start). A device that must always reach the server is written by its network or its address as well.
+- **An address the task no longer takes** is refused from the next query or connection. A connection open already keeps going.
+
+#### Each server's clients apart
+
+A listener's `allow` is one list for all its servers. To give each one its own clients, write it by server: `dns` for the resolver, `web` for the web server, `homeassistant` for Home Assistant's device. Each takes the same entries as a list, tasks included.
+
+```yaml
+listeners:
+  lan:
+    listen:
+      - dns://192.168.1.2
+      - https://192.168.1.2     # DNS over HTTPS, and the report
+    tls: home
+    allow:
+      dns:                      # the guests' network asks names too
+        - 192.168.1.0/24
+        - 192.168.50.0/24
+      web:                      # the report: the LAN alone
+        - 192.168.1.0/24
+
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream:
+      - 192.168.1.1
+
+web:
+  listeners:
+    - lan
+
+certificates:
+  home:
+    certificate: /etc/ipv6ddns/home.crt
+    key: /etc/ipv6ddns/home.key
+```
+
+A guest at `192.168.50.7` gets answers at `/dns-query` and `403` from the report, on the same address and port.
+
+Each server that uses the listener has its key, and no other server does. A server left out would answer every client, which is what an `allow` left out does, and not what writing one says; so `--check` asks for it. When the resolver has an `allow` of its own, it replaces `dns`, so the listener has no `dns` key: write `web` and `homeassistant` alone.
+
 ### `upstream` (required)
 
 One or more servers the resolver asks for every name that isn't its own. Each is an address or a host name, with or without a port:
@@ -397,7 +474,7 @@ There's no option to turn verification off. A server whose certificate doesn't v
 
 On Linux, ipv6ddns reads the system's certificate authorities from the usual places of each distribution. To use others instead, for a server whose certificate comes from your own authority, set the environment variable `SSL_CERT_FILE` (a file of PEM certificates) or `SSL_CERT_DIR` (directories of them). On macOS and Windows, the system checks the certificate.
 
-The packages depend on `ca-certificates`, and the Docker image has Alpine's. On a machine with no certificate authorities at all, ipv6ddns says so once in the log, and every server of HTTPS and of DNS over TLS fails its check.
+The packages depend on `ca-certificates`, and the Docker image has Alpine's, in its one file, `/etc/ssl/certs/ca-certificates.crt`. On a machine with no certificate authorities at all, ipv6ddns says so once in the log, and every server of HTTPS and of DNS over TLS fails its check.
 
 ### Connections
 
@@ -557,7 +634,116 @@ A client set to use the resolver's plain address can find its encrypted transpor
 
 A listener's **`server_name`** is the name its clients use, as `kids.dns.local.example.com` of a certificate for `*.dns.local.example.com`: it must be a name of its certificate, which is checked at start. A renewed certificate that is no longer for it is logged once, and the certificate's own name is told instead. On a port that [several listeners share](#several-listeners-on-one-port), each resolver tells its own listener's name: a client of each finds its own. Other types at `_dns.resolver.arpa` have no data, and other names under `resolver.arpa` don't exist. A resolver without encrypted entries forwards these names as any other.
 
-Windows 11 and Apple's systems ask it. The limit is the certificate: verified discovery (RFC 9462, section 4.2), the only one most clients accept, needs the certificate to hold the IP address of the plain resolver the client asked, and a public authority doesn't sign a private address such as `192.168.1.2`. On a LAN, that leaves opportunistic discovery (section 4.3), which a client may use when the encrypted resolver has the same private address as the plain one, without checking the certificate's name, and which few clients do. For the rest, set the name in the client, as above.
+Windows 11 and Apple's systems ask it. The limit is the certificate: verified discovery (RFC 9462, section 4.2), the only one most clients accept, needs the certificate to hold the IP address of the plain resolver the client asked, and a public authority doesn't sign a private address such as `192.168.1.2`. On a LAN, that leaves opportunistic discovery (section 4.3), which a client may use when the encrypted resolver has the same private address as the plain one, without checking the certificate's name, and which few clients do. For the rest, have the network tell the name, as [below](#discovery-by-the-network), or set it in the client, as above.
+
+### Discovery by the network
+
+The network can tell its clients the encrypted resolver, with its name, by Discovery of Network-designated Resolvers, DNR ([RFC 9463](https://www.rfc-editor.org/rfc/rfc9463)): in DHCPv4's option 162, DHCPv6's option 144, and the option 144 of IPv6's router advertisements. ipv6ddns can send the router advertisements itself, beside your router's: see [Announced by ipv6ddns](#announced-by-ipv6ddns). The DHCP options are your DHCP server's, and the resolver answers the clients they send, as any other.
+
+The client is given the name to check, and checks the certificate for that name alone. So, unlike [DDR](#discovery-by-the-clients), a certificate from Let's Encrypt for `dns.lan.example.com` is enough, at a private address. macOS asks for the DHCPv4 option, and then uses DNS over TLS. A DHCP server sends the option to the clients that ask for it, so the others see no change.
+
+Each option holds one or more instances, each of them:
+
+| What | | In the example |
+|---|---|---|
+| The priority | Lower first: a client that can't use one tries the next | `1` |
+| The name | What the client checks the certificate for: the listener's [`server_name`](#discovery-by-the-clients), or a name of its certificate | `dns.lan.example.com` |
+| The addresses | The resolver's, of the option's family | `192.168.1.2` |
+| `alpn` | The transports: `dot` for TLS, `h2` for HTTPS, `doq` for QUIC. One instance can tell several, and the client picks one it speaks | `dot,h2` |
+| `port` | Only for a port other than the transport's default | |
+| `dohpath` | With `h2`, always `/dns-query{?dns}` | `/dns-query{?dns}` |
+
+A DHCP server that takes an option by its code and its bytes, as RouterOS does, is given the instance as they go, each number in hexadecimal:
+
+```text
+003c                                     the instance's length, 60 bytes
+0001                                     the priority, 1
+15 03 dns 03 lan 07 example 03 com 00    the name, 21 bytes, as in a DNS message
+04 c0a80102                              4 bytes of addresses: 192.168.1.2
+0001 0007 03 dot 02 h2                   alpn, 7 bytes
+0007 0010 /dns-query{?dns}               dohpath, 16 bytes
+```
+
+On RouterOS, where `dhcp-option` is the network's whole list, so write its other options before `dnr`, if it has any:
+
+```text
+/ip dhcp-server option add name=dnr code=162 value=0x003c00011503646e73036c616e076578616d706c6503636f6d0004c0a801020001000703646f74026832000700102f646e732d71756572797b3f646e737d
+/ip dhcp-server network set [find address="192.168.1.0/24"] dhcp-option=dnr
+```
+
+For IPv6, the router advertises it. radvd does, after its version 2.21, in the LAN's `interface` block:
+
+```text
+DNR dns.lan.example.com {
+    AdvDNRPriority 1;
+    AdvDNRAddr fd00::2;
+    AdvDNRSvcAlpn "dot,h2";
+    AdvDNRSvcDohpath "/dns-query{?dns}";
+};
+```
+
+RouterOS 7.24 has no setting for it in its advertisements.
+
+#### Announced by ipv6ddns
+
+A listener with `announce` has ipv6ddns tell its encrypted entries in router advertisements of its own, so the router needs no setting for it:
+
+```yaml
+listeners:
+  lan:
+    listen:
+      - dns://53
+      - tls://853
+      - https://443
+    tls: home
+    announce: true
+
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+
+certificates:
+  home:
+    certificate: /etc/ssl/dns/fullchain.pem
+    key: /etc/ssl/dns/privkey.pem
+```
+
+Each instance is made of what the listener serves now:
+
+| What | Told |
+|---|---|
+| The interfaces | Each one discovery runs on where an encrypted entry has an IPv6 address: with an entry on every address, as `tls://853`, each one with an address of a network |
+| The addresses | The listener's own on that interface: its ULA if it has one, as a provider's prefix can change and a ULA can't, else its global one. Never a temporary or link-local one. When they change, the new ones are told, and the old withdrawn |
+| The name | The listener's `server_name`, if its certificate is for it, else the certificate's first name that is no wildcard: the same as [DDR](#discovery-by-the-clients) tells. Nothing is told before there is a certificate |
+| `alpn` | The transports at their usual ports in one instance at priority 1, as `h2,dot,doq`; each one at another port in an instance of its own after it, with its `port` |
+| `dohpath` | `/dns-query{?dns}`, with `h2` |
+
+Write the interfaces or the addresses when they are not the listener's own, as an address several machines share:
+
+<!-- part -->
+```yaml
+listeners:
+  lan:
+    listen:
+      - tls://853
+    tls: home
+    announce:
+      interfaces:
+        - eth0
+      addresses:
+        - fd00::53
+```
+
+Its advertisements are of no router: their router lifetime is 0, they hold no network, and they leave alone what the clients have of the network's routers. Their flags of DHCPv6, M and O, are those your router advertised last on the interface: a client takes them from the last advertisement it heard, as Linux and NetworkManager do, so an advertisement without them would turn off its DHCPv6 on a network that uses it. The first one on an interface waits up to 4 seconds for your router's, which the discovery asks for as it starts; on a network whose routers say nothing, it has none. Each is sent from the interface's link-local address, three at first 16 seconds apart, then every one to three minutes. A client that comes to the network asks the routers for theirs, and is answered within seconds. A client uses the resolver for 10 minutes after the last advertisement. When ipv6ddns stops, or the listener no longer serves an entry, a last advertisement withdraws it. They need a raw socket: ipv6ddns has one with the capability `CAP_NET_RAW`, on Linux and macOS.
+
+The [report](installation.md#the-web-report) lists what each interface is told, how many advertisements were sent, and how many clients asked; `/status.json` has the same under `announced`.
+
+Two things decide whether clients take it:
+
+- **The switch.** A switch with RA guard, as on a port that is no router's, drops the advertisements of anything but the routers it knows. Allow them from this machine's port, or have the router advertise the resolver instead.
+- **The client.** Of the clients in use, systemd-networkd, since version 257, reads DNR in router advertisements, by `UseDNR=` under `[IPv6AcceptRA]` (by default, as `UseDNS=`), and passes the resolver to systemd-resolved, which asks it over TLS and checks the certificate for the name told. Windows 11 takes DNR from DHCPv4 alone. Apple and Android have said nothing of it.
 
 ### Ports
 
@@ -1115,6 +1301,7 @@ The configuration is checked at the start. A mistake stops the start, and the er
 | A zone with an empty `resolvers` | `zones.home.resolvers: it is empty: write the resolvers that answer the zone, of lan, or leave it out for all of them` |
 | A zone of the resolvers, when there is no resolver at all | `zones.home: the provider resolver is a zone that the resolvers answer, and there are none: write one under resolvers:, with its listeners and its upstream` |
 | A zone of the resolvers with `debounce` or `retry` | `zones.home.debounce: a zone of a resolver has none: a change is answered at once, and nothing can fail. Leave it out` |
+| A zone of the resolvers with `remove_orphans` | `zones.home.remove_orphans: a zone of a resolver has none: its names are in memory, and a restart leaves none behind. Leave it out` |
 | Two zones of the same name on one resolver | `zones.office: it is the zone home.arpa of the resolver lan, as zones.home is: a zone of a resolver is written once` |
 | A zone's record for a name outside the zone | `zones.home.records: "printer.example.com. A 192.168.1.20": printer.example.com. is not of the zone home.arpa.: a zone's records are of its names, relative to it or in full within it` |
 | A resolver's record without its dot at the end | `resolvers.lan.records: "www.example.com CNAME nas.home.arpa.": the name www.example.com must be in full, with a dot at its end, as www.example.com.: these records are of no zone` |
@@ -1191,11 +1378,10 @@ The report's `Listeners:` section lists each listener's sockets, plain DNS first
 
 ## Port 53
 
-A port under 1024 needs root, or the `CAP_NET_BIND_SERVICE` capability.
+A port under 1024 needs the `CAP_NET_BIND_SERVICE` capability, where the kernel keeps such ports from other users, as it does by default. ipv6ddns keeps it when it gives root up at its start, for a listener of such a port alone: see [what it runs as](installation.md#what-it-runs-as).
 
-- **As a binary run by another user:** `sudo setcap 'cap_net_raw,cap_net_bind_service+ep' $(command -v ipv6ddns)` gives the binary that capability, together with the one discovery needs.
-- **In Docker:** the container runs as root, and Docker grants `NET_BIND_SERVICE` by default, as it does `NET_RAW`. A runtime, or a Kubernetes `securityContext`, that drops capabilities must keep it. The image needs nothing more. On the host's network, the resolver listens on the host's addresses.
-- **As the Home Assistant app:** the app runs as root on the host's network, with Docker's capabilities and `NET_RAW`, so it can open port 53 with no change to the app. Home Assistant's own DNS is on its internal network, not on the host's LAN address. The host's LAN address is the one to give the resolver.
+- **In Docker:** on a network of Docker's own, any user may open any port, and the capability isn't kept. On the host's network, it is: Docker grants `NET_BIND_SERVICE` by default, and a container started with `cap_drop: ALL` must add it back. On the host's network, the resolver listens on the host's addresses.
+- **As the Home Assistant app:** the app is on the host's network, with Docker's capabilities and `NET_RAW`, so it can open port 53 with no change to the app. Home Assistant's own DNS is on its internal network, not on the host's LAN address. The host's LAN address is the one to give the resolver.
 
 ### Another DNS server on the same machine
 

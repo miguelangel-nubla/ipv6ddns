@@ -355,6 +355,10 @@ fn zones(state: &State, now: Instant) -> Line {
                 (false, Some(due), Some(Why::Retry), _) => {
                     format!("retry in {}, after an error", in_(due))
                 }
+                (false, Some(due), Some(Why::Orphan), _) => format!(
+                    "removed in {}, unless a host has it again: written before the start, and nothing has had it since",
+                    in_(due)
+                ),
                 (false, Some(due), _, _) => format!("next update in {}, after a change", in_(due)),
                 (false, None, _, Some(updated)) => format!(
                     "last update {} ago",
@@ -771,6 +775,158 @@ fn listeners(state: &State) -> Option<Line> {
     Some(Line::section("Listeners").with(under))
 }
 
+/// What router advertisements tell of each listener's encrypted DNS, on each interface, or why
+/// they don't.
+fn advertised(state: &State) -> Option<Line> {
+    let advertising = std::sync::Arc::clone(&state.advertising.borrow());
+    if advertising.is_empty() {
+        return None;
+    }
+    let now = seconds_now();
+    let under = advertising
+        .iter()
+        .map(|of| {
+            let head = Line::empty().part(Role::Object, &of.listener);
+            let head = match &of.interface {
+                Some(interface) => head.text(" on ").part(Role::Interface, interface),
+                None => head,
+            };
+            if let Some(problem) = &of.problem {
+                return head
+                    .text(format!(": not told: {problem}"))
+                    .mood(Mood::Waits);
+            }
+            let last = of.last.map_or_else(
+                || "none sent yet".to_string(),
+                |at| {
+                    let at = at
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |at| i64::try_from(at.as_secs()).unwrap_or(i64::MAX));
+                    format!("{} sent, the last {}s ago", of.sent, now.saturating_sub(at))
+                },
+            );
+            let solicited = match of.solicited {
+                0 => String::new(),
+                n => format!(", {n} asked for by hosts"),
+            };
+            let resolvers = of.told.iter().map(|dnr| {
+                let mut line = Line::empty()
+                    .text(format!("{} ", dnr.priority))
+                    .part(Role::Host, &dnr.name)
+                    .text(format!(" {}", dnr.alpn.join(",")));
+                if let Some(port) = dnr.port {
+                    line = line.text(format!(" port {port}"));
+                }
+                line.text(" at ").each_of(
+                    Role::Address,
+                    dnr.addresses
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>(),
+                )
+            });
+            head.text(format!(": {last}{solicited}"))
+                .mood(Mood::Works)
+                .with(resolvers.collect())
+        })
+        .collect();
+    Some(Line::section("Router advertisements of encrypted DNS").with(under))
+}
+
+/// Seconds since a time of the wall clock.
+fn ago(at: std::time::SystemTime) -> i64 {
+    let at = at
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |at| i64::try_from(at.as_secs()).unwrap_or(i64::MAX));
+    seconds_now().saturating_sub(at)
+}
+
+/// The guard: its alarms, the routers and DHCP servers it heard, and how the sending of its
+/// alarms goes.
+fn guard(state: &State) -> Option<Line> {
+    let guarded = std::sync::Arc::clone(&state.guarded.borrow());
+    if !guarded.enabled {
+        return None;
+    }
+    let mut under = Vec::new();
+    if guarded.learning {
+        under.push(
+            Line::new("learning the routers and DHCP servers there are, for its first 10 minutes")
+                .mood(Mood::Waits),
+        );
+    }
+    if guarded.alarms.is_empty() {
+        under.push(Line::new("no alarm in the last day").mood(Mood::Works));
+    }
+    for alarm in &guarded.alarms {
+        let mut line = Line::new(format!("{}: ", alarm.kind.title()))
+            .part(Role::Address, &alarm.subject)
+            .text(format!(": {}", alarm.text));
+        if let Some(on) = &alarm.on {
+            line = line.text(" on ").part(Role::Interface, on);
+        }
+        let times = match alarm.count {
+            1 => String::new(),
+            n => format!(", {n} times since {}s ago", ago(alarm.first)),
+        };
+        line = line.part(
+            Role::Quiet,
+            format!(" (the last {}s ago{times})", ago(alarm.last)),
+        );
+        under.push(if alarm.active {
+            line.mood(Mood::Fails)
+        } else {
+            line.text(": ended")
+        });
+    }
+    let heard = |what: &str, all: &[discovery::guard::Heard]| {
+        if all.is_empty() {
+            return None;
+        }
+        let each = all.iter().map(|heard| {
+            let mut line = Line::empty().part(Role::Address, heard.from.to_string());
+            if let Some(mac) = heard.mac {
+                line = line.text(" ").part(Role::Mac, mac.to_string());
+            }
+            line = line
+                .text(" on ")
+                .part(Role::Interface, &heard.on)
+                .part(Role::Quiet, format!(", {}s ago", ago(heard.last)));
+            if heard.allowed {
+                line.mood(Mood::Works)
+            } else {
+                line.text(": not allowed").mood(Mood::Fails)
+            }
+        });
+        Some(Line::new(what).with(each.collect()))
+    };
+    under.extend(heard("routers heard", &guarded.routers));
+    under.extend(heard("DHCP servers heard", &guarded.dhcp_servers));
+    for delivery in state.deliveries.now() {
+        let line = Line::new("sent to ").part(Role::Object, &delivery.told);
+        let failed = match delivery.failed {
+            0 => String::new(),
+            n => format!(", {n} given up"),
+        };
+        under.push(match &delivery.error {
+            Some(error) => line
+                .text(format!(
+                    ": {} sent{failed}, the last try failed: {error}",
+                    delivery.sent
+                ))
+                .mood(Mood::Fails),
+            None => line.text(format!(": {} sent{failed}", delivery.sent)).mood(
+                if delivery.failed == 0 {
+                    Mood::Works
+                } else {
+                    Mood::Waits
+                },
+            ),
+        });
+    }
+    Some(Line::section("Guard").with(under))
+}
+
 /// A socket as it is told: where, and of an encrypted one, the names it is reached by, each with
 /// whether its certificate has it, and none for a client that gives no name.
 type Told = (String, Option<Vec<(Option<String>, bool)>>);
@@ -825,10 +981,19 @@ fn sources(state: &State) -> Option<Line> {
                 addresses.push(Line::new("the prefix ").part(Role::Address, prefix.to_string()));
             }
             let given = if addresses.is_empty() { "" } else { "; gives:" };
+            // A push source is sent, not asked: when it last was tells one whose sender stopped.
+            let last = match (*kind, status.last_success) {
+                ("push", Some(at)) => format!(
+                    ", last sent {} ago",
+                    lasting(Duration::from_secs(now.saturating_sub(at)))
+                ),
+                ("push", None) => ", never sent".to_string(),
+                _ => String::new(),
+            };
             Line::empty()
                 .part(Role::Object, name)
                 .text(format!(
-                    " ({kind}): {told}{none}asked {}, failed {}{given}",
+                    " ({kind}): {told}{none}asked {}, failed {}{last}{given}",
                     status.asked, status.failed
                 ))
                 .mood(mood)
@@ -1793,6 +1958,8 @@ pub fn report(state: &State) -> Vec<Line> {
     // The services, and the program itself.
     sections.extend(resolvers(state));
     sections.extend(listeners(state));
+    sections.extend(advertised(state));
+    sections.extend(guard(state));
     sections.extend(certificates(state));
     sections.extend(blocklists(state));
     sections.extend(device(state));
@@ -2792,6 +2959,20 @@ mod tests {
         state
             .sources
             .insert("ha".into(), ("homeassistant", watch::channel(waiting).1));
+        let now = u64::try_from(seconds_now()).unwrap();
+        let lapsed = sources::Status {
+            asked: 9,
+            last_success: Some(now - 7200),
+            error: Some("nothing was sent within its lifetime, 15m".into()),
+            ..sources::Status::default()
+        };
+        state
+            .sources
+            .insert("script".into(), ("push", watch::channel(lapsed).1));
+        state.sources.insert(
+            "router".into(),
+            ("push", watch::channel(sources::Status::default()).1),
+        );
         let plugin = plugins::Status {
             readings: 2,
             error: Some("ssh: the host key differs".into()),
@@ -2814,6 +2995,8 @@ mod tests {
             "    public: its name is not known yet: asking for it failed, at cloudflare\n        no answer from 192.0.2.1\n",
             "    wan (http): it failed; asked 3, failed 1; gives:\n        api.ipify.org: the connection timed out\n        203.0.113.5\n",
             "    ha (homeassistant): waiting for Home Assistant to connect, for 0s; asked 0, failed 0; gives:\n        203.0.113.7\n",
+            "    script (push): it failed; no address; asked 9, failed 0, last sent 2h0m ago\n        nothing was sent within its lifetime, 15m\n",
+            "    router (push): no address; asked 0, failed 0, never sent\n",
             "    router (openwrt): it failed; read 2 times\n        ssh: the host key differs\n",
             "; its last download failed\n        the server answered 404\n",
         ] {

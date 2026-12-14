@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- ipv6ddns: one instance, the dot in the middle, joined to the devices of the network, the rings. -->
+  <defs>
+    <linearGradient id="ipv6ddns-icon-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2f6fe4"/>
+      <stop offset="1" stop-color="#0f3a8a"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#ipv6ddns-icon-bg)"/>
+  <path d="M32 33 L16 19 M32 33 L48 19 M32 33 L32 51" fill="none" stroke="#fff" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="32" cy="33" r="7.5" fill="#fff"/>
+  <g fill="#0f3a8a" stroke="#fff" stroke-width="3.5">
+    <circle cx="15" cy="18" r="5"/>
+    <circle cx="49" cy="18" r="5"/>
+    <circle cx="32" cy="52" r="5"/>
+  </g>
+</svg>

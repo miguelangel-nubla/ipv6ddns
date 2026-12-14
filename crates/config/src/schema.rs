@@ -188,6 +188,7 @@ pub fn schema() -> serde_json::Value {
             "discovery" => generator.subschema_for::<DiscoverySection>(),
             "web" => generator.subschema_for::<WebSection>(),
             "homeassistant" => generator.subschema_for::<HomeAssistantSection>(),
+            "alerts" => generator.subschema_for::<crate::alerts::AlertsSection>(),
             "state_dir" => json_schema!({ "type": "string" }),
             "listeners" => by_name(generator.subschema_for::<ListenerSection>()),
             "resolvers" => by_name(generator.subschema_for::<ResolverSection>()),
@@ -246,7 +247,7 @@ pub fn schema() -> serde_json::Value {
         .collect();
     serde_json::json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$id": "https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/reference/config.schema.json",
+        "$id": "https://ipv6ddns.com/reference/config.schema.json",
         "title": "ipv6ddns",
         "description": "The configuration of ipv6ddns.",
         "type": "object",

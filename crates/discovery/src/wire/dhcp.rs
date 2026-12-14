@@ -12,7 +12,9 @@ use crate::Mac;
 
 const UDP: u8 = 17;
 const SERVER_PORT_V4: u16 = 67;
+const CLIENT_PORT_V4: u16 = 68;
 const SERVER_PORT_V6: u16 = 547;
+const CLIENT_PORT_V6: u16 = 546;
 /// The group of every DHCP server and relay of a link.
 const SERVERS_V6: Ipv6Addr = Ipv6Addr::new(0xff02, 0, 0, 0, 0, 0, 1, 2);
 
@@ -21,6 +23,12 @@ const OPTION_HOST_NAME: u8 = 12;
 const OPTION_REQUESTED_ADDRESS: u8 = 50;
 const OPTION_MESSAGE_TYPE: u8 = 53;
 const OPTION_FQDN: u8 = 81;
+const OPTION_SERVER_ID: u8 = 54;
+const OFFER: u8 = 2;
+const ACK: u8 = 5;
+const NAK: u8 = 6;
+const ADVERTISE6: u8 = 2;
+const REPLY6: u8 = 7;
 const DISCOVER: u8 = 1;
 const REQUEST: u8 = 3;
 const INFORM: u8 = 8;
@@ -28,24 +36,26 @@ const INFORM: u8 = 8;
 const OPTION6_FQDN: u16 = 39;
 
 /// What a kernel filter lets by of IPv4: UDP, whole, to the port of a DHCP server.
-pub const FILTER_V4: [(u16, u8, u8, u32); 9] = [
+pub const FILTER_V4: [(u16, u8, u8, u32); 10] = [
     (0x30, 0, 0, 9),
-    (0x15, 0, 6, UDP as u32),
+    (0x15, 0, 7, UDP as u32),
     (0x28, 0, 0, 6),
-    (0x45, 4, 0, 0x1fff),
+    (0x45, 5, 0, 0x1fff),
     (0xb1, 0, 0, 0),
     (0x48, 0, 0, 2),
-    (0x15, 0, 1, SERVER_PORT_V4 as u32),
+    (0x15, 1, 0, SERVER_PORT_V4 as u32),
+    (0x15, 0, 1, CLIENT_PORT_V4 as u32),
     (0x06, 0, 0, 0xffff),
     (0x06, 0, 0, 0),
 ];
 
 /// The same of IPv6: UDP right after the header, to the port of a DHCP server.
-pub const FILTER_V6: [(u16, u8, u8, u32); 6] = [
+pub const FILTER_V6: [(u16, u8, u8, u32); 7] = [
     (0x30, 0, 0, 6),
-    (0x15, 0, 3, UDP as u32),
+    (0x15, 0, 4, UDP as u32),
     (0x28, 0, 0, 42),
-    (0x15, 0, 1, SERVER_PORT_V6 as u32),
+    (0x15, 1, 0, SERVER_PORT_V6 as u32),
+    (0x15, 0, 1, CLIENT_PORT_V6 as u32),
     (0x06, 0, 0, 0xffff),
     (0x06, 0, 0, 0),
 ];
@@ -123,6 +133,139 @@ pub fn client4(packet: &[u8]) -> Option<Client4> {
         name: host_name.or(fqdn),
         address,
     })
+}
+
+/// A DHCP server's answer to a host, as a link carries it: what the guard looks at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Server {
+    /// The server, as it names itself: over IPv4 its identifier, or else the address it sent
+    /// from; over IPv6 the address it sent from.
+    pub from: std::net::IpAddr,
+    /// What it said, as `offered 192.168.1.50`.
+    pub said: String,
+}
+
+/// Reads an IPv4 packet, if it is a DHCP server's offer or answer to a host: from the server's
+/// port to the host's.
+pub fn server4(packet: &[u8]) -> Option<Server> {
+    let ip = Ipv4Slice::from_slice(packet).ok()?;
+    if ip.payload_ip_number() != IpNumber::UDP || ip.is_payload_fragmented() {
+        return None;
+    }
+    let udp = UdpSlice::from_slice(ip.payload().payload).ok()?;
+    if udp.source_port() != SERVER_PORT_V4 || udp.destination_port() != CLIENT_PORT_V4 {
+        return None;
+    }
+    let (fixed, options) = udp.payload().split_first_chunk::<236>()?;
+    let options = options.strip_prefix(&COOKIE)?;
+    // A reply.
+    if fixed[0] != 2 {
+        return None;
+    }
+    let (mut kind, mut id) = (None, None);
+    let mut rest = options;
+    while let Some((&code, after)) = rest.split_first() {
+        match code {
+            0 => {
+                rest = after;
+                continue;
+            }
+            255 => break,
+            _ => {}
+        }
+        let (&length, after) = after.split_first()?;
+        let value = after.get(..usize::from(length))?;
+        rest = &after[usize::from(length)..];
+        match code {
+            OPTION_MESSAGE_TYPE => kind = value.first().copied(),
+            OPTION_SERVER_ID => id = <[u8; 4]>::try_from(value).ok().map(Ipv4Addr::from),
+            _ => {}
+        }
+    }
+    let given = Ipv4Addr::new(fixed[16], fixed[17], fixed[18], fixed[19]);
+    let said = match kind? {
+        OFFER => format!("offered {given}"),
+        ACK if given.is_unspecified() => "answered a host".to_string(),
+        ACK => format!("gave {given}"),
+        NAK => "refused a host its address".to_string(),
+        _ => return None,
+    };
+    let from = id
+        .filter(|id| !id.is_unspecified())
+        .unwrap_or(ip.header().source_addr());
+    Some(Server {
+        from: from.into(),
+        said,
+    })
+}
+
+/// Reads an IPv6 packet, if it is a DHCP server's advertisement or answer to a host: from the
+/// servers' port to the hosts'.
+pub fn server6(packet: &[u8]) -> Option<Server> {
+    let ip = Ipv6Slice::from_slice(packet).ok()?;
+    if ip.payload().ip_number != IpNumber::UDP || ip.is_payload_fragmented() {
+        return None;
+    }
+    let udp = UdpSlice::from_slice(ip.payload().payload).ok()?;
+    if udp.source_port() != SERVER_PORT_V6 || udp.destination_port() != CLIENT_PORT_V6 {
+        return None;
+    }
+    let said = match *udp.payload().first()? {
+        ADVERTISE6 => "advertised itself as a DHCPv6 server",
+        REPLY6 => "answered a host over DHCPv6",
+        _ => return None,
+    };
+    Some(Server {
+        from: ip.header().source_addr().into(),
+        said: said.to_string(),
+    })
+}
+
+/// A DISCOVER over IPv4 from `mac`, that asks every DHCP server of the link to broadcast its
+/// offer: so the guard hears each, though a server answers a host to its MAC alone. It is
+/// from no address, to all, as a host's that has none: a server's offer reserves the address it
+/// offers for a moment, and nothing takes it.
+pub fn discover4(mac: Mac, xid: u32) -> Vec<u8> {
+    let mut dhcp = vec![0u8; 236];
+    dhcp[0] = 1;
+    dhcp[1] = 1;
+    dhcp[2] = 6;
+    dhcp[4..8].copy_from_slice(&xid.to_be_bytes());
+    // Broadcast the answer.
+    dhcp[10] = 0x80;
+    dhcp[28..34].copy_from_slice(&mac.bytes());
+    dhcp.extend_from_slice(&COOKIE);
+    dhcp.extend_from_slice(&[OPTION_MESSAGE_TYPE, 1, DISCOVER]);
+    // The mask, the router and the DNS servers: what a host asks for.
+    dhcp.extend_from_slice(&[55, 3, 1, 3, 6]);
+    dhcp.push(255);
+    let mut packet = Vec::with_capacity(dhcp.len() + 28);
+    // Of a size and of fields that are always right.
+    let _ = etherparse::PacketBuilder::ipv4([0; 4], [255; 4], 64)
+        .udp(CLIENT_PORT_V4, SERVER_PORT_V4)
+        .write(&mut packet, &dhcp);
+    packet
+}
+
+/// The link's group of the DHCP servers, as a frame is sent to it.
+pub const SERVERS_V6_MAC: Mac = Mac::new([0x33, 0x33, 0, 1, 0, 2]);
+
+/// An INFORMATION-REQUEST over IPv6 from the link's address `from`, to every DHCP server of
+/// the link: each answers it, to `from`. It asks for nothing that is kept, as an address.
+pub fn information_request6(from: Ipv6Addr, mac: Mac, xid: [u8; 3]) -> Vec<u8> {
+    let mut dhcp = vec![11, xid[0], xid[1], xid[2]];
+    // Its id, a DUID of its MAC (DUID-LL, of Ethernet).
+    dhcp.extend_from_slice(&[0, 1, 0, 10, 0, 3, 0, 1]);
+    dhcp.extend_from_slice(&mac.bytes());
+    // The time it has been asking: none.
+    dhcp.extend_from_slice(&[0, 8, 0, 2, 0, 0]);
+    // What it asks for: the DNS servers.
+    dhcp.extend_from_slice(&[0, 6, 0, 2, 0, 23]);
+    let mut packet = Vec::with_capacity(dhcp.len() + 48);
+    let _ = etherparse::PacketBuilder::ipv6(from.octets(), SERVERS_V6.octets(), 1)
+        .udp(CLIENT_PORT_V6, SERVER_PORT_V6)
+        .write(&mut packet, &dhcp);
+    packet
 }
 
 /// The text of an option, without the zeros some hosts end it with: none when it is empty, or
@@ -256,6 +399,137 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::*;
     use super::*;
+
+    /// Runs a classic BPF program of the instructions the filters use, as the kernel does, on
+    /// a packet from its IP header on: whether it lets the packet by.
+    fn passes(program: &[(u16, u8, u8, u32)], packet: &[u8]) -> bool {
+        let (mut a, mut x, mut pc) = (0u32, 0u32, 0usize);
+        let byte = |at: usize| u32::from(*packet.get(at).unwrap_or(&0));
+        loop {
+            let (code, jt, jf, k) = program[pc];
+            pc += 1;
+            match code {
+                0x30 => a = byte(k as usize),
+                0x28 => a = (byte(k as usize) << 8) | byte(k as usize + 1),
+                0x48 => a = (byte((x + k) as usize) << 8) | byte((x + k) as usize + 1),
+                0xb1 => x = (byte(k as usize) & 0xf) * 4,
+                0x15 => pc += usize::from(if a == k { jt } else { jf }),
+                0x45 => pc += usize::from(if a & k != 0 { jt } else { jf }),
+                0x06 => return k != 0,
+                other => panic!("an instruction the test doesn't run: {other:#x}"),
+            }
+        }
+    }
+
+    /// A server's reply over IPv4, from its port to the host's.
+    fn reply4(kind: u8, given: [u8; 4], id: Option<[u8; 4]>) -> Vec<u8> {
+        let mut packet = message4(kind, mac(), [0; 4], &[]);
+        // The IP header is 20 bytes, UDP 8: the message after.
+        packet[28] = 2;
+        packet[28 + 16..28 + 20].copy_from_slice(&given);
+        packet[20..22].copy_from_slice(&SERVER_PORT_V4.to_be_bytes());
+        packet[22..24].copy_from_slice(&CLIENT_PORT_V4.to_be_bytes());
+        packet[12..16].copy_from_slice(&[192, 168, 1, 1]);
+        if let Some(id) = id {
+            // Before the end option.
+            let end = packet.len() - 1;
+            packet.splice(end..end, [OPTION_SERVER_ID, 4, id[0], id[1], id[2], id[3]]);
+            let total = (packet.len() as u16).to_be_bytes();
+            packet[2..4].copy_from_slice(&total);
+            let udp = ((packet.len() - 20) as u16).to_be_bytes();
+            packet[24..26].copy_from_slice(&udp);
+        }
+        packet
+    }
+
+    #[test]
+    fn a_servers_offer_names_the_server_by_its_identifier_and_says_what_it_offered() {
+        let offer = reply4(OFFER, [192, 168, 1, 50], Some([192, 168, 1, 254]));
+        assert_eq!(
+            server4(&offer),
+            Some(Server {
+                from: "192.168.1.254".parse().unwrap(),
+                said: "offered 192.168.1.50".to_string(),
+            })
+        );
+        // Without an identifier, by the address it sent from.
+        let ack = reply4(ACK, [192, 168, 1, 50], None);
+        assert_eq!(
+            server4(&ack).unwrap().from,
+            "192.168.1.1".parse::<std::net::IpAddr>().unwrap()
+        );
+        // A host's message is no server's.
+        assert_eq!(server4(&message4(DISCOVER, mac(), [0; 4], &[])), None);
+        assert_eq!(client4(&offer), None);
+    }
+
+    #[test]
+    fn a_servers_advertisement_over_ipv6_names_the_address_it_came_from() {
+        let from: Ipv6Addr = "fe80::1".parse().unwrap();
+        let mut advertise = message6(ADVERTISE6, from, "x");
+        advertise[40..42].copy_from_slice(&SERVER_PORT_V6.to_be_bytes());
+        advertise[42..44].copy_from_slice(&CLIENT_PORT_V6.to_be_bytes());
+        assert_eq!(
+            server6(&advertise).unwrap().from,
+            std::net::IpAddr::V6(from)
+        );
+        assert_eq!(server6(&message6(1, from, "x")), None);
+    }
+
+    #[test]
+    fn the_questions_to_the_servers_are_a_hosts_that_names_nothing_and_the_filters_let_them_by() {
+        let discover = discover4(mac(), 0x1234_5678);
+        assert!(passes(&FILTER_V4, &discover));
+        let ip = Ipv4Slice::from_slice(&discover).unwrap();
+        assert_eq!(ip.header().destination(), [255; 4]);
+        let udp = UdpSlice::from_slice(ip.payload().payload).unwrap();
+        assert_eq!((udp.source_port(), udp.destination_port()), (68, 67));
+        // A host's DISCOVER, of no name and no address: it tells nothing of this machine.
+        assert_eq!(
+            client4(&discover),
+            Some(Client4 {
+                mac: mac(),
+                name: None,
+                address: None
+            })
+        );
+        assert_eq!(udp.payload()[10], 0x80);
+        let from: Ipv6Addr = "fe80::1".parse().unwrap();
+        let request = information_request6(from, mac(), [1, 2, 3]);
+        assert!(passes(&FILTER_V6, &request));
+        let ip = Ipv6Slice::from_slice(&request).unwrap();
+        assert_eq!(ip.header().destination_addr(), SERVERS_V6);
+        assert_eq!(ip.payload().payload[8], 11);
+        assert_eq!(client6(&request), None);
+    }
+
+    #[test]
+    fn the_filters_let_by_what_goes_to_a_server_and_to_a_host_and_nothing_else() {
+        let request = message4(REQUEST, mac(), [0; 4], &[]);
+        let offer = reply4(OFFER, [192, 168, 1, 50], None);
+        assert!(passes(&FILTER_V4, &request));
+        assert!(passes(&FILTER_V4, &offer));
+        let mut other = request.clone();
+        other[22..24].copy_from_slice(&53u16.to_be_bytes());
+        assert!(!passes(&FILTER_V4, &other));
+        let mut fragment = request.clone();
+        fragment[6..8].copy_from_slice(&[0x20, 0x01]);
+        assert!(!passes(&FILTER_V4, &fragment));
+        let mut tcp = request;
+        tcp[9] = 6;
+        assert!(!passes(&FILTER_V4, &tcp));
+
+        let from: Ipv6Addr = "fe80::1".parse().unwrap();
+        let solicit = message6(1, from, "x");
+        let mut advertise = solicit.clone();
+        advertise[40..42].copy_from_slice(&SERVER_PORT_V6.to_be_bytes());
+        advertise[42..44].copy_from_slice(&CLIENT_PORT_V6.to_be_bytes());
+        assert!(passes(&FILTER_V6, &solicit));
+        assert!(passes(&FILTER_V6, &advertise));
+        let mut other = solicit;
+        other[42..44].copy_from_slice(&53u16.to_be_bytes());
+        assert!(!passes(&FILTER_V6, &other));
+    }
 
     fn mac() -> Mac {
         Mac::new([2, 0, 0, 0, 0, 9])

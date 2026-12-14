@@ -1,0 +1,51 @@
+name: site
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+    paths:
+      - docs/**
+      - site/**
+      - homeassistant/addon/DOCS.md
+      - .github/workflows/site.yaml
+  pull_request:
+    paths:
+      - docs/**
+      - site/**
+      - homeassistant/addon/DOCS.md
+      - .github/workflows/site.yaml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Build
+        run: |
+          sudo apt-get install -y --no-install-recommends librsvg2-bin   # rsvg-convert, for the icon's PNGs
+          uv venv site/.build/venv
+          uv pip install --python site/.build/venv/bin/python -r site/requirements.txt
+          python3 site/stage.py
+          cd site && .build/venv/bin/zensical build --strict --clean
+      # main is the site, at ipv6ddns.com; dev is a preview of the next release's documentation,
+      # at dev-ipv6ddns-site.<account>.workers.dev. A pull request is built, and not deployed.
+      - name: Deploy
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: 4.173.1
+          workingDirectory: site
+          command: ${{ github.ref == 'refs/heads/main' && 'deploy' || 'versions upload --preview-alias dev' }}

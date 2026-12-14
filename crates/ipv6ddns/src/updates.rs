@@ -510,7 +510,7 @@ fn read_written(file: &Path) -> Result<WrittenFile, String> {
 }
 
 /// A name as a file's name has it: what a file can't have is `_`.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     text.trim_end_matches('.')
         .chars()
         .map(|c| {
@@ -1707,7 +1707,7 @@ mod tests {
             resolved: tokio::sync::OnceCell::new(),
             written,
         };
-        let allow: Allow = Arc::new(vec!["192.168.1.0/24".parse().unwrap()]);
+        let allow: Allow = Arc::new(vec!["192.168.1.0/24".parse().unwrap()].into());
         Updates {
             keys: vec![KeyAtWork::new("nas", SECRET.to_vec(), Some(allow), vec![grant]).unwrap()],
             allow: None,
@@ -1749,7 +1749,7 @@ mod tests {
         assert!(!used(&updates, "10.0.0.9", true).await);
         // Without it, that of updates.
         updates.keys[0].allow = None;
-        updates.allow = Some(Arc::new(vec!["10.0.0.0/8".parse().unwrap()]));
+        updates.allow = Some(Arc::new(vec!["10.0.0.0/8".parse().unwrap()].into()));
         assert!(used(&updates, "10.0.0.9", false).await);
         assert!(!used(&updates, "192.168.1.9", true).await);
         // Without either, the resolver's.

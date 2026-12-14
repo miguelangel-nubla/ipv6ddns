@@ -324,6 +324,14 @@ pub enum Event {
     /// A router lists these networks as those of its own interfaces, and no others: what it
     /// listed before and no longer does goes at once.
     Networks { by: Reporter, networks: Vec<Listed> },
+    /// A DHCP server answered on a link: the guard's, which the table doesn't keep.
+    DhcpServer(crate::guard::ServerHeard),
+    /// Another MAC said an address of this machine's is its own, over ARP: the guard's, as the
+    /// table keeps no host of this machine's addresses.
+    OwnClaimed(Sighting),
+    /// The MACs of every interface of this machine, whether the discovery runs on it or not, as
+    /// they changed: the guard's.
+    LocalMacs(std::collections::BTreeSet<Mac>),
 }
 
 /// An IPv6 network, as `2001:db8:1::/64`: the first bits of the addresses in it.

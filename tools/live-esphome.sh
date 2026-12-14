@@ -5,21 +5,29 @@
 #
 #   tools/live-esphome.sh
 #
-# It needs Docker, xxd, dig and cargo, and on Linux, unless run as root, sudo and setcap.
+# It needs Docker, xxd, dig and cargo, and on Linux, unless run as root, sudo.
 set -eu
 cd "$(dirname "$0")/.."
 
 PYTHON_IMAGE=${PYTHON_IMAGE:-python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7}
 AIOESPHOMEAPI=${AIOESPHOMEAPI:-aioesphomeapi==46.33.0}
 work=$(mktemp -d)
+# On Linux, ipv6ddns starts as root and gives it up for its user, 65532: a user's run starts it
+# with sudo, and reads and removes with it what became that user's.
+root=""
+if [ "$(uname -s)" = Linux ] && [ "$(id -u)" != 0 ]; then
+	root=sudo
+fi
+# The user it runs as goes through it to its state folder, and reads nothing else there.
+chmod 711 "$work"
 keyed=0
 bare=0
 program=0
 cleanup() {
-	[ "$program" = 0 ] || kill "$program" 2>/dev/null || true
+	[ "$program" = 0 ] || $root kill "$program" 2>/dev/null || true
 	[ "$keyed" = 0 ] || kill "$keyed" 2>/dev/null || true
 	[ "$bare" = 0 ] || kill "$bare" 2>/dev/null || true
-	rm -rf "$work"
+	$root rm -rf "$work"
 }
 trap cleanup EXIT INT TERM
 
@@ -75,15 +83,10 @@ web:
   listeners:
     - ha
 CONF
-# On Linux, discovery's raw sockets need root or CAP_NET_RAW, without which ipv6ddns doesn't
-# start: a user's binary gets the capability, as CI's runner can with sudo.
-if [ "$(uname -s)" = Linux ] && [ "$(id -u)" != 0 ]; then
-	sudo setcap cap_net_raw+ep target/debug/ipv6ddns
-fi
-target/debug/ipv6ddns --config "$work/config.yaml" >"$work/program.log" 2>&1 &
+$root target/debug/ipv6ddns --config "$work/config.yaml" >"$work/program.log" 2>&1 &
 program=$!
 sleep 2
-if ! kill -0 "$program" 2>/dev/null; then
+if ! $root kill -0 "$program" 2>/dev/null; then
 	echo "live-esphome: ipv6ddns ended at its start:" >&2
 	cat "$work/program.log" >&2
 	exit 1
@@ -108,7 +111,7 @@ if grep -q 'Pressed' "$work/bare.log"; then fail "a client without the key press
 echo "live-esphome: the devices were told what their clients did, and nothing by one without the key"
 
 # What ipv6ddns did of it: the key kept, the name answered, and every name asked to be written.
-grep -q '"key"' "$work/state/homeassistant.state" || fail "the key Home Assistant gave is not in the state file"
+$root grep -q '"key"' "$work/state/homeassistant.state" || fail "the key Home Assistant gave is not in the state file"
 answer=$(dig +short -p 5360 @127.0.0.1 vpn.lan.example.com A)
 [ "$answer" = 203.0.113.7 ] || fail "the name does not have the entity's address: it answers ${answer:-nothing}"
 grep -q 'Home Assistant asks for every name to be written again now' "$work/program.log" || fail "the button did not reach ipv6ddns"

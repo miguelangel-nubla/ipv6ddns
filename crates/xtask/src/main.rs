@@ -330,9 +330,18 @@ mod tests {
             assert!(!lines.iter().any(|line| line.starts_with(key)), "{key}");
         }
         assert!(!root().join("homeassistant/addon/translations").exists());
-        let run = std::fs::read_to_string(root().join("homeassistant/run.sh")).unwrap();
-        let started = ["exec", "ipv6ddns --config \"$config\""].join(" ");
-        assert_eq!(run.trim_end().lines().last(), Some(started.as_str()));
+        // The app passes the program no flag but where its configuration is, and the starting
+        // one for its first start.
+        let image = std::fs::read_to_string(root().join("packaging/Dockerfile")).unwrap();
+        let entry = image
+            .split("AS addon")
+            .nth(1)
+            .and_then(|stage| stage.lines().find(|line| line.starts_with("ENTRYPOINT")))
+            .unwrap();
+        assert_eq!(
+            entry,
+            r#"ENTRYPOINT ["/usr/local/bin/ipv6ddns", "--config", "/config/config.yaml", "--starter", "/usr/share/ipv6ddns/config.yaml"]"#
+        );
         let docs = std::fs::read_to_string(root().join("homeassistant/addon/DOCS.md")).unwrap();
         for line in [
             "      - http://172.30.32.1:8053",

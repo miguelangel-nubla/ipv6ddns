@@ -47,7 +47,7 @@ A filter can have rules about the machine itself (`self`), the host's MAC (`mac`
 `self: true` takes the addresses of the machine ipv6ddns runs on, instead of a MAC's. Use it for a server or a Home Assistant host. There's no MAC to look up, and nothing changes when the machine's network card does. `self: false` takes every address but those.
 
 - The addresses are those of the interfaces discovery runs on.
-- An interface without a MAC, such as a PPP link or a tunnel, isn't included (see [interfaces](discovery.md#interfaces)). Take its addresses from a [source](sources.md) instead, for example a `command` source that reads the interface.
+- An interface without a MAC, such as a PPP link or a tunnel, isn't included (see [interfaces](discovery.md#interfaces)). Take its addresses from a [source](sources.md) instead, for example a `push` source that a script, which reads the interface, [puts them at](sources.md#a-scripts-updates).
 - An address the interface no longer has goes at once, not a lifetime later.
 - Container bridges have this machine's addresses too. Leave them out with `discovery.exclude_interfaces`.
 

@@ -2,7 +2,7 @@
 
 <!-- Made of the code by `cargo xtask reference`: edit the configuration's types and their comments, not this page. -->
 
-The configuration file is YAML. Every text takes `${NAME}`, an environment variable, and `${file:PATH}`, a file's content: see [secrets](../configuration.md#secrets). A duration is `90s`, `5m`, `1h30m` or `2d`, or a number of seconds written as a number. A key that is not here is an error. The schema is [`config.schema.json`](config.schema.json), for an editor: put `# yaml-language-server: $schema=https://raw.githubusercontent.com/miguelangel-nubla/ipv6ddns/main/docs/reference/config.schema.json` at the top of the file.
+The configuration file is YAML. Every text takes `${NAME}`, an environment variable, and `${file:PATH}`, a file's content: see [secrets](../configuration.md#secrets). A duration is `90s`, `5m`, `1h30m` or `2d`, or a number of seconds written as a number. A key that is not here is an error. The schema is [`config.schema.json`](config.schema.json), for an editor: put `# yaml-language-server: $schema=https://ipv6ddns.com/reference/config.schema.json` at the top of the file.
 
 ## Top level
 
@@ -18,9 +18,10 @@ The configuration file is YAML. Every text takes `${NAME}`, an environment varia
 | [`blocklists`](#blocklists) | by name | Lists of names that resolvers answer as blocked, of ads, trackers or malware: by a name of your choice, which a resolver's block names. |
 | [`certificates`](#certificates) | by name | The certificates the encrypted listeners show: of files, or got from Let's Encrypt by ACME. By a name of your choice. |
 | [`tasks`](#tasks) | by name | Which hosts' addresses go to which names: by a name of your choice. A task without hosts takes those of its sources alone. |
-| [`web`](#web) | object | The web server: the report, /status.json, /metrics, and /nic/update for the push sources. |
+| [`web`](#web) | object | The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources. |
 | [`homeassistant`](#homeassistant) | object | Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems. |
-| `state_dir` | string | The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: the configuration's folder. |
+| [`alerts`](#alerts) | object | The guard of the network, which the discovery runs: alarms of a rogue router advertisement, a rogue DHCP server, an address answered for from a MAC that isn't its own, as ARP and NDP spoofing do, and two hosts that claim one address. What it allows, and where its alarms are sent besides the log, the report and Home Assistant. |
+| `state_dir` | string | The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as: it must be private, of mode 700, or empty, and hold no file root reads at the start, as the configuration. |
 
 ## log
 
@@ -48,6 +49,7 @@ How the hosts of the network are found: on which interfaces, by which protocols,
 | `ipv4` | boolean | Whether this machine looks for the IPv4 hosts itself: asks every address of its networks over ARP, hears ARP, and asks their names over IPv4. Off by default. The IPv4 addresses told otherwise are kept either way: by the system's own neighbor table, a plugin's neighbors and leases, and a DHCP server's updates. |
 | `name_servers` | list of string | The DNS servers asked for the name of an address: each an address, with a port or without, as `192.168.1.1` or `[fd00::1]:5353`. |
 | `solicit` | object | Asking for addresses that no traffic shows. |
+| `remember` | boolean | Whether the hosts found are kept in `discovery.json` of `state_dir`, so that a restart finds them again at once, each for what is left of its lifetime. Off by default: it writes the file every five minutes, and at the stop. |
 
 ### solicit
 
@@ -77,7 +79,7 @@ How a router is reached over SSH.
 | `address` | string | **Required.** The router: a name or an address, with a port or without, as `192.168.1.1` or `[fd00::1]:2222`. |
 | `username` | string | **Required.** A user of the router that can read its tables of neighbors and of leases. |
 | `password` | secret | The password of the user: not needed with `identity_file`. |
-| `identity_file` | string | The file of a private key of the user, tried before the password. |
+| `identity_file` | string | The file of a private key of the user, tried before the password: read once, at the start, relative to the configuration's folder unless absolute. |
 | `host_key` | string | The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host that shows none with it. Without it any host is believed, and the log tells the fingerprint to write here. |
 | `own_addresses` | object | The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and `ifconfig -a` on FreeBSD, each at the MAC of its interface. |
 
@@ -103,7 +105,7 @@ How a router is reached over SSH.
 | `address` | string | **Required.** The router: a name or an address, with a port or without, as `192.168.1.1` or `[fd00::1]:2222`. |
 | `username` | string | **Required.** A user of the router that can read its tables of neighbors and of leases. |
 | `password` | secret | The password of the user: not needed with `identity_file`. |
-| `identity_file` | string | The file of a private key of the user, tried before the password. |
+| `identity_file` | string | The file of a private key of the user, tried before the password: read once, at the start, relative to the configuration's folder unless absolute. |
 | `host_key` | string | The fingerprint of a key of the router, as `SHA256:...`: nothing is sent to a host that shows none with it. Without it any host is believed, and the log tells the fingerprint to write here. |
 | `own_addresses` | object | The router's own addresses: read too with `enabled: true`, by `ip -o addr` on Linux and `ifconfig -a` on FreeBSD, each at the MAC of its interface. |
 
@@ -175,6 +177,7 @@ The network's public address, as a service of the web tells it: asked over each 
 | `family` | list of number | The families asked about, each `4` or `6`: IPv4 alone, without it. |
 | `urls` | list of string | The URLs that answer with the address of whoever asks, as text, tried in turn: three public services, without it. |
 | `every` | duration | How often it is asked. Default: 5m. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ### type: dns
 
@@ -185,26 +188,16 @@ The network's public address, as a public resolver tells it: asked directly, ove
 | `type` | string | **Required:** `dns`. |
 | `family` | list of number | The families asked about, each `4` or `6`: IPv4 alone, without it. |
 | `every` | duration | How often it is asked. Default: 5m. |
-
-### type: command
-
-The addresses a program prints, one on each line. What it printed stays while it fails, however long.
-
-| Key | Takes | |
-|---|---|---|
-| `type` | string | **Required:** `command`. |
-| `command` | string | **Required.** The program that prints the addresses, one on each line. It is run as it is, with no shell, in the folder of the configuration. |
-| `args` | list of string | Its arguments, each as the program gets it. |
-| `every` | duration | How often it is run. Default: 5m. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ### type: push
 
-The addresses a router sends, as it would to a DynDNS service, to the web server's `/nic/update`, or by a dynamic update of a resolver: the name it sends is the source's.
+The addresses a router sends, as it would to a DynDNS service, to the web server's `/nic/update`, a script puts at `/push/<source>`, or a dynamic update of a resolver sends: the name it sends is the source's.
 
 | Key | Takes | |
 |---|---|---|
 | `type` | string | **Required:** `push`. |
-| `password` | secret | What the router sends as its password: the name it sends is the source's. Without it, the source takes the updates of a key alone, and none at the web server. |
+| `password` | secret | What the router sends as its password, or a script as its token: the name it sends is the source's. Without it, the source takes the updates of a key alone, and none at the web server. |
 | `lifetime` | duration | How long an address stays without being sent again: until the next update, without it, as some routers send only when the address changes. |
 
 ### type: homeassistant
@@ -216,6 +209,7 @@ The addresses in the state of an entity of Home Assistant's, or of its attribute
 | `type` | string | **Required:** `homeassistant`. |
 | `entity` | string | **Required.** The entity, as `sensor.router_wan_ip`. |
 | `attribute` | string | Its attribute that has the addresses: its state, without it. |
+| `remember` | boolean | Whether what it told is kept in `source-<name>.json` of `state_dir`, so that a restart has it at once, before it tells it again. Off by default: the file is written when the addresses change. |
 
 ## zones
 
@@ -229,6 +223,7 @@ Each zone's `provider` is one of [the providers](providers.md), with that provid
 |---|---|---|
 | `debounce` | duration | How long a change waits for others, to send them to the provider together. Default: 10s. |
 | `retry` | duration | How long after an update that failed it is tried again. Default: 1m. |
+| `remove_orphans` | boolean | Whether the names this instance wrote addresses for are kept in `state_dir`, so that a start removes the records of those that nothing has any more, once the discovery's lifetime has passed without a host having them again. Off by default. Not for a zone whose names another instance of ipv6ddns keeps too: it would remove that one's records. |
 
 ## listeners
 
@@ -239,9 +234,10 @@ Where the resolvers, the web server and Home Assistant's device listen: each a l
 | Key | Takes | |
 |---|---|---|
 | `listen` | one or a list | **Required.** The addresses, each a URL of its scheme: `dns://`, `tls://`, `https://` and `quic://` for a resolver, `http://` and `https://` for the web server, `esphome://` for Home Assistant's device. Each at an address, a network, as `dns://192.168.1.0/24` for the machine's address in it, a host name, or a port alone, as `dns://53` for every address; with the scheme's port without one: 53, 853, 443, 8053 and 6053. |
-| `allow` | one or a list | The clients its servers answer, each a network, as `192.168.1.0/24`: the web server's, Home Assistant's device's and the resolver's. A resolver's own `allow` replaces it for DNS. Without any, every client that reaches it: `listen` says where that is. |
+| `allow` | clients, or by server | The clients its servers answer: the web server's, Home Assistant's device's and the resolver's. Each a network, as `192.168.1.0/24`, an address, or `task:` and a task's name, for the addresses it takes now. Or the clients of each server apart, by `dns`, `web` and `homeassistant`, one for each server that uses the listener. A resolver's own `allow` replaces it for DNS. Without any, every client that reaches it: `listen` says where that is. |
 | `tls` | string | The certificate its encrypted addresses show, one of `certificates`. |
 | `server_name` | DNS name | The name its clients ask for in the TLS handshake, which tells it from the other listeners on the same address and port. |
+| `announce` | `true`, or where | Tell the devices of the network the resolver's encrypted DNS of this listener, in router advertisements, by Discovery of Network-designated Resolvers (DNR, RFC 9463): `true`, with the interfaces of the listener's IPv6 addresses and its own addresses there, or `interfaces` and `addresses` written. Its name, protocols, ports and the path of DNS over HTTPS are those of its entries and its certificate. A device takes it as a router's, and checks the certificate for that name: on Linux and macOS, as ipv6ddns's discovery sends it, with the capability CAP_NET_RAW. |
 
 ## resolvers
 
@@ -252,7 +248,7 @@ DNS servers for the clients of the network: each answers the zones of the provid
 | Key | Takes | |
 |---|---|---|
 | `listeners` | list of string | The listeners it answers on, each one of `listeners`. |
-| `allow` | one or a list | The clients it answers with DNS, on all its listeners, each a network, as `192.168.1.0/24`: without it, each listener's. It replaces theirs, wider or narrower; the web server keeps the listener's. |
+| `allow` | one or a list of clients | The clients it answers with DNS, on all its listeners: each a network, as `192.168.1.0/24`, an address, or `task:` and a task's name, for the addresses it takes now. Without it, each listener's. It replaces theirs, wider or narrower; the web server keeps the listener's. |
 | `upstream` | one or a list | The servers it asks for every name outside its zones, in order: each an address, as `1.1.1.1`, or a URL, as `tls://one.one.one.one` or `https://dns.google/dns-query`. |
 | `bootstrap` | one or a list | The servers that look up an upstream given by host name, and nothing else: each an address. |
 | `cache` | object | How it keeps the answers of its upstream servers. |
@@ -318,7 +314,7 @@ The dynamic updates a resolver takes.
 
 | Key | Takes | |
 |---|---|---|
-| `allow` | one or a list | Where the keys may be used from, each a network: a key's own replaces it. Without either, the clients the resolver answers. It may be wider than those: a client outside them can use a key, and is refused every other query. |
+| `allow` | one or a list of clients | Where the keys may be used from, each a network, an address, or `task:` and a task's name: a key's own replaces it. Without either, the clients the resolver answers. It may be wider than those: a client outside them can use a key, and is refused every other query. |
 | `keys` | by name | The TSIG keys, by their name, which the client signs with. |
 
 #### keys
@@ -330,7 +326,7 @@ A TSIG key, of HMAC-SHA256, and what it may change.
 | Key | Takes | |
 |---|---|---|
 | `secret` | secret | **Required.** The key, in base64, as `tsig-keygen` or `openssl rand -base64 32` makes it. |
-| `allow` | one or a list | Where it may be used from, each a network, wider or narrower than that of `updates`: without it, that of `updates`. |
+| `allow` | one or a list of clients | Where it may be used from, each a network, an address, or `task:` and a task's name, wider or narrower than that of `updates`: without it, that of `updates`. |
 | `permissions` | list of `challenges`, `addresses`, `names` | What it may change: each one of `challenges`, `addresses` and `names`. |
 
 #### permissions: challenges
@@ -413,7 +409,7 @@ Which hosts' addresses go to which names: by a name of your choice. A task witho
 |---|---|---|
 | `hosts` | list of object | The addresses the task takes: those any of these filters matches. |
 | `sources` | list of string | The sources whose addresses it takes too. |
-| `names` | by name: list of name | **Required.** The names that get them, by zone. |
+| `names` | by name: list of name | The names that get them, by zone. A task that an `allow` names may have none: it then only says whose addresses those are. |
 
 ### hosts
 
@@ -478,7 +474,7 @@ The same keys as [`seen`](#seen).
 
 `web`
 
-The web server: the report, /status.json, /metrics, and /nic/update for the push sources.
+The web server: the report, /status.json, /metrics, and and /nic/update and /push/<source> for the push sources.
 
 | Key | Takes | |
 |---|---|---|
@@ -498,3 +494,18 @@ Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows eac
 | `key` | secret | The key the connection is encrypted with: 32 bytes in base64, as `openssl rand -base64 32` makes them. Home Assistant asks for it when it adds the device. |
 | `key_provisioning` | boolean | In place of `key`: Home Assistant gives the device its key when it adds it, and it is kept in `state_dir`. |
 | `announce` | boolean | Whether the device is announced by mDNS, for Home Assistant to find it by itself. Default: true. |
+
+## alerts
+
+`alerts`
+
+The guard of the network, which the discovery runs: alarms of a rogue router advertisement, a rogue DHCP server, an address answered for from a MAC that isn't its own, as ARP and NDP spoofing do, and two hosts that claim one address. What it allows, and where its alarms are sent besides the log, the report and Home Assistant.
+
+| Key | Takes | |
+|---|---|---|
+| `enabled` | boolean | Whether the guard runs. On by default, wherever the discovery runs. |
+| `notify` | list of secret | Where each alarm is sent, as it begins and as it ends, besides the log, the report, `/status.json`, the metrics and Home Assistant's device. Each a URL: `apprise://` or `apprises://`, of an Apprise API server, which sends it on to any of its services, as `apprises://apprise.example.com/KEY?tags=security`; or `https://` and `http://`, where it is posted as JSON. |
+| `routers` | list of string | The routers that may advertise themselves, each a MAC or the address they advertise from, as `fe80::1`. Without them, those heard in the guard's first 10 minutes, which it asks for at once. |
+| `dhcp_servers` | list of string | The DHCP servers that may answer, each a MAC or the server's address, as `192.168.1.1`. Without them, those heard in the guard's first 10 minutes. |
+| `protected` | list of string | The addresses no other MAC may answer for, besides each router's: each an address, and the MACs that may have it after it, as `192.168.1.1 00:00:5e:00:01:01`. Without MACs, the first it is seen at. A VRRP group's virtual MACs may have any of them. |
+| `quiet` | duration | How long an alarm lasts without another of it. Default: 1h. |

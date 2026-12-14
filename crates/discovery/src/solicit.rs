@@ -109,6 +109,7 @@ pub(crate) mod running {
         fn link(addresses: &[&str]) -> Arc<Vec<Link>> {
             Arc::new(vec![Link {
                 index: 1,
+                temporary: Vec::new(),
                 interface: Interface::new("eth0"),
                 mac: Mac::new([2, 0, 0, 0, 0, 1]),
                 addresses: addresses.iter().map(|a| (a.parse().unwrap(), 64)).collect(),
@@ -166,6 +167,7 @@ mod tests {
     fn link(name: &str, addresses: &[&str]) -> Link {
         Link {
             index: 1,
+            temporary: Vec::new(),
             interface: Interface::new(name),
             mac: Mac::new([2, 0, 0, 0, 0, 1]),
             addresses: addresses.iter().map(|a| (a.parse().unwrap(), 64)).collect(),

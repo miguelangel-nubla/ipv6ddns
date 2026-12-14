@@ -506,6 +506,50 @@ pub fn metrics(state: &State) -> String {
         "The most packets the discovery sent in one second since it started, of all protocols.",
         vec![(String::new(), traffic.all.busiest_second.to_string())],
     );
+    // The guard's alarms that go on, of each kind, and its alarms sent to each target.
+    let guarded = std::sync::Arc::clone(&state.guarded.borrow());
+    metric(
+        &mut out,
+        "ipv6ddns_guard_alarms",
+        "gauge",
+        "The guard's alarms that go on, by kind: none of a guard that doesn't run.",
+        if guarded.enabled {
+            discovery::guard::Kind::ALL
+                .iter()
+                .map(|kind| {
+                    let active = guarded
+                        .alarms
+                        .iter()
+                        .filter(|alarm| alarm.kind == *kind && alarm.active)
+                        .count();
+                    (labels(&[("kind", kind.name())]), active.to_string())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
+    );
+    let deliveries = state.deliveries.now();
+    metric(
+        &mut out,
+        "ipv6ddns_alerts_sent_total",
+        "counter",
+        "The alarms sent, by target, as it is written without what is secret.",
+        deliveries
+            .iter()
+            .map(|of| (labels(&[("to", &of.told)]), of.sent.to_string()))
+            .collect(),
+    );
+    metric(
+        &mut out,
+        "ipv6ddns_alerts_failed_total",
+        "counter",
+        "The alarms given up after their tries, by target.",
+        deliveries
+            .iter()
+            .map(|of| (labels(&[("to", &of.told)]), of.failed.to_string()))
+            .collect(),
+    );
     out
 }
 
@@ -568,7 +612,7 @@ mod tests {
             text.matches("# TYPE ").count(),
         );
         let own = if cfg!(target_os = "linux") { 2 } else { 0 };
-        assert_eq!((helps, types), (28 + own, 28 + own));
+        assert_eq!((helps, types), (31 + own, 31 + own));
         for line in text.lines().filter(|line| !line.starts_with('#')) {
             assert!(
                 line.rsplit_once(' ')

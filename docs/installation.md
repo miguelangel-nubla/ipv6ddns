@@ -38,13 +38,27 @@
 - **On a MikroTik router**, as a container: see [MikroTik](mikrotik.md#running-as-a-container-on-routeros).
 - **In Home Assistant**, as an app: see [its documentation](../homeassistant/addon/DOCS.md).
 
-Coming from 0.31: [upgrading to 0.32](migration.md).
+Updating from an earlier version: [upgrading](migration.md) says what to change.
+
+## What it runs as
+
+On Linux, ipv6ddns starts as root, and gives root up at once, before it opens a socket or reads a byte from the network. It runs the same way everywhere: in a container, as the packages' service, as Home Assistant's app, and started by hand with `sudo`.
+
+1. **As root**, it reads the configuration, every [secret](configuration.md#secrets) it names and each SSH login's `identity_file`, and makes its [state folder](configuration.md#state) its user's. None of them is read as root again, so they stay readable by root alone.
+2. **Then it becomes its user**: uid and gid 65532, or the one `--user` names, as `--user ipv6ddns` or `--user 1000:1000`. Never root: `--user 0` is refused.
+3. **It keeps two capabilities at the most**: `CAP_NET_RAW`, for discovery's raw sockets, and `CAP_NET_BIND_SERVICE` only when a listener's port is under the lowest one the kernel lets any user open, as 53 or 443. It empties its bounding set, and sets *no new privileges*, so it can't get root or another capability back, not even by running a program, and it runs none.
+
+The log says what it became: `runs as uid 65532 and gid 65532, with CAP_NET_RAW`. `grep -E 'Uid|Cap|NoNewPrivs' /proc/$(pidof ipv6ddns)/status` shows it.
+
+- **Started without root,** it doesn't start, and says so. So does a start without the capabilities it keeps, as a container started with fewer.
+- **What it reads while it runs** must be readable by its user: the files of a [certificate you give](resolver.md#the-certificate-it-shows), which it reads again when they are renewed. Give the user, or one of its groups, read access to them. A user given by name keeps the groups the system gives it, as `ssl-cert` on Debian: `sudo usermod -aG ssl-cert ipv6ddns`. One given by number has its own group alone.
+- **The state folder must not hold the configuration**: the user owns what is in it, and could put a configuration of its own in place of the one root reads at the next start. ipv6ddns refuses one that does.
 
 ## What discovery needs
 
 Local discovery listens to the network and sends probes. Both need raw sockets:
 
-- **As a binary, on Linux:** run it as root, or give it the `CAP_NET_RAW` capability. `sudo setcap cap_net_raw+ep $(command -v ipv6ddns)` lets another user run it. Without it, ipv6ddns doesn't start, and says why.
+- **On Linux:** `CAP_NET_RAW`, which ipv6ddns keeps from its start as root: see [what it runs as](#what-it-runs-as). Without it, ipv6ddns doesn't start, and says why.
 - **On macOS:** as root. Without root, macOS tells ipv6ddns no other host's MAC, so it has this machine's own addresses and what a plugin reports: see [what discovery needs](discovery.md).
 - **In Docker:**
   - **Use the host's network**, `network_mode: host` or `--network host`. On a Docker network of its own, the container sees none of the hosts. You don't need Docker's `"ipv6": true` in `daemon.json`: it only affects the networks Docker creates, not the host's.
@@ -69,8 +83,10 @@ The packages, and Homebrew, install ipv6ddns as a service, with a starting confi
 - **A failure restarts it**, 5 seconds later, under systemd and OpenRC: as when a port it listens on is another program's. A configuration it can't use ends it with the exit code 78. systemd doesn't restart it then, as it would fail again: the error is in the log, and the service starts again once you fix the configuration and restart it. OpenRC restarts it either way.
 - **An upgrade** keeps your configuration, and restarts the service if it runs.
 - **A removal** stops the service and leaves the configuration you changed.
-- **Under systemd, the service runs as root with two capabilities only**, `CAP_NET_RAW` for discovery and `CAP_NET_BIND_SERVICE` for a [resolver](resolver.md) on port 53. The file system is read-only to it, except `/etc/ipv6ddns`, where it keeps [what it writes](configuration.md#state), and `/var/lib/ipv6ddns`, for a [`state_dir`](configuration.md#state) there. A [`command` source](sources.md) runs inside those limits. To loosen them, use `sudo systemctl edit ipv6ddns` rather than editing the unit, which an upgrade replaces.
-- **Under OpenRC, and with Homebrew, the service runs as root**, without those limits. OpenRC makes `/var/lib/ipv6ddns` for it, as systemd does. On macOS, raw sockets are root's alone.
+- **The service runs as the user `ipv6ddns`**, which the package makes, a system user with no home and no login. It starts as root, and gives root up at once, `--user ipv6ddns`, keeping `CAP_NET_RAW` for discovery and `CAP_NET_BIND_SERVICE` for a [resolver](resolver.md) on port 53, and nothing else: see [what it runs as](#what-it-runs-as). Under systemd and OpenRC alike.
+- **Under systemd, it starts with what it needs for that alone**: the two it keeps, and `CAP_SETUID`, `CAP_SETGID`, `CAP_SETPCAP` and `CAP_CHOWN`, which it gives up with root. The file system is read-only to it, except `/etc/ipv6ddns`, where its [state folder](configuration.md#state) is, `/etc/ipv6ddns/state`, and `/var/lib/ipv6ddns`, for a [`state_dir`](configuration.md#state) there. To loosen them, use `sudo systemctl edit ipv6ddns` rather than editing the unit, which an upgrade replaces.
+- **OpenRC makes `/var/lib/ipv6ddns`** for it, the user's, as systemd does.
+- **With Homebrew, the service runs as root**: macOS gives raw sockets to root alone, and ipv6ddns gives root up on Linux alone.
 
 The packages have no repository yet, so `apt`, `dnf`, `pacman` and `apk` don't upgrade them by themselves: install the new release's package over the old one.
 
@@ -147,24 +163,38 @@ services:
     restart: unless-stopped
     command:
       - "--config"
-      - "/config.yaml"
+      - "/config/config.yaml"
     volumes:
-      - ./config.yaml:/config.yaml:ro
+      - ./config:/config
     environment:
       CLOUDFLARE_TOKEN: ${CLOUDFLARE_TOKEN}
+    # It starts as root, and gives root up at once: these are what it needs for that, and the
+    # two it keeps. NET_BIND_SERVICE is for a port under 1024, as a resolver's 53.
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+      - NET_BIND_SERVICE
+      - SETUID
+      - SETGID
+      - SETPCAP
+      - CHOWN
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
     healthcheck:
       test:
         - "CMD"
-        - "curl"
-        - "-fsS"
+        - "/usr/local/bin/ipv6ddns"
+        - "--health"
         - "http://127.0.0.1:8053/healthz"
 ```
 
-The health check needs to reach the web server at `127.0.0.1:8053`, so give the web server a listener with `http://8053` or `http://127.0.0.1:8053`.
+`./config` has `config.yaml`, readable by root alone (`chmod 600`), and the files it names. The folder and the files are root's, `sudo chown -R root: config`: root in the container has no right to read another user's files, nor to write in their folders. ipv6ddns keeps what it writes in `./config/state`, the [state folder](configuration.md#state), which it makes its user's, uid 65532, at its start.
 
-The image includes `bash`, `curl`, `jq`, `dig`, `ping` and `ip`, for the scripts that [command sources](sources.md) run.
-
-A configuration mounted read-only needs a [`state_dir`](configuration.md#state) of a writable volume for what ipv6ddns keeps, or nothing to keep.
+- **The image is ipv6ddns alone**, with the certificates the system trusts: no shell, no `curl`, nothing a break-in could use. The health check is ipv6ddns's own `--health`, which asks the web server, so give the web server a listener with `http://8053` or `http://127.0.0.1:8053`.
+- **What it runs as:** root at its start, and then uid and gid 65532 with `CAP_NET_RAW`, and `CAP_NET_BIND_SERVICE` for a port under 1024 on the host's network: see [what it runs as](#what-it-runs-as). Don't give the container a `user:`: it must start as root to read root's files and give that up. `SETUID` and `SETGID` change its user, `SETPCAP` empties its bounding set, and `CHOWN` makes the state folder its user's when it isn't yet. None of them is left after its start.
+- **A configuration mounted read-only**, as a secret, needs a [`state_dir`](configuration.md#state) of a writable volume, outside it.
 
 To make the container a [Home Assistant](home-assistant-integration.md) device, give it the device's key yourself. Generate the key once with `openssl rand -base64 32`. Then pass it in the container's environment, as `HOMEASSISTANT_KEY: ${HOMEASSISTANT_KEY}` next to the token, and use it in the configuration:
 
@@ -192,6 +222,7 @@ The alternative is `key_provisioning: true`, where Home Assistant provides the k
 | `--check` | Read the configuration, tell what is wrong with it, and end without starting. It ends with the exit code 78 when the configuration can't be used |
 | `--live` | Show the report in the terminal, as it changes, instead of the log. It needs a terminal. `q`, Esc or Ctrl-C ends it |
 | `--explain HOST` | Say why each task's filters take or leave each address of a host, given by its MAC, an address, or a name, and the names each address goes to. It reads the configuration as it is now, and asks the running ipv6ddns for its hosts: see [why an address is taken or left](filtering.md#why-an-address-is-taken-or-left) |
+| `--health URL` | Ask a running ipv6ddns's web server whether it is well, at a URL of `http://`, as `http://127.0.0.1:8053/healthz`, and end with 0 when it answers 200 within 5 seconds, or else 1: a container's health check, for an image that has no `curl`. See [`/healthz`](#what-it-serves) |
 | `--version` | Print the version |
 | `--help` | Print the flags |
 
@@ -278,8 +309,8 @@ The keys of `acme` are in [a certificate from Let's Encrypt](resolver.md#a-certi
 | `/` | The report: the warnings, if any, then each zone's names and their addresses, in the order of the zone's tree: a name before the names under it, and the names under one A to Z with the numbers by their value, as `example.com`, `2.a.example.com`, `10.a.example.com`, `b.example.com`; then what happened lately. After what there is comes why: the tasks, with the hosts each took and left, the sources, the plugins, the networks of the links, and the discovered hosts with their [names](discovery.md#names). Last are the services and the program: the resolvers, the listeners, the certificates, the blocklists, Home Assistant's device, what discovery [sent and received](discovery.md#what-it-sends), the configuration as read, and the version, with how long it has run. A browser gets it as a web page with colors, in the browser's light or dark theme: each kind of thing in a color of its own: zones in violet, tasks in pink, hosts and the names in DNS in green, MACs in orange, interfaces in blue, the rest of the configuration in indigo, addresses in cyan, and the details in grey; the titles in bold; and what fails in red and what waits or has no address in amber. What names a thing is a link to that thing's own lines in the page: a host's name or MAC to the host under the discovery, a task to what it took, a zone to its names, a name to its records, an address to the host that has it, a network to its routers, and a resolver, a listener, a source or a plugin to its section. The page folds: a line with lines under it has a mark at its left that folds them away, and a section folds at its title too. A folded zone says how many names it has, a folded name its addresses, and a folded host its names and how many addresses. Where a line has more than 20 lines under it, as the hosts of a large network or the names of a zone, each of them starts folded. The browser remembers what you folded and opened, and a link opens what its target is folded in. The `filter` box at the top shows only the lines right under a title, and the names of a zone, that have its text, as a host by a part of its name, its MAC or an address. The page draws itself again every 5 seconds, and waits while you select text; without JavaScript it stays as it was sent, with nothing folded. Anything else, such as `curl`, gets the same report as text |
 | `/status.txt` | The report as text, for a browser too |
 | `/healthz` | `ok` while the process runs and its [resolvers](resolver.md) answer; 503, with the reason, when one doesn't. For health checks |
-| `/status.json` | The same state as JSON: `warnings`, the last `events`, `zones`, `resolvers`, `blocklists`, `certificates`, `listeners`, `sources`, `plugins`, `homeassistant`, the discovery's `traffic`, the `networks` of the links with who told of each, and the discovered `hosts`, each with its `addresses` and `names`; each address has its `network`, its `types`, `found_by` and `checking`, as in the report, and the names it went to, `taken`; and the `tasks`, with the hosts each filter took and those it left, each with its reason: see [why an address is taken or left](filtering.md#why-an-address-is-taken-or-left) |
-| `/metrics` | Prometheus metrics: of each name, its addresses, its updates by result and its last success; of the sources, the resolvers, the blocklists, the certificates and the discovered hosts; the packets discovery sent and received, by interface and protocol, and the most it sent in one second; and on Linux, the program's `process_resident_memory_bytes` and `process_open_fds` |
+| `/status.json` | The same state as JSON: `warnings`, the last `events`, `zones`, `resolvers`, `blocklists`, `certificates`, `listeners`, what router advertisements tell of each listener, `announced` (see [Announced by ipv6ddns](resolver.md#announced-by-ipv6ddns)), the `guard`'s `alarms`, the `routers` and `dhcp_servers` it heard, and how its alarms are sent, `notify` (see [alerts](alerts.md)), `sources`, `plugins`, `homeassistant`, the discovery's `traffic`, the `networks` of the links with who told of each, and the discovered `hosts`, each with its `addresses` and `names`; each address has its `network`, its `types`, `found_by` and `checking`, as in the report, and the names it went to, `taken`; and the `tasks`, with the hosts each filter took and those it left, each with its reason: see [why an address is taken or left](filtering.md#why-an-address-is-taken-or-left) |
+| `/metrics` | Prometheus metrics: of each name, its addresses, its updates by result and its last success; of the sources, the resolvers, the blocklists, the certificates and the discovered hosts; the packets discovery sent and received, by interface and protocol, and the most it sent in one second; the guard's alarms that go on, by kind, `ipv6ddns_guard_alarms`, and the alarms sent and given up by target, `ipv6ddns_alerts_sent_total` and `ipv6ddns_alerts_failed_total`; and on Linux, the program's `process_resident_memory_bytes` and `process_open_fds` |
 | `/nic/update` | Where a router sends a [push source](sources.md#a-routers-updates) its addresses |
 
 Each name says which tasks give it, and why its next update waits: `writing now`, `next update in 8s, after a change`, `retry in 40s, after an error`, or `next update now, as asked`. In `/status.json`, each name has `tasks`, `writing`, and `next_update_reason`, which is `change`, `retry`, `asked`, or `null` when none waits.
@@ -289,6 +320,26 @@ Each name says which tasks give it, and why its next update waits: `writing now`
 `Recent:` is the last 30 things that happened, the newest first, each with its time, in UTC: a name written, or its update failed; a host given a name, or no longer named; a source's addresses changed, or it failed or works again; a plugin's reading failed or works again; a certificate got or renewed, or failing; a blocklist downloaded, or its download failed; Home Assistant connected or gone; and the warnings. A host seen again isn't one. `/status.json` has them as `events`, each with `at`, `mood` (`info`, `works`, `waits` or `fails`), and `text`.
 
 The report's configuration has nothing of it that is a secret. What fails has its last error on a line under it, in the report and in `--live` alike, as the provider, the service or the program said it. Limit who reads it with the listener's `allow`, as above.
+
+### Reading the report
+
+The web report, or `--live` in a terminal, shows each name, with its addresses, the tasks that give it, and the state of its updates, then what each task took, each host found, with its names, how each address was seen, and the network it is in with the router that network belongs to, and the built-in DNS server if you use it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="images/report-dark.svg">
+  <img src="images/report-light.svg" alt="The report: every name with its addresses, the names in green, then what happened lately, what each task took and left, the network of the link with the router that advertises it, the hosts found, each with its names and addresses, how each was seen, and the network it is in, then the built-in DNS server, serving, in green, with its queries and its cache, and the listeners.">
+</picture>
+
+How to read it:
+
+- **Colors:** a state is red when it fails, amber when it waits or has no address, and green when it works; every state is also written out in words. The other colors only tell the kinds of things apart: [host names](discovery.md#names) in green, [MACs](filtering.md#mac-and-mac_type) in orange, [addresses](filtering.md#address) in cyan, [interfaces](discovery.md#interfaces) in blue, [zones](reference/configuration.md#zones) in violet and [tasks](reference/configuration.md#tasks) in pink.
+- **Links:** in a browser, what names a thing leads to that thing's own lines: a host's name or MAC to the host, a task to what it took, an address to the host that has it.
+- **Folding and the filter:** in a browser, every section, zone, name, host and task folds to one line, and those of a large network start folded. The filter box shows only what has the text you type, as a name, a MAC or an address.
+- **The two times** beside a host's name or address are how long ago it was first seen, and how long it has left before it expires.
+- **Warnings**, at the top, are the parts of the configuration that do nothing. **Recent**, after the names, is what happened lately.
+- **Traffic**, near the end, is what discovery sent and received: see [what it sends](discovery.md#what-it-sends).
+
+The page refreshes every 5 seconds. The same state is at `/status.json` as JSON and at `/metrics` for Prometheus: see [what it serves](#what-it-serves).
 
 ## Several instances
 
@@ -322,7 +373,7 @@ Two instances can keep the same name at the same provider. For example, a second
 
 An update makes a name's records exactly the addresses its instance has. It only runs when those addresses change, never just to check. So two instances that find the same addresses end up with the same records. Each writes only what's missing, and then both leave the records alone.
 
-- **An instance that starts** writes the addresses it has found so far, and removes the ones it hasn't found yet. A single instance does the same when it restarts. Finding an address takes seconds if its host is using it, and longer if the host keeps it quiet: see [after a start](discovery.md#after-a-start).
+- **An instance that starts** writes the addresses it has found so far, and removes the ones it hasn't found yet. A single instance does the same when it restarts. Finding an address takes seconds if its host is using it, and longer if the host keeps it quiet: see [after a start](discovery.md#after-a-start). With `discovery.remember`, an instance starts from what it found before it stopped.
 - **A host that leaves** disappears from the name as soon as the first instance drops it, which is after the shorter of the two lifetimes.
 - **Two updates at the same moment** can collide at the provider. The instance that is refused logs the error, tries again after its `retry`, and finds the records already there.
 
@@ -333,6 +384,8 @@ This doesn't work when the instances would give the name different addresses:
 - hosts that only one of the instances reaches.
 
 Nothing merges the two sets of addresses. The records are whatever was written last, and they flip whenever either instance's addresses change. To give one name the addresses of two machines, let a single instance take both, each with its own `mac` filter.
+
+Leave a zone's [`remove_orphans`](hostnames.md#when-a-host-leaves) off in both. An instance that starts removes the names that it alone doesn't have, and the other one, whose addresses didn't change, doesn't write them again.
 
 ## Stopping
 

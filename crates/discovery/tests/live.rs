@@ -1466,3 +1466,478 @@ async fn a_group_joined_before_the_link_dropped_is_joined_once_it_is_back() {
         .join(group, index)
         .expect("a group still joined is joined");
 }
+
+/// The DNR options of a router advertisement, each as its lifetime, its name and its addresses.
+fn dnr_options(packet: &[u8]) -> Vec<(u32, String, Vec<std::net::Ipv6Addr>)> {
+    let mut found = Vec::new();
+    let mut at = 16;
+    while at + 8 <= packet.len() {
+        let length = usize::from(packet[at + 1]) * 8;
+        if length == 0 || at + length > packet.len() {
+            break;
+        }
+        let option = &packet[at..at + length];
+        if option[0] == 144 {
+            let lifetime = u32::from_be_bytes(option[4..8].try_into().unwrap());
+            let name_length = usize::from(u16::from_be_bytes([option[8], option[9]]));
+            let mut name = Vec::new();
+            let mut label = 10;
+            while option[label] != 0 {
+                let size = usize::from(option[label]);
+                name.push(
+                    String::from_utf8_lossy(&option[label + 1..label + 1 + size]).into_owned(),
+                );
+                label += 1 + size;
+            }
+            let after = 10 + name_length;
+            let count = usize::from(u16::from_be_bytes([option[after], option[after + 1]])) / 16;
+            let addresses = (0..count)
+                .map(|i| {
+                    let start = after + 2 + i * 16;
+                    let octets: [u8; 16] = option[start..start + 16].try_into().unwrap();
+                    std::net::Ipv6Addr::from(octets)
+                })
+                .collect();
+            found.push((lifetime, name.join("."), addresses));
+        }
+        at += length;
+    }
+    found
+}
+
+#[tokio::test]
+async fn it_tells_its_resolver_in_router_advertisements_answers_a_host_that_asks_and_withdraws_it_at_its_stop()
+ {
+    use discovery::sys::Icmp6Socket;
+    use discovery::{Announcement, Instance, Place};
+
+    let lan = Lan::new();
+    // A ULA beside the global address: it is the one told, as it doesn't change.
+    let ula: std::net::Ipv6Addr = format!("fd00:{:x}::53", lan.n).parse().unwrap();
+    ip(&[
+        "addr",
+        "add",
+        &format!("{ula}/64"),
+        "dev",
+        &lan.ours,
+        "nodad",
+    ]);
+    let (theirs, runtime) = (lan.theirs.clone(), tokio::runtime::Handle::current());
+    let (host, index) = as_the_peer(&lan, move || {
+        let _in = runtime.enter();
+        let index = nix::net::if_::if_nametoindex(theirs.as_str()).unwrap();
+        (Icmp6Socket::open().unwrap(), index)
+    });
+    let host_from: std::net::Ipv6Addr = format!("fe80::ff:fe00:{:02x}02", lan.n as u8)
+        .parse()
+        .unwrap();
+
+    let announcement = Announcement {
+        listener: "lan".to_string(),
+        interfaces: Vec::new(),
+        addresses: Vec::new(),
+        at: vec![Place::Every],
+        instances: vec![Instance {
+            priority: 1,
+            name: "dns.lan.example.com".to_string(),
+            alpn: vec!["dot".to_string()],
+            port: None,
+            dohpath: None,
+        }],
+    };
+    let (_announcements, announced) = tokio::sync::watch::channel(Arc::new(vec![announcement]));
+    let stop = CancellationToken::new();
+    let settings = Settings {
+        announcements: Some(announced),
+        ..lan.settings()
+    };
+    let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
+
+    let advertisement = |within: Duration| {
+        let host = &host;
+        async move {
+            timeout(within, async {
+                loop {
+                    let packet = host.receive().await.unwrap();
+                    if packet.data.first() == Some(&134) && !dnr_options(&packet.data).is_empty() {
+                        return packet;
+                    }
+                }
+            })
+            .await
+        }
+    };
+
+    // The first comes at once: of no router, from this machine's address of the link.
+    let first = advertisement(SOON)
+        .await
+        .expect("the resolver is advertised");
+    assert_eq!(first.hop_limit, 255);
+    assert!(first.from.is_unicast_link_local(), "{first:?}");
+    assert_eq!(
+        first.data[4..16],
+        [0; 12],
+        "no hop limit, flag, lifetime or time: {first:?}"
+    );
+    assert_eq!(
+        dnr_options(&first.data),
+        [(600, "dns.lan.example.com".to_string(), vec![ula])]
+    );
+    timeout(SOON, async {
+        while discovery
+            .advertising
+            .borrow()
+            .first()
+            .is_none_or(|of| of.sent == 0)
+        {
+            discovery.advertising.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the status says it was sent");
+    let status = discovery.advertising.borrow().clone();
+    assert_eq!(status.len(), 1, "{status:?}");
+    assert_eq!(status[0].interface.as_deref(), Some(lan.ours.as_str()));
+    assert_eq!(status[0].problem, None);
+
+    // A host that comes asks the routers: it is answered within seconds, not at the next of
+    // the first three, 16 seconds after.
+    let solicitation = [133, 0, 0, 0, 0, 0, 0, 0];
+    let all_routers = "ff02::2".parse().unwrap();
+    // Its address of the link may still be checked: sent again until it can be.
+    timeout(SOON, async {
+        while host
+            .send(&solicitation, all_routers, index, host_from)
+            .await
+            .is_err()
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the host asks the routers");
+    let answer = advertisement(Duration::from_secs(5))
+        .await
+        .expect("a host that asks is answered");
+    assert_eq!(dnr_options(&answer.data)[0].0, 600);
+    timeout(SOON, async {
+        while discovery.advertising.borrow()[0].solicited == 0 {
+            discovery.advertising.changed().await.unwrap();
+        }
+    })
+    .await
+    .expect("the status counts the host that asked");
+
+    // A router of the link says its hosts take DHCPv6, M and O: what is sent after says it
+    // too, as a host takes the flags of the last advertisement it heard. The kernel's own,
+    // the hosts' answers, are sent at least 3 seconds apart: each is asked for again.
+    let IpAddr::V6(network) = lan.address(0) else {
+        unreachable!()
+    };
+    let mut managed = router_advertisement(&lan, network, 3600, 3600);
+    managed[5] = 0xc0;
+    let all_nodes = "ff02::1".parse().unwrap();
+    let flagged = timeout(Duration::from_secs(20), async {
+        loop {
+            host.send(&managed, all_nodes, index, host_from)
+                .await
+                .unwrap();
+            host.send(&solicitation, all_routers, index, host_from)
+                .await
+                .unwrap();
+            if let Ok(answer) = advertisement(Duration::from_secs(4)).await
+                && answer.data[5] == 0xc0
+            {
+                return answer;
+            }
+        }
+    })
+    .await
+    .expect("the flags of DHCPv6 of the link's router are said");
+    assert_eq!(
+        flagged.data[6..8],
+        [0, 0],
+        "still of no default router: {flagged:?}"
+    );
+
+    // At its stop, it withdraws what it told.
+    stop.cancel();
+    let last = advertisement(SOON)
+        .await
+        .expect("the resolver is withdrawn");
+    assert_eq!(
+        dnr_options(&last.data),
+        [(0, "dns.lan.example.com".to_string(), vec![ula])]
+    );
+    assert_eq!(last.data[5], 0xc0, "with the link's flags: {last:?}");
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
+
+/// The guard's alarms that go on, by kind and subject.
+fn alarms(guarded: &discovery::guard::Guarded) -> Vec<(discovery::guard::Kind, String)> {
+    guarded
+        .alarms
+        .iter()
+        .filter(|alarm| alarm.active)
+        .map(|alarm| (alarm.kind, alarm.subject.clone()))
+        .collect()
+}
+
+#[tokio::test]
+async fn it_asks_the_dhcp_servers_and_raises_the_alarms_of_a_rogue_router_server_and_spoofer() {
+    use discovery::guard::{Allowed, Guarding, Kind};
+    use discovery::sys::{Icmp6Socket, PacketSocket};
+
+    let lan = Lan::new();
+    let ours = format!("10.79.{}.1", lan.n % 250);
+    let theirs = format!("10.79.{}.2", lan.n % 250);
+    ip(&["addr", "add", &format!("{ours}/24"), "dev", &lan.ours]);
+    lan.peer(&["addr", "add", &format!("{theirs}/24"), "dev", &lan.theirs]);
+    let (name, runtime) = (lan.theirs.clone(), tokio::runtime::Handle::current());
+    let (ipv4, router, index) = as_the_peer(&lan, move || {
+        let _in = runtime.enter();
+        let index = nix::net::if_::if_nametoindex(name.as_str()).unwrap();
+        (
+            PacketSocket::open(0x0800).unwrap(),
+            Icmp6Socket::open().unwrap(),
+            index,
+        )
+    });
+    let server6 = peer_socket(&lan, 547, Some("ff02::1:2"));
+    // Only another router and another server are allowed: the other host is neither.
+    let someone_else = Allowed::Mac(Mac::new([0x02, 0, 0, 0, 0xee, 0xee]));
+    let stop = CancellationToken::new();
+    let settings = Settings {
+        ipv4: true,
+        guard: Guarding {
+            routers: vec![someone_else],
+            dhcp_servers: vec![someone_else],
+            ..Guarding::on()
+        },
+        ..quick(&lan)
+    };
+    let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
+
+    // The servers are asked: over IPv4 a DISCOVER whose answer is to be broadcast, over IPv6
+    // an INFORMATION-REQUEST.
+    let discover = timeout(SOON, async {
+        loop {
+            let frame = ipv4.receive().await.unwrap();
+            let Ok(ip) = etherparse::Ipv4Slice::from_slice(&frame.data) else {
+                continue;
+            };
+            let Ok(udp) = etherparse::UdpSlice::from_slice(ip.payload().payload) else {
+                continue;
+            };
+            if udp.destination_port() == 67 && udp.payload().get(242) == Some(&1) {
+                return (frame.from, udp.payload().to_vec());
+            }
+        }
+    })
+    .await
+    .expect("the DHCP servers are asked over IPv4");
+    assert_eq!(discover.0, lan.our_mac());
+    assert_eq!(discover.1[10], 0x80, "the answer is to be broadcast");
+    let mut buffer = [0u8; 1500];
+    let (length, asker) = timeout(SOON, server6.recv_from(&mut buffer))
+        .await
+        .expect("the DHCP servers are asked over IPv6")
+        .unwrap();
+    assert_eq!(buffer[0], 11, "an INFORMATION-REQUEST");
+    assert!(length > 4);
+
+    // The other host answers both, as a server no one allowed.
+    let mut offer = discover.1.clone();
+    offer[0] = 2;
+    offer[16..20].copy_from_slice(&[10, 79, (lan.n % 250) as u8, 50]);
+    // Its message type: an OFFER.
+    offer[242] = 2;
+    let mut packet = Vec::new();
+    let their_v4: std::net::Ipv4Addr = theirs.parse().unwrap();
+    etherparse::PacketBuilder::ipv4(their_v4.octets(), [255; 4], 64)
+        .udp(67, 68)
+        .write(&mut packet, &offer)
+        .unwrap();
+    let mut reply = vec![7, buffer[1], buffer[2], buffer[3]];
+    reply.extend_from_slice(&buffer[4..length]);
+    // A gratuitous ARP of the other host's, that says this machine's address is its own.
+    let ours_v4: std::net::Ipv4Addr = ours.parse().unwrap();
+    let mut arp = vec![0, 1, 8, 0, 6, 4, 0, 2];
+    arp.extend_from_slice(&lan.their_mac().bytes());
+    arp.extend_from_slice(&ours_v4.octets());
+    arp.extend_from_slice(&[0xff; 6]);
+    arp.extend_from_slice(&ours_v4.octets());
+    let (name, runtime) = (lan.theirs.clone(), tokio::runtime::Handle::current());
+    let arp_socket = as_the_peer(&lan, move || {
+        let _in = runtime.enter();
+        let _ = name;
+        PacketSocket::open(0x0806).unwrap()
+    });
+    let IpAddr::V6(network) = lan.address(0) else {
+        unreachable!()
+    };
+    let all_nodes: std::net::Ipv6Addr = "ff02::1".parse().unwrap();
+    let from: std::net::Ipv6Addr = format!("fe80::ff:fe00:{:02x}02", lan.n as u8)
+        .parse()
+        .unwrap();
+    // As an address is written: without the zeros a group starts with.
+    let their_link_local = from.to_string();
+    let advertisement = router_advertisement(&lan, network, 3600, 3600);
+    let telling = tokio::spawn(async move {
+        loop {
+            let _ = ipv4.send(&packet, index, Mac::new([0xff; 6])).await;
+            let _ = server6.send_to(&reply, asker).await;
+            let _ = arp_socket.send(&arp, index, Mac::new([0xff; 6])).await;
+            let _ = router.send(&advertisement, all_nodes, index, from).await;
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+
+    let wanted = [
+        (
+            Kind::RogueRouter,
+            format!("{their_link_local} on {}", lan.ours),
+        ),
+        (Kind::RogueDhcp, format!("{theirs} on {}", lan.ours)),
+        (
+            Kind::RogueDhcp,
+            format!("{their_link_local} on {}", lan.ours),
+        ),
+        (Kind::Spoofed, ours.clone()),
+    ];
+    let raised = timeout(SOON, async {
+        loop {
+            let now = alarms(&discovery.guarded.borrow_and_update());
+            if wanted.iter().all(|alarm| now.contains(alarm)) {
+                return;
+            }
+            discovery.guarded.changed().await.unwrap();
+        }
+    })
+    .await;
+    let guarded = Arc::clone(&discovery.guarded.borrow());
+    assert!(raised.is_ok(), "the alarms: {:#?}", guarded.alarms);
+    let offered = guarded
+        .alarms
+        .iter()
+        .find(|alarm| alarm.kind == Kind::RogueDhcp && alarm.subject.starts_with(&theirs))
+        .unwrap();
+    assert!(
+        offered
+            .text
+            .contains(&format!("offered 10.79.{}.50", lan.n % 250)),
+        "{offered:?}"
+    );
+    assert!(guarded.routers.iter().all(|router| !router.allowed));
+    telling.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
+
+#[tokio::test]
+async fn a_dhcp_server_of_a_vlan_this_machine_is_not_of_is_no_alarm() {
+    use discovery::guard::{Allowed, Guarding, Kind};
+    use discovery::sys::PacketSocket;
+
+    let lan = Lan::new();
+    let ours = format!("10.81.{}.1", lan.n % 250);
+    let theirs = format!("10.81.{}.2", lan.n % 250);
+    ip(&["addr", "add", &format!("{ours}/24"), "dev", &lan.ours]);
+    lan.peer(&["addr", "add", &format!("{theirs}/24"), "dev", &lan.theirs]);
+    // The other host is of VLAN 100 too, as a router of a port that carries it tagged: its
+    // frames there come to this machine with the tag, and no interface here is of it.
+    let tagged = format!("{}.100", lan.theirs);
+    lan.peer(&[
+        "link",
+        "add",
+        "link",
+        &lan.theirs,
+        "name",
+        &tagged,
+        "type",
+        "vlan",
+        "id",
+        "100",
+    ]);
+    lan.peer(&["link", "set", &tagged, "up"]);
+    let (names, runtime) = (
+        (lan.theirs.clone(), tagged.clone()),
+        tokio::runtime::Handle::current(),
+    );
+    let (socket, untagged_index, tagged_index) = as_the_peer(&lan, move || {
+        let _in = runtime.enter();
+        (
+            PacketSocket::open(0x0800).unwrap(),
+            nix::net::if_::if_nametoindex(names.0.as_str()).unwrap(),
+            nix::net::if_::if_nametoindex(names.1.as_str()).unwrap(),
+        )
+    });
+    // No server is learned: one is allowed, and the other host is not it.
+    let someone_else = Allowed::Mac(Mac::new([0x02, 0, 0, 0, 0xee, 0xee]));
+    let stop = CancellationToken::new();
+    let settings = Settings {
+        ipv4: true,
+        guard: Guarding {
+            dhcp_servers: vec![someone_else],
+            ..Guarding::on()
+        },
+        ..quick(&lan)
+    };
+    let mut discovery = Discovery::start(settings, stop.clone()).unwrap();
+
+    // An OFFER of the other host's, broadcast: its first 236 bytes, the magic cookie, its
+    // message type and its server's identifier.
+    let their_v4: std::net::Ipv4Addr = theirs.parse().unwrap();
+    let mut offer = vec![0u8; 236];
+    offer[0] = 2;
+    offer[1] = 1;
+    offer[2] = 6;
+    offer[16..20].copy_from_slice(&[10, 81, (lan.n % 250) as u8, 50]);
+    offer[28..34].copy_from_slice(&[0x02, 0, 0, 0, 0x99, 0x99]);
+    offer.extend_from_slice(&[99, 130, 83, 99, 53, 1, 2, 54, 4]);
+    offer.extend_from_slice(&their_v4.octets());
+    offer.push(255);
+    let mut packet = Vec::new();
+    etherparse::PacketBuilder::ipv4(their_v4.octets(), [255; 4], 64)
+        .udp(67, 68)
+        .write(&mut packet, &offer)
+        .unwrap();
+    let raised = |discovery: &Discovery| {
+        alarms(&discovery.guarded.borrow())
+            .iter()
+            .any(|(kind, _)| *kind == Kind::RogueDhcp)
+    };
+
+    // Of VLAN 100: heard by no one here.
+    for _ in 0..8 {
+        socket
+            .send(&packet, tagged_index, Mac::new([0xff; 6]))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert!(
+        !raised(&discovery),
+        "a server of another VLAN: {:#?}",
+        discovery.guarded.borrow().alarms
+    );
+
+    // The same, of the link's own network: an alarm, so the one before was heard and let go.
+    let alarm = timeout(SOON, async {
+        loop {
+            socket
+                .send(&packet, untagged_index, Mac::new([0xff; 6]))
+                .await
+                .unwrap();
+            if raised(&discovery) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    })
+    .await;
+    assert!(alarm.is_ok(), "the server of the link is an alarm");
+    let _ = &mut discovery;
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
