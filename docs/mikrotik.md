@@ -114,7 +114,7 @@ Upload your `config.yaml` to the router, for example over SFTP, or by dragging i
 
 Create a container with this image, and mount the configuration file at `/config.yaml`:
 
-`ghcr.io/miguelangel-nubla/ipv6ddns:v0`
+`ghcr.io/miguelangel-nubla/ipv6ddns:latest`
 
 ### Notes
 
