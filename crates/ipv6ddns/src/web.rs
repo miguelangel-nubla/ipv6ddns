@@ -539,6 +539,40 @@ pub fn status(state: &State) -> Value {
             })
         })
         .collect();
+    let guarded = std::sync::Arc::clone(&state.guarded.borrow());
+    let wall_ago = |at: std::time::SystemTime| {
+        seconds_now().saturating_sub(
+            at.duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |at| at.as_secs()),
+        )
+    };
+    let heard = |all: &[discovery::guard::Heard]| -> Vec<Value> {
+        all.iter()
+            .map(|heard| json!({"from": heard.from, "mac": heard.mac.map(|mac| mac.to_string()), "interface": heard.on, "allowed": heard.allowed, "last_seconds_ago": wall_ago(heard.last)}))
+            .collect()
+    };
+    let guard = json!({
+        "enabled": guarded.enabled,
+        "learning": guarded.learning,
+        "alarms": guarded.alarms.iter().map(|alarm| json!({
+            "kind": alarm.kind.name(),
+            "subject": alarm.subject,
+            "interface": alarm.on,
+            "text": alarm.text,
+            "active": alarm.active,
+            "count": alarm.count,
+            "first_seconds_ago": wall_ago(alarm.first),
+            "last_seconds_ago": wall_ago(alarm.last),
+        })).collect::<Vec<_>>(),
+        "routers": heard(&guarded.routers),
+        "dhcp_servers": heard(&guarded.dhcp_servers),
+        "notify": state.deliveries.now().iter().map(|delivery| json!({
+            "to": delivery.told,
+            "sent": delivery.sent,
+            "given_up": delivery.failed,
+            "error": delivery.error,
+        })).collect::<Vec<_>>(),
+    });
     let certificates: serde_json::Map<String, Value> = state
         .certificates
         .iter()
@@ -644,6 +678,7 @@ pub fn status(state: &State) -> Value {
         "blocklists": blocklists,
         "listeners": listening,
         "announced": announced,
+        "guard": guard,
         "homeassistant": state.device.as_ref().map(|server| json!({
             "name": server.device.name,
             "mac": server.device.mac,

@@ -18,6 +18,7 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 - [Filtering](filtering.md): which addresses of which hosts a name gets.
 - [Names by the hosts' names](hostnames.md): a name for every host, from what the host calls itself, with `{hostname}`, `{n}` and `{mac}`.
 - [Sources](sources.md): addresses without a MAC, such as the network's public IPv4.
+- [Alerts](alerts.md): alarms of rogue routers and DHCP servers, spoofed addresses and address conflicts, sent to Apprise or a webhook.
 - [The resolver](resolver.md): ipv6ddns as the LAN's DNS server, with its zones, records, reverse names, cache and upstream servers.
 
 ## Home Assistant

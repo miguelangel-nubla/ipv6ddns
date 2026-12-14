@@ -29,9 +29,6 @@ pub fn interpret(data: &[u8], frame_from: Mac, link: &Link) -> Option<Event> {
     if ip.is_unspecified() || ip.is_broadcast() || ip.is_multicast() || ip.is_loopback() {
         return None;
     }
-    if !networks(link).any(|(own, prefix_len)| is_host_of(ip, own, prefix_len)) {
-        return None;
-    }
     let way = if message.sender_ip == message.target_ip {
         Way::Announced
     } else if message.request {
@@ -39,7 +36,7 @@ pub fn interpret(data: &[u8], frame_from: Mac, link: &Link) -> Option<Event> {
     } else {
         Way::Answered
     };
-    Some(Event::Seen(Sighting::now(
+    let sighting = Sighting::now(
         mac,
         IpAddr::V4(ip),
         Origin::Protocol {
@@ -47,7 +44,15 @@ pub fn interpret(data: &[u8], frame_from: Mac, link: &Link) -> Option<Event> {
             way,
             on: link.interface.clone(),
         },
-    )))
+    );
+    // This machine's own, from another MAC: a host that claims it, for the guard.
+    if networks(link).any(|(own, _)| own == ip) {
+        return Some(Event::OwnClaimed(sighting));
+    }
+    if !networks(link).any(|(own, prefix_len)| is_host_of(ip, own, prefix_len)) {
+        return None;
+    }
+    Some(Event::Seen(sighting))
 }
 
 /// The IPv4 addresses of the link, each with the length of its prefix.
@@ -262,6 +267,11 @@ mod worker {
                         let Some(link) = current.iter().find(|l| l.index == frame.index) else { continue };
                         traffic.received(Some(&link.interface), Protocol::Arp);
                         let Some(event) = interpret(&frame.data, frame.from, link) else { continue };
+                        // A claim of this machine's address is the guard's: the table makes no host of it.
+                        if matches!(event, Event::OwnClaimed(_)) {
+                            reports.tell(event).await;
+                            continue;
+                        }
                         if seen_since.elapsed() >= MINUTE {
                             seen.clear();
                             seen_since = Instant::now();
@@ -667,7 +677,6 @@ mod tests {
             ((mac(9), "192.168.2.9"), "outside the networks of the link"),
             ((mac(9), "192.168.1.0"), "the network's own address"),
             ((mac(9), "192.168.1.255"), "the address of every host"),
-            ((mac(9), "192.168.1.5"), "this machine's address"),
             ((mac(1), "192.168.1.9"), "this machine's MAC"),
             (
                 (Mac::new([1, 0, 0x5e, 0, 0, 1]), "192.168.1.9"),
@@ -681,6 +690,27 @@ mod tests {
                 "{why}"
             );
         }
+    }
+
+    #[test]
+    fn this_machines_address_from_another_mac_is_no_host_but_a_claim_for_the_guard() {
+        let claim = message(true, (mac(9), "192.168.1.5"), "192.168.1.5");
+        let link = link();
+        let Some(Event::OwnClaimed(sighting)) = interpret(&claim, mac(9), &link) else {
+            panic!("a claim");
+        };
+        assert_eq!(
+            (sighting.mac, sighting.ip),
+            (mac(9), "192.168.1.5".parse().unwrap())
+        );
+        // From this machine's own MAC: nothing.
+        assert_eq!(
+            told(
+                &message(true, (mac(1), "192.168.1.5"), "192.168.1.5"),
+                mac(1)
+            ),
+            None
+        );
     }
 
     #[test]

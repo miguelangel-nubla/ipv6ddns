@@ -110,6 +110,10 @@ pub(crate) const TOP: &[(&str, &str)] = &[
         "Makes ipv6ddns a device of Home Assistant's ESPHome integration, which shows each name, its addresses and its problems.",
     ),
     (
+        "alerts",
+        "The guard of the network, which the discovery runs: alarms of a rogue router advertisement, a rogue DHCP server, an address answered for from a MAC that isn't its own, as ARP and NDP spoofing do, and two hosts that claim one address. What it allows, and where its alarms are sent besides the log, the report and Home Assistant.",
+    ),
+    (
         "state_dir",
         "The folder where ipv6ddns keeps what it writes: certificates, keys, blocklists' copies, and the push sources' addresses. Relative to the configuration's folder, unless absolute. Default: state, in the configuration's folder. On Linux it is made the user's ipv6ddns runs as: it must be private, of mode 700, or empty, and hold no file root reads at the start, as the configuration.",
     ),
@@ -362,7 +366,15 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         }
     }
     let solicit = discovery.solicit.ipv6;
+    let remember = discovery.remember;
     let mut discovery = discovery.settings(&mut problems);
+    let alerts_section: crate::alerts::AlertsSection =
+        section(&mut top, "alerts", &mut problems).unwrap_or_default();
+    let (guarding, alerts) = alerts_section.read(&mut problems);
+    discovery.guard = guarding;
+    if remember {
+        discovery.remember = Some(state_dir.join("discovery.json"));
+    }
     if solicit {
         let mut macs: Vec<discovery::Mac> = tasks
             .values()
@@ -396,6 +408,7 @@ pub fn load(text: &str, sources: &Sources) -> Result<Config, Vec<Problem>> {
         sources: given,
         web,
         homeassistant: device,
+        alerts,
         state_dir,
         state_dir_written,
         files_read,
@@ -444,6 +457,11 @@ pub(crate) struct DiscoverySection {
     /// Asking for addresses that no traffic shows.
     #[serde(default)]
     solicit: SolicitSection,
+    /// Whether the hosts found are kept in `discovery.json` of `state_dir`, so that a restart
+    /// finds them again at once, each for what is left of its lifetime. Off by default: it
+    /// writes the file every five minutes, and at the stop.
+    #[serde(default)]
+    remember: bool,
 }
 
 /// Asking for addresses that no traffic shows.
@@ -664,6 +682,12 @@ pub(crate) struct ZoneCommon {
     /// How long after an update that failed it is tried again. Default: 1m.
     #[serde(default)]
     retry: Option<Span>,
+    /// Whether the names this instance wrote addresses for are kept in `state_dir`, so that a
+    /// start removes the records of those that nothing has any more, once the discovery's
+    /// lifetime has passed without a host having them again. Off by default. Not for a zone
+    /// whose names another instance of ipv6ddns keeps too: it would remove that one's records.
+    #[serde(default)]
+    remove_orphans: bool,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -902,11 +926,11 @@ fn zones(
         let common = Value::Object(
             settings
                 .iter()
-                .filter(|(key, _)| matches!(key.as_str(), "debounce" | "retry"))
+                .filter(|(key, _)| matches!(key.as_str(), "debounce" | "retry" | "remove_orphans"))
                 .map(|(k, v)| (k.clone(), v.clone()))
                 .collect(),
         );
-        settings.retain(|key, _| !matches!(key.as_str(), "debounce" | "retry"));
+        settings.retain(|key, _| !matches!(key.as_str(), "debounce" | "retry" | "remove_orphans"));
         let common: Option<ZoneCommon> = typed(common, &path, problems);
         if !settings.contains_key("provider") {
             problems.push(Problem::at(
@@ -958,6 +982,7 @@ fn zones(
                 settings: provider,
                 debounce: common.debounce.map_or(DEBOUNCE, |span| span.0),
                 retry,
+                remove_orphans: common.remove_orphans,
             },
         );
     }
