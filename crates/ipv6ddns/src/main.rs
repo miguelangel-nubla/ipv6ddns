@@ -74,7 +74,8 @@ fn main() -> ExitCode {
         println!(
             "{}: the configuration is valid: {} zones, {} tasks",
             path.display(),
-            config.zones.len(),
+            // Those written to a provider, and those the resolvers answer (provider resolver).
+            config.zones.len() + config.local_zones.len(),
             config.tasks.len()
         );
         return ExitCode::SUCCESS;
