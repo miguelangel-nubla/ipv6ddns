@@ -190,7 +190,8 @@ A release is the merge of the release pull request. Nothing is tagged by hand.
 
 - **The release pull request** is kept by [`release-pr.yaml`](.github/workflows/release-pr.yaml) on the branch `release/next`, titled `chore(release): vX.Y.Z`, and updated with each merge to `main`. [`tools/release-pr.sh`](tools/release-pr.sh) writes it with [git-cliff](https://git-cliff.org) and [`cliff.toml`](cliff.toml): the next version, from the conventional commits since the last release, set in `Cargo.toml` and `Cargo.lock` by [`tools/set-version.sh`](tools/set-version.sh), and its section at the top of [`CHANGELOG.md`](CHANGELOG.md). Edit the changelog in the pull request if a line needs it. When nothing since the last release is to be released, there is none.
 - **The version**, before 1.0: a `feat` or a breaking change makes the next minor version, and anything else released the next patch: `fix`, `perf`, `build`, `revert`.
-- **Its CI is the full set.** A pull request opened with `GITHUB_TOKEN` starts no workflow, so `release-pr.yaml` starts its CI by hand, which it may; its `ci-ok` is the check the merge waits for.
+- **Its CI is the full set**, every target and every live test, run on each update of it: by the time you merge, it has passed. The repository's GitHub App opens and pushes it, so that its CI runs as for anyone's pull request; one opened with `GITHUB_TOKEN` would have its CI held until approved.
+- **Merge nothing else until the tag exists.** `release.yaml` releases a version that has no tag yet, so a merge to `main` before it finishes would start a second release of the same version.
 - **Merging it releases.** [`release.yaml`](.github/workflows/release.yaml) sees a version on `main` with no tag, and builds every target with `ci.yaml` in mode `build`: no tests, which ran on the same files in the pull request. It pushes the images, attests the files and the images (`gh attestation verify <file> -R miguelangel-nubla/ipv6ddns`), and creates the release with its section of the changelog as notes; that makes the tag `vX.Y.Z`, last. Then it deploys the site, moves the `stable` branch to the tag for the flake, and starts the next release pull request. The app repository publishes it to Home Assistant on its daily run.
 - **A failed release** costs no version, as the tag is made last: re-run the failed jobs, or run *release* by hand on `main`. Tags and releases are never moved or rewritten.
 - **Scripts build it.** [`tools/build.sh`](tools/build.sh) builds every target with cargo-zigbuild, and [`tools/release.sh`](tools/release.sh) turns them into the archives, the packages, `checksums.txt` and the images. `SNAPSHOT=1 tools/release.sh files` makes a release's files without releasing. It needs GNU tar.
@@ -204,7 +205,7 @@ A release is the merge of the release pull request. Nothing is tagged by hand.
 What the workflows rely on, set once in the repository's settings:
 
 - merging by squash alone, with the pull request's title and description as the commit; branches deleted after merge; auto-merge allowed;
-- *Actions*, *General*: GitHub Actions may create pull requests, for `release-pr.yaml`;
+- a GitHub App of the repository's own, installed on it alone, with *Contents* and *Pull requests* read and write: `release-pr.yaml` opens the release pull request with it. Its client ID is the variable `RELEASE_APP_CLIENT_ID`, and its private key the secret `RELEASE_APP_PRIVATE_KEY`;
 - a ruleset on `main`: pull requests only, `ci-ok` required (branches not required up to date), linear history, no force push or deletion;
 - a ruleset on `v*` tags: no update and no deletion; one on `stable`: no force push and no deletion;
 - immutable releases;
