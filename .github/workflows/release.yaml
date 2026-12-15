@@ -12,6 +12,11 @@ name: release
 # By hand, on main, with a prerelease version such as 0.36.0-rc.1: main as it is, built as that
 # version, tagged v0.36.0-rc.1 and marked a prerelease. Its images get only their own tags, and
 # nothing else moves. By hand without one: main's version again, if it has no tag yet.
+#
+# On a push, it releases only when that push changed the version, as the merge of the release pull
+# request does. A merge after it, while it runs or after it failed, releases nothing: the release
+# stays that of the commit whose changelog and full CI it is. A failed one is re-run (Re-run
+# failed jobs), on the same commit.
 
 on:
   push:
@@ -65,7 +70,11 @@ jobs:
             version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
             prerelease=false
           fi
-          if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+          before=$(git show HEAD^:Cargo.toml 2>/dev/null | sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p')
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$before" = "$version" ]; then
+            echo "This push didn't change the version: nothing to release."
+            release=false
+          elif git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
             echo "v$version is released: nothing to do."
             release=false
           else
