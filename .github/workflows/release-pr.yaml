@@ -6,11 +6,11 @@ name: release-pr
 # with no tag yet, builds it and publishes it. With nothing to release since the last tag, as
 # after docs or CI alone, the pull request is closed.
 #
-# It works with GITHUB_TOKEN alone. GitHub holds the CI of a pull request it opens until someone
-# approves it to run ("Approve workflows to run" on the pull request): that is done when releasing,
-# and its ci-ok is the check main requires. A run started here by workflow_dispatch would not do:
-# GitHub links no dispatched run to the pull request. The repository must allow GitHub Actions to
-# create pull requests.
+# The pull request is opened and pushed by the repository's GitHub App, as a person would: its CI
+# then runs at once, on each update, and its ci-ok is the check main requires. With GITHUB_TOKEN,
+# GitHub would hold that CI until someone approved it to run, and a run started by dispatch is
+# linked to no pull request. The App needs Contents and Pull requests, read and write; its client
+# ID is the variable RELEASE_APP_CLIENT_ID and its private key the secret RELEASE_APP_PRIVATE_KEY.
 
 on:
   push:
@@ -32,11 +32,17 @@ jobs:
   release-pr:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
-      pull-requests: write
-    env:
-      GH_TOKEN: ${{ github.token }}
+      contents: read
     steps:
+      -
+        name: The App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
       -
         name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,7 +88,7 @@ jobs:
         if: steps.next.outputs.version != ''
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
-          token: ${{ github.token }}
+          token: ${{ steps.app.outputs.token }}
           branch: release/next
           base: main
           title: 'chore(release): v${{ steps.next.outputs.version }}'
@@ -92,12 +98,14 @@ jobs:
           body: |
             Merging this releases **v${{ steps.next.outputs.version }}**: the version in `Cargo.toml` and `Cargo.lock`, and this section of `CHANGELOG.md`, which is the release's notes. Edit the changelog here before merging if a line needs it.
 
-            To release: **Approve workflows to run** below, then let it merge (auto-merge) once `ci-ok` passes. Its CI is the full set, every target and every live test, about 20 minutes. This pull request is kept by `release-pr.yaml`, and updated with each merge to main.
+            Its CI is the full set, every target and every live test. This pull request is kept by `release-pr.yaml`, and updated with each merge to main.
 
             ${{ steps.next.outputs.notes }}
       -
         name: Nothing to release
         if: steps.published.outputs.yes == 'true' && steps.next.outputs.version == ''
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
         run: |
           if gh pr view release/next --repo "$GITHUB_REPOSITORY" --json state --jq .state 2>/dev/null | grep -qx OPEN; then
             gh pr close release/next --repo "$GITHUB_REPOSITORY" --delete-branch \
