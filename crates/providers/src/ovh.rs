@@ -360,18 +360,21 @@ mod tests {
                 full = format!("{full}?{}", query.join("&"));
             }
             let body = String::from_utf8_lossy(&request.body).into_owned();
+            let header = |name: &str| request.headers.get(name).cloned().unwrap_or_default();
+            // The client adds the seconds gone by since it asked the time, so a slow run may
+            // stamp a request a little after TIME: OVH accepts that too.
+            let time: i64 = header("x-ovh-timestamp").parse().unwrap_or(0);
             let expected = signature(
                 "app-secret",
                 "consumer",
                 &request.method,
                 &full,
                 &body,
-                TIME,
+                time,
             );
-            let header = |name: &str| request.headers.get(name).cloned().unwrap_or_default();
             if header("x-ovh-signature") != expected
                 || header("x-ovh-application") != "app-key"
-                || header("x-ovh-timestamp") != TIME.to_string()
+                || !(TIME..TIME + 60).contains(&time)
             {
                 return Reply::json(403, json!({"message": "Invalid signature"}));
             }
