@@ -26,7 +26,7 @@ tasks:
         - nas
 ```
 
-A filter can have rules about the machine itself (`self`), the host's MAC (`mac`, `mac_type`), the services the host offers (`service`), and the address (`address`).
+A filter can have rules about the machine itself (`self`), the host's MAC (`mac`, `mac_type`), the names the host claims (`hostname`), the services the host offers (`service`), and the address (`address`).
 
 Addresses without a MAC, such as the network's public IPv4, don't go through filters. A task gets them from the [sources](sources.md) listed in its `sources`.
 
@@ -185,12 +185,33 @@ See the example [this machine](#6-this-machine-ipv6ddns-runs-on).
 
   Put `!` before a kind to exclude it: `"!local"` takes only MACs from the maker. Quote it, because YAML reads a bare `!` as a tag.
 
+## `hostname`
+
+`hostname` takes every address of a host one of whose names matches a pattern, or one of a list of them. A pattern matches in any case: `*` matches any characters, `?` matches one.
+
+<!-- part -->
+```yaml
+tasks:
+  tasmota:
+    hosts:
+      # Every Tasmota device still on its own name, such as tasmota-1a2b3c-1234
+      - hostname: tasmota-*
+    names:
+      home:
+        - "{hostname}"
+```
+
+- **The names are those DNS gets**, the names the host claims [as they are written](hostnames.md#how-a-claimed-name-is-written): `esp-1a2b3c` for a device that says `ESP_1A2B3C`, `anas-iphone` for `Ana's iPhone`. The report shows them.
+- **Any of a host's names will do.** A host has a name from each source that says one: mDNS, its DHCP request, the router's leases.
+- **A name proves nothing.** Any device can claim any name, so for a name that matters, use [`mac`](#mac-and-mac_type).
+
 ## `service`
 
 `service` takes every address of a host that announces one of the given [services](discovery.md#services) over mDNS, named as DNS-SD names them.
 
 - **One type, or a list of them.** The host must offer a service of one of these types. A type is an underscore, a name of up to 15 letters, digits or hyphens, then `._tcp` or `._udp`, such as `_esphomelib._tcp`. Case doesn't matter, and a trailing `.local` is allowed.
-- **`type` and `instance`.** `type` is the same as above, one or a list. `instance` is a pattern that the instance name of a service of one of those types must match, in any case: `*` matches any characters, `?` matches one.
+- **`type`, `instance` and `port`.** `type` is the same as above, one or a list. `instance` is a pattern that the instance name of a service of one of those types must match, in any case: `*` matches any characters, `?` matches one. `port` is a port, or a list of them, that the service must be on: it tells apart services of a type many devices share, such as `_http._tcp`. The report shows each service's port after its type.
+- **`txt`** gives keys of the service's TXT record, each with a pattern its value must match, in any case, such as `note: Office*` for a printer whose location, set in the printer, starts with Office. A service without the key is not taken; a key written alone in the record has an empty value, which `"*"` matches. The report shows each service's TXT record under it.
 
 <!-- part -->
 ```yaml
@@ -205,20 +226,41 @@ tasks:
     names:
       home:
         - "{hostname}"
-  living-room:
+  printer:
     hosts:
-      # The Apple TV whose AirPlay is called Living Room
+      # The printer whose IPP service is called Brother HL-L2350DW series
       - service:
-          type: _airplay._tcp
-          instance: Living*
+          type: _ipp._tcp
+          instance: Brother HL*
     names:
       home:
-        - tv
+        - printer
+  office:
+    hosts:
+      # Every printer whose location, set in the printer, starts with Office
+      - service:
+          type: _ipp._tcp
+          txt:
+            note: Office*
+    names:
+      home:
+        - "{hostname}.office"
+  synology:
+    hosts:
+      # A Synology NAS, by the web interface it announces on port 5000
+      - service:
+          type: _http._tcp
+          port: 5000
+    names:
+      home:
+        - dsm
 ```
 
 A service belongs to the host, not to an address. So `service` takes or leaves all of a host's addresses, and the filter's other rules choose among them. A host is not taken before it has announced the service, or after the service has gone. The report's discovery section and `/status.json` show each host's services, with their types and instances written as here.
 
-Name templates have no placeholder for a host's services: `{hostname}`, `{mac}` and `{n}` describe the host only.
+A name can also be made of the services themselves, with `{service}`, `{instance}` and `{txt:KEY}`: see [names from services](hostnames.md#names-from-services). They use the services the task's `service` filters select.
+
+A name still has only the host's addresses, never the service's port: a client that connects by the name must know the port.
 
 ## `address`
 

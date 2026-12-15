@@ -1265,7 +1265,8 @@ async fn the_discovery_lists_each_host_with_its_names_and_addresses_and_who_told
     assert_eq!(lines[5], "        services:", "{drawn}");
     assert_eq!(words(6), ["Laptop"]);
     assert_eq!(words(7), ["_ssh._tcp", ":22", "0s", "59m59s"]);
-    assert_eq!(lines[8], "        addresses:");
+    assert_eq!(words(8), ["v=1"], "its TXT record, under it");
+    assert_eq!(lines[9], "        addresses:");
     let json = crate::web::status(&state);
     assert_eq!(json["hosts"][0]["maker"], "CIMSYS Inc");
     assert_eq!(json["hosts"][0]["locally_administered"], false);
@@ -1284,8 +1285,8 @@ async fn the_discovery_lists_each_host_with_its_names_and_addresses_and_who_told
     );
     // Each address with its kinds after its times, as a filter's `type` names them.
     for (at, ip, kinds) in [
-        (9, "192.168.1.55", &["private"][..]),
-        (11, "fd00::55", &["ula", "random"][..]),
+        (10, "192.168.1.55", &["private"][..]),
+        (12, "fd00::55", &["ula", "random"][..]),
     ] {
         assert_eq!(words(at)[..3], [ip, "0s", "59m59s"]);
         let n = words(at).len();
@@ -1296,7 +1297,7 @@ async fn the_discovery_lists_each_host_with_its_names_and_addresses_and_who_told
     }
     // In columns: each time ends where the one above it does.
     assert_eq!(lines[7].len(), lines[3].len(), "{drawn}");
-    for at in [9, 11] {
+    for at in [10, 12] {
         assert_eq!(
             lines[at].find("59m59s"),
             lines[3].find("1m59s").map(|end| end - 1),
