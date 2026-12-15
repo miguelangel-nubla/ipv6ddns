@@ -1581,14 +1581,36 @@ fn services(
                             .part(Role::Quiet, format!(":{}", said.port)),
                     };
                     // Its times end in the same column as the names' and addresses'.
-                    line.pad(kind + 1 + place)
+                    let line = line
+                        .pad(kind + 1 + place)
                         .pad(44)
-                        .part(Role::Quiet, format!(" {times}"))
+                        .part(Role::Quiet, format!(" {times}"));
+                    // Its TXT record, on one line under it, for a filter's txt and {txt:KEY}.
+                    match said.txt.is_empty() {
+                        true => line,
+                        false => line.with(vec![Line::quiet(txt(&said.txt))]),
+                    }
                 })
                 .collect();
             Line::empty().part(Role::Host, instance).with(under)
         })
         .collect()
+}
+
+/// A TXT record's keys and values on one line, `key=value`, or the key alone when it has no
+/// value; a value with a space or a quote is quoted: `fn="Living Room" md=Chromecast`.
+fn txt(pairs: &[(String, Option<String>)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| match value {
+            None => key.clone(),
+            Some(value) if value.contains([' ', '"']) || value.is_empty() => {
+                format!("{key}={value:?}")
+            }
+            Some(value) => format!("{key}={value}"),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The host order, stable between refreshes: named hosts first, by first name in [`natural`] order;
