@@ -45,6 +45,7 @@ jobs:
       package: ${{ steps.plan.outputs.package }}
       nix: ${{ steps.plan.outputs.nix }}
       addon: ${{ steps.plan.outputs.addon }}
+      macos: ${{ steps.plan.outputs.macos }}
     steps:
       -
         name: Checkout
@@ -56,7 +57,8 @@ jobs:
         name: Plan
         id: plan
         env:
-          FULL: ${{ inputs.mode == 'build' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+          # The release pull request runs it all, as what it tests is released when it merges.
+          FULL: ${{ inputs.mode == 'build' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.head_ref == 'release/next' }}
           BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: tools/ci-plan.sh "$FULL" "$BEFORE" | tee -a "$GITHUB_OUTPUT"
 
@@ -317,9 +319,12 @@ jobs:
       -
         name: Live ESPHome
         run: tools/live-esphome.sh
-  # The discovery against a real macOS kernel: a runner's user has sudo without a password.
+  # The discovery against a real macOS kernel: a runner's user has sudo without a password. On the
+  # full runs, and when discovery or the dependencies change: macOS runners are often short, and
+  # its code rarely changes; check (macos-latest) still builds and tests every pull request.
   live-macos:
-    if: inputs.mode != 'build'
+    needs: plan
+    if: inputs.mode != 'build' && needs.plan.outputs.macos == 'true'
     runs-on: macos-latest
     steps:
       -
