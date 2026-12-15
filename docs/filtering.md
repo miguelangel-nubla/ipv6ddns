@@ -211,7 +211,7 @@ tasks:
 
 - **One type, or a list of them.** The host must offer a service of one of these types. A type is an underscore, a name of up to 15 letters, digits or hyphens, then `._tcp` or `._udp`, such as `_esphomelib._tcp`. Case doesn't matter, and a trailing `.local` is allowed.
 - **`type`, `instance` and `port`.** `type` is the same as above, one or a list. `instance` is a pattern that the instance name of a service of one of those types must match, in any case: `*` matches any characters, `?` matches one. `port` is a port, or a list of them, that the service must be on: it tells apart services of a type many devices share, such as `_http._tcp`. The report shows each service's port after its type.
-- **`txt`** is a list of keys of the service's TXT record, each with a pattern its value must match, in any case, such as `md: Google Nest*` for a Google speaker. A service without the key is not taken; a key written alone in the record has an empty value, which `"*"` matches. The report shows each service's TXT record under it.
+- **`txt`** gives keys of the service's TXT record, each with a pattern its value must match, in any case, such as `md: Google Nest*` for a Google speaker. A service without the key is not taken; a key written alone in the record has an empty value, which `"*"` matches. The report shows each service's TXT record under it.
 
 <!-- part -->
 ```yaml
@@ -245,15 +245,15 @@ tasks:
     names:
       home:
         - "{txt:fn}.speakers"
-  home-assistant:
+  synology:
     hosts:
-      # A web server on port 8123
+      # A Synology NAS, by the web interface it announces on port 5000
       - service:
           type: _http._tcp
-          port: 8123
+          port: 5000
     names:
       home:
-        - ha
+        - dsm
 ```
 
 A service belongs to the host, not to an address. So `service` takes or leaves all of a host's addresses, and the filter's other rules choose among them. A host is not taken before it has announced the service, or after the service has gone. The report's discovery section and `/status.json` show each host's services, with their types and instances written as here.

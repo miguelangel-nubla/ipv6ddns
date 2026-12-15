@@ -59,6 +59,7 @@ Quote a template: YAML gives a bare `{` a meaning of its own. You can add text a
 
 `{service}`, `{instance}` and `{txt:KEY}` make a name of each [service](discovery.md#services) a host announces over mDNS, rather than of the host's own name. They work like `{hostname}`: a name shared by several hosts has the addresses of all of them, and `{n}` tells them apart.
 
+<!-- part -->
 ```yaml
 tasks:
   spotify:
@@ -73,7 +74,7 @@ tasks:
         - "{instance}.{hostname}" # spotifyconnect-4.echo
 ```
 
-- **The services that make names** are those the task's [`service` filters](filtering.md#service) select, by type, instance and port. Here only the speaker's `_spotify-connect._tcp` on port 4070 makes names, not its other services. When one of the task's filters has no `service`, every service of the host makes a name: `"{service}.{hostname}"` then lists everything a host offers, such as `matter.echo` and `spotify-connect.echo`.
+- **The services that make names** are those the task's [`service` filters](filtering.md#service) select, by type, instance, port and TXT. Here only the speaker's `_spotify-connect._tcp` on port 4070 makes names, not its other services. When one of the task's filters has no `service`, every service of the host makes a name: `"{service}.{hostname}"` then lists everything a host offers, such as `matter.echo` and `spotify-connect.echo`.
 - **`{txt:KEY}`** is the value a service gives a key in its TXT record. Many devices put a better name there than their instance name: a Chromecast's instance is an ID, and its friendly name is `fn`. A service without the key, or with the key alone and no value, makes no name. The report shows each service's TXT record.
 - **A name per service, and per host name.** A host offering two selected services gets a name for each. With `{hostname}` too, it gets one for each pair of host name and service.
 - **The name has the host's addresses**, not the service's port: DNS address records have none. A client must know the port, as it does for a host's own name.
