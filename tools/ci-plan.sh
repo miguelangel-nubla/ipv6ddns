@@ -8,6 +8,7 @@
 #	package    whether the Nix package is built
 #	nix        whether the flake is built and its machines run
 #	addon      whether Home Assistant's app is linted
+#	macos      whether discovery's live test runs on macOS
 #
 # Without a known previous commit, as for a new branch, everything counts as changed.
 set -eu
@@ -42,3 +43,4 @@ echo "targets=[$targets]"
 echo "package=$(touched "$ci|^Cargo\.lock$|^flake\.|^nix/|^packaging/|^rust-toolchain\.toml$|^tools/nix-test\.sh$")"
 echo "nix=$(touched "$ci|^flake\.|^nix/|^packaging/|^rust-toolchain\.toml$|^tools/nix-test\.sh$")"
 echo "addon=$(touched "$ci|^homeassistant/")"
+echo "macos=$(touched "$ci|^crates/discovery/|^Cargo\.lock$|^rust-toolchain\.toml$|^tools/live-test-macos\.sh$")"

@@ -29,7 +29,7 @@ CI runs all three on Linux, macOS and Windows. It also runs:
 - the platform-specific lints, for every release target;
 - the live tests described below.
 
-The slow jobs run on the release pull request, weekly, and by hand (*Actions*, *ci*, *Run workflow*): building every target, starting each Linux build under QEMU emulation of its processor, the package test, the Nix check, and UniFi OS. A pull request or a push to `main` runs only the slow jobs its files affect, as decided by [`tools/ci-plan.sh`](tools/ci-plan.sh): the packages for `packaging/`, and the Nix package for `nix/` and `Cargo.lock`. Run the full set by hand on a branch whose change might build on one system and not another, such as a new crate with C code. `ci-ok`, the last job, passes when every other job passed or was skipped, and is the one check `main` requires.
+The slow jobs run on the release pull request, weekly, and by hand (*Actions*, *ci*, *Run workflow*): building every target, starting each Linux build under QEMU emulation of its processor, the package test, the Nix check, and UniFi OS. A pull request or a push to `main` runs only the slow jobs its files affect, as decided by [`tools/ci-plan.sh`](tools/ci-plan.sh): the packages for `packaging/`, the Nix package for `nix/` and `Cargo.lock`, and discovery's live test on macOS for `crates/discovery/` and `Cargo.lock` (macOS runners are often short). Run the full set by hand on a branch whose change might build on one system and not another, such as a new crate with C code. `ci-ok`, the last job, passes when every other job passed or was skipped, and is the one check `main` requires.
 
 The code is a workspace of crates in [`crates/`](crates/):
 
