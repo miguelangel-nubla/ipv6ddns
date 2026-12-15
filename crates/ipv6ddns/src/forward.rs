@@ -1149,6 +1149,11 @@ mod tests {
             .finish();
         // The test runtime has one thread, so the forwarder's logs are emitted on it.
         let _logging = tracing::subscriber::set_default(subscriber);
+        // With a single dispatcher, tracing decides whether a call site logs by the default of
+        // the thread that reaches it first, and keeps that: another test's thread, with no
+        // subscriber, would turn the warning off for this one too. A second dispatcher makes it
+        // ask them all.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
         let warnings = || {
             String::from_utf8(buffer.0.lock().unwrap().clone())
                 .unwrap()
