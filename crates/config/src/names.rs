@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use discovery::Mac;
+use discovery::{Announced, HostName, Mac};
 use serde::{Deserialize, Deserializer};
 use values::{Fqdn, ParseFqdnError};
 
@@ -12,8 +12,10 @@ use values::{Fqdn, ParseFqdnError};
 /// - `nas`, `*.nas` and `a.b` are relative to the zone: `nas.example.com` in `example.com`.
 /// - `nas.example.com`, or `nas.example.com.`, is a full name, which must be in the zone.
 /// - `@` is the zone itself.
-/// - `{hostname}` is each host's name, `{mac}` its MAC without colons, and `{n}` the host's
-///   number among those with the same name, from 1.
+/// - `{hostname}` is each host's name, `{mac}` its MAC without colons, `{service}` and
+///   `{instance}` the type and instance name of each service it offers, `{txt:KEY}` the value
+///   of a key of that service's TXT record, and `{n}` the host's number among those that make
+///   the same name, from 1.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NameSpec {
     text: String,
@@ -26,7 +28,38 @@ enum Part {
     Hostname,
     Mac,
     Number,
+    Service,
+    Instance,
+    /// A TXT key's value, the key in lower case.
+    Txt(String),
 }
+
+/// What a template is filled in with, for one host.
+#[derive(Clone, Copy, Debug)]
+pub struct Fill<'a> {
+    /// A name of the host, for `{hostname}`.
+    pub hostname: Option<&'a str>,
+    /// What one of its services gives each `{service}`, `{instance}` and `{txt:KEY}`, in the
+    /// order they are written: see [`NameSpec::service_values`].
+    pub service: &'a [HostName],
+    /// Its position among the hosts that make the same name, from 1, for `{n}`.
+    pub number: usize,
+    pub mac: Mac,
+}
+
+impl Fill<'_> {
+    /// For a host alone: no name or service, number 1.
+    pub fn of(mac: Mac) -> Self {
+        Fill {
+            hostname: None,
+            service: &[],
+            number: 1,
+            mac,
+        }
+    }
+}
+
+const PLACEHOLDERS: &str = "write {hostname}, {service}, {instance}, {txt:KEY}, {mac} or {n}";
 
 /// Why a text is not a valid task name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,15 +80,28 @@ impl NameSpec {
                 parts.push(Part::Text(rest[..open].to_string()));
             }
             let close = rest[open..].find('}').ok_or_else(|| {
-                NameSpecError(format!(
-                    "{text:?} has a {{ without its }}: write {{hostname}}, {{mac}} or {{n}}"
-                ))
+                NameSpecError(format!("{text:?} has a {{ without its }}: {PLACEHOLDERS}"))
             })?;
             parts.push(match &rest[open + 1..open + close] {
                 "hostname" => Part::Hostname,
                 "mac" => Part::Mac,
                 "n" => Part::Number,
-                other => return Err(NameSpecError(format!("{text:?} has {{{other}}}, which is not a placeholder: write {{hostname}}, {{mac}} or {{n}}"))),
+                "service" => Part::Service,
+                "instance" => Part::Instance,
+                other if other.starts_with("txt:") => {
+                    let key = &other[4..];
+                    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic() && b != b'=') {
+                        return Err(NameSpecError(format!(
+                            "{text:?} has {{{other}}}, whose key is not a TXT key: write one of the service's TXT keys, such as {{txt:fn}}"
+                        )));
+                    }
+                    Part::Txt(key.to_ascii_lowercase())
+                }
+                other => {
+                    return Err(NameSpecError(format!(
+                        "{text:?} has {{{other}}}, which is not a placeholder: {PLACEHOLDERS}"
+                    )));
+                }
             });
             rest = &rest[open + close + 1..];
         }
@@ -66,14 +112,21 @@ impl NameSpec {
             text: text.to_string(),
             parts,
         };
-        if spec.parts.contains(&Part::Number) && !spec.parts.contains(&Part::Hostname) {
+        if spec.parts.contains(&Part::Number) && !spec.uses_hostname() && !spec.uses_service() {
             return Err(NameSpecError(format!(
-                "{text:?} has {{n}} without {{hostname}}: {{n}} numbers the hosts that share a name, such as {{n}}.{{hostname}}"
+                "{text:?} has {{n}} without {{hostname}}, {{service}}, {{instance}} or {{txt:KEY}}: {{n}} numbers the hosts that share a name, such as {{n}}.{{hostname}}"
             )));
         }
-        // Check that it makes a valid name, using the shortest host name and number. A real host
-        // name that makes it too long is skipped later, when the names are made, and logged.
-        let sample = spec.expand(Some("a"), 1, Mac::new([0; 6]));
+        // Check that it makes a valid name, using the shortest values. A real host name or
+        // service that makes it too long is skipped later, when the names are made, and logged.
+        let a = HostName::clean("a").expect("a is a name");
+        let service = vec![a; spec.parts.iter().filter(|part| part.of_service()).count()];
+        let sample = spec.expand(Fill {
+            hostname: Some("a"),
+            service: &service,
+            number: 1,
+            mac: Mac::new([0; 6]),
+        });
         check(&sample)
             .map_err(|error| NameSpecError(format!("{text:?} is not a name: {error}")))?;
         Ok(spec)
@@ -94,20 +147,70 @@ impl NameSpec {
         self.parts.contains(&Part::Hostname)
     }
 
-    /// The name it makes for a host named `hostname`, the `number`th with that name (from 1),
-    /// with that MAC. `{n}.{hostname}` gives `1.printer`, then `2.printer`.
-    pub fn expand(&self, hostname: Option<&str>, number: usize, mac: Mac) -> String {
+    /// Whether the names it makes use the hosts' services: `{service}`, `{instance}` or
+    /// `{txt:KEY}`.
+    pub fn uses_service(&self) -> bool {
+        self.parts.iter().any(Part::of_service)
+    }
+
+    /// What a service gives the template's `{service}`, `{instance}` and `{txt:KEY}`, each as
+    /// a label, in the order they are written; none when one of them has no label, such as a
+    /// TXT key the service lacks or has no value for.
+    pub fn service_values(&self, service: &Announced) -> Option<Vec<HostName>> {
+        self.parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Service => Some(service_label(&service.kind)),
+                Part::Instance => Some(free_text_label(&service.instance)),
+                Part::Txt(key) => Some(
+                    service
+                        .txt
+                        .iter()
+                        .find(|(has, _)| has == key)
+                        .and_then(|(_, value)| free_text_label(value.as_deref()?)),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The name it makes for a host. `{n}.{hostname}` gives `1.printer`, then `2.printer`.
+    pub fn expand(&self, fill: Fill<'_>) -> String {
         let mut name = String::new();
+        let mut service = fill.service.iter();
         for part in &self.parts {
             match part {
                 Part::Text(text) => name.push_str(text),
-                Part::Hostname => name.push_str(hostname.unwrap_or_default()),
-                Part::Mac => name.extend(mac.bytes().iter().map(|byte| format!("{byte:02x}"))),
-                Part::Number => name.push_str(&number.to_string()),
+                Part::Hostname => name.push_str(fill.hostname.unwrap_or_default()),
+                Part::Service | Part::Instance | Part::Txt(_) => {
+                    name.push_str(service.next().map(HostName::as_str).unwrap_or_default());
+                }
+                Part::Mac => name.extend(fill.mac.bytes().iter().map(|byte| format!("{byte:02x}"))),
+                Part::Number => name.push_str(&fill.number.to_string()),
             }
         }
         name
     }
+}
+
+impl Part {
+    /// Whether a service fills it in.
+    fn of_service(&self) -> bool {
+        matches!(self, Part::Service | Part::Instance | Part::Txt(_))
+    }
+}
+
+/// The label of a service type for `{service}`: `spotify-connect` for
+/// `_spotify-connect._tcp`. None for a type that makes no label.
+fn service_label(kind: &str) -> Option<HostName> {
+    let name = kind.strip_prefix('_')?.split('.').next()?;
+    HostName::clean(name)
+}
+
+/// The label of an instance name or a TXT value, as a free-text host name is written:
+/// `spotifyconnect-4` for `SpotifyConnect #4`.
+fn free_text_label(text: &str) -> Option<HostName> {
+    HostName::clean(&HostName::free_text(text))
 }
 
 /// Whether a text, literal or made by a template, is a valid name in a zone.
@@ -166,43 +269,102 @@ mod tests {
         let template = NameSpec::parse("{hostname}-{n}.dyn").unwrap();
         assert!(template.is_template() && template.uses_hostname());
         assert!(!NameSpec::parse("dev-{mac}").unwrap().uses_hostname());
+        assert!(
+            NameSpec::parse("{instance}.{service}")
+                .unwrap()
+                .uses_service()
+        );
+        assert!(!NameSpec::parse("{hostname}").unwrap().uses_service());
+    }
+
+    fn fill(hostname: &str, number: usize) -> Fill<'_> {
+        Fill {
+            hostname: Some(hostname),
+            number,
+            ..Fill::of(mac())
+        }
     }
 
     #[test]
     fn a_template_makes_a_name_for_each_host() {
         let template = NameSpec::parse("{n}.{hostname}").unwrap();
         assert_eq!(
-            template.expand(Some("printer"), 1, mac()),
+            template.expand(fill("printer", 1)),
             "1.printer",
             "every host of a name has its number, from 1"
         );
-        assert_eq!(template.expand(Some("printer"), 2, mac()), "2.printer");
+        assert_eq!(template.expand(fill("printer", 2)), "2.printer");
         assert_eq!(
             NameSpec::parse("{hostname}{n}")
                 .unwrap()
-                .expand(Some("cam"), 3, mac()),
+                .expand(fill("cam", 3)),
             "cam3"
         );
         assert_eq!(
-            NameSpec::parse("dev-{mac}").unwrap().expand(None, 1, mac()),
+            NameSpec::parse("dev-{mac}")
+                .unwrap()
+                .expand(Fill::of(mac())),
             "dev-001122aabbcc"
         );
-        let make = |text: &str| {
-            NameSpec::parse(text)
-                .unwrap()
-                .expand(Some("printer"), 1, mac())
-        };
+        let make = |text: &str| NameSpec::parse(text).unwrap().expand(fill("printer", 1));
         assert_eq!(make("*.{hostname}"), "*.printer");
         assert_eq!(make("{hostname}.{hostname}"), "printer.printer");
         assert_eq!(make("{mac}.{hostname}.lan"), "001122aabbcc.printer.lan");
     }
 
     #[test]
+    fn a_template_makes_a_name_for_each_service() {
+        let service = Announced {
+            kind: "_spotify-connect._tcp".into(),
+            instance: "SpotifyConnect #4".into(),
+            port: 4070,
+            target: String::new(),
+            txt: vec![
+                ("fn".into(), Some("Living Room.TV".into())),
+                ("flag".into(), None),
+            ],
+        };
+        let make = |text: &str| {
+            let spec = NameSpec::parse(text).unwrap();
+            let values = spec.service_values(&service)?;
+            Some(spec.expand(Fill {
+                hostname: Some("echo"),
+                service: &values,
+                number: 2,
+                ..Fill::of(mac())
+            }))
+        };
+        let made = |text: &str| make(text).unwrap();
+        assert_eq!(made("{service}.{hostname}"), "spotify-connect.echo");
+        assert_eq!(made("{instance}"), "spotifyconnect-4");
+        assert_eq!(made("{n}.{service}"), "2.spotify-connect");
+        assert_eq!(
+            made("{txt:FN}-{service}"),
+            "living-room-tv-spotify-connect",
+            "a TXT value is free text: its dots are punctuation"
+        );
+        assert_eq!(
+            make("{txt:flag}"),
+            None,
+            "a key without a value gives no name"
+        );
+        assert_eq!(make("{txt:md}"), None, "nor does a key the service lacks");
+    }
+
+    #[test]
     fn what_is_no_name_is_refused_with_what_to_write() {
         for (text, wrong) in [
             ("{hostname", "without its }"),
-            ("{host}", "write {hostname}, {mac} or {n}"),
-            ("dev-{n}", "{n} without {hostname}"),
+            (
+                "{host}",
+                "write {hostname}, {service}, {instance}, {txt:KEY}, {mac} or {n}",
+            ),
+            (
+                "dev-{n}",
+                "{n} without {hostname}, {service}, {instance} or {txt:KEY}",
+            ),
+            ("{txt:}", "whose key is not a TXT key"),
+            ("{txt:a b}", "whose key is not a TXT key"),
             ("a b", "is not a name"),
             ("", "is not a name"),
             ("nas..lan", "is not a name"),

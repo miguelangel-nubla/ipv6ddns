@@ -3,10 +3,11 @@
 //! A task has a list of filters, and takes an address that any of them matches. A filter
 //! matches an address when all of its rules hold.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
 
-use discovery::{Address, Host, Listing, Mac, Origin, Protocol, Way};
+use discovery::{Address, Announced, Host, Listing, Mac, Origin, Protocol, Way};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
 use values::Prefix;
@@ -27,12 +28,17 @@ pub struct Filter {
     /// `false` everything else.
     #[serde(default, rename = "self")]
     pub own: Option<bool>,
+    /// One of the host's names matches this pattern, or one of these, in any case: `*` matches
+    /// any characters and `?` one, such as `esp-*`. A name as DNS has it, such as `esp-1a2b3c`.
+    #[serde(default, deserialize_with = "one_or_many")]
+    #[schemars(schema_with = "crate::schema::one_or_many::<Pattern>")]
+    pub hostname: Vec<Pattern>,
     /// Rules about the address itself.
     #[serde(default)]
     pub address: AddressFilter,
     /// The host announces a DNS-SD service of one of these types over mDNS: a type such as
     /// `_esphomelib._tcp`, a list of types, or `type` with an `instance` pattern the service's
-    /// instance name must match.
+    /// instance name must match and the `port` it must be on.
     #[serde(default)]
     pub service: Option<ServiceFilter>,
 }
@@ -95,7 +101,11 @@ impl<'de> Deserialize<'de> for PrefixFilter {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ServiceFilter {
     pub types: Vec<ServiceType>,
-    pub instance: Option<InstancePattern>,
+    pub instance: Option<Pattern>,
+    /// The ports it is on, one of which the service's must be; empty for any port.
+    pub ports: Vec<u16>,
+    /// TXT keys, in lower case, each with a pattern its value must match.
+    pub txt: BTreeMap<String, Pattern>,
 }
 
 /// A filter of services written out, with its instance.
@@ -109,7 +119,15 @@ pub struct ServiceWritten {
     /// Its instance name matches this, in any case: `*` matches any characters and `?` one,
     /// such as `Living*`.
     #[serde(default)]
-    pub instance: Option<InstancePattern>,
+    pub instance: Option<Pattern>,
+    /// It is on this port, or one of these, such as `4070`.
+    #[serde(default, deserialize_with = "one_or_many")]
+    #[schemars(schema_with = "crate::schema::one_or_many::<u16>")]
+    pub port: Vec<u16>,
+    /// Keys of its TXT record, each with a pattern its value must match, in any case, such as
+    /// `md: Google Nest*`. A key without a value has the empty value, which `*` matches.
+    #[serde(default)]
+    pub txt: BTreeMap<String, Pattern>,
 }
 
 impl<'de> Deserialize<'de> for ServiceFilter {
@@ -121,11 +139,19 @@ impl<'de> Deserialize<'de> for ServiceFilter {
                 Self {
                     types: written.types,
                     instance: written.instance,
+                    ports: written.port,
+                    txt: written
+                        .txt
+                        .into_iter()
+                        .map(|(key, pattern)| (key.to_ascii_lowercase(), pattern))
+                        .collect(),
                 }
             }
             one => Self {
                 types: one_or_many(one).map_err(de::Error::custom)?,
                 instance: None,
+                ports: Vec::new(),
+                txt: BTreeMap::new(),
             },
         };
         if filter.types.is_empty() {
@@ -139,13 +165,27 @@ impl<'de> Deserialize<'de> for ServiceFilter {
 
 impl ServiceFilter {
     fn matches(&self, host: &Host) -> bool {
-        host.services.iter().any(|offered| {
-            self.types.iter().any(|kind| kind.0 == offered.service.kind)
-                && self
-                    .instance
-                    .as_ref()
-                    .is_none_or(|pattern| pattern.matches(&offered.service.instance))
-        })
+        host.services
+            .iter()
+            .any(|offered| self.takes(&offered.service))
+    }
+
+    /// Whether a service is one of those it selects: of one of its types, on one of its ports,
+    /// with an instance name and TXT values its patterns match.
+    pub fn takes(&self, service: &Announced) -> bool {
+        self.types.iter().any(|kind| kind.0 == service.kind)
+            && (self.ports.is_empty() || self.ports.contains(&service.port))
+            && self
+                .instance
+                .as_ref()
+                .is_none_or(|pattern| pattern.matches(&service.instance))
+            && self.txt.iter().all(|(key, pattern)| {
+                service
+                    .txt
+                    .iter()
+                    .find(|(has, _)| has == key)
+                    .is_some_and(|(_, value)| pattern.matches(value.as_deref().unwrap_or_default()))
+            })
     }
 }
 
@@ -173,11 +213,12 @@ impl<'de> Deserialize<'de> for ServiceType {
     }
 }
 
-/// A pattern for an instance name: `*` matches any characters and `?` one, in any case.
+/// A pattern for a name or a text, such as a service's instance name: `*` matches any characters
+/// and `?` one, in any case.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InstancePattern(Vec<char>);
+pub struct Pattern(Vec<char>);
 
-impl InstancePattern {
+impl Pattern {
     pub fn matches(&self, name: &str) -> bool {
         let name: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
         // Glob matching that backtracks to the last star only. Each step advances in the name or
@@ -210,12 +251,12 @@ impl InstancePattern {
     }
 }
 
-impl<'de> Deserialize<'de> for InstancePattern {
+impl<'de> Deserialize<'de> for Pattern {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
         if text.is_empty() || text.chars().count() > 63 {
             return Err(de::Error::custom(format!(
-                "{text:?} is not an instance name pattern: write 1 to 63 characters, with * for any characters and ? for one, such as \"Living*\""
+                "{text:?} is not a pattern: write 1 to 63 characters, with * for any characters and ? for one, such as \"Living*\""
             )));
         }
         Ok(Self(text.chars().flat_map(char::to_lowercase).collect()))
@@ -672,6 +713,15 @@ impl Filter {
         if let Some(own) = self.own.filter(|own| *own != address.own) {
             return Some(Refusal::Own(own));
         }
+        if !(self.hostname.is_empty()
+            || host.names.keys().any(|name| {
+                self.hostname
+                    .iter()
+                    .any(|pattern| pattern.matches(name.as_str()))
+            }))
+        {
+            return Some(Refusal::Hostname);
+        }
         if self
             .service
             .as_ref()
@@ -772,6 +822,8 @@ pub enum Refusal {
     MacType(MacTypeRule),
     /// `self` asks for only this machine's addresses (true), or all others (false).
     Own(bool),
+    /// None of the host's names matches `hostname`.
+    Hostname,
     /// The host offers none of the `service` services.
     Service,
     /// The address is of this family, which `family` excludes.
@@ -800,15 +852,16 @@ impl Refusal {
             Self::Mac => 0,
             Self::MacType(_) => 1,
             Self::Own(_) => 2,
-            Self::Service => 3,
-            Self::Family(_) => 4,
-            Self::LinkLocal => 5,
-            Self::Kind(_) => 6,
-            Self::Deprecated => 7,
-            Self::Prefix(_) => 8,
-            Self::Mask(_) => 9,
-            Self::NotSeen(_) => 10,
-            Self::Seen(_) => 11,
+            Self::Hostname => 3,
+            Self::Service => 4,
+            Self::Family(_) => 5,
+            Self::LinkLocal => 6,
+            Self::Kind(_) => 7,
+            Self::Deprecated => 8,
+            Self::Prefix(_) => 9,
+            Self::Mask(_) => 10,
+            Self::NotSeen(_) => 11,
+            Self::Seen(_) => 12,
         }
     }
 }
@@ -844,6 +897,7 @@ impl fmt::Display for Refusal {
             }
             Self::Own(true) => f.write_str("it is not this machine's: self true"),
             Self::Own(false) => f.write_str("it is this machine's: self false"),
+            Self::Hostname => f.write_str("none of its names matches hostname"),
             Self::Service => f.write_str("it offers none of the services in service"),
             Self::Family(Family::V4) => f.write_str("it is IPv4: family leaves 4"),
             Self::Family(Family::V6) => f.write_str("it is IPv6: family leaves 6"),
