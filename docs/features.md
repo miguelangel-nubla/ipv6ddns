@@ -6,7 +6,7 @@ Everything ipv6ddns does, each with a link to its documentation.
 
 - **Nothing on the devices, no static addresses.** Each host is found by its MAC, over IPv6 and IPv4: [discovery](discovery.md#families).
 - **The names the hosts call themselves**, heard over mDNS, LLMNR, NetBIOS, SSDP, WS-Discovery, DHCP and LLDP: [names](discovery.md#names).
-- **A name for every host, with nothing to write per host**, by `{hostname}`, `{n}` and `{mac}`: [names from host names](hostnames.md).
+- **A name for every host, with nothing to write per host**, by `{hostname}`, `{n}` and `{mac}`, or for every service, by `{service}` and `{instance}`: [names from host names](hostnames.md).
 - **Router plugins** for MikroTik, OpenWrt, pfSense, OPNsense, UniFi, Linux and NixOS, which find hosts on other VLANs and read the DHCP leases: [plugins](discovery.md#plugins), [the guide](guides/other-vlans.md).
 - **The networks and their routers**, from the routers' advertisements: [networks](discovery.md#networks).
 - **The services each host announces** over mDNS, such as `_ipp._tcp` or `_googlecast._tcp`, which filters can select on: [services](discovery.md#services).

@@ -130,6 +130,27 @@ pub struct Task {
     pub names: IndexMap<String, Vec<NameSpec>>,
 }
 
+impl Task {
+    /// The services of a host that `{service}` and `{instance}` make names of: those the
+    /// task's `service` filters select, or every one when a filter has no `service`.
+    pub fn services<'a>(
+        &'a self,
+        host: &'a discovery::Host,
+    ) -> impl Iterator<Item = &'a discovery::Announced> + 'a {
+        let any = self.hosts.iter().any(|filter| filter.service.is_none());
+        host.services
+            .iter()
+            .map(|offered| &offered.service)
+            .filter(move |service| {
+                any || self
+                    .hosts
+                    .iter()
+                    .filter_map(|filter| filter.service.as_ref())
+                    .any(|filter| filter.takes(service))
+            })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum LogLevel {

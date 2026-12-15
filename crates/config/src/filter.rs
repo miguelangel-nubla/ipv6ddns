@@ -6,7 +6,7 @@
 use std::fmt;
 use std::net::IpAddr;
 
-use discovery::{Address, Host, Listing, Mac, Origin, Protocol, Way};
+use discovery::{Address, Announced, Host, Listing, Mac, Origin, Protocol, Way};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
 use values::Prefix;
@@ -32,7 +32,7 @@ pub struct Filter {
     pub address: AddressFilter,
     /// The host announces a DNS-SD service of one of these types over mDNS: a type such as
     /// `_esphomelib._tcp`, a list of types, or `type` with an `instance` pattern the service's
-    /// instance name must match.
+    /// instance name must match and the `port` it must be on.
     #[serde(default)]
     pub service: Option<ServiceFilter>,
 }
@@ -96,6 +96,8 @@ impl<'de> Deserialize<'de> for PrefixFilter {
 pub struct ServiceFilter {
     pub types: Vec<ServiceType>,
     pub instance: Option<InstancePattern>,
+    /// The ports it is on, one of which the service's must be; empty for any port.
+    pub ports: Vec<u16>,
 }
 
 /// A filter of services written out, with its instance.
@@ -110,6 +112,10 @@ pub struct ServiceWritten {
     /// such as `Living*`.
     #[serde(default)]
     pub instance: Option<InstancePattern>,
+    /// It is on this port, or one of these, such as `4070`.
+    #[serde(default, deserialize_with = "one_or_many")]
+    #[schemars(schema_with = "crate::schema::one_or_many::<u16>")]
+    pub port: Vec<u16>,
 }
 
 impl<'de> Deserialize<'de> for ServiceFilter {
@@ -121,11 +127,13 @@ impl<'de> Deserialize<'de> for ServiceFilter {
                 Self {
                     types: written.types,
                     instance: written.instance,
+                    ports: written.port,
                 }
             }
             one => Self {
                 types: one_or_many(one).map_err(de::Error::custom)?,
                 instance: None,
+                ports: Vec::new(),
             },
         };
         if filter.types.is_empty() {
@@ -139,13 +147,20 @@ impl<'de> Deserialize<'de> for ServiceFilter {
 
 impl ServiceFilter {
     fn matches(&self, host: &Host) -> bool {
-        host.services.iter().any(|offered| {
-            self.types.iter().any(|kind| kind.0 == offered.service.kind)
-                && self
-                    .instance
-                    .as_ref()
-                    .is_none_or(|pattern| pattern.matches(&offered.service.instance))
-        })
+        host.services
+            .iter()
+            .any(|offered| self.takes(&offered.service))
+    }
+
+    /// Whether a service is one of those it selects: of one of its types, on one of its ports,
+    /// with an instance name its pattern matches.
+    pub fn takes(&self, service: &Announced) -> bool {
+        self.types.iter().any(|kind| kind.0 == service.kind)
+            && (self.ports.is_empty() || self.ports.contains(&service.port))
+            && self
+                .instance
+                .as_ref()
+                .is_none_or(|pattern| pattern.matches(&service.instance))
     }
 }
 

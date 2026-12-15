@@ -5,8 +5,9 @@ use std::fmt;
 use std::net::IpAddr;
 
 use config::filter::Refusal;
-use config::{Config, Filter, Task};
-use discovery::{Address, Host, Mac, Snapshot};
+use config::names::Fill;
+use config::{Config, Filter, NameSpec, Task};
+use discovery::{Address, Host, HostName, Mac, Snapshot};
 
 /// What the sources give now, by source name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -134,27 +135,30 @@ fn build(
                     for (host, addresses) in &taken {
                         record(name.clone(), host.mac, addresses);
                     }
-                } else if !spec.uses_hostname() {
-                    for (host, addresses) in &taken {
-                        let name = give(spec.expand(None, 1, host.mac), addresses, false);
-                        record(name, host.mac, addresses);
-                    }
                 } else {
-                    // The hosts of each name, in MAC order: a host's position among them is {n}.
-                    let mut called: BTreeMap<&str, Vec<(Mac, &BTreeSet<IpAddr>)>> = BTreeMap::new();
+                    // The hosts that fill the template the same way, in MAC order: a host's
+                    // position among them is {n}.
+                    let mut filled: BTreeMap<Filling, Vec<(Mac, &BTreeSet<IpAddr>)>> =
+                        BTreeMap::new();
                     for (host, addresses) in &taken {
-                        for name in host.names.keys() {
-                            called
-                                .entry(name.as_str())
-                                .or_default()
-                                .push((host.mac, addresses));
+                        for filling in fillings(spec, task, host) {
+                            let hosts = filled.entry(filling).or_default();
+                            if hosts.last().is_none_or(|(mac, _)| *mac != host.mac) {
+                                hosts.push((host.mac, addresses));
+                            }
                         }
                     }
-                    for (hostname, of) in called {
-                        for (i, (mac, addresses)) in of.into_iter().enumerate() {
-                            let name =
-                                give(spec.expand(Some(hostname), i + 1, mac), addresses, false);
-                            record(name, mac, addresses);
+                    for ((hostname, service, instance), of) in &filled {
+                        for (i, (mac, addresses)) in of.iter().enumerate() {
+                            let fill = Fill {
+                                hostname: hostname.as_ref().map(HostName::as_str),
+                                service: service.as_ref().map(HostName::as_str),
+                                instance: instance.as_ref().map(HostName::as_str),
+                                number: i + 1,
+                                mac: *mac,
+                            };
+                            let name = give(spec.expand(fill), addresses, false);
+                            record(name, *mac, addresses);
                         }
                     }
                 }
@@ -162,6 +166,46 @@ fn build(
         }
     }
     desired
+}
+
+/// What a host fills a template's `{hostname}`, `{service}` and `{instance}` with, each none
+/// when the template doesn't have it.
+type Filling = (Option<HostName>, Option<HostName>, Option<HostName>);
+
+/// Every way a host fills a template: one per name of the host if it has `{hostname}`, times one
+/// per service of the task's if it has `{service}` or `{instance}`. None when the host lacks
+/// what the template needs.
+fn fillings(spec: &NameSpec, task: &Task, host: &Host) -> BTreeSet<Filling> {
+    let hostnames: Vec<Option<HostName>> = if spec.uses_hostname() {
+        host.names.keys().cloned().map(Some).collect()
+    } else {
+        vec![None]
+    };
+    let services: BTreeSet<(Option<HostName>, Option<HostName>)> = if spec.uses_service() {
+        task.services(host)
+            .filter_map(|service| {
+                let kind = match spec.uses_service_type() {
+                    true => Some(config::names::service_label(&service.kind)?),
+                    false => None,
+                };
+                let instance = match spec.uses_instance() {
+                    true => Some(config::names::instance_label(&service.instance)?),
+                    false => None,
+                };
+                Some((kind, instance))
+            })
+            .collect()
+    } else {
+        BTreeSet::from([(None, None)])
+    };
+    hostnames
+        .iter()
+        .flat_map(|hostname| {
+            services.iter().map(move |(service, instance)| {
+                (hostname.clone(), service.clone(), instance.clone())
+            })
+        })
+        .collect()
 }
 
 /// The tasks named in some `allow`, each once.
@@ -916,6 +960,83 @@ tasks:
         // Once it is back, the names are as before.
         let back = super::desired(&config(), &hosts(&seen, &named), &Given::default());
         assert_eq!(of(&back, "lan"), of(&desired, "lan"));
+    }
+
+    #[test]
+    fn a_template_makes_a_name_for_each_service_the_task_selects() {
+        let config = config::load(
+            r#"
+zones:
+  lan:
+    provider: technitium
+    url: http://192.168.1.2:5380
+    token: t
+    zone: lan
+tasks:
+  spotify:
+    hosts:
+      - service:
+          type: _spotify-connect._tcp
+          port: 4070
+    names:
+      lan: ["{service}", "{n}.{service}", "{instance}.{hostname}"]
+  services:
+    hosts:
+      - address:
+          type: [ula]
+    names:
+      lan: ["{service}.{hostname}"]
+"#,
+            &Sources::none(),
+        )
+        .unwrap();
+        let mut snapshot = hosts(
+            &[(0x01, "fd00::1"), (0x02, "fd00::2"), (0x03, "fd00::3")],
+            &[(0x01, "echo"), (0x02, "kitchen"), (0x03, "pc")],
+        );
+        let offer = |kind: &str, instance: &str, port: u16| discovery::Service {
+            service: discovery::Announced {
+                kind: kind.into(),
+                instance: instance.into(),
+                port,
+                target: String::new(),
+                txt: Vec::new(),
+            },
+            on: vec![Interface::new("eth0")],
+            first_seen: Instant::now(),
+            last_seen: Instant::now(),
+            expires: Instant::now(),
+        };
+        let mut offers = |last: u8, services: Vec<discovery::Service>| {
+            let host = std::sync::Arc::make_mut(snapshot.hosts.get_mut(&mac(last)).unwrap());
+            host.services = services;
+        };
+        offers(
+            0x01,
+            vec![
+                offer("_spotify-connect._tcp", "SpotifyConnect #4", 4070),
+                offer("_matter._tcp", "E1077ACBE2ED0259", 5541),
+            ],
+        );
+        offers(0x02, vec![offer("_spotify-connect._tcp", "Kitchen", 4070)]);
+        // Another port: not the one the task selects.
+        offers(0x03, vec![offer("_spotify-connect._tcp", "PC", 57621)]);
+        let desired = desired(&config, &snapshot, &Given::default());
+        assert_eq!(
+            of(&desired, "lan"),
+            [
+                "1.spotify-connect (template) = fd00::1",
+                "2.spotify-connect (template) = fd00::2",
+                "kitchen.kitchen (template) = fd00::2",
+                "matter.echo (template) = fd00::1",
+                "spotify-connect (template) = fd00::1 fd00::2",
+                "spotify-connect.echo (template) = fd00::1",
+                "spotify-connect.kitchen (template) = fd00::2",
+                "spotify-connect.pc (template) = fd00::3",
+                "spotifyconnect-4.echo (template) = fd00::1",
+            ],
+            "the task's service filter picks the services and hosts; a task without one names every service"
+        );
     }
 
     #[test]

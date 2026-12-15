@@ -190,7 +190,7 @@ See the example [this machine](#6-this-machine-ipv6ddns-runs-on).
 `service` takes every address of a host that announces one of the given [services](discovery.md#services) over mDNS, named as DNS-SD names them.
 
 - **One type, or a list of them.** The host must offer a service of one of these types. A type is an underscore, a name of up to 15 letters, digits or hyphens, then `._tcp` or `._udp`, such as `_esphomelib._tcp`. Case doesn't matter, and a trailing `.local` is allowed.
-- **`type` and `instance`.** `type` is the same as above, one or a list. `instance` is a pattern that the instance name of a service of one of those types must match, in any case: `*` matches any characters, `?` matches one.
+- **`type`, `instance` and `port`.** `type` is the same as above, one or a list. `instance` is a pattern that the instance name of a service of one of those types must match, in any case: `*` matches any characters, `?` matches one. `port` is a port, or a list of them, that the service must be on: it tells apart services of a type many devices share, such as `_http._tcp`. The report shows each service's port after its type.
 
 <!-- part -->
 ```yaml
@@ -214,11 +214,22 @@ tasks:
     names:
       home:
         - tv
+  home-assistant:
+    hosts:
+      # A web server on port 8123
+      - service:
+          type: _http._tcp
+          port: 8123
+    names:
+      home:
+        - ha
 ```
 
 A service belongs to the host, not to an address. So `service` takes or leaves all of a host's addresses, and the filter's other rules choose among them. A host is not taken before it has announced the service, or after the service has gone. The report's discovery section and `/status.json` show each host's services, with their types and instances written as here.
 
-Name templates have no placeholder for a host's services: `{hostname}`, `{mac}` and `{n}` describe the host only.
+A name can also be made of the services themselves, with `{service}` and `{instance}`: see [names from services](hostnames.md#names-from-services). They use the services the task's `service` filters select.
+
+A name still has only the host's addresses, never the service's port: a client that connects by the name must know the port.
 
 ## `address`
 

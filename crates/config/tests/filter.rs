@@ -511,6 +511,15 @@ fn a_host_is_told_by_the_services_it_offers() {
         "the instance is of a service of the type"
     );
     assert!(taken("service:\n  type: _esphomelib._tcp\n  instance: Living*").is_empty());
+    assert_eq!(
+        taken("service:\n  type: _airplay._tcp\n  port:\n    - 1\n    - 7000"),
+        phone,
+        "a service on one of the ports"
+    );
+    assert!(
+        taken("service:\n  type: _airplay._tcp\n  port: 7000").is_empty(),
+        "the port is of a service of the type"
+    );
     // Combined with the other keys, every one must hold.
     assert_eq!(
         taken("service: _airplay._tcp\naddress:\n  family:\n    - 6"),

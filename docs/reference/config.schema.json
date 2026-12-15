@@ -4361,7 +4361,7 @@
               "type": "null"
             }
           ],
-          "description": "The host announces a DNS-SD service of one of these types over mDNS: a type such as\n`_esphomelib._tcp`, a list of types, or `type` with an `instance` pattern the service's\ninstance name must match."
+          "description": "The host announces a DNS-SD service of one of these types over mDNS: a type such as\n`_esphomelib._tcp`, a list of types, or `type` with an `instance` pattern the service's\ninstance name must match and the `port` it must be on."
         }
       },
       "description": "One filter of a task."
@@ -4661,7 +4661,7 @@
       ]
     },
     "ServiceFilter": {
-      "description": "A type of service, a list of them, or `type` and `instance`.",
+      "description": "A type of service, a list of them, or `type` with `instance` and `port`.",
       "anyOf": [
         {
           "anyOf": [
@@ -4714,6 +4714,27 @@
             }
           ],
           "description": "Its instance name matches this, in any case: `*` matches any characters and `?` one,\nsuch as `Living*`."
+        },
+        "port": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "format": "uint16",
+              "minimum": 0,
+              "maximum": 65535
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint16",
+                "minimum": 0,
+                "maximum": 65535
+              }
+            }
+          ],
+          "description": "It is on this port, or one of these, such as `4070`.",
+          "default": []
         }
       },
       "required": [
@@ -4728,7 +4749,7 @@
       "maxLength": 63
     },
     "NameOfTask": {
-      "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{mac}` and `{n}`.",
+      "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{service}`, `{instance}`, `{mac}` and `{n}`.",
       "type": "string"
     },
     "WebSection": {

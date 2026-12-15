@@ -137,7 +137,7 @@ impl JsonSchema for ServiceFilter {
         let types = one_or_many::<ServiceType>(generator);
         let written = generator.subschema_for::<ServiceWritten>();
         json_schema!({
-            "description": "A type of service, a list of them, or `type` and `instance`.",
+            "description": "A type of service, a list of them, or `type` with `instance` and `port`.",
             "anyOf": [types, written]
         })
     }
@@ -164,7 +164,7 @@ impl JsonSchema for NameSpec {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{mac}` and `{n}`.",
+            "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{service}`, `{instance}`, `{mac}` and `{n}`.",
             "type": "string"
         })
     }

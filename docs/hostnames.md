@@ -1,6 +1,6 @@
 # Names from host names
 
-A task's name can be a template. Instead of one fixed name, a template makes a name for every host the task matches, from the name the host gives itself. Every device on the LAN that announces a name then gets one in DNS, such as `printer.lan.example.com` or `laptop.lan.example.com`, without a task of its own. Names appear as hosts arrive, and go when they leave.
+A task's name can be a template. Instead of one fixed name, a template makes a name for every host the task matches, from the name the host gives itself, or from the services it announces. Every device on the LAN that announces a name then gets one in DNS, such as `printer.lan.example.com` or `laptop.lan.example.com`, without a task of its own. Names appear as hosts arrive, and go when they leave.
 
 ```yaml
 listeners:
@@ -43,14 +43,39 @@ For a complete setup, see the guide [every machine on the network by name](guide
 | In the name | It is | The name's addresses |
 |---|---|---|
 | `{hostname}` | A name of the host | Those of every host with that name that the filters match |
-| `{n}` | The host's position among hosts with the same name, from 1, ordered by MAC. Needs `{hostname}` | The host's own |
+| `{n}` | The host's position among hosts that make the same name, from 1, ordered by MAC. Needs `{hostname}`, `{service}` or `{instance}` | The host's own |
 | `{mac}` | The host's MAC, as twelve digits: `001122334455` | The host's own |
+| `{service}` | The type of a service the host announces, without its underscore and protocol: `spotify-connect` for `_spotify-connect._tcp` | Those of every host offering it that the filters match |
+| `{instance}` | A service's instance name, written as a [free-text name](#how-a-claimed-name-is-written): `spotifyconnect-4` for `SpotifyConnect #4` | Those of every host with that instance name that the filters match |
 
 Quote a template: YAML gives a bare `{` a meaning of its own. You can add text around the placeholders: `"{hostname}.lan"`, `"{n}.{hostname}"`, `"dev-{mac}"`, or `"*.{hostname}"` for a wildcard.
 
 - **`{hostname}` on its own** is one name shared by every host called that. If two devices both say `printer`, `printer` has the addresses of both. A host with several names, say one from mDNS and another from the router's leases, gets each of them.
 - **`{n}.{hostname}`** tells hosts with the same name apart: `1.printer`, `2.printer`, in MAC order. The number is only the host's position among the hosts present right now: when `1.printer` leaves, `2.printer` becomes `1.printer`. A host alone with its name is `1.printer`, alongside `printer` from `{hostname}`.
 - **`{mac}`** never changes, whichever hosts come and go and whatever the host calls itself. It needs no name at all, so `"dev-{mac}"` names every host the filters match.
+
+## Names from services
+
+`{service}` and `{instance}` make a name of each [service](discovery.md#services) a host announces over mDNS, rather than of the host's own name. They work like `{hostname}`: a name shared by several hosts has the addresses of all of them, and `{n}` tells them apart.
+
+```yaml
+tasks:
+  spotify:
+    hosts:
+      - service:
+          type: _spotify-connect._tcp
+          port: 4070
+    names:
+      home:
+        - "{service}"             # spotify-connect: every speaker
+        - "{n}.{service}"         # 1.spotify-connect, 2.spotify-connect
+        - "{instance}.{hostname}" # spotifyconnect-4.echo
+```
+
+- **The services that make names** are those the task's [`service` filters](filtering.md#service) select, by type, instance and port. Here only the speaker's `_spotify-connect._tcp` on port 4070 makes names, not its other services. When one of the task's filters has no `service`, every service of the host makes a name: `"{service}.{hostname}"` then lists everything a host offers, such as `matter.echo` and `spotify-connect.echo`.
+- **A name per service, and per host name.** A host offering two selected services gets a name for each. With `{hostname}` too, it gets one for each pair of host name and service.
+- **The name has the host's addresses**, not the service's port: DNS address records have none. A client must know the port, as it does for a host's own name.
+- **A name comes and goes with its service**: it appears when the host announces the service, and goes when the service does.
 
 ## How a claimed name is written
 
@@ -150,4 +175,4 @@ Don't turn it on in a zone whose names [another instance](installation.md#one-na
 - **Sources:** a source's addresses belong to no host, so they go only to a task's fixed names, never to a template. A task whose names are all templates can't have [`sources`](sources.md).
 - **Rate limits:** each name from a template is a separate update. With many named hosts, that is as many updates at start, and a provider that limits requests may slow them down. The zone's `retry` handles any update that is refused.
 
-Template mistakes, such as an unknown placeholder or `{n}` without `{hostname}`, stop the start; `--check` shows them, with the key and what to write instead.
+Template mistakes, such as an unknown placeholder or `{n}` alone with `{mac}`, stop the start; `--check` shows them, with the key and what to write instead.
