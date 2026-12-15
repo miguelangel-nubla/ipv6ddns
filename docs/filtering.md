@@ -192,10 +192,10 @@ See the example [this machine](#6-this-machine-ipv6ddns-runs-on).
 <!-- part -->
 ```yaml
 tasks:
-  esphome:
+  tasmota:
     hosts:
-      # Every device whose name starts with esp-, such as esp-1a2b3c
-      - hostname: esp-*
+      # Every Tasmota device still on its own name, such as tasmota-1a2b3c-1234
+      - hostname: tasmota-*
     names:
       home:
         - "{hostname}"
@@ -211,7 +211,7 @@ tasks:
 
 - **One type, or a list of them.** The host must offer a service of one of these types. A type is an underscore, a name of up to 15 letters, digits or hyphens, then `._tcp` or `._udp`, such as `_esphomelib._tcp`. Case doesn't matter, and a trailing `.local` is allowed.
 - **`type`, `instance` and `port`.** `type` is the same as above, one or a list. `instance` is a pattern that the instance name of a service of one of those types must match, in any case: `*` matches any characters, `?` matches one. `port` is a port, or a list of them, that the service must be on: it tells apart services of a type many devices share, such as `_http._tcp`. The report shows each service's port after its type.
-- **`txt`** gives keys of the service's TXT record, each with a pattern its value must match, in any case, such as `md: Google Nest*` for a Google speaker. A service without the key is not taken; a key written alone in the record has an empty value, which `"*"` matches. The report shows each service's TXT record under it.
+- **`txt`** gives keys of the service's TXT record, each with a pattern its value must match, in any case, such as `note: Office*` for a printer whose location, set in the printer, starts with Office. A service without the key is not taken; a key written alone in the record has an empty value, which `"*"` matches. The report shows each service's TXT record under it.
 
 <!-- part -->
 ```yaml
@@ -226,25 +226,25 @@ tasks:
     names:
       home:
         - "{hostname}"
-  living-room:
+  printer:
     hosts:
-      # The Apple TV whose AirPlay is called Living Room
+      # The printer whose IPP service is called Brother HL-L2350DW series
       - service:
-          type: _airplay._tcp
-          instance: Living*
+          type: _ipp._tcp
+          instance: Brother HL*
     names:
       home:
-        - tv
-  nest:
+        - printer
+  office:
     hosts:
-      # Every Google Nest speaker, by the model its Cast service announces
+      # Every printer whose location, set in the printer, starts with Office
       - service:
-          type: _googlecast._tcp
+          type: _ipp._tcp
           txt:
-            md: Google Nest*
+            note: Office*
     names:
       home:
-        - "{txt:fn}.speakers"
+        - "{hostname}.office"
   synology:
     hosts:
       # A Synology NAS, by the web interface it announces on port 5000

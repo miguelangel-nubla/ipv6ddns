@@ -45,9 +45,9 @@ For a complete setup, see the guide [every machine on the network by name](guide
 | `{hostname}` | A name of the host | Those of every host with that name that the filters match |
 | `{n}` | The host's position among hosts that make the same name, from 1, ordered by MAC. Needs `{hostname}`, `{service}`, `{instance}` or `{txt:KEY}` | The host's own |
 | `{mac}` | The host's MAC, as twelve digits: `001122334455` | The host's own |
-| `{service}` | The type of a service the host announces, without its underscore and protocol: `spotify-connect` for `_spotify-connect._tcp` | Those of every host offering it that the filters match |
-| `{instance}` | A service's instance name, written as a [free-text name](#how-a-claimed-name-is-written): `spotifyconnect-4` for `SpotifyConnect #4` | Those of every host with that instance name that the filters match |
-| `{txt:KEY}` | The value of a key of a service's TXT record, written as a free-text name: `{txt:fn}` is `living-room-tv` for a Chromecast that says `fn=Living Room TV` | Those of every host with that value that the filters match |
+| `{service}` | The type of a service the host announces, without its underscore and protocol: `ipp` for `_ipp._tcp` | Those of every host offering it that the filters match |
+| `{instance}` | A service's instance name, written as a [free-text name](#how-a-claimed-name-is-written): `brother-hl-l2350dw-series` for `Brother HL-L2350DW series` | Those of every host with that instance name that the filters match |
+| `{txt:KEY}` | The value of a key of a service's TXT record, written as a free-text name: `{txt:friendly_name}` is `living-room-sensor` for an ESPHome device that says `friendly_name=Living Room Sensor` | Those of every host with that value that the filters match |
 
 Quote a template: YAML gives a bare `{` a meaning of its own. You can add text around the placeholders: `"{hostname}.lan"`, `"{n}.{hostname}"`, `"dev-{mac}"`, or `"*.{hostname}"` for a wildcard.
 
@@ -62,20 +62,23 @@ Quote a template: YAML gives a bare `{` a meaning of its own. You can add text a
 <!-- part -->
 ```yaml
 tasks:
-  spotify:
+  printers:
     hosts:
-      - service:
-          type: _spotify-connect._tcp
-          port: 4070
+      - service: _ipp._tcp
     names:
       home:
-        - "{service}"             # spotify-connect: every speaker
-        - "{n}.{service}"         # 1.spotify-connect, 2.spotify-connect
-        - "{instance}.{hostname}" # spotifyconnect-4.echo
+        - "{instance}.printers"  # brother-hl-l2350dw-series.printers
+        - "{txt:note}.printers"  # office.printers, from the location set in the printer
+  esphome:
+    hosts:
+      - service: _esphomelib._tcp
+    names:
+      home:
+        - "{txt:friendly_name}.esphome" # living-room-sensor.esphome
 ```
 
-- **The services that make names** are those the task's [`service` filters](filtering.md#service) select, by type, instance, port and TXT. Here only the speaker's `_spotify-connect._tcp` on port 4070 makes names, not its other services. When one of the task's filters has no `service`, every service of the host makes a name: `"{service}.{hostname}"` then lists everything a host offers, such as `matter.echo` and `spotify-connect.echo`.
-- **`{txt:KEY}`** is the value a service gives a key in its TXT record. Many devices put a better name there than their instance name: a Chromecast's instance is an ID, and its friendly name is `fn`. A service without the key, or with the key alone and no value, makes no name. The report shows each service's TXT record.
+- **The services that make names** are those the task's [`service` filters](filtering.md#service) select, by type, instance, port and TXT. Here only the printers' `_ipp._tcp` makes names, not the `_http._tcp` of their web pages or their `_scanner._tcp`. When one of the task's filters has no `service`, every service of the host makes a name: `"{service}.{hostname}"` then lists everything a host offers, such as `http.nas`, `smb.nas` and `ssh.nas`.
+- **`{txt:KEY}`** is the value a service gives a key in its TXT record. Many devices put a better name there than their host name: an ESPHome device gives the name you wrote in its configuration as `friendly_name`, and a printer its location as `note`. A service without the key, or with the key alone and no value, makes no name. The report shows each service's TXT record.
 - **A name per service, and per host name.** A host offering two selected services gets a name for each. With `{hostname}` too, it gets one for each pair of host name and service.
 - **The name has the host's addresses**, not the service's port: DNS address records have none. A client must know the port, as it does for a host's own name.
 - **A name comes and goes with its service**: it appears when the host announces the service, and goes when the service does.
