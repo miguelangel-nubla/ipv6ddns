@@ -6,10 +6,11 @@ name: release-pr
 # with no tag yet, builds it and publishes it. With nothing to release since the last tag, as
 # after docs or CI alone, the pull request is closed.
 #
-# It works with GITHUB_TOKEN alone. A pull request or a push made with it starts no workflow, so
-# the release pull request's CI is started by hand, as workflow_dispatch, which it may start: its
-# ci-ok then lands on the branch's commit, which is what main requires. The repository must
-# allow GitHub Actions to create pull requests.
+# It works with GITHUB_TOKEN alone. GitHub holds the CI of a pull request it opens until someone
+# approves it to run ("Approve workflows to run" on the pull request): that is done when releasing,
+# and its ci-ok is the check main requires. A run started here by workflow_dispatch would not do:
+# GitHub links no dispatched run to the pull request. The repository must allow GitHub Actions to
+# create pull requests.
 
 on:
   push:
@@ -33,7 +34,6 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-      actions: write
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -92,13 +92,9 @@ jobs:
           body: |
             Merging this releases **v${{ steps.next.outputs.version }}**: the version in `Cargo.toml` and `Cargo.lock`, and this section of `CHANGELOG.md`, which is the release's notes. Edit the changelog here before merging if a line needs it.
 
-            The full CI runs on it, every target and every live test. This pull request is kept by `release-pr.yaml`, and updated with each merge to main.
+            To release: **Approve workflows to run** below, then let it merge (auto-merge) once `ci-ok` passes. Its CI is the full set, every target and every live test, about 20 minutes. This pull request is kept by `release-pr.yaml`, and updated with each merge to main.
 
             ${{ steps.next.outputs.notes }}
-      -
-        name: Its CI
-        if: steps.pr.outputs.pull-request-operation == 'created' || steps.pr.outputs.pull-request-operation == 'updated'
-        run: gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref release/next
       -
         name: Nothing to release
         if: steps.published.outputs.yes == 'true' && steps.next.outputs.version == ''
