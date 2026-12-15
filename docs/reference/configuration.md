@@ -422,6 +422,7 @@ One filter of a task.
 | `mac` | one or a list of MAC | The host's MAC is one of these: a MAC, or a MAC and a mask such as `00:11:22:00:00:00/ff:ff:ff:00:00:00` for every MAC of one maker. |
 | `mac_type` | list of `global`, `!global`, `local`, `!local`, `unicast`, `!unicast`, `multicast`, `!multicast` | The host's MAC is of every kind listed, and of none written with `!`. |
 | `self` | boolean | Whether the address belongs to the machine ipv6ddns runs on: `true` takes only those, `false` everything else. |
+| `hostname` | one or a list of string | One of the host's names matches this pattern, or one of these, in any case: `*` matches any characters and `?` one, such as `esp-*`. A name as DNS has it, such as `esp-1a2b3c`. |
 | `address` | object | Rules about the address itself. |
 | `service` | value | The host announces a DNS-SD service of one of these types over mDNS: a type such as `_esphomelib._tcp`, a list of types, or `type` with an `instance` pattern the service's instance name must match and the `port` it must be on. |
 

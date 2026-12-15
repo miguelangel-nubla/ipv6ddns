@@ -148,12 +148,11 @@ fn build(
                             }
                         }
                     }
-                    for ((hostname, service, instance), of) in &filled {
+                    for ((hostname, values), of) in &filled {
                         for (i, (mac, addresses)) in of.iter().enumerate() {
                             let fill = Fill {
                                 hostname: hostname.as_ref().map(HostName::as_str),
-                                service: service.as_ref().map(HostName::as_str),
-                                instance: instance.as_ref().map(HostName::as_str),
+                                service: values,
                                 number: i + 1,
                                 mac: *mac,
                             };
@@ -168,42 +167,33 @@ fn build(
     desired
 }
 
-/// What a host fills a template's `{hostname}`, `{service}` and `{instance}` with, each none
-/// when the template doesn't have it.
-type Filling = (Option<HostName>, Option<HostName>, Option<HostName>);
+/// What a host fills a template with: a name of the host for `{hostname}`, and what one of
+/// its services gives the template's service placeholders. None or empty when the template
+/// doesn't have them.
+type Filling = (Option<HostName>, Vec<HostName>);
 
 /// Every way a host fills a template: one per name of the host if it has `{hostname}`, times one
-/// per service of the task's if it has `{service}` or `{instance}`. None when the host lacks
-/// what the template needs.
+/// per service of the task's if it has `{service}`, `{instance}` or `{txt:KEY}`. None when the
+/// host lacks what the template needs.
 fn fillings(spec: &NameSpec, task: &Task, host: &Host) -> BTreeSet<Filling> {
     let hostnames: Vec<Option<HostName>> = if spec.uses_hostname() {
         host.names.keys().cloned().map(Some).collect()
     } else {
         vec![None]
     };
-    let services: BTreeSet<(Option<HostName>, Option<HostName>)> = if spec.uses_service() {
+    let services: BTreeSet<Vec<HostName>> = if spec.uses_service() {
         task.services(host)
-            .filter_map(|service| {
-                let kind = match spec.uses_service_type() {
-                    true => Some(config::names::service_label(&service.kind)?),
-                    false => None,
-                };
-                let instance = match spec.uses_instance() {
-                    true => Some(config::names::instance_label(&service.instance)?),
-                    false => None,
-                };
-                Some((kind, instance))
-            })
+            .filter_map(|service| spec.service_values(service))
             .collect()
     } else {
-        BTreeSet::from([(None, None)])
+        BTreeSet::from([Vec::new()])
     };
     hostnames
         .iter()
         .flat_map(|hostname| {
-            services.iter().map(move |(service, instance)| {
-                (hostname.clone(), service.clone(), instance.clone())
-            })
+            services
+                .iter()
+                .map(move |values| (hostname.clone(), values.clone()))
         })
         .collect()
 }
@@ -979,7 +969,7 @@ tasks:
           type: _spotify-connect._tcp
           port: 4070
     names:
-      lan: ["{service}", "{n}.{service}", "{instance}.{hostname}"]
+      lan: ["{service}", "{n}.{service}", "{instance}.{hostname}", "{txt:fn}.speakers"]
   services:
     hosts:
       - address:
@@ -1021,12 +1011,16 @@ tasks:
         offers(0x02, vec![offer("_spotify-connect._tcp", "Kitchen", 4070)]);
         // Another port: not the one the task selects.
         offers(0x03, vec![offer("_spotify-connect._tcp", "PC", 57621)]);
+        // The kitchen speaker's friendly name, in its TXT record; the others have none.
+        let kitchen = std::sync::Arc::make_mut(snapshot.hosts.get_mut(&mac(0x02)).unwrap());
+        kitchen.services[0].service.txt = vec![("fn".into(), Some("Kitchen Speaker".into()))];
         let desired = desired(&config, &snapshot, &Given::default());
         assert_eq!(
             of(&desired, "lan"),
             [
                 "1.spotify-connect (template) = fd00::1",
                 "2.spotify-connect (template) = fd00::2",
+                "kitchen-speaker.speakers (template) = fd00::2",
                 "kitchen.kitchen (template) = fd00::2",
                 "matter.echo (template) = fd00::1",
                 "spotify-connect (template) = fd00::1 fd00::2",

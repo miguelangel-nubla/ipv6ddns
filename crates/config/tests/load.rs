@@ -394,7 +394,7 @@ web:
     // A template that isn't valid is reported too, as written in the task.
     assert!(
         said.iter().any(|p| p.starts_with("tasks.four.names.d[0]: ")
-            && p.contains("write {hostname}, {service}, {instance}, {mac} or {n}")),
+            && p.contains("write {hostname}, {service}, {instance}, {txt:KEY}, {mac} or {n}")),
         "{said:#?}"
     );
 }

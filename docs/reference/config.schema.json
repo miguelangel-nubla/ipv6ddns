@@ -4348,6 +4348,20 @@
           "description": "Whether the address belongs to the machine ipv6ddns runs on: `true` takes only those,\n`false` everything else.",
           "default": null
         },
+        "hostname": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pattern"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Pattern"
+              }
+            }
+          ],
+          "description": "One of the host's names matches this pattern, or one of these, in any case: `*` matches\nany characters and `?` one, such as `esp-*`. A name as DNS has it, such as `esp-1a2b3c`."
+        },
         "address": {
           "$ref": "#/$defs/AddressFilter",
           "description": "Rules about the address itself."
@@ -4383,6 +4397,12 @@
         "multicast",
         "!multicast"
       ]
+    },
+    "Pattern": {
+      "description": "A pattern, in any case: `*` matches any characters, `?` one.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
     },
     "AddressFilter": {
       "type": "object",
@@ -4661,7 +4681,7 @@
       ]
     },
     "ServiceFilter": {
-      "description": "A type of service, a list of them, or `type` with `instance` and `port`.",
+      "description": "A type of service, a list of them, or `type` with `instance`, `port` and `txt`.",
       "anyOf": [
         {
           "anyOf": [
@@ -4707,7 +4727,7 @@
         "instance": {
           "anyOf": [
             {
-              "$ref": "#/$defs/InstancePattern"
+              "$ref": "#/$defs/Pattern"
             },
             {
               "type": "null"
@@ -4735,6 +4755,13 @@
           ],
           "description": "It is on this port, or one of these, such as `4070`.",
           "default": []
+        },
+        "txt": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/Pattern"
+          },
+          "description": "Keys of its TXT record, each with a pattern its value must match, in any case, such as\n`md: Google Nest*`. A key without a value has the empty value, which `*` matches."
         }
       },
       "required": [
@@ -4742,14 +4769,8 @@
       ],
       "description": "A filter of services written out, with its instance."
     },
-    "InstancePattern": {
-      "description": "A pattern for a service's instance name, in any case: `*` matches any characters, `?` one.",
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 63
-    },
     "NameOfTask": {
-      "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{service}`, `{instance}`, `{mac}` and `{n}`.",
+      "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{service}`, `{instance}`, `{txt:KEY}`, `{mac}` and `{n}`.",
       "type": "string"
     },
     "WebSection": {

@@ -7,8 +7,8 @@ use std::borrow::Cow;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 
 use crate::filter::{
-    Family, InstancePattern, KindRule, MacPattern, MacTypeRule, MaskedAddress, PrefixFilter,
-    PrefixWritten, ServiceFilter, ServiceType, ServiceWritten,
+    Family, KindRule, MacPattern, MacTypeRule, MaskedAddress, Pattern, PrefixFilter, PrefixWritten,
+    ServiceFilter, ServiceType, ServiceWritten,
 };
 use crate::names::NameSpec;
 
@@ -98,14 +98,14 @@ impl JsonSchema for ServiceType {
     }
 }
 
-impl JsonSchema for InstancePattern {
+impl JsonSchema for Pattern {
     fn schema_name() -> Cow<'static, str> {
-        "InstancePattern".into()
+        "Pattern".into()
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A pattern for a service's instance name, in any case: `*` matches any characters, `?` one.",
+            "description": "A pattern, in any case: `*` matches any characters, `?` one.",
             "type": "string",
             "minLength": 1,
             "maxLength": 63
@@ -137,7 +137,7 @@ impl JsonSchema for ServiceFilter {
         let types = one_or_many::<ServiceType>(generator);
         let written = generator.subschema_for::<ServiceWritten>();
         json_schema!({
-            "description": "A type of service, a list of them, or `type` with `instance` and `port`.",
+            "description": "A type of service, a list of them, or `type` with `instance`, `port` and `txt`.",
             "anyOf": [types, written]
         })
     }
@@ -164,7 +164,7 @@ impl JsonSchema for NameSpec {
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
         json_schema!({
-            "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{service}`, `{instance}`, `{mac}` and `{n}`.",
+            "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{service}`, `{instance}`, `{txt:KEY}`, `{mac}` and `{n}`.",
             "type": "string"
         })
     }

@@ -43,10 +43,11 @@ For a complete setup, see the guide [every machine on the network by name](guide
 | In the name | It is | The name's addresses |
 |---|---|---|
 | `{hostname}` | A name of the host | Those of every host with that name that the filters match |
-| `{n}` | The host's position among hosts that make the same name, from 1, ordered by MAC. Needs `{hostname}`, `{service}` or `{instance}` | The host's own |
+| `{n}` | The host's position among hosts that make the same name, from 1, ordered by MAC. Needs `{hostname}`, `{service}`, `{instance}` or `{txt:KEY}` | The host's own |
 | `{mac}` | The host's MAC, as twelve digits: `001122334455` | The host's own |
 | `{service}` | The type of a service the host announces, without its underscore and protocol: `spotify-connect` for `_spotify-connect._tcp` | Those of every host offering it that the filters match |
 | `{instance}` | A service's instance name, written as a [free-text name](#how-a-claimed-name-is-written): `spotifyconnect-4` for `SpotifyConnect #4` | Those of every host with that instance name that the filters match |
+| `{txt:KEY}` | The value of a key of a service's TXT record, written as a free-text name: `{txt:fn}` is `living-room-tv` for a Chromecast that says `fn=Living Room TV` | Those of every host with that value that the filters match |
 
 Quote a template: YAML gives a bare `{` a meaning of its own. You can add text around the placeholders: `"{hostname}.lan"`, `"{n}.{hostname}"`, `"dev-{mac}"`, or `"*.{hostname}"` for a wildcard.
 
@@ -56,7 +57,7 @@ Quote a template: YAML gives a bare `{` a meaning of its own. You can add text a
 
 ## Names from services
 
-`{service}` and `{instance}` make a name of each [service](discovery.md#services) a host announces over mDNS, rather than of the host's own name. They work like `{hostname}`: a name shared by several hosts has the addresses of all of them, and `{n}` tells them apart.
+`{service}`, `{instance}` and `{txt:KEY}` make a name of each [service](discovery.md#services) a host announces over mDNS, rather than of the host's own name. They work like `{hostname}`: a name shared by several hosts has the addresses of all of them, and `{n}` tells them apart.
 
 ```yaml
 tasks:
@@ -73,6 +74,7 @@ tasks:
 ```
 
 - **The services that make names** are those the task's [`service` filters](filtering.md#service) select, by type, instance and port. Here only the speaker's `_spotify-connect._tcp` on port 4070 makes names, not its other services. When one of the task's filters has no `service`, every service of the host makes a name: `"{service}.{hostname}"` then lists everything a host offers, such as `matter.echo` and `spotify-connect.echo`.
+- **`{txt:KEY}`** is the value a service gives a key in its TXT record. Many devices put a better name there than their instance name: a Chromecast's instance is an ID, and its friendly name is `fn`. A service without the key, or with the key alone and no value, makes no name. The report shows each service's TXT record.
 - **A name per service, and per host name.** A host offering two selected services gets a name for each. With `{hostname}` too, it gets one for each pair of host name and service.
 - **The name has the host's addresses**, not the service's port: DNS address records have none. A client must know the port, as it does for a host's own name.
 - **A name comes and goes with its service**: it appears when the host announces the service, and goes when the service does.

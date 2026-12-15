@@ -7,8 +7,8 @@ use std::net::IpAddr;
 use config::Filter;
 use config::filter::{Kind, MacType, MaskedAddress};
 use discovery::{
-    Announced, Config, Event, Interface, Listing, Mac, Offer, Origin, Protocol, Reporter, Sighting,
-    Snapshot, Table, Way,
+    Announced, Claim, Config, Event, Interface, Listing, Mac, NameOrigin, Offer, Origin, Protocol,
+    Reporter, Sighting, Snapshot, Table, Way, Whose,
 };
 use tokio::time::Instant;
 
@@ -36,7 +36,7 @@ fn hosts() -> Snapshot {
     let mut table = Table::new(Config {
         ipv6: Some(hour),
         ipv4: Some(hour),
-        names: None,
+        names: Some(hour),
     });
     let now = Instant::now();
     let seen = |m: &str, ip: &str, origin: Origin| {
@@ -99,7 +99,7 @@ fn hosts() -> Snapshot {
         table.apply(event, now);
     }
     // The services each announces over mDNS: the NAS an ESPHome node, the phone AirPlay.
-    let offer = |from: &str, kind: &str, instance: &str| {
+    let offer = |from: &str, kind: &str, instance: &str, txt: &[(&str, &str)]| {
         Event::Service(Offer {
             on: Interface::new("eth0"),
             from: from.parse().unwrap(),
@@ -108,17 +108,40 @@ fn hosts() -> Snapshot {
                 instance: instance.into(),
                 port: 1,
                 target: String::new(),
-                txt: Vec::new(),
+                txt: txt
+                    .iter()
+                    .map(|(key, value)| ((*key).to_string(), Some((*value).to_string())))
+                    .collect(),
             },
             lifetime: None,
         })
     };
     for event in [
-        offer("2001:db8:1::5", "_esphomelib._tcp", "Kitchen"),
-        offer("100.64.0.9", "_airplay._tcp", "Living Room"),
-        offer("100.64.0.9", "_raop._tcp", "AABBCC@Living Room"),
+        offer("2001:db8:1::5", "_esphomelib._tcp", "Kitchen", &[]),
+        offer(
+            "100.64.0.9",
+            "_airplay._tcp",
+            "Living Room",
+            &[("model", "AppleTV5,3")],
+        ),
+        offer("100.64.0.9", "_raop._tcp", "AABBCC@Living Room", &[]),
     ] {
         table.apply(event, now);
+    }
+    // The names they claim: the NAS as ESPHome writes it, the phone as Apple does.
+    for (whose, name) in [(NAS, "ESP_1A2B3C"), (PHONE, "Ana's iPhone")] {
+        table.apply(
+            Event::Name(Claim {
+                name: name.to_string(),
+                origin: NameOrigin::Protocol {
+                    protocol: Protocol::Mdns,
+                    on: Some(Interface::new("eth0")),
+                },
+                whose: Whose::Mac(mac(whose)),
+                lifetime: None,
+            }),
+            now,
+        );
     }
     table.snapshot()
 }
@@ -478,6 +501,22 @@ fn a_report_is_taken_by_its_plugin_s_name_or_by_its_type() {
 }
 
 #[test]
+fn a_host_is_told_by_its_names() {
+    let nas = [
+        "192.168.1.5",
+        "2001:db8:1::5",
+        "2001:db8:1:0:211:22ff:fe33:4455",
+        "fd00::5",
+    ];
+    let phone = ["93.184.216.9", "100.64.0.9", "2001:db8:1::abcd"];
+    assert_eq!(taken("hostname: esp-*"), nas, "as DNS has the name");
+    assert_eq!(taken("hostname: ESP-1A2B3C"), nas, "in any case");
+    assert_eq!(taken("hostname:\n  - nas\n  - '*iphone'"), phone);
+    assert!(taken("hostname: esp").is_empty());
+    assert!(taken(&format!("hostname: esp-*\nmac: {PHONE}")).is_empty());
+}
+
+#[test]
 fn a_host_is_told_by_the_services_it_offers() {
     let nas = [
         "192.168.1.5",
@@ -511,6 +550,18 @@ fn a_host_is_told_by_the_services_it_offers() {
         "the instance is of a service of the type"
     );
     assert!(taken("service:\n  type: _esphomelib._tcp\n  instance: Living*").is_empty());
+    assert_eq!(
+        taken("service:\n  type: _airplay._tcp\n  txt:\n    MODEL: appletv*"),
+        phone,
+        "a TXT key's value, in any case"
+    );
+    assert!(
+        taken("service:\n  type: _airplay._tcp\n  txt:\n    model: AudioAccessory*").is_empty()
+    );
+    assert!(
+        taken("service:\n  type: _raop._tcp\n  txt:\n    model: \"*\"").is_empty(),
+        "the key is of a service of the type"
+    );
     assert_eq!(
         taken("service:\n  type: _airplay._tcp\n  port:\n    - 1\n    - 7000"),
         phone,
@@ -557,10 +608,7 @@ fn a_filter_says_what_is_wrong_in_its_own_words() {
     assert!(read("service:\n  - _ipp._tcp\n  - ipp").contains("\"ipp\" is not a service type"));
     assert!(read("service: []").contains("a service filter has no type"));
     assert!(read("service:\n  instance: tv").contains("missing field `type`"));
-    assert!(
-        read("service:\n  type: _ipp._tcp\n  instance: ''")
-            .contains("is not an instance name pattern")
-    );
+    assert!(read("service:\n  type: _ipp._tcp\n  instance: ''").contains("is not a pattern"));
     assert!(read("service:\n  type: _ipp._tcp\n  name: tv").contains("unknown field `name`"));
     assert!(read("ip:\n  type: [global]").contains("unknown field `ip`"));
     for mac in [

@@ -19,7 +19,7 @@ New here? The [README](../README.md) explains what ipv6ddns does. Each [guide](g
 - [Configuration](configuration.md): the file's structure, its parts, secrets and validation.
 - [Discovery](discovery.md): how hosts are found over IPv6 and IPv4, the hosts' names, the IPv6 networks and their routers, the plugins that read your routers, interfaces, and lifetimes.
 - [Filtering](filtering.md): which addresses of which hosts a name gets.
-- [Names from host names](hostnames.md): a name for every host, from the name the host gives itself, with `{hostname}`, `{n}` and `{mac}`, or from the services it announces, with `{service}` and `{instance}`.
+- [Names from host names](hostnames.md): a name for every host, from the name the host gives itself, with `{hostname}`, `{n}` and `{mac}`, or from the services it announces, with `{service}`, `{instance}` and `{txt:KEY}`.
 - [Sources](sources.md): addresses without a MAC, such as the network's public IPv4.
 - [Alerts](alerts.md): alarms for rogue routers and DHCP servers, spoofed addresses and address conflicts, sent to Apprise or a webhook.
 - [Listeners](listeners.md): the addresses and ports where the resolver, the web server and Home Assistant's device answer, and which clients they answer (`allow`).
