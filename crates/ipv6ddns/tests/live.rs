@@ -631,8 +631,18 @@ tasks:
         "old.lan is not removed within 45 seconds: {}",
         status().await
     );
-    let kept = std::fs::read_to_string(folder.join("published-lan.json")).unwrap();
-    assert!(!kept.contains("old.lan"), "{kept}");
+    // The file is written once the provider has the change, so a moment after the record goes.
+    let forgotten = within(Duration::from_secs(5), async || {
+        !std::fs::read_to_string(folder.join("published-lan.json"))
+            .unwrap_or_default()
+            .contains("old.lan")
+    })
+    .await;
+    assert!(
+        forgotten,
+        "published-lan.json still has old.lan 5 seconds after its record went: {}",
+        std::fs::read_to_string(folder.join("published-lan.json")).unwrap_or_default()
+    );
 
     stop.cancel();
     timeout(Duration::from_secs(15), program)
