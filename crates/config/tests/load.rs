@@ -400,6 +400,128 @@ web:
 }
 
 #[test]
+fn a_name_is_written_with_its_sources_pick_and_ptr() {
+    let config = load(
+        r#"
+zones:
+  lan:
+    provider: resolver
+    zone: lan.example.com
+  all:
+    provider: resolver
+    zone: all.example.com
+    ptr: all
+listeners:
+  lan:
+    listen: [dns://192.168.1.2]
+resolvers:
+  home:
+    listeners: [lan]
+    upstream: [192.168.1.1]
+tasks:
+  lan:
+    hosts:
+      - address:
+          type: [ula]
+    names:
+      lan:
+        - name: "{hostname}"
+          sources: [mdns_reverse, lease, dhcp, mdns_address]
+          pick: first
+        - name: "{hostname}.apps"
+          sources: [mdns_address]
+          ptr: false
+        - name: nas
+          ptr: false
+        - "{hostname}.any"
+      all:
+        - "{hostname}"
+"#,
+        &sources(),
+    )
+    .unwrap_or_else(|problems| panic!("{problems:#?}"));
+    use discovery::NameSource::*;
+    let names = &config.tasks["lan"].names["lan"];
+    assert_eq!(names[0].as_str(), "{hostname}");
+    assert_eq!(names[0].sources(), [MdnsReverse, Lease, Dhcp, MdnsAddress]);
+    assert_eq!(names[0].pick(), config::names::Pick::First);
+    assert!(names[0].ptr());
+    assert_eq!(names[1].sources(), [MdnsAddress]);
+    assert_eq!(names[1].pick(), config::names::Pick::All);
+    assert!(!names[1].ptr());
+    assert!(!names[2].ptr());
+    // Written as a string: every source, every name, and the reverse lookup.
+    assert_eq!(names[3].sources(), discovery::NameSource::ALL);
+    assert_eq!(names[3].pick(), config::names::Pick::All);
+    assert!(names[3].ptr());
+    assert_eq!(config.local_zones["lan"].ptr, config::dns::Ptr::First);
+    assert_eq!(config.local_zones["all"].ptr, config::dns::Ptr::All);
+}
+
+#[test]
+fn what_is_wrong_in_a_name_s_settings_is_said_at_the_name() {
+    let said = problems(
+        r#"
+zones:
+  lan:
+    provider: resolver
+    zone: lan.example.com
+    ptr: some
+listeners:
+  lan:
+    listen: [dns://192.168.1.2]
+resolvers:
+  home:
+    listeners: [lan]
+    upstream: [192.168.1.1]
+tasks:
+  a:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      lan:
+        - name: nas
+          sources: [dhcp]
+  b:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      lan:
+        - name: "{hostname}"
+          pick: best
+  c:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      lan:
+        - name: "{hostname}"
+          sources: [mdns]
+  d:
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      lan:
+        - name: "{hostname}"
+          reverse: false
+"#,
+    );
+    let has = |at: &str, text: &str| {
+        assert!(
+            said.iter().any(|p| p.starts_with(at) && p.contains(text)),
+            "{at} … {text}\nsaid: {said:#?}"
+        );
+    };
+    has("zones.lan", "ptr");
+    has(
+        "tasks.a",
+        "\"nas\" has sources or pick, which choose among a host's names for {hostname}, and it has no {hostname}",
+    );
+    has("tasks.b", "pick: best is not a way to pick: write first");
+    has("tasks.c", "\"mdns\" is not a source of names");
+    has("tasks.d", "reverse");
+}
+
+#[test]
 fn a_plugin_is_read_by_its_type() {
     let text = r#"
 plugins:

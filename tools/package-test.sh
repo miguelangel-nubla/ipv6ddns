@@ -156,7 +156,7 @@ inside='
 		.hosts[] | select(.mac == \$mac)
 		| ([.addresses[] | select(.address == \"fd00:db8::2\") | .seen[]] | any(test(\"^ndp[: ]\")) and any(test(\"^ping[: ]\")))
 			and any(.addresses[]; .address == \"192.0.2.2\")
-			and any(.names[]?; .name == \"pkgpeer\" and any(.said_by[]; test(\"^mdns[: ]\")))
+			and any(.names[]?; .name == \"pkgpeer\" and any(.said_by[]; test(\"^mdns_(reverse|address)[: ]\")))
 			and any(.names[]?; .name == \"pkgdhcp\" and any(.said_by[]; test(\"^dhcp[: ]\")))
 	"
 	discovered=no

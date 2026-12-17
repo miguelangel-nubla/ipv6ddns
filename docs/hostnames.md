@@ -83,6 +83,67 @@ tasks:
 - **The name has the host's addresses**, not the service's port: DNS address records have none. A client must know the port, as it does for a host's own name.
 - **A name comes and goes with its service**: it appears when the host announces the service, and goes when the service does.
 
+## Choosing a host's names
+
+A host often has several names: the one it answers with for its address, the one it sends over DHCP, its lease's at the router, and the names that programs on it announce over mDNS, such as a dashboard's own name or the random names a browser uses to hide local addresses. A name written as `name` with settings chooses which of them fill `{hostname}`:
+
+<!-- part -->
+```yaml
+tasks:
+  lan:
+    hosts:
+      - address:
+          type: [ula]
+    names:
+      home:
+        # The host's own name: from the first source in the list that has one
+        - name: "{hostname}"
+          sources: [mdns_reverse, llmnr_reverse, netbios, lease, dhcp, mdns_address]
+          pick: first
+        # What programs on it announce, under a subdomain of their own, with no reverse lookup
+        - name: "{hostname}.apps"
+          sources: [mdns_address]
+          ptr: false
+```
+
+- **`sources`** lists the [sources](discovery.md#names) whose names may fill `{hostname}`, in order, each once: `mdns_reverse`, `llmnr_reverse`, `netbios`, `lease`, `ddns`, `dhcp`, `lldp`, `ssdp`, `wsd`, `mdns_address` and `dns_reverse`. Without it, every source, in this order.
+- **`pick`** is `all`, every name from the sources listed, or `first`, the names of the first source in the list that has any. Default: `all`. With `first`, a computer whose system answers `macmini` for its address gets `macmini` only, whatever its programs announce, while a sensor that only announces its name still gets that name, from the last source in the list.
+- **`ptr`**: see [the reverse lookup](#the-reverse-lookup).
+- **`sources` and `pick` need `{hostname}`.** A name without it has no host name to choose.
+- **A name written as a string** is the same as `name` alone: every name from every source, and the reverse lookup.
+
+The report shows each host's names with their sources, as `sources` names them, so you can see what a list would take.
+
+## The reverse lookup
+
+A [resolver](resolver.md#reverse-names) answers the reverse lookup of an address with one name: of the names the address has, the first task's in the configuration, then the task's first name in the zone, then the one whose host name's source comes first in the name's `sources`. So the order of the tasks and of their names decides a host's reverse name:
+
+<!-- part -->
+```yaml
+tasks:
+  servers:                    # first: their reverse name is the one written here
+    hosts:
+      - mac: 00:11:22:33:44:55
+    names:
+      home:
+        - nas
+        - name: files         # an alias, never the reverse name
+          ptr: false
+  lan:
+    hosts:
+      - address:
+          type: [ula]
+    names:
+      home:
+        - name: "{hostname}"
+          sources: [mdns_reverse, lease, dhcp, mdns_address]
+          pick: first
+```
+
+- **`ptr: false`** keeps a name out of the reverse lookup of its addresses: for aliases, service names and names made of `{mac}`. It still resolves.
+- **A zone with `ptr: all`** answers with every name instead: see [reverse names](resolver.md#reverse-names).
+- **Other providers** have no reverse lookup from ipv6ddns: `ptr` changes nothing there.
+
 ## How a claimed name is written
 
 A DNS name is made of letters, digits and hyphens, so each name a device claims is written as one such label:

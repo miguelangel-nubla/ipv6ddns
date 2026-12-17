@@ -204,6 +204,21 @@ tasks:
 - **The names are those DNS gets**, the names the host claims [as they are written](hostnames.md#how-a-claimed-name-is-written): `esp-1a2b3c` for a device that says `ESP_1A2B3C`, `anas-iphone` for `Ana's iPhone`. The report shows them.
 - **Any of a host's names will do.** A host has a name from each source that says one: mDNS, its DHCP request, the router's leases.
 - **A name proves nothing.** Any device can claim any name, so for a name that matters, use [`mac`](#mac-and-mac_type).
+- **Only names from some sources** count when `hostname` is written as `pattern` and [`sources`](discovery.md#names), each a source as the report names it:
+
+<!-- part -->
+```yaml
+tasks:
+  esphome:
+    hosts:
+      # An ESP device by the name it sends over DHCP, not one any program announces over mDNS
+      - hostname:
+          pattern: esp-*
+          sources: [dhcp, lease]
+    names:
+      home:
+        - "{hostname}"
+```
 
 ## `service`
 

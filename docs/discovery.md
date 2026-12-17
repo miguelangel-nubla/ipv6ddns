@@ -28,16 +28,19 @@ There are no per-protocol switches: each protocol runs where the system allows i
 
 Discovery collects the names hosts go by, from these sources:
 
-| Source | What it gives |
-|---|---|
-| mDNS | The name a host announces on the link, or the one it answers with when asked for the name of its address. See [services and names](#services-and-names) |
-| LLMNR | A host's answer when asked for the name of its address |
-| NetBIOS | A host's answer when asked for its names over IPv4, as `nmblookup -A` asks |
-| SSDP and WS-Discovery | The name in a device's description document, fetched from that device alone over HTTP. Televisions, printers and routers answer SSDP; Windows machines answer WS-Discovery |
-| DHCP and LLDP | What a host tells a DHCP server, and what a device announces over LLDP. Heard on Linux, and on macOS as root |
-| Reverse DNS | The name of an address, asked of the servers in `discovery.name_servers`. Not asked without them |
-| [Plugins](#plugins) | The DHCP leases of the routers they read |
-| A DHCP server's dynamic DNS | What it sends to a resolver's [dynamic updates](guides/dhcp-server-names.md) |
+| Source | Named in `sources` | What it gives |
+|---|---|---|
+| mDNS | `mdns_reverse` | The name a host answers with when asked for the name of its address: its own name, which only its system's responder gives |
+| mDNS | `mdns_address` | The owner of an address record a host announces on the link. Any program on the host can announce one, such as a dashboard or a browser hiding local addresses, so a host may have several. See [services and names](#services-and-names) |
+| LLMNR | `llmnr_reverse` | A host's answer when asked for the name of its address |
+| NetBIOS | `netbios` | A host's answer when asked for its names over IPv4, as `nmblookup -A` asks |
+| SSDP and WS-Discovery | `ssdp`, `wsd` | The name in a device's description document, fetched from that device alone over HTTP. Televisions, printers and routers answer SSDP; Windows machines answer WS-Discovery |
+| DHCP and LLDP | `dhcp`, `lldp` | What a host tells a DHCP server, and what a device announces over LLDP. Heard on Linux, and on macOS as root |
+| Reverse DNS | `dns_reverse` | The name of an address, asked of the servers in `discovery.name_servers`. Not asked without them |
+| [Plugins](#plugins) | `lease` | The DHCP leases of the routers they read |
+| A DHCP server's dynamic DNS | `ddns` | What it sends to a resolver's [dynamic updates](guides/dhcp-server-names.md) |
+
+A name's [`sources`](hostnames.md#choosing-a-hosts-names) and a [`hostname` filter](filtering.md#hostname) can take names from some of these only. The report shows each name with its sources, as `sources` names them.
 
 ```yaml
 discovery:
@@ -99,8 +102,8 @@ Each host starts with its MAC and the maker of its network card, then its names,
 2c:a5:9c:3b:48:3a Hangzhou Hikvision Digital Technology Co.,Ltd.
     names:
         i91bf20210111aawrf38379209                             1m0s       1h0m
-            mdns on eth0
-            llmnr                                                0s       1h0m
+            mdns_address on eth0
+            llmnr_reverse                                        0s       1h0m
     services:
         HIKVISION I91BF - F38379209
             _cgi._tcp  :80                                     1m0s       1h0m
@@ -115,7 +118,7 @@ Each host starts with its MAC and the maker of its network card, then its names,
 
 - **The two times** on a line are how long ago it was first seen and how long it has left. A line under another shows its times only where they differ from the line above.
 - **The maker** comes from the IEEE's registry of MAC blocks, built into the program. A MAC set by software rather than the maker, such as a phone's private MAC, a container's or a virtual machine's, shows `locally administered`. A MAC from a block the registry doesn't list, or whose holder asked not to be named, shows alone.
-- **Names** each list what said them.
+- **Names** each list what said them, by the [source](#names) a name's `sources` names: `mdns_reverse on eth0`, `lease reported by router`.
 - **Services** are grouped by instance, one line per service: its type, then `:port` when its target is one of the host's names, or `target:port` when it isn't.
 - **Addresses** show their [kinds](filtering.md#address) after the times, as a filter's `type` names them, then how they were found, as `via ndp, router`. The words are the protocol that saw the address (`ndp`, `arp`, `ping`, `mdns`, `dhcp`…), `dhcp` for a lease a plugin reported, `router` for a plugin's neighbor table, `kernel` for this machine's neighbor table, and `own` for this machine's own address. The lines under the address give each record in full.
 - **The network** of an IPv6 address is on a line under it, as `in 2001:db8:1::/64 of router`: see [networks](#networks).
@@ -285,7 +288,7 @@ Discovery mostly listens. What it does send is kept small and spread out, so it 
 | An ARP request for each address of a network | At start, then every `rediscover` | Spread over a tenth of `rediscover`, between one and 100 a second: a /24 takes two minutes with the default 20 |
 | A ping to all hosts | At start, then every `rediscover` | One on each interface, from one of its global addresses, or else a unique local one, or else its link-local one |
 | A check of an address nothing has shown again | Three times, near the end of its lifetime | 100 a second, shared with the questions for addresses heard without their MAC |
-| A question for a host's name | While it has none, by each protocol in turn, then every `rediscover`; and twice before a name expires, unless it is heard again. A protocol a host doesn't answer is asked four times less often each round, down to every six hours, until it answers or its addresses change. A protocol nobody on a link has answered after three rounds asks each host there every six hours | 10 a second, shared with re-requests of device documents |
+| A question for a host's name | While it has none, by each protocol in turn (a name only announced in an mDNS address record doesn't count: the host is still asked the name of its address), then every `rediscover`; and twice before a name expires, unless it is heard again. A protocol a host doesn't answer is asked four times less often each round, down to every six hours, until it answers or its addresses change. A protocol nobody on a link has answered after three rounds asks each host there every six hours | 10 a second, shared with re-requests of device documents |
 | A request for a device's document, for SSDP and WS-Discovery | When a device answers a search and has no name, and twice before the name it gave expires | 4 at once |
 | An mDNS browse for the types of services | At start, then every `rediscover` | One on each interface, over each family; then one for each type of [service](#services) found, once a round, with up to 256 types remembered |
 | A [solicitation](#solicitation) | Every minute when on, and for a new network | One for each MAC in each network: 100 a second, shared with the checks |

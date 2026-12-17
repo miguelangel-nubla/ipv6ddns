@@ -706,11 +706,20 @@ pub fn view_of(
             }
             let addresses = hosts.entry(name).or_default();
             for ip in &wanted.addresses {
-                if !addresses.iter().any(|address| address.ip == *ip) {
-                    addresses.push(Address {
+                let ptr = wanted.ptr.get(ip).copied();
+                match addresses.iter_mut().find(|address| address.ip == *ip) {
+                    // Another spelling of the name has it too: the better rank of the two.
+                    Some(address) => {
+                        address.ptr = match (address.ptr, ptr) {
+                            (Some(a), Some(b)) => Some(a.min(b)),
+                            (a, b) => a.or(b),
+                        };
+                    }
+                    None => addresses.push(Address {
                         ip: *ip,
                         expires: expiry(*ip),
-                    });
+                        ptr,
+                    }),
                 }
             }
         }
@@ -733,6 +742,10 @@ pub fn view_of(
             ttl: u32::try_from(zone.ttl.as_secs()).unwrap_or(60),
             hosts,
             records: zone.records.clone(),
+            reverse: match zone.ptr {
+                config::dns::Ptr::First => resolver::Reverse::First,
+                config::dns::Ptr::All => resolver::Reverse::All,
+            },
         });
     }
     View {

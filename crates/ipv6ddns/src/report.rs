@@ -1406,12 +1406,13 @@ pub(crate) fn origin(origin: &discovery::Origin) -> Line {
     }
 }
 
-/// What reported a host's name, as a detail, in the same way: `mdns on eth0`, `reported by router
-/// from leases`.
+/// What reported a host's name, as a detail, in the same way, by the source a task's `sources`
+/// names: `mdns_reverse on eth0`, `lease reported by router`.
 pub(crate) fn name_origin(origin: &discovery::NameOrigin) -> Line {
+    let source = origin.source().name();
     match origin {
-        discovery::NameOrigin::Protocol { protocol, on } => {
-            let line = Line::quiet(protocol.to_string());
+        discovery::NameOrigin::Protocol { on, .. } => {
+            let line = Line::quiet(source);
             match on {
                 Some(on) => line
                     .part(Role::Quiet, " on ")
@@ -1419,12 +1420,8 @@ pub(crate) fn name_origin(origin: &discovery::NameOrigin) -> Line {
                 None => line,
             }
         }
-        discovery::NameOrigin::Reported { by, from } => {
-            let line = Line::quiet("reported by ").part(Role::Object, &*by.name);
-            match from {
-                Some(from) => line.part(Role::Quiet, format!(" from {}", from.name())),
-                None => line,
-            }
+        discovery::NameOrigin::Reported { by, .. } => {
+            Line::quiet(format!("{source} reported by ")).part(Role::Object, &*by.name)
         }
     }
 }

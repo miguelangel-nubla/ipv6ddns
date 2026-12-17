@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::net::IpAddr;
 
-use discovery::{Address, Announced, Host, Listing, Mac, Origin, Protocol, Way};
+use discovery::{Address, Announced, Host, Listing, Mac, NameSource, Origin, Protocol, Way};
 use serde::Deserialize;
 use serde::de::{self, Deserializer, Visitor};
 use values::Prefix;
@@ -30,9 +30,10 @@ pub struct Filter {
     pub own: Option<bool>,
     /// One of the host's names matches this pattern, or one of these, in any case: `*` matches
     /// any characters and `?` one, such as `esp-*`. A name as DNS has it, such as `esp-1a2b3c`.
-    #[serde(default, deserialize_with = "one_or_many")]
-    #[schemars(schema_with = "crate::schema::one_or_many::<Pattern>")]
-    pub hostname: Vec<Pattern>,
+    /// Written as `pattern` with `sources`, only names from those sources count.
+    #[serde(default)]
+    #[schemars(schema_with = "crate::schema::hostname_filter")]
+    pub hostname: HostnameFilter,
     /// Rules about the address itself.
     #[serde(default)]
     pub address: AddressFilter,
@@ -211,6 +212,92 @@ impl<'de> Deserialize<'de> for ServiceType {
         }
         Ok(Self(kind.to_string()))
     }
+}
+
+/// The `hostname` rule: the patterns one of the host's names must match, and the sources that name
+/// must come from, if they are limited.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HostnameFilter {
+    pub patterns: Vec<Pattern>,
+    /// None for any source.
+    pub sources: Option<Vec<NameSource>>,
+}
+
+impl HostnameFilter {
+    pub fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+    }
+
+    /// Whether one of the host's names, from one of the sources, matches one of the patterns.
+    pub fn matches(&self, host: &Host) -> bool {
+        host.names.values().any(|name| {
+            self.sources.as_ref().is_none_or(|sources| {
+                name.said
+                    .iter()
+                    .any(|said| sources.contains(&said.origin.source()))
+            }) && self
+                .patterns
+                .iter()
+                .any(|pattern| pattern.matches(name.name.as_str()))
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for HostnameFilter {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Written {
+            #[serde(deserialize_with = "one_or_many")]
+            pattern: Vec<Pattern>,
+            sources: Vec<String>,
+        }
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if !value.is_object() {
+            return Ok(Self {
+                patterns: one_or_many(value).map_err(de::Error::custom)?,
+                sources: None,
+            });
+        }
+        let written = Written::deserialize(value).map_err(de::Error::custom)?;
+        Ok(Self {
+            patterns: written.pattern,
+            sources: Some(name_sources(&written.sources).map_err(de::Error::custom)?),
+        })
+    }
+}
+
+/// The sources a list names, each once: an error that says what to write otherwise.
+pub fn name_sources(written: &[String]) -> Result<Vec<NameSource>, String> {
+    let known = || {
+        NameSource::ALL
+            .iter()
+            .map(|source| source.name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    if written.is_empty() {
+        return Err(format!(
+            "sources is empty: write the sources a name may come from, such as [mdns_reverse, lease, dhcp]. They are {}",
+            known()
+        ));
+    }
+    let mut sources = Vec::new();
+    for text in written {
+        let Some(source) = NameSource::parse(text) else {
+            return Err(format!(
+                "{text:?} is not a source of names: write one of {}",
+                known()
+            ));
+        };
+        if sources.contains(&source) {
+            return Err(format!(
+                "{text} is in sources twice: write each source once"
+            ));
+        }
+        sources.push(source);
+    }
+    Ok(sources)
 }
 
 /// A pattern for a name or a text, such as a service's instance name: `*` matches any characters
@@ -713,13 +800,7 @@ impl Filter {
         if let Some(own) = self.own.filter(|own| *own != address.own) {
             return Some(Refusal::Own(own));
         }
-        if !(self.hostname.is_empty()
-            || host.names.keys().any(|name| {
-                self.hostname
-                    .iter()
-                    .any(|pattern| pattern.matches(name.as_str()))
-            }))
-        {
+        if !(self.hostname.is_empty() || self.hostname.matches(host)) {
             return Some(Refusal::Hostname);
         }
         if self

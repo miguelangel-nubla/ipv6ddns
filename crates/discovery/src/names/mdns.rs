@@ -168,6 +168,7 @@ pub fn read(packet: &[u8], from: IpAddr, link: &Link, answers: bool) -> Vec<Even
             origin: NameOrigin::Protocol {
                 protocol: Protocol::Mdns,
                 on: Some(on.clone()),
+                reverse: pointer,
             },
             whose: Whose::Sender {
                 on: on.clone(),
@@ -418,6 +419,55 @@ mod tests {
             [
                 "hint 2001:db8:1::9 mdns:answered",
                 "nas.local is 2001:db8:1::9, says 2001:db8:1::9"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pointer_answers_for_the_address_and_an_address_record_owns_it() {
+        let ip9 = ip("2001:db8:1::9");
+        let packet = response(
+            0,
+            &[
+                (
+                    "macmini.local",
+                    0x8001,
+                    120,
+                    Data::Aaaa(match ip9 {
+                        IpAddr::V6(v6) => v6,
+                        IpAddr::V4(_) => unreachable!(),
+                    }),
+                ),
+                (
+                    "esphome-builder.local",
+                    0x8001,
+                    120,
+                    Data::Aaaa(match ip9 {
+                        IpAddr::V6(v6) => v6,
+                        IpAddr::V4(_) => unreachable!(),
+                    }),
+                ),
+                (
+                    &dns::reverse_name(ip9),
+                    0x8001,
+                    120,
+                    Data::Ptr("macmini.local".into()),
+                ),
+            ],
+        );
+        let sources: Vec<(String, &str)> = read(&packet, ip9, &link(), false)
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Name(claim) => Some((claim.name, claim.origin.source().name())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                ("macmini.local".to_string(), "mdns_address"),
+                ("esphome-builder.local".to_string(), "mdns_address"),
+                ("macmini.local".to_string(), "mdns_reverse"),
             ]
         );
     }
