@@ -2047,6 +2047,10 @@
                   "type": "string"
                 },
                 "default": []
+              },
+              "ptr": {
+                "description": "The reverse lookup of an address that names here have: `first`, one name, the first in\nthe configuration's order; or `all`, every one. Default: `first`.",
+                "$ref": "#/$defs/Ptr"
               }
             },
             "additionalProperties": false,
@@ -3540,12 +3544,31 @@
           },
           "description": "Its own records, beside the tasks' names: relative to the zone, or in full within it,\nas `printer A 192.168.1.20` or `_ipp._tcp SRV 0 0 631 printer`.",
           "default": []
+        },
+        "ptr": {
+          "$ref": "#/$defs/Ptr",
+          "description": "The reverse lookup of an address that names here have: `first`, one name, the first in\nthe configuration's order; or `all`, every one. Default: `first`."
         }
       },
       "required": [
         "zone"
       ],
       "description": "A zone that ipv6ddns's own resolvers answer, from memory: an update takes effect at once,\nand never fails."
+    },
+    "Ptr": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "first",
+          "description": "One name: the first in the configuration's order."
+        },
+        {
+          "type": "string",
+          "const": "all",
+          "description": "Every name."
+        }
+      ],
+      "description": "Which of the names an address has answer its reverse lookup."
     },
     "ListenerSection": {
       "type": "object",
@@ -4358,9 +4381,54 @@
               "items": {
                 "$ref": "#/$defs/Pattern"
               }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "pattern",
+                "sources"
+              ],
+              "properties": {
+                "pattern": {
+                  "description": "A pattern one of the host's names matches, or a list of them.",
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Pattern"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/$defs/Pattern"
+                      }
+                    }
+                  ]
+                },
+                "sources": {
+                  "description": "Only names from these sources count.",
+                  "type": "array",
+                  "items": {
+                    "enum": [
+                      "mdns_reverse",
+                      "llmnr_reverse",
+                      "netbios",
+                      "lease",
+                      "ddns",
+                      "dhcp",
+                      "lldp",
+                      "ssdp",
+                      "wsd",
+                      "mdns_address",
+                      "dns_reverse"
+                    ]
+                  },
+                  "minItems": 1,
+                  "uniqueItems": true
+                }
+              }
             }
           ],
-          "description": "One of the host's names matches this pattern, or one of these, in any case: `*` matches\nany characters and `?` one, such as `esp-*`. A name as DNS has it, such as `esp-1a2b3c`."
+          "description": "One of the host's names matches this pattern, or one of these, in any case: `*` matches\nany characters and `?` one, such as `esp-*`. A name as DNS has it, such as `esp-1a2b3c`.\nWritten as `pattern` with `sources`, only names from those sources count."
         },
         "address": {
           "$ref": "#/$defs/AddressFilter",
@@ -4770,8 +4838,57 @@
       "description": "A filter of services written out, with its instance."
     },
     "NameOfTask": {
-      "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{service}`, `{instance}`, `{txt:KEY}`, `{mac}` and `{n}`.",
-      "type": "string"
+      "anyOf": [
+        {
+          "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{service}`, `{instance}`, `{txt:KEY}`, `{mac}` and `{n}`.",
+          "type": "string"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "name"
+          ],
+          "properties": {
+            "name": {
+              "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{service}`, `{instance}`, `{txt:KEY}`, `{mac}` and `{n}`.",
+              "type": "string"
+            },
+            "sources": {
+              "description": "With `{hostname}`: the sources whose names fill it, in order. Default: every source.",
+              "type": "array",
+              "items": {
+                "enum": [
+                  "mdns_reverse",
+                  "llmnr_reverse",
+                  "netbios",
+                  "lease",
+                  "ddns",
+                  "dhcp",
+                  "lldp",
+                  "ssdp",
+                  "wsd",
+                  "mdns_address",
+                  "dns_reverse"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "pick": {
+              "description": "With `{hostname}`: `all`, every name from the sources, or `first`, the names of the first source that has any. Default: `all`.",
+              "enum": [
+                "all",
+                "first"
+              ]
+            },
+            "ptr": {
+              "description": "Whether the name may answer the reverse lookup of its addresses. Default: `true`.",
+              "type": "boolean"
+            }
+          }
+        }
+      ]
     },
     "WebSection": {
       "type": "object",

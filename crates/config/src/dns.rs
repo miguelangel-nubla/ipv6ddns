@@ -438,6 +438,7 @@ pub struct LocalZone {
     /// The resolvers that answer it.
     pub resolvers: Vec<String>,
     pub records: BTreeMap<Name, Vec<Record>>,
+    pub ptr: Ptr,
 }
 
 /// One value or a list: a key with one value needs no dash.
@@ -929,6 +930,21 @@ pub(crate) struct ZoneSection {
     /// as `printer A 192.168.1.20` or `_ipp._tcp SRV 0 0 631 printer`.
     #[serde(default)]
     records: Vec<String>,
+    /// The reverse lookup of an address that names here have: `first`, one name, the first in
+    /// the configuration's order; or `all`, every one. Default: `first`.
+    #[serde(default)]
+    ptr: Ptr,
+}
+
+/// Which of the names an address has answer its reverse lookup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Ptr {
+    /// One name: the first in the configuration's order.
+    #[default]
+    First,
+    /// Every name.
+    All,
 }
 
 /// A port: digits only, no sign, and not 0.
@@ -1710,6 +1726,7 @@ pub(crate) fn zones(
                 ttl,
                 resolvers: answering,
                 records,
+                ptr: section.ptr,
             },
         );
     }

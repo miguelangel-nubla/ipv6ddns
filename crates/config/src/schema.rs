@@ -12,6 +12,39 @@ use crate::filter::{
 };
 use crate::names::NameSpec;
 
+/// The `hostname` filter: a pattern, a list of them, or `pattern` with `sources`.
+pub(crate) fn hostname_filter(generator: &mut SchemaGenerator) -> Schema {
+    let pattern = generator.subschema_for::<Pattern>();
+    let sources: Vec<&str> = discovery::NameSource::ALL
+        .iter()
+        .map(|source| source.name())
+        .collect();
+    json_schema!({
+        "anyOf": [
+            pattern,
+            { "type": "array", "items": pattern },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["pattern", "sources"],
+                "properties": {
+                    "pattern": {
+                        "description": "A pattern one of the host's names matches, or a list of them.",
+                        "anyOf": [pattern, { "type": "array", "items": pattern }]
+                    },
+                    "sources": {
+                        "description": "Only names from these sources count.",
+                        "type": "array",
+                        "items": { "enum": sources },
+                        "minItems": 1,
+                        "uniqueItems": true
+                    }
+                }
+            }
+        ]
+    })
+}
+
 /// A key that takes one value or a list: a single value needs no dash.
 pub(crate) fn one_or_many<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
     let one = generator.subschema_for::<T>();
@@ -163,9 +196,41 @@ impl JsonSchema for NameSpec {
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        json_schema!({
+        let sources: Vec<&str> = discovery::NameSource::ALL
+            .iter()
+            .map(|source| source.name())
+            .collect();
+        let name = json_schema!({
             "description": "A name in the zone, such as `nas` or `nas.example.com`; `@` for the zone itself; or a template with `{hostname}`, `{service}`, `{instance}`, `{txt:KEY}`, `{mac}` and `{n}`.",
             "type": "string"
+        });
+        json_schema!({
+            "anyOf": [
+                name,
+                {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["name"],
+                    "properties": {
+                        "name": name,
+                        "sources": {
+                            "description": "With `{hostname}`: the sources whose names fill it, in order. Default: every source.",
+                            "type": "array",
+                            "items": { "enum": sources },
+                            "minItems": 1,
+                            "uniqueItems": true
+                        },
+                        "pick": {
+                            "description": "With `{hostname}`: `all`, every name from the sources, or `first`, the names of the first source that has any. Default: `all`.",
+                            "enum": ["all", "first"]
+                        },
+                        "ptr": {
+                            "description": "Whether the name may answer the reverse lookup of its addresses. Default: `true`.",
+                            "type": "boolean"
+                        }
+                    }
+                }
+            ]
         })
     }
 }

@@ -175,10 +175,27 @@ A query with an EDNS version other than 0 gets `BADVERS`, as [RFC 6891](https://
 
 A reverse query asks for the name of the host at an address. `dig -x 192.168.1.20` sends one: a `PTR` query for `20.1.168.192.in-addr.arpa`. For an IPv6 address, the name is under `ip6.arpa`.
 
-The resolver answers with every name it gives that address:
+The names that can answer are those the resolver gives that address:
 
-- **The tasks' names** in its zones that have the address now. When discovery gives a name a new address, the reverse of the old address stops answering and the reverse of the new one starts, at once.
+- **The tasks' names** in its zones that have the address now, except a name written with [`ptr: false`](hostnames.md#the-reverse-lookup). When discovery gives a name a new address, the reverse of the old address stops answering and the reverse of the new one starts, at once.
 - **The names of `A` and `AAAA` records** that give the address, in its zones and in its own `records`.
+
+**One name answers**, as most clients expect: they take the first name of the answer, and a host's reverse name decides its own host name on macOS, the service principal Kerberos asks a ticket for, and what logs show. Of the names the address has, the answer is:
+
+1. a written `A` or `AAAA` record's name;
+2. else the name of the first task in the configuration, then the task's first name in the zone, then the name made from the host name whose source comes first in the name's [`sources`](hostnames.md#choosing-a-hosts-names);
+3. else, between names that tie, the first in alphabetical order.
+
+A zone with `ptr: all` answers with every name it has for the address instead, beside the one of the other zones:
+
+<!-- part -->
+```yaml
+zones:
+  home:
+    provider: resolver
+    zone: lan.example.com
+    ptr: all        # every name; default: first
+```
 
 About the answer:
 

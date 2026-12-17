@@ -236,6 +236,7 @@ A zone that ipv6ddns's own resolvers answer, from memory: an update takes effect
 | `ttl` | duration | The TTL of its records. Default: 1m. |
 | `resolvers` | list of string | The resolvers that answer it, each one of `resolvers`: without it, every one. |
 | `records` | list of string | Its own records, beside the tasks' names: relative to the zone, or in full within it, as `printer A 192.168.1.20` or `_ipp._tcp SRV 0 0 631 printer`. |
+| `ptr` | `first`, `all` | The reverse lookup of an address that names here have: `first`, one name, the first in the configuration's order; or `all`, every one. Default: `first`. |
 
 ## rfc2136
 

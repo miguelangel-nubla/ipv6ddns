@@ -252,6 +252,8 @@ impl Asked {
                     origin: NameOrigin::Protocol {
                         protocol,
                         on: Some(on.clone()),
+                        // LLMNR answers for the address; NetBIOS gives the host's names.
+                        reverse: protocol == Protocol::Llmnr,
                     },
                     whose: Whose::Sender {
                         on: on.clone(),
@@ -357,6 +359,7 @@ impl Asked {
                     origin: NameOrigin::Protocol {
                         protocol: Protocol::Dns,
                         on: None,
+                        reverse: true,
                     },
                     whose: Whose::Address(asked),
                     // Kept for the discovery's lifetime: a server's TTL, such as dnsmasq's zero,
@@ -466,7 +469,7 @@ mod tests {
             hear(&mut asked, from, 2),
             [
                 "hint 2001:db8:1::9 mdns:answered",
-                "nas.local is 2001:db8:1::9, says 2001:db8:1::9 by mdns on eth0"
+                "nas.local is 2001:db8:1::9, says 2001:db8:1::9 by mdns_reverse on eth0"
             ]
         );
         assert!(hear(&mut asked, from, 2).is_empty(), "answered already");
@@ -557,7 +560,7 @@ mod tests {
             hear(&mut asked, "[fe80::9]:5355"),
             [
                 "hint fe80::9 llmnr:answered",
-                "nas is 2001:db8:1::9, says fe80::9 by llmnr on eth0"
+                "nas is 2001:db8:1::9, says fe80::9 by llmnr_reverse on eth0"
             ]
         );
     }
@@ -625,7 +628,7 @@ mod tests {
         );
         assert_eq!(
             told(asked.heard(Socket::Dns, &packet, servers[0], None, &links(), now)),
-            ["nas.lan is 2001:db8:1::9 by dns"],
+            ["nas.lan is 2001:db8:1::9 by dns_reverse"],
             "for the discovery's lifetime, whatever the server's answer says"
         );
 
@@ -638,7 +641,7 @@ mod tests {
         );
         assert_eq!(
             told(asked.heard(Socket::Dns, &packet, servers[0], None, &links(), now)),
-            ["nas.lan is 2001:db8:1::9 by dns"],
+            ["nas.lan is 2001:db8:1::9 by dns_reverse"],
             "no goodbye: the name is kept as any other"
         );
     }
@@ -658,7 +661,7 @@ mod tests {
         );
         assert_eq!(
             told(asked.heard(Socket::Dns, &packet, server, None, &links(), now)),
-            ["nas.lan is 2001:db8:1::9 by dns"]
+            ["nas.lan is 2001:db8:1::9 by dns_reverse"]
         );
     }
 
@@ -683,7 +686,7 @@ mod tests {
             hear(&mut asked, "192.168.1.7:5353"),
             [
                 "hint 192.168.1.7 mdns:heard",
-                "tv.local is 192.168.1.7, says 192.168.1.7 by mdns on eth0"
+                "tv.local is 192.168.1.7, says 192.168.1.7 by mdns_address on eth0"
             ]
         );
         assert!(

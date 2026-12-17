@@ -402,6 +402,7 @@ fn ask_document(
                 origin: NameOrigin::Protocol {
                     protocol: document.protocol,
                     on: Some(document.on.clone()),
+                    reverse: false,
                 },
                 whose: Whose::Sender {
                     on: document.on.clone(),

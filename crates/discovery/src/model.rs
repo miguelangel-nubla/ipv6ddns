@@ -266,20 +266,158 @@ pub enum NameOrigin {
     Protocol {
         protocol: Protocol,
         on: Option<Interface>,
+        /// Whether the name answers for an address (a PTR record of a reverse name), rather than
+        /// owning one (an mDNS address record). Only mDNS says names both ways; LLMNR and reverse
+        /// DNS always answer for an address.
+        reverse: bool,
     },
     /// A report: from a table, such as a router's leases, or from none, such as a DHCP server that
     /// sends ipv6ddns its clients' names.
     Reported { by: Reporter, from: Option<Listing> },
 }
 
+impl NameOrigin {
+    /// The kind of source it is, as a task's `sources` names it.
+    pub fn source(&self) -> NameSource {
+        match self {
+            Self::Protocol {
+                protocol, reverse, ..
+            } => match protocol {
+                Protocol::Mdns if *reverse => NameSource::MdnsReverse,
+                Protocol::Mdns => NameSource::MdnsAddress,
+                Protocol::Llmnr => NameSource::LlmnrReverse,
+                Protocol::Netbios => NameSource::Netbios,
+                Protocol::Dhcp => NameSource::Dhcp,
+                Protocol::Lldp => NameSource::Lldp,
+                Protocol::Ssdp => NameSource::Ssdp,
+                Protocol::Wsd => NameSource::Wsd,
+                Protocol::Dns => NameSource::DnsReverse,
+                // These protocols find addresses, never names.
+                Protocol::Ndp | Protocol::Ping | Protocol::Arp => NameSource::DnsReverse,
+            },
+            Self::Reported { from: None, .. } => NameSource::Ddns,
+            Self::Reported { from: Some(_), .. } => NameSource::Lease,
+        }
+    }
+}
+
+/// The kind of source a host's name comes from, as a task's `sources` and a `hostname` filter
+/// name it: what was said, by which protocol, rather than which interface or plugin said it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum NameSource {
+    /// The host's mDNS answer for its own address: a PTR record of the address's reverse name.
+    MdnsReverse,
+    /// The host's LLMNR answer for its own address.
+    LlmnrReverse,
+    /// The names the host gives over NetBIOS.
+    Netbios,
+    /// A router's DHCP lease for the host, read by a plugin.
+    Lease,
+    /// A DHCP server's dynamic update for the host's address.
+    Ddns,
+    /// The name the host sends in its DHCP requests.
+    Dhcp,
+    /// The name a device announces over LLDP.
+    Lldp,
+    /// The name in the description document a device gives over SSDP.
+    Ssdp,
+    /// The name in the description a Windows machine gives over WS-Discovery.
+    Wsd,
+    /// The owner of an mDNS address record that the host announces for its address. Any program on
+    /// the host can announce one, so a host may have several.
+    MdnsAddress,
+    /// A DNS server's answer for the host's address.
+    DnsReverse,
+}
+
+impl NameSource {
+    /// Every source, in the order `pick: first` tries them when a name lists none: what the host
+    /// says for its own address first, what any program on it announces and what a DNS server says
+    /// last.
+    pub const ALL: [Self; 11] = [
+        Self::MdnsReverse,
+        Self::LlmnrReverse,
+        Self::Netbios,
+        Self::Lease,
+        Self::Ddns,
+        Self::Dhcp,
+        Self::Lldp,
+        Self::Ssdp,
+        Self::Wsd,
+        Self::MdnsAddress,
+        Self::DnsReverse,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::MdnsReverse => "mdns_reverse",
+            Self::LlmnrReverse => "llmnr_reverse",
+            Self::Netbios => "netbios",
+            Self::Lease => "lease",
+            Self::Ddns => "ddns",
+            Self::Dhcp => "dhcp",
+            Self::Lldp => "lldp",
+            Self::Ssdp => "ssdp",
+            Self::Wsd => "wsd",
+            Self::MdnsAddress => "mdns_address",
+            Self::DnsReverse => "dns_reverse",
+        }
+    }
+
+    /// The source a name in the configuration stands for.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|source| source.name() == name)
+    }
+
+    /// An origin of this kind, for a name known only by its source, as `--explain` reads it from
+    /// a running instance's status: no interface, and a plugin named after the source.
+    pub fn origin(self) -> NameOrigin {
+        let protocol = |protocol, reverse| NameOrigin::Protocol {
+            protocol,
+            on: None,
+            reverse,
+        };
+        match self {
+            Self::MdnsReverse => protocol(Protocol::Mdns, true),
+            Self::MdnsAddress => protocol(Protocol::Mdns, false),
+            Self::LlmnrReverse => protocol(Protocol::Llmnr, true),
+            Self::Netbios => protocol(Protocol::Netbios, false),
+            Self::Dhcp => protocol(Protocol::Dhcp, false),
+            Self::Lldp => protocol(Protocol::Lldp, false),
+            Self::Ssdp => protocol(Protocol::Ssdp, false),
+            Self::Wsd => protocol(Protocol::Wsd, false),
+            Self::DnsReverse => protocol(Protocol::Dns, true),
+            Self::Lease => NameOrigin::Reported {
+                by: Reporter::plugin("lease", "lease"),
+                from: Some(Listing::Leases),
+            },
+            Self::Ddns => NameOrigin::Reported {
+                by: Reporter::plugin("ddns", "ddns"),
+                from: None,
+            },
+        }
+    }
+
+    /// Whether the source tells the name of a host's address, as a reverse lookup does: the name
+    /// the host goes by, rather than one of the names something on it announces.
+    pub const fn names_the_address(self) -> bool {
+        !matches!(self, Self::MdnsAddress)
+    }
+}
+
+impl fmt::Display for NameSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// As the log and the report write it: the kind of source, then where: `mdns_reverse on eth0`,
+/// `dns_reverse`, or `reported by router from leases`.
 impl fmt::Display for NameOrigin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Protocol {
-                protocol,
-                on: Some(on),
-            } => write!(f, "{protocol} on {on}"),
-            Self::Protocol { protocol, on: None } => write!(f, "{protocol}"),
+            Self::Protocol { on: Some(on), .. } => write!(f, "{} on {on}", self.source()),
+            Self::Protocol { on: None, .. } => write!(f, "{}", self.source()),
             Self::Reported {
                 by,
                 from: Some(from),

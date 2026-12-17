@@ -968,6 +968,7 @@ fn host(mac: [u8; 6], names: &[&str], ips: &[&str], now: Instant) -> discovery::
                     origin: discovery::NameOrigin::Protocol {
                         protocol: discovery::Protocol::Mdns,
                         on: Some(on.clone()),
+                        reverse: false,
                     },
                     first_seen: first,
                     last_seen: now,
@@ -1101,6 +1102,7 @@ fn the_services_go_under_their_instance_and_a_child_shows_only_times_that_differ
         origin: discovery::NameOrigin::Protocol {
             protocol: discovery::Protocol::Llmnr,
             on: None,
+            reverse: true,
         },
         first_seen: now,
         last_seen: now,
@@ -1121,8 +1123,8 @@ fn the_services_go_under_their_instance_and_a_child_shows_only_times_that_differ
     assert_eq!(lines[1], "    names:");
     assert_eq!(words(2), ["i91bf20210111aawrf01234567", "1m0s", "1h0m"]);
     // The source that matches its name shows no times; the one that doesn't, does.
-    assert_eq!(words(3), ["mdns", "on", "eth0"], "{drawn}");
-    assert_eq!(words(4), ["llmnr", "0s", "1h0m"], "{drawn}");
+    assert_eq!(words(3), ["mdns_address", "on", "eth0"], "{drawn}");
+    assert_eq!(words(4), ["llmnr_reverse", "0s", "1h0m"], "{drawn}");
     assert_eq!(lines[5], "    services:");
     assert_eq!(lines[6], format!("        {camera}"));
     // The types in a column, and the host's own target as just its port.
@@ -1228,6 +1230,7 @@ async fn the_discovery_lists_each_host_with_its_names_and_addresses_and_who_told
             origin: discovery::NameOrigin::Protocol {
                 protocol: discovery::Protocol::Mdns,
                 on: Some(eth0),
+                reverse: false,
             },
             whose: discovery::Whose::Mac(mac),
             lifetime: Some(Duration::from_secs(120)),
@@ -1261,7 +1264,7 @@ async fn the_discovery_lists_each_host_with_its_names_and_addresses_and_who_told
         "{drawn}"
     );
     assert_eq!(words(3), ["laptop", "0s", "1m59s"]);
-    assert_eq!(words(4), ["mdns", "on", "eth0"]);
+    assert_eq!(words(4), ["mdns_address", "on", "eth0"]);
     assert_eq!(lines[5], "        services:", "{drawn}");
     assert_eq!(words(6), ["Laptop"]);
     assert_eq!(words(7), ["_ssh._tcp", ":22", "0s", "59m59s"]);
@@ -1469,6 +1472,7 @@ async fn a_network_says_its_routers_and_an_address_the_network_it_is_in() {
             origin: discovery::NameOrigin::Protocol {
                 protocol: discovery::Protocol::Mdns,
                 on: Some(eth0.clone()),
+                reverse: false,
             },
             whose: discovery::Whose::Mac(router),
             lifetime: None,

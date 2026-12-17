@@ -360,6 +360,7 @@ Tasks:
             let origin = NameOrigin::Protocol {
                 protocol: Protocol::Mdns,
                 on: Some(on.clone()),
+                reverse: false,
             };
             let claim = Claim {
                 name: name.to_string(),

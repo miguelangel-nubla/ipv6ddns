@@ -543,6 +543,7 @@ fn an_address_moves_to_the_mac_that_showed_it_last_on_a_link() {
             origin: NameOrigin::Protocol {
                 protocol: Protocol::Mdns,
                 on: Some(eth(0)),
+                reverse: false,
             },
             whose: Whose::Mac(mac(1)),
             lifetime: None,
@@ -881,6 +882,7 @@ fn mdns(on: u8) -> NameOrigin {
     NameOrigin::Protocol {
         protocol: Protocol::Mdns,
         on: Some(eth(on)),
+        reverse: false,
     }
 }
 
@@ -1310,6 +1312,7 @@ fn a_name_of_an_address_is_of_the_host_that_has_it_alone() {
     let dns = NameOrigin::Protocol {
         protocol: Protocol::Dns,
         on: None,
+        reverse: true,
     };
     t.apply(
         named("nas.lan", dns, Whose::Address(ip("2001:db8::1"))),
@@ -1430,6 +1433,7 @@ fn a_name_said_of_an_address_is_its_only_hosts() {
     let dns = NameOrigin::Protocol {
         protocol: Protocol::Dns,
         on: None,
+        reverse: true,
     };
     t.apply(
         named("nas.lan", dns.clone(), Whose::Address(ip("2001:db8::1"))),

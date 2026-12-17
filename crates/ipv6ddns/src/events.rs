@@ -502,6 +502,7 @@ mod tests {
         let mdns = discovery::NameOrigin::Protocol {
             protocol: discovery::Protocol::Mdns,
             on: Some(discovery::Interface::new("eth0")),
+            reverse: false,
         };
         let dhcp = discovery::NameOrigin::Reported {
             by: discovery::Reporter {
@@ -522,7 +523,7 @@ mod tests {
             told,
             [
                 "host 00:11:22:33:44:55 no longer named nas.local",
-                "host 00:11:22:33:44:55 named printer.local: reported by dhcp"
+                "host 00:11:22:33:44:55 named printer.local: ddns reported by dhcp"
             ]
         );
     }

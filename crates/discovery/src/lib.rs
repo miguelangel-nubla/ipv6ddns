@@ -33,9 +33,9 @@ pub use hostname::HostName;
 pub use mac::{Mac, ParseMacError};
 pub use model::{
     Address, Advertised, Advertisement, Announced, Claim, Config, Effects, Event, Hint, Holder,
-    Host, Interface, Listed, Listing, Name, NameOrigin, Network, Notice, Offer, Origin, PROBES,
-    Prefix, Protocol, Record, Reporter, Request, Said, Scope, Service, Sighting, Snapshot, Teller,
-    Told, Way, Whose,
+    Host, Interface, Listed, Listing, Name, NameOrigin, NameSource, Network, Notice, Offer, Origin,
+    PROBES, Prefix, Protocol, Record, Reporter, Request, Said, Scope, Service, Sighting, Snapshot,
+    Teller, Told, Way, Whose,
 };
 pub use run::{Hosts, Reports, start};
 pub use table::Table;

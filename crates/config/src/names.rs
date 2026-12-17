@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use discovery::{Announced, HostName, Mac};
+use discovery::{Announced, Host, HostName, Mac, NameSource};
 use serde::{Deserialize, Deserializer};
 use values::{Fqdn, ParseFqdnError};
 
@@ -16,10 +16,30 @@ use values::{Fqdn, ParseFqdnError};
 ///   `{instance}` the type and instance name of each service it offers, `{txt:KEY}` the value
 ///   of a key of that service's TXT record, and `{n}` the host's number among those that make
 ///   the same name, from 1.
+///
+/// Written as `name` with settings, a template with `{hostname}` can choose which of a host's
+/// names fill it (`sources` and `pick`), and any name can stay out of the reverse lookups of its
+/// addresses (`ptr`).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NameSpec {
     text: String,
     parts: Vec<Part>,
+    /// The sources whose names fill `{hostname}`, in order; none written for every source, in
+    /// [`NameSource::ALL`]'s order.
+    sources: Option<Vec<NameSource>>,
+    pick: Pick,
+    /// Whether the name may answer the reverse lookup of its addresses.
+    ptr: bool,
+}
+
+/// Which of the host's names from the sources fill `{hostname}`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Pick {
+    /// Every name from every source listed.
+    #[default]
+    All,
+    /// The names from the first source listed that has any.
+    First,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -111,6 +131,9 @@ impl NameSpec {
         let spec = Self {
             text: text.to_string(),
             parts,
+            sources: None,
+            pick: Pick::All,
+            ptr: true,
         };
         if spec.parts.contains(&Part::Number) && !spec.uses_hostname() && !spec.uses_service() {
             return Err(NameSpecError(format!(
@@ -135,6 +158,47 @@ impl NameSpec {
     /// The name as written.
     pub fn as_str(&self) -> &str {
         &self.text
+    }
+
+    /// Whether the name may answer the reverse lookup of its addresses.
+    pub fn ptr(&self) -> bool {
+        self.ptr
+    }
+
+    /// The sources whose names fill `{hostname}`, in the order written.
+    pub fn sources(&self) -> &[NameSource] {
+        self.sources.as_deref().unwrap_or(&NameSource::ALL)
+    }
+
+    pub fn pick(&self) -> Pick {
+        self.pick
+    }
+
+    /// The host's names that fill `{hostname}`, each with the position in [`Self::sources`] of
+    /// its first source that said it: the lower, the better the name for the reverse lookup.
+    pub fn hostnames<'a>(&self, host: &'a Host) -> Vec<(&'a HostName, usize)> {
+        let sources = self.sources();
+        let mut names: Vec<(&HostName, usize)> = host
+            .names
+            .iter()
+            .filter_map(|(name, said)| {
+                let rank = said
+                    .said
+                    .iter()
+                    .filter_map(|said| {
+                        let source = said.origin.source();
+                        sources.iter().position(|listed| *listed == source)
+                    })
+                    .min()?;
+                Some((name, rank))
+            })
+            .collect();
+        if self.pick == Pick::First
+            && let Some(best) = names.iter().map(|(_, rank)| *rank).min()
+        {
+            names.retain(|(_, rank)| *rank == best);
+        }
+        names
     }
 
     /// Whether it makes a name per host, rather than one name.
@@ -244,8 +308,50 @@ pub fn in_zone(text: &str, zone: &Fqdn) -> Result<Fqdn, String> {
 
 impl<'de> Deserialize<'de> for NameSpec {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let text = String::deserialize(deserializer)?;
-        Self::parse(&text).map_err(serde::de::Error::custom)
+        use serde::de::Error;
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Written {
+            name: String,
+            #[serde(default)]
+            sources: Option<Vec<String>>,
+            #[serde(default)]
+            pick: Option<String>,
+            #[serde(default)]
+            ptr: Option<bool>,
+        }
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let serde_json::Value::String(text) = &value {
+            return Self::parse(text).map_err(Error::custom);
+        }
+        if !value.is_object() {
+            return Err(Error::custom(
+                "not a name: write a name such as nas or \"{hostname}\", or name: with its settings sources, pick and ptr",
+            ));
+        }
+        let written = Written::deserialize(value).map_err(Error::custom)?;
+        let mut spec = Self::parse(&written.name).map_err(Error::custom)?;
+        let text = &written.name;
+        if (written.sources.is_some() || written.pick.is_some()) && !spec.uses_hostname() {
+            return Err(Error::custom(format!(
+                "{text:?} has sources or pick, which choose among a host's names for {{hostname}}, and it has no {{hostname}}: leave them out, or write {{hostname}} in the name"
+            )));
+        }
+        if let Some(sources) = &written.sources {
+            spec.sources = Some(crate::filter::name_sources(sources).map_err(Error::custom)?);
+        }
+        spec.pick = match written.pick.as_deref() {
+            None | Some("all") => Pick::All,
+            Some("first") => Pick::First,
+            Some(other) => {
+                return Err(Error::custom(format!(
+                    "pick: {other} is not a way to pick: write first, for the names of the first source that has any, or all, for every name"
+                )));
+            }
+        };
+        spec.ptr = written.ptr.unwrap_or(true);
+        Ok(spec)
     }
 }
 
