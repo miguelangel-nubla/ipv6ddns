@@ -115,6 +115,11 @@ enum FileNameOrigin {
         protocol: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<String>,
+        /// For mDNS only, whether the name answered for an address. A file written before it was
+        /// kept has none: an mDNS name read from one is left out, so it can't stand for the wrong
+        /// source until it expires. The host says it again.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reverse: Option<bool>,
     },
     Reported {
         by: String,
@@ -194,9 +199,14 @@ impl FileOrigin {
 impl FileNameOrigin {
     fn of(origin: &NameOrigin) -> Self {
         match origin {
-            NameOrigin::Protocol { protocol, on } => Self::Protocol {
+            NameOrigin::Protocol {
+                protocol,
+                on,
+                reverse,
+            } => Self::Protocol {
                 protocol: protocol.name().into(),
                 on: on.as_ref().map(|on| on.name().into()),
+                reverse: (*protocol == Protocol::Mdns).then_some(*reverse),
             },
             NameOrigin::Reported { by, from } => Self::Reported {
                 by: by.name.to_string(),
@@ -208,10 +218,23 @@ impl FileNameOrigin {
 
     fn origin(&self) -> Option<NameOrigin> {
         Some(match self {
-            Self::Protocol { protocol: p, on } => NameOrigin::Protocol {
-                protocol: protocol(p)?,
-                on: on.as_deref().map(Interface::new),
-            },
+            Self::Protocol {
+                protocol: p,
+                on,
+                reverse,
+            } => {
+                let protocol = protocol(p)?;
+                let reverse = match protocol {
+                    Protocol::Mdns => (*reverse)?,
+                    Protocol::Llmnr | Protocol::Dns => true,
+                    _ => false,
+                };
+                NameOrigin::Protocol {
+                    protocol,
+                    on: on.as_deref().map(Interface::new),
+                    reverse,
+                }
+            }
             Self::Reported { by, kind, from } => NameOrigin::Reported {
                 by: Reporter::plugin(by, kind),
                 from: match from {
@@ -515,6 +538,7 @@ mod tests {
                 origin: NameOrigin::Protocol {
                     protocol: Protocol::Mdns,
                     on: Some(Interface::new("eth0")),
+                    reverse: false,
                 },
                 whose: Whose::Mac(mac(last)),
                 lifetime: None,
@@ -583,6 +607,50 @@ mod tests {
         // What was left of its hour: fifty minutes.
         let address = &host.addresses[&"192.168.1.2".parse::<IpAddr>().unwrap()];
         assert_eq!(address.expires, Some(now + HOUR));
+    }
+
+    #[test]
+    fn a_name_keeps_whether_it_answered_for_an_address() {
+        let now = Instant::now();
+        let mut before = Table::new(Config::default());
+        seen(&mut before, 2, "192.168.1.2", ndp(), now);
+        named(&mut before, 2, "esphome-builder", now);
+        before.apply(
+            Event::Name(Claim {
+                name: "macmini".into(),
+                origin: NameOrigin::Protocol {
+                    protocol: Protocol::Mdns,
+                    on: Some(Interface::new("eth0")),
+                    reverse: true,
+                },
+                whose: Whose::Mac(mac(2)),
+                lifetime: None,
+            }),
+            now,
+        );
+        let text = before.memory().to_text(now, 1_800_000_000_000);
+        assert_eq!(text.matches("\"reverse\":true").count(), 1, "{text}");
+        assert_eq!(text.matches("\"reverse\":false").count(), 1, "{text}");
+        let memory = again(&before, now, Duration::from_secs(60));
+        let mut after = Table::new(Config::default());
+        Restore::start(memory, &mut after, now + Duration::from_secs(60));
+        let snapshot = after.snapshot();
+        let sources: Vec<(&str, &str)> = snapshot.hosts[&mac(2)]
+            .names
+            .values()
+            .flat_map(|name| {
+                name.said
+                    .iter()
+                    .map(|said| (name.name.as_str(), said.origin.source().name()))
+            })
+            .collect();
+        assert_eq!(
+            sources,
+            [
+                ("esphome-builder", "mdns_address"),
+                ("macmini", "mdns_reverse")
+            ]
+        );
     }
 
     #[test]
@@ -709,6 +777,29 @@ mod tests {
             now,
         );
         assert!(again(&before, now, Duration::ZERO).addresses.is_empty());
+    }
+
+    #[test]
+    fn an_mdns_name_from_a_file_that_doesnt_say_how_it_was_said_is_left_out() {
+        // Written before mDNS names kept whether they answered for an address: which source the
+        // name stands for is unknown, so it isn't taken. A name of another protocol is.
+        let now = Instant::now();
+        let (memory, passed) = Memory::from_text(
+            r#"{"version":1,"written":1000,"names":[
+                {"mac":"00:11:22:33:44:02","name":"macmini","origin":{"type":"protocol","protocol":"mdns","on":"eth0"},"expires":3600000},
+                {"mac":"00:11:22:33:44:02","name":"macmini","origin":{"type":"protocol","protocol":"llmnr","on":"eth0"},"expires":3600000}
+            ]}"#,
+            now,
+            1000,
+        )
+        .unwrap();
+        assert_eq!(passed, 1);
+        let sources: Vec<&str> = memory
+            .names
+            .iter()
+            .map(|named| named.origin.source().name())
+            .collect();
+        assert_eq!(sources, ["llmnr_reverse"]);
     }
 
     #[test]

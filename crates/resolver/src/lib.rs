@@ -35,6 +35,25 @@ pub fn soa_of(origin: &Name) -> Record {
 pub struct Address {
     pub ip: IpAddr,
     pub expires: Option<Instant>,
+    /// Where the name stands for the reverse lookup of the address, lowest first; none when it
+    /// doesn't answer it.
+    pub ptr: Option<Rank>,
+}
+
+/// Where a task's name stands for the reverse lookup of an address, lowest first: its task's
+/// position, its own among the task's names, then that of the source of the host name it was made
+/// from.
+pub type Rank = (usize, usize, usize);
+
+/// Which of the names an address has answer its reverse lookup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reverse {
+    /// One name: of the zones that answer this way, and the resolver's own records, the written
+    /// records' first, then the tasks' name of lowest rank, then the first in alphabetical order.
+    #[default]
+    First,
+    /// Every name the zone has for the address.
+    All,
 }
 
 /// A zone the resolver answers.
@@ -48,6 +67,7 @@ pub struct Zone {
     pub hosts: BTreeMap<Name, Vec<Address>>,
     /// The written records, by their name in lower case.
     pub records: BTreeMap<Name, Vec<Record>>,
+    pub reverse: Reverse,
 }
 
 /// What to do with the reverse name of a private address that has no name here.

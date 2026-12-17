@@ -136,6 +136,7 @@ fn hosts() -> Snapshot {
                 origin: NameOrigin::Protocol {
                     protocol: Protocol::Mdns,
                     on: Some(Interface::new("eth0")),
+                    reverse: false,
                 },
                 whose: Whose::Mac(mac(whose)),
                 lifetime: None,
@@ -514,6 +515,36 @@ fn a_host_is_told_by_its_names() {
     assert_eq!(taken("hostname:\n  - nas\n  - '*iphone'"), phone);
     assert!(taken("hostname: esp").is_empty());
     assert!(taken(&format!("hostname: esp-*\nmac: {PHONE}")).is_empty());
+    // Only names from the sources listed count: both names were announced in mDNS address
+    // records.
+    assert_eq!(
+        taken("hostname:\n  pattern: esp-*\n  sources: [mdns_address]"),
+        nas
+    );
+    assert_eq!(
+        taken("hostname:\n  pattern: [nas, '*iphone']\n  sources: [mdns_address, dhcp]"),
+        phone
+    );
+    assert!(taken("hostname:\n  pattern: esp-*\n  sources: [mdns_reverse, dhcp]").is_empty());
+}
+
+#[test]
+fn a_hostname_filter_names_its_sources_each_once() {
+    let wrong = |yaml: &str| {
+        serde_json::from_value::<Filter>(config::yaml::tree(yaml).unwrap())
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(
+        wrong("hostname:\n  pattern: esp-*\n  sources: [mdns]")
+            .contains("\"mdns\" is not a source of names: write one of mdns_reverse, llmnr_reverse, netbios, lease, ddns, dhcp, lldp, ssdp, wsd, mdns_address, dns_reverse")
+    );
+    assert!(
+        wrong("hostname:\n  pattern: esp-*\n  sources: [dhcp, dhcp]")
+            .contains("dhcp is in sources twice")
+    );
+    assert!(wrong("hostname:\n  pattern: esp-*\n  sources: []").contains("sources is empty"));
+    assert!(wrong("hostname:\n  pattern: esp-*").contains("sources"));
 }
 
 #[test]

@@ -63,6 +63,7 @@ pub fn dhcp4(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
             origin: NameOrigin::Protocol {
                 protocol: Protocol::Dhcp,
                 on: Some(on),
+                reverse: false,
             },
             whose: Whose::Mac(client.mac),
             lifetime: None,
@@ -98,6 +99,7 @@ pub fn dhcp6(packet: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
             origin: NameOrigin::Protocol {
                 protocol: Protocol::Dhcp,
                 on: Some(on.clone()),
+                reverse: false,
             },
             whose: Whose::Sender {
                 on,
@@ -151,6 +153,7 @@ pub fn lldp(frame: &[u8], frame_from: Mac, link: &Link) -> Vec<Event> {
                 origin: NameOrigin::Protocol {
                     protocol: Protocol::Lldp,
                     on: Some(on.clone()),
+                    reverse: false,
                 },
                 whose: Whose::Mac(mac),
                 lifetime: None,

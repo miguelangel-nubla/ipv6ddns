@@ -96,7 +96,7 @@ The machine is then on the VLAN, and the VLAN's devices can reach it there. Keep
 
 ## Check that it works
 
-Open the web report. Its `Plugins` section shows the plugin, as `router (linux): 42 neighbors, 17 leases; read 12 times`, or why its reading failed. Under discovery, a host on the VLAN shows its addresses `reported by router from neighbors`, with the router's interface, and its name `reported by router from leases`.
+Open the web report. Its `Plugins` section shows the plugin, as `router (linux): 42 neighbors, 17 leases; read 12 times`, or why its reading failed. Under discovery, a host on the VLAN shows its addresses `reported by router from neighbors`, with the router's interface, and its name `lease reported by router`.
 
 Then ask the resolver for a device on the VLAN:
 

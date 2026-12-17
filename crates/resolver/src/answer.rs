@@ -10,7 +10,19 @@ use hickory_proto::rr::rdata::opt::EdnsCode;
 use hickory_proto::rr::rdata::{A, AAAA, NS, PTR, SOA};
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 
-use crate::{BlockedAnswer, PrivateReverse, View, Zone, reverse};
+use crate::{BlockedAnswer, PrivateReverse, Reverse, View, Zone, reverse};
+
+/// An address that has a name here, for its reverse lookup.
+struct Named {
+    ip: IpAddr,
+    name: Name,
+    ttl: u32,
+    /// Where the name stands for the reverse lookup, lowest first: a written record's before any
+    /// task's name. None when it answers no reverse lookup.
+    rank: Option<(u8, usize, usize, usize)>,
+    /// Whether its zone answers the lookup with one name only.
+    first: bool,
+}
 
 /// The UDP size the resolver advertises, and the most it sends: a size that crosses any path
 /// without being fragmented.
@@ -365,26 +377,34 @@ impl View {
         })
     }
 
-    /// Every address that has a name here, with the name and its TTL; a wildcard is not a host. It
-    /// walks every name of the view, which costs no more than the network's names.
-    fn named(&self, now: Instant) -> Vec<(IpAddr, Name, u32)> {
+    /// Every address that has a name here, with the name, its TTL, and where it stands for the
+    /// address's reverse lookup; a wildcard is not a host. It walks every name of the view, which
+    /// costs no more than the network's names.
+    fn named(&self, now: Instant) -> Vec<Named> {
         let mut named = Vec::new();
+        // A written address record stands before any task's name.
         let of_records = |records: &BTreeMap<Name, Vec<Record>>,
                           keep: &dyn Fn(&Name) -> bool,
-                          named: &mut Vec<(IpAddr, Name, u32)>| {
+                          first: bool,
+                          named: &mut Vec<Named>| {
             for record in records
                 .iter()
                 .filter(|(name, _)| keep(name))
                 .flat_map(|(_, records)| records)
                 .filter(|record| !record.name.is_wildcard())
             {
-                match &record.data {
-                    RData::A(a) => named.push((IpAddr::V4(a.0), record.name.clone(), record.ttl)),
-                    RData::AAAA(aaaa) => {
-                        named.push((IpAddr::V6(aaaa.0), record.name.clone(), record.ttl))
-                    }
-                    _ => {}
-                }
+                let ip = match &record.data {
+                    RData::A(a) => IpAddr::V4(a.0),
+                    RData::AAAA(aaaa) => IpAddr::V6(aaaa.0),
+                    _ => continue,
+                };
+                named.push(Named {
+                    ip,
+                    name: record.name.clone(),
+                    ttl: record.ttl,
+                    rank: Some((0, 0, 0, 0)),
+                    first,
+                });
             }
         };
         for zone in &self.zones {
@@ -395,17 +415,26 @@ impl View {
                         .zone_of(name)
                         .is_some_and(|deepest| deepest.origin == zone.origin)
             };
+            let first = zone.reverse == Reverse::First;
             for (name, addresses) in zone.hosts.iter().filter(|(name, _)| ours(name)) {
                 for address_of in addresses {
                     if let Some(ttl) = left(address_of.expires, now, zone.ttl) {
-                        named.push((address_of.ip, name.clone(), ttl));
+                        named.push(Named {
+                            ip: address_of.ip,
+                            name: name.clone(),
+                            ttl,
+                            rank: address_of
+                                .ptr
+                                .map(|(task, spec, source)| (1, task, spec, source)),
+                            first,
+                        });
                     }
                 }
             }
-            of_records(&zone.records, &ours, &mut named);
+            of_records(&zone.records, &ours, first, &mut named);
         }
         // The resolver's own records belong to no zone.
-        of_records(&self.own, &|_| true, &mut named);
+        of_records(&self.own, &|_| true, true, &mut named);
         named
     }
 
@@ -424,12 +453,26 @@ impl View {
         if address.is_none() && private.is_none() {
             return None;
         }
-        let named = self.named(now);
+        // A name written with `ptr: false` answers no reverse lookup: as if it didn't have the
+        // address.
+        let named: Vec<Named> = self
+            .named(now)
+            .into_iter()
+            .filter(|named| named.rank.is_some())
+            .collect();
         if let Some(ip) = address {
-            let of_ip = || named.iter().filter(|(of, _, _)| *of == ip);
+            let of_ip = named.iter().filter(|named| named.ip == ip);
+            // A zone that answers with every name gives all of them; the others, and the
+            // resolver's own records, give one between them: the one of lowest rank, then the
+            // first in alphabetical order.
+            let best = of_ip
+                .clone()
+                .filter(|named| named.first)
+                .min_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.name.cmp(&b.name)));
+            let chosen: Vec<&Named> = of_ip.filter(|named| !named.first).chain(best).collect();
             // One TTL for the set: the shortest.
-            if let Some(ttl) = of_ip().map(|(_, _, ttl)| *ttl).min() {
-                let names: BTreeSet<&Name> = of_ip().map(|(_, name, _)| name).collect();
+            if let Some(ttl) = chosen.iter().map(|named| named.ttl).min() {
+                let names: BTreeSet<&Name> = chosen.iter().map(|named| &named.name).collect();
                 let mut reply = base(query, ResponseCode::NoError);
                 reply.metadata.authoritative = true;
                 if matches!(kind, RecordType::PTR | RecordType::ANY) {
@@ -506,7 +549,7 @@ impl View {
         );
         if !named
             .iter()
-            .any(|(ip, _, _)| lower.zone_of(&reverse::name_of(*ip)))
+            .any(|named| lower.zone_of(&reverse::name_of(named.ip)))
             && !written.any(|name| lower.zone_of(name))
         {
             reply.metadata.response_code = ResponseCode::NXDomain;
@@ -658,6 +701,7 @@ mod tests {
                 .map(|(ip, seconds)| Address {
                     ip: ip.parse().unwrap(),
                     expires: seconds.map(|seconds| now + Duration::from_secs(seconds)),
+                    ptr: Some((0, 0, 0)),
                 })
                 .collect()
         };
@@ -701,6 +745,7 @@ mod tests {
                     ttl: 60,
                     hosts,
                     records,
+                    reverse: Reverse::All,
                 },
                 Zone {
                     origin: name("lab.lan.example.com."),
@@ -712,6 +757,7 @@ mod tests {
                         60,
                     )
                     .unwrap(),
+                    reverse: Reverse::All,
                 },
             ],
             own: parse_records(
@@ -963,6 +1009,90 @@ mod tests {
         assert_eq!(
             told(Step::Reply(pending.complete(Some(&upstream), false))),
             "Forwarded NXDomain [] []"
+        );
+    }
+
+    /// A view of one zone that answers reverse lookups as `reverse` says, with these names, each
+    /// with an address and its rank, or none for a name that answers no reverse lookup.
+    fn ranked_view(
+        reverse: Reverse,
+        names: &[(&str, &str, Option<crate::Rank>)],
+        records: &[&str],
+    ) -> View {
+        let origin = name("lan.example.com.");
+        let mut hosts: BTreeMap<Name, Vec<Address>> = BTreeMap::new();
+        for (host, ip, ptr) in names {
+            hosts.entry(name(host)).or_default().push(Address {
+                ip: ip.parse().unwrap(),
+                expires: None,
+                ptr: *ptr,
+            });
+        }
+        let lines: Vec<String> = records.iter().map(ToString::to_string).collect();
+        View {
+            zones: vec![Zone {
+                origin: origin.clone(),
+                ttl: 60,
+                hosts,
+                records: parse_records(&lines, Some(&origin), 60).unwrap(),
+                reverse,
+            }],
+            ..View::default()
+        }
+    }
+
+    fn reverse_of(view: &View, ip: &str) -> String {
+        let now = Instant::now();
+        let asked = reverse::name_of(ip.parse().unwrap()).to_ascii();
+        told(view.answer(&query(&asked, RecordType::PTR), true, now))
+    }
+
+    #[test]
+    fn the_reverse_of_an_address_is_its_first_name_in_a_zone_that_answers_with_one() {
+        let names = [
+            (
+                "esphome-builder.lan.example.com.",
+                "192.168.1.5",
+                Some((1, 0, 9)),
+            ),
+            ("macmini.lan.example.com.", "192.168.1.5", Some((1, 0, 0))),
+            ("mac.lan.example.com.", "192.168.1.5", Some((1, 0, 3))),
+            ("ssh.lan.example.com.", "192.168.1.5", None),
+            ("only-forward.lan.example.com.", "192.168.1.6", None),
+            ("a.lan.example.com.", "192.168.1.7", Some((0, 0, 0))),
+            ("b.lan.example.com.", "192.168.1.7", Some((0, 0, 0))),
+        ];
+        let first = ranked_view(Reverse::First, &names, &["printer A 192.168.1.7"]);
+        assert_eq!(
+            reverse_of(&first, "192.168.1.5"),
+            "Local aa NoError [5.1.168.192.in-addr.arpa. 60 PTR macmini.lan.example.com.] []",
+            "the name of lowest rank"
+        );
+        assert_eq!(
+            reverse_of(&first, "192.168.1.6"),
+            "NoData aa NXDomain [] [SOA 168.192.in-addr.arpa.]",
+            "a name written with ptr: false is no address's name"
+        );
+        assert_eq!(
+            reverse_of(&first, "192.168.1.7"),
+            "Local aa NoError [7.1.168.192.in-addr.arpa. 60 PTR printer.lan.example.com.] []",
+            "a written address record before any task's name"
+        );
+        let all = ranked_view(Reverse::All, &names, &[]);
+        assert_eq!(
+            reverse_of(&all, "192.168.1.5"),
+            "Local aa NoError [5.1.168.192.in-addr.arpa. 60 PTR esphome-builder.lan.example.com., 5.1.168.192.in-addr.arpa. 60 PTR mac.lan.example.com., 5.1.168.192.in-addr.arpa. 60 PTR macmini.lan.example.com.] []",
+            "every name but the one written with ptr: false"
+        );
+        assert_eq!(
+            reverse_of(&first, "192.168.1.7").matches(" PTR ").count(),
+            1,
+        );
+        let tied = ranked_view(Reverse::First, &names[5..], &[]);
+        assert_eq!(
+            reverse_of(&tied, "192.168.1.7"),
+            "Local aa NoError [7.1.168.192.in-addr.arpa. 60 PTR a.lan.example.com.] []",
+            "of two of the same rank, the first in alphabetical order"
         );
     }
 
@@ -1306,6 +1436,7 @@ mod tests {
         let address = |ip: &str, seconds: Option<u64>| crate::Address {
             ip: ip.parse().unwrap(),
             expires: seconds.map(|seconds| now + Duration::from_secs(seconds)),
+            ptr: Some((0, 0, 0)),
         };
         let hosts = &mut view.zones[0].hosts;
         hosts.insert(
@@ -1352,6 +1483,7 @@ mod tests {
                 60,
             )
             .unwrap(),
+            reverse: Reverse::All,
         });
         view
     }

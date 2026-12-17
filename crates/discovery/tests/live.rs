@@ -841,7 +841,11 @@ fn dns_name(name: &str) -> Vec<u8> {
 }
 
 /// Answers every PTR question the socket receives with `name`, like a responder.
-fn answer_with(socket: tokio::net::UdpSocket, name: &'static str) -> tokio::task::JoinHandle<()> {
+fn answer_with(
+    socket: impl Into<Arc<tokio::net::UdpSocket>>,
+    name: &'static str,
+) -> tokio::task::JoinHandle<()> {
+    let socket = socket.into();
     tokio::spawn(async move {
         let mut buffer = [0u8; 1500];
         loop {
@@ -898,7 +902,7 @@ async fn it_asks_a_host_its_name_over_mdns() {
     let responder = answer_with(peer_socket(&lan, 5353, None), "nas.local");
     let stop = CancellationToken::new();
     let mut discovery = Discovery::start(quick(&lan), stop.clone()).unwrap();
-    let wanted = format!("nas by mdns on {}", lan.ours);
+    let wanted = format!("nas by mdns_reverse on {}", lan.ours);
     until(
         &mut discovery.hosts,
         SOON,
@@ -912,12 +916,63 @@ async fn it_asks_a_host_its_name_over_mdns() {
 }
 
 #[tokio::test]
+async fn it_asks_a_host_named_only_by_an_announced_address_record_its_own_name() {
+    // A program on the host, such as a dashboard, announces a name of its own for the host's
+    // address: the host is still asked the name of its address, which its responder answers.
+    let lan = Lan::new();
+    // One socket on the mDNS port: it announces, and later answers.
+    let socket = Arc::new(peer_socket(&lan, 5353, None));
+    let announcer = Arc::clone(&socket);
+    let IpAddr::V6(address) = lan.address(2) else {
+        unreachable!()
+    };
+    let mut packet = vec![0, 0, 0x84, 0, 0, 0, 0, 1, 0, 0, 0, 0];
+    packet.extend_from_slice(&dns_name("esphome-builder.local"));
+    packet.extend_from_slice(&[0, 28, 0x80, 1, 0, 0, 0, 120, 0, 16]);
+    packet.extend_from_slice(&address.octets());
+    let index = {
+        let theirs = lan.theirs.clone();
+        as_the_peer(&lan, move || {
+            nix::net::if_::if_nametoindex(theirs.as_str()).unwrap()
+        })
+    };
+    let group = std::net::SocketAddrV6::new("ff02::fb".parse().unwrap(), 5353, 0, index);
+    let announcements = tokio::spawn(async move {
+        loop {
+            announcer.send_to(&packet, group).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    });
+    let stop = CancellationToken::new();
+    let mut discovery = Discovery::start(quick(&lan), stop.clone()).unwrap();
+    let announced = format!("esphome-builder by mdns_address on {}", lan.ours);
+    until(&mut discovery.hosts, SOON, "the announced name", |s| {
+        names_of(s, lan.their_mac()).contains(&announced)
+    })
+    .await;
+    // Only now does the host's responder answer.
+    let responder = answer_with(socket, "macmini.local");
+    let wanted = format!("macmini by mdns_reverse on {}", lan.ours);
+    until(
+        &mut discovery.hosts,
+        SOON,
+        "the name the host answers with for its address",
+        |s| names_of(s, lan.their_mac()).contains(&wanted),
+    )
+    .await;
+    announcements.abort();
+    responder.abort();
+    stop.cancel();
+    timeout(SOON, discovery.stopped()).await.expect("it stops");
+}
+
+#[tokio::test]
 async fn it_asks_by_llmnr_a_host_that_mdns_does_not_name_and_hears_what_it_says() {
     let lan = Lan::new();
     let responder = answer_with(peer_socket(&lan, 5355, Some("ff02::1:3")), "NAS");
     let stop = CancellationToken::new();
     let mut discovery = Discovery::start(quick(&lan), stop.clone()).unwrap();
-    let wanted = format!("nas by llmnr on {}", lan.ours);
+    let wanted = format!("nas by llmnr_reverse on {}", lan.ours);
     until(
         &mut discovery.hosts,
         SOON,
@@ -942,7 +997,7 @@ async fn it_asks_by_llmnr_a_host_that_mdns_does_not_name_and_hears_what_it_says(
         })
     };
     let group = std::net::SocketAddrV6::new("ff02::fb".parse().unwrap(), 5353, 0, index);
-    let wanted = format!("tv by mdns on {}", lan.ours);
+    let wanted = format!("tv by mdns_address on {}", lan.ours);
     let announcements = tokio::spawn(async move {
         loop {
             announcer.send_to(&packet, group).await.unwrap();
@@ -996,7 +1051,7 @@ async fn a_name_said_over_mdns_lasts_the_discoverys_lifetime_and_goes_with_its_g
     };
     let stop = CancellationToken::new();
     let mut discovery = Discovery::start(quick(&lan), stop.clone()).unwrap();
-    let wanted = format!("tv by mdns on {}", lan.ours);
+    let wanted = format!("tv by mdns_address on {}", lan.ours);
     let announcements = say(record(120));
     let snapshot = until(&mut discovery.hosts, SOON, "the name the host says", |s| {
         names_of(s, lan.their_mac()).contains(&wanted)
@@ -1043,7 +1098,7 @@ async fn it_asks_a_dns_server_for_the_name_of_an_address() {
         &mut discovery.hosts,
         SOON,
         "the name the server knows",
-        |s| names_of(s, lan.their_mac()).contains(&"nas by dns".to_string()),
+        |s| names_of(s, lan.their_mac()).contains(&"nas by dns_reverse".to_string()),
     )
     .await;
     responder.abort();

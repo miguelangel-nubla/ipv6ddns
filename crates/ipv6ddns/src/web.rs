@@ -587,7 +587,7 @@ pub fn status(state: &State) -> Value {
             let names: Vec<Value> = host
                 .names
                 .values()
-                .map(|n| json!({"name": n.name.as_str(), "said_by": n.said.iter().map(|s| s.origin.to_string()).collect::<Vec<_>>(), "expires_in_seconds": until(n.expires)}))
+                .map(|n| json!({"name": n.name.as_str(), "said_by": n.said.iter().map(|s| s.origin.to_string()).collect::<Vec<_>>(), "sources": n.said.iter().map(|s| s.origin.source().name()).collect::<std::collections::BTreeSet<_>>(), "expires_in_seconds": until(n.expires)}))
                 .collect();
             let addresses: Vec<Value> = host
                 .addresses
