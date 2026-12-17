@@ -156,21 +156,24 @@ impl Plan {
         }
     }
 
-    /// How long the name lasts after it was said: as long as the longest-lived claim says, or the
-    /// name lifetime.
+    /// How long the name lasts after it was said: as long as the longest-lived claim that names the
+    /// address says, or the name lifetime.
     fn lasts(&self, name: &Name) -> Duration {
-        name.said
-            .iter()
-            .max_by_key(|said| said.expires)
-            .map_or(self.lifetime, |said| {
-                said.expires.saturating_duration_since(said.last_seen)
-            })
+        names_the_address(name).map_or(self.lifetime, |said| {
+            said.expires.saturating_duration_since(said.last_seen)
+        })
     }
 
-    /// Whether the name will last a while yet, so it isn't asked for.
+    /// Whether the name will last a while yet, so it isn't asked for: by a claim that names the
+    /// address. An mDNS address record that goes on being announced doesn't keep the host from
+    /// being asked again before the host's own answer expires.
     fn stays(&self, name: &Name, now: Instant) -> bool {
-        name.expires.saturating_duration_since(now)
-            > (self.rediscover * 3).min(self.lasts(name) / 2)
+        names_the_address(name).is_some_and(|said| {
+            said.expires
+                .min(name.expires)
+                .saturating_duration_since(now)
+                > (self.rediscover * 3).min(self.lasts(name) / 2)
+        })
     }
 
     /// How long after being asked a host is asked again: sooner for one with a name that lasts
@@ -190,7 +193,7 @@ impl Plan {
         self.read = Some(snapshot.generation);
         for host in snapshot.hosts.values() {
             for said in host.names.values().flat_map(|name| &name.said) {
-                if let NameOrigin::Protocol { protocol, on } = &said.origin {
+                if let NameOrigin::Protocol { protocol, on, .. } = &said.origin {
                     let on = if *protocol == Protocol::Dns {
                         None
                     } else {
@@ -211,6 +214,8 @@ impl Plan {
         self.tries.retain(|mac, _| snapshot.hosts.contains_key(mac));
         let mut due = Vec::new();
         for (mac, host) in &snapshot.hosts {
+            // A name only announced in an mDNS address record doesn't count: any program on the
+            // host may announce one, so the host is still asked the name of its address.
             let named = host.names.values().any(|name| self.stays(name, now));
             if named || host.addresses.values().any(|a| a.own) {
                 self.rounds.remove(mac);
@@ -238,7 +243,7 @@ impl Plan {
             let lasts = host
                 .names
                 .values()
-                .filter(|name| name.expires > now)
+                .filter(|name| name.expires > now && names_the_address(name).is_some())
                 .map(|name| self.lasts(name))
                 .min();
             let again = self.again(lasts);
@@ -347,6 +352,7 @@ impl Plan {
             let origin = NameOrigin::Protocol {
                 protocol: fetch.protocol,
                 on: Some(fetch.on.clone()),
+                reverse: false,
             };
             let Some(expires) = host
                 .names
@@ -381,6 +387,14 @@ impl Plan {
     }
 }
 
+/// The longest-lived claim of the name by a source that names the address, if any.
+fn names_the_address(name: &Name) -> Option<&crate::model::Said> {
+    name.said
+        .iter()
+        .filter(|said| said.origin.source().names_the_address())
+        .max_by_key(|said| said.expires)
+}
+
 /// Whether the host should still wait before the protocol asks it, or be asked now. Counts whether
 /// it answered last time, by whether it said a name over that protocol since.
 fn waits(
@@ -398,6 +412,7 @@ fn waits(
     let answered = host.names.values().flat_map(|name| &name.said).any(|said| {
         said.last_seen >= asked
             && matches!(&said.origin, NameOrigin::Protocol { protocol: p, .. } if *p == protocol)
+            && said.origin.source().names_the_address()
     });
     let misses = if answered {
         0
@@ -484,7 +499,23 @@ mod tests {
     }
 
     fn host(last: u8, addresses: &[&str], own: bool, named_until: Option<Instant>) -> Arc<Host> {
+        let dhcp = NameOrigin::Protocol {
+            protocol: Protocol::Dhcp,
+            on: Some(Interface::new("eth0")),
+            reverse: false,
+        };
+        host_named_by(last, addresses, own, named_until, dhcp)
+    }
+
+    fn host_named_by(
+        last: u8,
+        addresses: &[&str],
+        own: bool,
+        named_until: Option<Instant>,
+        origin: NameOrigin,
+    ) -> Arc<Host> {
         let now = Instant::now();
+        let name_origin = origin;
         let addresses = addresses
             .iter()
             .map(|text| {
@@ -519,7 +550,14 @@ mod tests {
                 name.clone(),
                 Name {
                     name,
-                    said: Vec::new(),
+                    said: vec![crate::model::Said {
+                        origin: name_origin,
+                        first_seen: now,
+                        last_seen: now,
+                        // Said for the discovery's lifetime: how long the name lasts is the
+                        // host's own expiry.
+                        expires: now + LIFETIME,
+                    }],
                     first_seen: now,
                     expires,
                 },
@@ -607,6 +645,7 @@ mod tests {
                     let origin = NameOrigin::Protocol {
                         protocol: question.protocol,
                         on: question.on,
+                        reverse: question.protocol != Protocol::Netbios,
                     };
                     *hosts = snapshot(vec![named_by(&["2001:db8::9"], origin, Instant::now())]);
                 }
@@ -622,6 +661,7 @@ mod tests {
         let mdns = NameOrigin::Protocol {
             protocol: Protocol::Mdns,
             on: Some(Interface::new("eth0")),
+            reverse: true,
         };
         let mut hosts = snapshot(vec![named_by(&["2001:db8::9"], mdns, began)]);
         let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
@@ -643,6 +683,7 @@ mod tests {
         let mdns = NameOrigin::Protocol {
             protocol: Protocol::Mdns,
             on: Some(Interface::new("eth0")),
+            reverse: true,
         };
         let mut hosts = snapshot(vec![named_by(&["2001:db8::9"], mdns, began)]);
         let mut plan = Plan::new(LIFETIME, LIFETIME, false, true, began);
@@ -662,6 +703,7 @@ mod tests {
         let mdns = NameOrigin::Protocol {
             protocol: Protocol::Mdns,
             on: Some(Interface::new("eth0")),
+            reverse: true,
         };
         let lasts = Duration::from_secs(120);
         let mut hosts = snapshot(vec![named_for(&["2001:db8::9"], mdns, began, lasts)]);
@@ -685,6 +727,7 @@ mod tests {
         let mdns = NameOrigin::Protocol {
             protocol: Protocol::Mdns,
             on: Some(Interface::new("eth0")),
+            reverse: true,
         };
         let mut hosts = snapshot(vec![named_by(&["2001:db8::9"], mdns, began)]);
         let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
@@ -720,6 +763,7 @@ mod tests {
         let ssdp = NameOrigin::Protocol {
             protocol: Protocol::Ssdp,
             on: Some(Interface::new("eth0")),
+            reverse: false,
         };
         let mut hosts = snapshot(vec![named_by(&["2001:db8::9"], ssdp.clone(), began)]);
         let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, began);
@@ -755,6 +799,7 @@ mod tests {
         let mdns = NameOrigin::Protocol {
             protocol: Protocol::Mdns,
             on: Some(Interface::new("eth0")),
+            reverse: true,
         };
         hosts = snapshot(vec![named_by(&["2001:db8::9"], mdns, Instant::now())]);
         tokio::time::advance(LIFETIME).await;
@@ -775,6 +820,7 @@ mod tests {
             let ssdp = NameOrigin::Protocol {
                 protocol: Protocol::Ssdp,
                 on: Some(Interface::new("eth0")),
+                reverse: false,
             };
             let mut one = Host::clone(&named_by(&[&address], ssdp, began));
             one.mac = mac(n);
@@ -853,6 +899,67 @@ mod tests {
         assert_eq!(asked(&mut plan, &hosts), ["dns 192.168.1.9"]);
         tokio::time::advance(STEP).await;
         assert!(asked(&mut plan, &hosts).is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_named_only_by_an_mdns_address_record_is_still_asked() {
+        // Any program on the host can announce an address record, such as a dashboard's own
+        // name: the host is still asked the name of its address.
+        let now = Instant::now();
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, now);
+        let announced = NameOrigin::Protocol {
+            protocol: Protocol::Mdns,
+            on: Some(Interface::new("eth0")),
+            reverse: false,
+        };
+        let hosts = snapshot(vec![host_named_by(
+            9,
+            &["2001:db8::9"],
+            false,
+            Some(now + REDISCOVER * 2),
+            announced,
+        )]);
+        assert_eq!(asked(&mut plan, &hosts), ["mdns 2001:db8::9"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_host_is_asked_again_before_its_answer_expires_while_an_address_record_goes_on() {
+        // The host answered for its address, for ten minutes, and a program on it goes on
+        // announcing an address record of the same name for an hour: the host is asked again
+        // before its answer expires, or the name it gave would lapse.
+        let now = Instant::now();
+        let mut plan = Plan::new(REDISCOVER, LIFETIME, false, true, now);
+        let mut one = Host::clone(&named_for(
+            &["2001:db8::9"],
+            NameOrigin::Protocol {
+                protocol: Protocol::Mdns,
+                on: Some(Interface::new("eth0")),
+                reverse: true,
+            },
+            now,
+            Duration::from_secs(600),
+        ));
+        let name = one.names.values_mut().next().unwrap();
+        name.said.push(crate::model::Said {
+            origin: NameOrigin::Protocol {
+                protocol: Protocol::Mdns,
+                on: Some(Interface::new("eth0")),
+                reverse: false,
+            },
+            first_seen: now,
+            last_seen: now,
+            expires: now + LIFETIME,
+        });
+        name.expires = now + LIFETIME;
+        let hosts = snapshot(vec![Arc::new(one)]);
+        assert!(plan.questions(&hosts, now).is_empty());
+        let later = now + Duration::from_secs(400);
+        let asked: Vec<String> = plan
+            .questions(&hosts, later)
+            .into_iter()
+            .map(|q| format!("{} {}", q.protocol, q.ip))
+            .collect();
+        assert_eq!(asked, ["mdns 2001:db8::9"]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1048,6 +1155,7 @@ mod tests {
         let mdns = NameOrigin::Protocol {
             protocol: Protocol::Mdns,
             on: Some(Interface::new("eth0")),
+            reverse: true,
         };
         let named = snapshot(vec![named_by(
             &["fe80::9"],

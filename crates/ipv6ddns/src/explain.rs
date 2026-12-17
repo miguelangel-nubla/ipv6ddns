@@ -230,11 +230,30 @@ pub fn read(status: &Value, config: &Config) -> Result<(Snapshot, Given), String
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|name| HostName::clean(name["name"].as_str()?))
-            .map(|name| {
+            .filter_map(|name| Some((HostName::clean(name["name"].as_str()?)?, name)))
+            .map(|(name, value)| {
+                // The sources that said it, which choose the names that fill {hostname}. An
+                // instance from before they were shown said none: the name counts as said by
+                // every source.
+                let sources: Vec<discovery::NameSource> = match value.get("sources") {
+                    Some(sources) => strings(sources)
+                        .iter()
+                        .filter_map(|source| discovery::NameSource::parse(source))
+                        .collect(),
+                    None => discovery::NameSource::ALL.to_vec(),
+                };
+                let said = sources
+                    .into_iter()
+                    .map(|source| discovery::Said {
+                        origin: source.origin(),
+                        first_seen: now,
+                        last_seen: now,
+                        expires: later,
+                    })
+                    .collect();
                 let named = Name {
                     name: name.clone(),
-                    said: Vec::new(),
+                    said,
                     first_seen: now,
                     expires: later,
                 };
@@ -634,7 +653,7 @@ tasks:
             "hosts": [
                 {
                     "mac": "00:11:22:33:44:55",
-                    "names": [{"name": "macmini"}],
+                    "names": [{"name": "macmini", "sources": ["mdns_reverse"]}],
                     "addresses": [
                         {"address": "2001:db8::55", "own": false, "temporary": false, "seen": ["ndp:answered on eth0"]},
                         {"address": "192.168.1.55", "own": false, "temporary": false, "seen": ["reported by router from leases"]},

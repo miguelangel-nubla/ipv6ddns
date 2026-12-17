@@ -38,7 +38,16 @@ pub struct Wanted {
     pub shadowed: bool,
     /// The tasks that give it addresses.
     pub tasks: BTreeSet<String>,
+    /// The addresses whose reverse lookup it may answer, each with its rank there: the lowest
+    /// rank among the names an address has answers it. An address it has without a rank, from
+    /// names written with `ptr: false`, is not answered with it.
+    pub ptr: BTreeMap<IpAddr, Rank>,
 }
+
+/// Where a name stands for the reverse lookup of an address, lowest first: its task's position
+/// among the tasks, then its own among the task's names in the zone, then the position of the source
+/// of the host's name it was made from, among the name's `sources`.
+pub type Rank = (usize, usize, usize);
 
 /// The records every name should have, from these hosts and what the sources give.
 ///
@@ -86,7 +95,7 @@ fn build(
             }
         }
     }
-    for (task_name, task) in &config.tasks {
+    for (task_index, (task_name, task)) in config.tasks.iter().enumerate() {
         // The hosts the task takes addresses from, each with those addresses, in MAC order.
         let taken: Vec<(&Host, BTreeSet<IpAddr>)> = hosts
             .hosts
@@ -99,10 +108,13 @@ fn build(
                 continue;
             };
             let written_here = written.get(zone.as_str());
-            for spec in specs {
+            for (spec_index, spec) in specs.iter().enumerate() {
                 // The name, in lower case, if it got the addresses; none if a fixed name shadows
-                // it.
-                let mut give = |name: String, addresses: &BTreeSet<IpAddr>, is_written: bool| {
+                // it. `source` is the position of the source of the host name it was made from.
+                let mut give = |name: String,
+                                addresses: &BTreeSet<IpAddr>,
+                                is_written: bool,
+                                source: usize| {
                     let name = name.to_ascii_lowercase();
                     if !is_written && written_here.is_some_and(|names| names.contains(&name)) {
                         names.entry(name).or_default().shadowed = true;
@@ -112,6 +124,16 @@ fn build(
                     wanted.addresses.extend(addresses);
                     wanted.written |= is_written;
                     wanted.tasks.insert(task_name.clone());
+                    if spec.ptr() {
+                        let rank = (task_index, spec_index, source);
+                        for ip in addresses {
+                            wanted
+                                .ptr
+                                .entry(*ip)
+                                .and_modify(|had| *had = (*had).min(rank))
+                                .or_insert(rank);
+                        }
+                    }
                     Some(name)
                 };
                 let mut record = |name: Option<String>, mac: Mac, addresses: &BTreeSet<IpAddr>| {
@@ -131,32 +153,32 @@ fn build(
                         )
                         .copied()
                         .collect();
-                    let name = give(spec.as_str().to_string(), &all, true);
+                    let name = give(spec.as_str().to_string(), &all, true, 0);
                     for (host, addresses) in &taken {
                         record(name.clone(), host.mac, addresses);
                     }
                 } else {
                     // The hosts that fill the template the same way, in MAC order: a host's
                     // position among them is {n}.
-                    let mut filled: BTreeMap<Filling, Vec<(Mac, &BTreeSet<IpAddr>)>> =
-                        BTreeMap::new();
+                    // Each with the position of the source of the host name that fills it.
+                    let mut filled: BTreeMap<Filling, Vec<FilledBy<'_>>> = BTreeMap::new();
                     for (host, addresses) in &taken {
-                        for filling in fillings(spec, task, host) {
+                        for (filling, source) in fillings(spec, task, host) {
                             let hosts = filled.entry(filling).or_default();
-                            if hosts.last().is_none_or(|(mac, _)| *mac != host.mac) {
-                                hosts.push((host.mac, addresses));
+                            if hosts.last().is_none_or(|(mac, _, _)| *mac != host.mac) {
+                                hosts.push((host.mac, addresses, source));
                             }
                         }
                     }
                     for ((hostname, values), of) in &filled {
-                        for (i, (mac, addresses)) in of.iter().enumerate() {
+                        for (i, (mac, addresses, source)) in of.iter().enumerate() {
                             let fill = Fill {
                                 hostname: hostname.as_ref().map(HostName::as_str),
                                 service: values,
                                 number: i + 1,
                                 mac: *mac,
                             };
-                            let name = give(spec.expand(fill), addresses, false);
+                            let name = give(spec.expand(fill), addresses, false, *source);
                             record(name, *mac, addresses);
                         }
                     }
@@ -167,19 +189,27 @@ fn build(
     desired
 }
 
+/// A host that fills a template one way: its MAC, its addresses, and the position of the source of
+/// its name.
+type FilledBy<'a> = (Mac, &'a BTreeSet<IpAddr>, usize);
+
 /// What a host fills a template with: a name of the host for `{hostname}`, and what one of
 /// its services gives the template's service placeholders. None or empty when the template
 /// doesn't have them.
 type Filling = (Option<HostName>, Vec<HostName>);
 
-/// Every way a host fills a template: one per name of the host if it has `{hostname}`, times one
-/// per service of the task's if it has `{service}`, `{instance}` or `{txt:KEY}`. None when the
-/// host lacks what the template needs.
-fn fillings(spec: &NameSpec, task: &Task, host: &Host) -> BTreeSet<Filling> {
-    let hostnames: Vec<Option<HostName>> = if spec.uses_hostname() {
-        host.names.keys().cloned().map(Some).collect()
+/// Every way a host fills a template: one per name of the host if it has `{hostname}`, as the
+/// name's `sources` and `pick` choose them, times one per service of the task's if it has
+/// `{service}`, `{instance}` or `{txt:KEY}`. Each with the position of the host name's source.
+/// None when the host lacks what the template needs.
+fn fillings(spec: &NameSpec, task: &Task, host: &Host) -> BTreeMap<Filling, usize> {
+    let hostnames: Vec<(Option<HostName>, usize)> = if spec.uses_hostname() {
+        spec.hostnames(host)
+            .into_iter()
+            .map(|(name, source)| (Some(name.clone()), source))
+            .collect()
     } else {
-        vec![None]
+        vec![(None, 0)]
     };
     let services: BTreeSet<Vec<HostName>> = if spec.uses_service() {
         task.services(host)
@@ -190,10 +220,10 @@ fn fillings(spec: &NameSpec, task: &Task, host: &Host) -> BTreeSet<Filling> {
     };
     hostnames
         .iter()
-        .flat_map(|hostname| {
+        .flat_map(|(hostname, source)| {
             services
                 .iter()
-                .map(move |values| (hostname.clone(), values.clone()))
+                .map(move |values| ((hostname.clone(), values.clone()), *source))
         })
         .collect()
 }
@@ -586,6 +616,7 @@ tasks:
             let origin = NameOrigin::Protocol {
                 protocol: Protocol::Mdns,
                 on: Some(on.clone()),
+                reverse: false,
             };
             table.apply(
                 Event::Name(Claim {
@@ -1303,6 +1334,175 @@ tasks:
         assert_eq!(
             sorted.left[0].1.as_ref().map(|(_, why)| why.to_string()),
             Some("it is not in 2001:db8:2::/64, the prefix wan sent: prefix source".to_string())
+        );
+    }
+
+    /// A host's names, each from the source given: `mdns_reverse` for an mDNS answer for its
+    /// address, `mdns_address` for an address record it announces, `dhcp` for its DHCP request.
+    fn hosts_named_by(seen: &[(u8, &str)], named: &[(u8, &str, &str)]) -> Snapshot {
+        let mut table = Table::new(discovery::Config::default());
+        let now = Instant::now();
+        let on = Interface::new("eth0");
+        for (last, ip) in seen {
+            let origin = Origin::Protocol {
+                protocol: Protocol::Ndp,
+                way: Way::Answered,
+                on: on.clone(),
+            };
+            table.apply(
+                Event::Seen(Sighting::now(mac(*last), ip.parse().unwrap(), origin)),
+                now,
+            );
+        }
+        for (last, name, source) in named {
+            let (protocol, reverse) = match *source {
+                "mdns_reverse" => (Protocol::Mdns, true),
+                "mdns_address" => (Protocol::Mdns, false),
+                "dhcp" => (Protocol::Dhcp, false),
+                other => panic!("no source {other} here"),
+            };
+            table.apply(
+                Event::Name(Claim {
+                    name: (*name).to_string(),
+                    origin: NameOrigin::Protocol {
+                        protocol,
+                        on: Some(on.clone()),
+                        reverse,
+                    },
+                    whose: Whose::Mac(mac(*last)),
+                    lifetime: None,
+                }),
+                now,
+            );
+        }
+        table.snapshot()
+    }
+
+    /// A name's addresses, and those whose reverse lookup it may answer, with its rank there.
+    type Shown = (Vec<String>, Vec<(String, Rank)>);
+
+    #[test]
+    fn a_name_takes_the_host_names_of_its_sources_and_ranks_them_for_the_reverse_lookup() {
+        let config = config::load(
+            r#"
+zones:
+  lan:
+    provider: technitium
+    url: http://192.168.1.2:5380
+    token: t
+    zone: lan
+tasks:
+  ssh:
+    hosts:
+      - mac: 00:11:22:33:44:77
+    names:
+      lan:
+        - name: shell
+          ptr: false
+  everyone:
+    hosts:
+      - address:
+          type: [ula]
+    names:
+      lan:
+        - name: "{hostname}"
+          sources: [mdns_reverse, dhcp, mdns_address]
+          pick: first
+        - name: "{hostname}.apps"
+          sources: [mdns_address]
+          ptr: false
+        - "dev-{mac}"
+"#,
+            &Sources::none(),
+        )
+        .unwrap_or_else(|problems| panic!("{problems:#?}"));
+        let hosts = hosts_named_by(
+            &[(0x55, "fd00::55"), (0x66, "fd00::66"), (0x77, "fd00::77")],
+            &[
+                // A computer: its own name, and the names two programs on it announce.
+                (0x55, "macmini", "mdns_reverse"),
+                (0x55, "esphome-builder-i33gjnnc", "mdns_address"),
+                (0x55, "683cfa63-8a8a-4288-beac-af2e034cd6a3", "mdns_address"),
+                // A sensor that only announces its address, and sends its name over DHCP.
+                (0x66, "living-room", "mdns_address"),
+                (0x66, "esp32-1a2b3c", "dhcp"),
+                // A device with only an announced name.
+                (0x77, "printer", "mdns_address"),
+            ],
+        );
+        let lan = &desired(&config, &hosts, &Given::default()).zones["lan"];
+        let names: BTreeMap<&str, Shown> = lan
+            .iter()
+            .map(|(name, wanted)| {
+                let addresses = wanted.addresses.iter().map(ToString::to_string).collect();
+                let ptr = wanted
+                    .ptr
+                    .iter()
+                    .map(|(ip, rank)| (ip.to_string(), *rank))
+                    .collect();
+                (name.as_str(), (addresses, ptr))
+            })
+            .collect();
+        let ula = |ip: &str| vec![ip.to_string()];
+        let ranked = |ip: &str, rank: Rank| vec![(ip.to_string(), rank)];
+        assert_eq!(
+            names,
+            BTreeMap::from([
+                // pick: first takes the names of the first source that has any, ranked by it.
+                ("macmini", (ula("fd00::55"), ranked("fd00::55", (1, 0, 0)))),
+                (
+                    "esp32-1a2b3c",
+                    (ula("fd00::66"), ranked("fd00::66", (1, 0, 1)))
+                ),
+                ("printer", (ula("fd00::77"), ranked("fd00::77", (1, 0, 2)))),
+                // ptr: false: forward only.
+                ("esphome-builder-i33gjnnc.apps", (ula("fd00::55"), vec![])),
+                (
+                    "683cfa63-8a8a-4288-beac-af2e034cd6a3.apps",
+                    (ula("fd00::55"), vec![])
+                ),
+                ("living-room.apps", (ula("fd00::66"), vec![])),
+                ("printer.apps", (ula("fd00::77"), vec![])),
+                ("shell", (ula("fd00::77"), vec![])),
+                // A template without {hostname} ranks as its first source.
+                (
+                    "dev-001122334455",
+                    (ula("fd00::55"), ranked("fd00::55", (1, 2, 0)))
+                ),
+                (
+                    "dev-001122334466",
+                    (ula("fd00::66"), ranked("fd00::66", (1, 2, 0)))
+                ),
+                (
+                    "dev-001122334477",
+                    (ula("fd00::77"), ranked("fd00::77", (1, 2, 0)))
+                ),
+            ])
+        );
+    }
+
+    #[test]
+    fn a_name_written_as_a_string_takes_every_host_name_of_every_source() {
+        let config = config::load(CONFIG, &Sources::none()).unwrap();
+        let hosts = hosts_named_by(
+            &[(0x55, "fd00::55")],
+            &[
+                (0x55, "macmini", "mdns_reverse"),
+                (0x55, "esphome-builder-i33gjnnc", "mdns_address"),
+            ],
+        );
+        let lan = &desired(&config, &hosts, &Given::default()).zones["lan"];
+        // Ranked by the position of each name's source among every source.
+        assert_eq!(
+            lan["macmini"].ptr.values().collect::<Vec<_>>(),
+            [&(2, 0, 0)]
+        );
+        assert_eq!(
+            lan["esphome-builder-i33gjnnc"]
+                .ptr
+                .values()
+                .collect::<Vec<_>>(),
+            [&(2, 0, 9)]
         );
     }
 }

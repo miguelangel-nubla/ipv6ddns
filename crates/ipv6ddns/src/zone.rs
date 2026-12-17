@@ -452,6 +452,7 @@ mod tests {
                     written: *written,
                     tasks: BTreeSet::new(),
                     shadowed: false,
+                    ptr: Default::default(),
                 };
                 ((*name).to_string(), wanted)
             })
