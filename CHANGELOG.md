@@ -4,6 +4,13 @@ What changed in each release of ipv6ddns. Releases up to v0.31.2 are described i
 [GitHub releases](https://github.com/miguelangel-nubla/ipv6ddns/releases); those from 0.32.0 to 0.35.0 are withdrawn. The
 [migration page](https://ipv6ddns.com/migration/) says what changed from 0.31 on.
 
+## [0.37.3](https://github.com/miguelangel-nubla/ipv6ddns/releases/tag/v0.37.3)
+
+### Fixes
+
+- **web:** Scroll the report with the window (#75) ([c7901e9](https://github.com/miguelangel-nubla/ipv6ddns/commit/c7901e97f75e1e3f43ba4649da6db89026d18248))
+- Host names with marks, --explain's TXT, and the release's re-runs (#77) ([8944006](https://github.com/miguelangel-nubla/ipv6ddns/commit/894400620e7ba15fb395c3726dd095c3a70a9989))
+
 ## [0.37.2](https://github.com/miguelangel-nubla/ipv6ddns/releases/tag/v0.37.2) - 2026-12-18
 
 The same program as 0.37.1 and 0.37.0. It replaces every release from 0.32.0 to 0.37.1, which are withdrawn. What changed since 0.35 is under 0.36.0 and 0.37.0 in [CHANGELOG.md](https://github.com/miguelangel-nubla/ipv6ddns/blob/main/CHANGELOG.md), with one breaking change: how the host names that a name takes are chosen.
