@@ -19,6 +19,7 @@ The parts:
   - [ESPHome: `crates/esphome`](#esphome-cratesesphome)
   - [The packages, the release, CI, the tools and the pages](#the-packages-the-release-ci-the-tools-and-the-pages)
   - [What came after: the privilege drop, the guard, the state kept, DNR and push](#what-came-after-the-privilege-drop-the-guard-the-state-kept-dnr-and-push)
+  - [What came after: the host names, the services, the release by pull request](#what-came-after-the-host-names-the-services-the-release-by-pull-request)
 - [The review of 0.31, the Go (November 2026)](#the-review-of-031-the-go-november-2026)
   - [The resolver: `pkg/resolver`](#the-resolver-pkgresolver)
   - [The worker: the root package](#the-worker-the-root-package)
@@ -592,6 +593,43 @@ What landed between bedab30 and cc38627, reviewed on 2026-12-14: `privilege.rs` 
 - A start without a capability it needs, or with `--user` of root's group, moves none of the pre-0.35 files.
 - On a network of DHCPv6, the hosts keep it while ipv6ddns announces its resolver.
 - On a port carrying tagged VLANs, the guard and discovery hear only the interface's own network: a DHCP server on another VLAN raises no alarm.
+
+### What came after: the host names, the services, the release by pull request
+
+What landed between e88e976 and cef07c3, reviewed on 2026-12-18: names made labels (`hostname.rs`), the services and TXT records in filters and names, the host names a name takes and the one reverse name, the report's page in files of its own, and the release pull request with its workflows and scripts.
+
+#### Checked and fine
+
+- **`HostName::clean` on any text.** 300,000 made-up inputs of mixed scripts, pictures and `xn--` pieces: no panic, every name 1 to 63 characters of letters, digits and hyphens with no hyphen at an end, and a clean name cleans to itself. `a_clean_name_cleans_to_itself` (`hostname.rs`) has the cases kept.
+- **Whether a name came by a reverse query.** Every place that makes a `NameOrigin::Protocol` agrees (LLMNR and DNS do, mDNS by the record's type, the rest don't), and an mDNS name of a memory file from before the flag is skipped and counted.
+- **The one reverse name.** The rank, the shortest TTL, `ptr: false` names left out before the empty name between is looked for, and the ranks merged across spellings in `view_of`.
+- **`mac: []` and `hostname: []` are no rule,** as any filter's empty list; only `service: []` is refused, since a service filter without a type selects nothing.
+- **The report's page.** `filled` goes over the template once, so a name in the report can't be taken for a place. `the_page_has_its_parts_and_the_report_cannot_name_one` (`report_tests.rs`).
+- **The workflows.** `actionlint` and `shellcheck` pass; no untrusted text reaches a `run:` but through `env`, and no workflow runs on `pull_request_target`.
+
+#### Open questions
+
+- **A name of Latin and Hebrew or Arabic letters loses one of the two** (`hostname.rs: punycode`). IDNA allows no label of both directions, and the cut from the end keeps what comes first: `TV סלון` is `tv`, and every `Samsung` with a room in Hebrew is `samsung`. The owner's call: keep the longer part, write a label IDNA would refuse (still a DNS label, shown as `xn--`), or leave it.
+- **`{service}` takes the services of every filter of the task** (`Task::services`, `crates/config/src/lib.rs`), not only of the filter that took the host: with `- service: _ipp._tcp` and `- mac: <the NAS>` with `service: _smb._tcp`, a printer that also offers `_smb._tcp` is in `smb`. `docs/hostnames.md` reads either way.
+- **A service filter's `txt` keys are not checked.** `FN` and `fn` in one filter keep one of the two, and a key with `=` loads and matches nothing; `{txt:KEY}` in a name is checked (`names.rs`).
+- **`hostname` with `pattern: []` and `sources`** loads and is no rule: the sources are ignored.
+- **A release that fails between the draft and its publishing** (`release.yaml: publish`). The run again meets the draft at `gh release create`. Settled by deleting a draft of that version first.
+- **The release pull request is written again every day it is open,** as its heading has the day's date: a full CI run each day, and the date released is the last run's, not the merge's.
+- **A release run waiting can be replaced by a newer one** (`concurrency: release`): GitHub keeps one pending run for a group. A release pull request merged while a prerelease runs, then another merge, and the version waits for a run by hand.
+
+#### Fixed
+
+- **`--explain` read a service without its TXT record.** A filter of `txt` left every host, and a `{txt:KEY}` name was never shown. `a_service_is_read_back_with_its_txt_record` (`explain.rs`).
+- **A mark or a joiner of another script became a hyphen.** A Thai word was cut at each tone, and a Hindi one at its virama. Now every mark stays on its letter, a joiner stays where IDNA allows it, and what is never seen (the soft hyphen, the spaces of no width) is dropped, in Latin names too: `na\u{ad}s` was `na-s`. `keeps_the_marks_and_joiners_a_script_is_written_with` (`hostname.rs`).
+- **Dependabot's pull request of a group was merged by its first update alone.** `previous-version` is the first crate's, so a minor update before 1.0 listed second, which Cargo takes for a breaking change, was merged without a review. Now every update of the pull request is looked at (`dependabot-auto-merge.yaml`).
+- **A failure of git-cliff read as nothing to release,** which closes the open release pull request: in the pipe, jq read nothing and ended well. Now git-cliff is run alone and its failure ends the script (`tools/release-pr.sh`).
+- **A failed move of `stable` could not be run again,** as it was a step of `publish`, after the release was out. Now it is a job of its own (`release.yaml`).
+- **The release pull request invited an edit of the changelog that the next run wrote over.** Its text now says to make it last (`release-pr.yaml`).
+
+#### What a user can notice
+
+- `ipv6ddns --explain` shows what a `txt` filter takes and the names of `{txt:KEY}`.
+- A device named in Thai, Hindi, Persian or another script written with marks gets its whole name, not one with hyphens in it: its `xn--` name changes once.
 
 ## The review of 0.31, the Go (November 2026)
 
