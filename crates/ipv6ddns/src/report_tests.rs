@@ -248,6 +248,10 @@ fn the_page_folds_what_has_lines_under_it_and_many_start_folded() {
     }
     plain.push_str(rest);
     assert_eq!(plain.replace("&lt;", "<"), text(&sections(MANY + 1)));
+    // The window scrolls the wide lines, not a box of their own: its scroll bar would be at the end
+    // of the report, and the marks would stay behind.
+    assert!(!many.contains("overflow"), "{many}");
+    assert!(many.contains("f-t { position: relative; }"), "{many}");
     // The folding and filtering are in the page, and redrawn lines are folded again.
     assert!(many.contains(FOLDS) && many.contains("id=\"filter\""));
     assert!(many.contains("<script>document.documentElement.className = \"js\";</script>"));

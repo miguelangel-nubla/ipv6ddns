@@ -2063,11 +2063,10 @@ pub const REFRESH: &str = r#"<script>
         if (html === null || selecting()) return;
         var fresh = new DOMParser().parseFromString(html, "text/html").querySelector("pre");
         if (!fresh) return;
-        var x = window.scrollX, y = window.scrollY, left = pre.scrollLeft;
+        var x = window.scrollX, y = window.scrollY;
         pre.innerHTML = fresh.innerHTML;
         if (window.ipv6ddnsDrawn) window.ipv6ddnsDrawn();
         window.scrollTo(x, y);
-        pre.scrollLeft = left;
       })
       .catch(function () {});
   }, 5000);
@@ -2479,7 +2478,7 @@ pub fn page(sections: &[Line]) -> String {
         })
         .collect();
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\nf-t, .heading {{ cursor: pointer; }}\nf-t::before {{ content: \"\\25be\"; position: absolute; margin-left: -1.6ch; color: var(--quiet); }}\nf-e.shut > f-h > f-t::before, .js f-e.d:not(.open) > f-h > f-t::before {{ content: \"\\25b8\"; }}\nf-e.shut > f-b, .js f-e.d:not(.open) > f-b {{ display: none; }}\nf-s {{ display: none; color: var(--quiet); }}\nf-e.shut > f-h > f-s, .js f-e.d:not(.open) > f-h > f-s {{ display: inline; }}\n.u.x {{ display: none; }}\na {{ color: inherit; text-decoration: none; }}\na[href]:hover {{ text-decoration: underline; }}\na:target {{ outline: 1px solid var(--quiet); outline-offset: 2px; }}\n{classes}.toggles {{ padding: 8px 16px 0; font: 13px ui-sans-serif, system-ui, sans-serif; color: var(--quiet); }}\nbody:has(#hide-link-local:checked) .link-local {{ display: none; }}\n</style>\n<script>document.documentElement.className = \"js\";</script>\n</head>\n<body>\n{TOGGLES}\n<pre>{body}</pre>\n{FOLDS}\n{REFRESH}\n</body>\n</html>\n"
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; width: max-content; min-width: 100%; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\nf-t {{ position: relative; }}\nf-t, .heading {{ cursor: pointer; }}\nf-t::before {{ content: \"\\25be\"; position: absolute; margin-left: -1.6ch; color: var(--quiet); }}\nf-e.shut > f-h > f-t::before, .js f-e.d:not(.open) > f-h > f-t::before {{ content: \"\\25b8\"; }}\nf-e.shut > f-b, .js f-e.d:not(.open) > f-b {{ display: none; }}\nf-s {{ display: none; color: var(--quiet); }}\nf-e.shut > f-h > f-s, .js f-e.d:not(.open) > f-h > f-s {{ display: inline; }}\n.u.x {{ display: none; }}\na {{ color: inherit; text-decoration: none; }}\na[href]:hover {{ text-decoration: underline; }}\na:target {{ outline: 1px solid var(--quiet); outline-offset: 2px; }}\n{classes}.toggles {{ position: sticky; left: 0; box-sizing: border-box; width: fit-content; max-width: 100vw; padding: 8px 16px 0; font: 13px ui-sans-serif, system-ui, sans-serif; color: var(--quiet); }}\n.toggles label {{ white-space: nowrap; }}\nbody:has(#hide-link-local:checked) .link-local {{ display: none; }}\n</style>\n<script>document.documentElement.className = \"js\";</script>\n</head>\n<body>\n{TOGGLES}\n<pre>{body}</pre>\n{FOLDS}\n{REFRESH}\n</body>\n</html>\n"
     )
 }
 
