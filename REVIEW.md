@@ -611,11 +611,6 @@ What landed between e88e976 and cef07c3, reviewed on 2026-12-18: names made labe
 
 - **A name of Latin and Hebrew or Arabic letters loses one of the two** (`hostname.rs: punycode`). IDNA allows no label of both directions, and the cut from the end keeps what comes first: `TV סלון` is `tv`, and every `Samsung` with a room in Hebrew is `samsung`. The owner's call: keep the longer part, write a label IDNA would refuse (still a DNS label, shown as `xn--`), or leave it.
 - **`{service}` takes the services of every filter of the task** (`Task::services`, `crates/config/src/lib.rs`), not only of the filter that took the host: with `- service: _ipp._tcp` and `- mac: <the NAS>` with `service: _smb._tcp`, a printer that also offers `_smb._tcp` is in `smb`. `docs/hostnames.md` reads either way.
-- **A service filter's `txt` keys are not checked.** `FN` and `fn` in one filter keep one of the two, and a key with `=` loads and matches nothing; `{txt:KEY}` in a name is checked (`names.rs`).
-- **`hostname` with `pattern: []` and `sources`** loads and is no rule: the sources are ignored.
-- **A release that fails between the draft and its publishing** (`release.yaml: publish`). The run again meets the draft at `gh release create`. Settled by deleting a draft of that version first.
-- **The release pull request is written again every day it is open,** as its heading has the day's date: a full CI run each day, and the date released is the last run's, not the merge's.
-- **A release run waiting can be replaced by a newer one** (`concurrency: release`): GitHub keeps one pending run for a group. A release pull request merged while a prerelease runs, then another merge, and the version waits for a run by hand.
 
 #### Fixed
 
@@ -626,8 +621,15 @@ What landed between e88e976 and cef07c3, reviewed on 2026-12-18: names made labe
 - **A failed move of `stable` could not be run again,** as it was a step of `publish`, after the release was out. Now it is a job of its own (`release.yaml`).
 - **The release pull request invited an edit of the changelog that the next run wrote over.** Its text now says to make it last (`release-pr.yaml`).
 
+- **A service filter's `txt` keys were not checked.** `FN` and `fn` in one filter kept one of the two, and a key with `=` or a space loaded and matched nothing. Both are refused now, as `{txt:KEY}` in a name is. `txt_keys` (`filter.rs`), in the test of the filters' errors (`tests/filter.rs`).
+- **`hostname` with `pattern: []` and `sources` was no rule,** its sources ignored. Now it is refused, and the schema asks for a pattern; `hostname: []` alone stays no rule.
+- **A release that failed between the draft and its publishing met its draft when run again.** Now the draft is deleted first (`release.yaml: publish`).
+- **The release pull request was written again every day it was open,** as its heading had the day's date: a full CI run each day. The heading has the version alone now (`cliff.toml`); the release it links to has the date.
+- **A release run waiting could be replaced by a newer run that releases nothing,** since GitHub keeps one pending run for a group. Now `publish` alone is one at a time, and a second run of a version stops before it writes over the images of the first (`release.yaml`).
+
 #### What a user can notice
 
+- A `service` filter with a TXT key written twice in different case, or with `=` or a space, is refused, and so is `hostname` with `sources` and `pattern: []`.
 - `ipv6ddns --explain` shows what a `txt` filter takes and the names of `{txt:KEY}`.
 - A device named in Thai, Hindi, Persian or another script written with marks gets its whole name, not one with hyphens in it: its `xn--` name changes once.
 
