@@ -951,6 +951,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "icu_normalizer",
+ "icu_properties",
  "idna",
  "libc",
  "netlink-packet-core",

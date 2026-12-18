@@ -96,7 +96,7 @@ jobs:
           labels: release
           delete-branch: true
           body: |
-            Merging this releases **v${{ steps.next.outputs.version }}**: the version in `Cargo.toml` and `Cargo.lock`, and this section of `CHANGELOG.md`, which is the release's notes. Edit the changelog here before merging if a line needs it.
+            Merging this releases **v${{ steps.next.outputs.version }}**: the version in `Cargo.toml` and `Cargo.lock`, and this section of `CHANGELOG.md`, which is the release's notes. If a line of the changelog needs an edit, make it here as the last thing before merging: each merge to main, and a run every day, writes this branch again.
 
             Its CI is the full set, every target and every live test. This pull request is kept by `release-pr.yaml`, and updated with each merge to main.
 

@@ -22,12 +22,20 @@ jobs:
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       -
+        # Each of its updates is looked at: a pull request of a group has several, and the action's
+        # previous-version is that of the first alone.
         name: Merge when CI passes
-        if: >-
-          steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
-          (steps.metadata.outputs.update-type == 'version-update:semver-minor' &&
-          !startsWith(steps.metadata.outputs.previous-version, '0.'))
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.html_url }}
-        run: gh pr merge --auto --squash "$PR"
+          UPDATES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        run: |
+          if printf '%s' "$UPDATES" | jq -e '
+            length > 0 and all(.[];
+              .updateType == "version-update:semver-patch" or
+              (.updateType == "version-update:semver-minor" and (.prevVersion | test("^v?[1-9]"))))
+          ' >/dev/null; then
+            gh pr merge --auto --squash "$PR"
+          else
+            echo "::notice::An update here is a major one, or a minor one before 1.0: it waits for a review."
+          fi

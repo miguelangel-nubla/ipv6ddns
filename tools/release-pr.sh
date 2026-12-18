@@ -10,8 +10,11 @@ set -eu
 cd "$(dirname "$0")/.."
 cliff=${GIT_CLIFF:-git-cliff}
 
+# git-cliff is run alone, for its failure to end the script: in a pipe, jq would read nothing, and
+# that would pass for nothing to release, which closes the open release pull request.
 # shellcheck disable=SC2086 # The command may be words, as the Docker one.
-count=$($cliff --unreleased --context 2>/dev/null | jq '[.[].commits[]] | length')
+context=$($cliff --unreleased --context)
+count=$(printf '%s' "$context" | jq '[.[].commits[]] | length')
 [ "$count" -gt 0 ] || exit 0
 
 # shellcheck disable=SC2086
@@ -21,7 +24,9 @@ tools/set-version.sh "$version" >/dev/null
 
 # The new section goes before the last release's, under the header.
 # shellcheck disable=SC2086
-SECTION=$($cliff --unreleased --tag "v$version" --strip all 2>/dev/null) awk '
+SECTION=$($cliff --unreleased --tag "v$version" --strip all 2>/dev/null)
+export SECTION
+awk '
 	!done && /^## / { print ENVIRON["SECTION"]; print ""; done = 1 }
 	{ print }
 	END { if (!done) { print ""; print ENVIRON["SECTION"] } }

@@ -141,11 +141,7 @@ impl<'de> Deserialize<'de> for ServiceFilter {
                     types: written.types,
                     instance: written.instance,
                     ports: written.port,
-                    txt: written
-                        .txt
-                        .into_iter()
-                        .map(|(key, pattern)| (key.to_ascii_lowercase(), pattern))
-                        .collect(),
+                    txt: txt_keys(written.txt).map_err(de::Error::custom)?,
                 }
             }
             one => Self {
@@ -162,6 +158,30 @@ impl<'de> Deserialize<'de> for ServiceFilter {
         }
         Ok(filter)
     }
+}
+
+/// The TXT keys of a service filter, in lower case: an error for one that no TXT record has, or
+/// that is written twice in different case, where one pattern would silently take the other's place.
+fn txt_keys(written: BTreeMap<String, Pattern>) -> Result<BTreeMap<String, Pattern>, String> {
+    let mut keys: BTreeMap<String, (String, Pattern)> = BTreeMap::new();
+    for (key, pattern) in written {
+        if key.is_empty() || !key.bytes().all(|b| b.is_ascii_graphic() && b != b'=') {
+            return Err(format!(
+                "{key:?} is not a TXT key: write one of the service's TXT keys, such as md, without spaces or ="
+            ));
+        }
+        let lower = key.to_ascii_lowercase();
+        if let Some((other, _)) = keys.get(&lower) {
+            return Err(format!(
+                "the TXT key {lower} is written twice, as {other} and {key}: a key is the same in any case, so write it once"
+            ));
+        }
+        keys.insert(lower, (key, pattern));
+    }
+    Ok(keys
+        .into_iter()
+        .map(|(key, (_, pattern))| (key, pattern))
+        .collect())
 }
 
 impl ServiceFilter {
@@ -260,6 +280,12 @@ impl<'de> Deserialize<'de> for HostnameFilter {
             });
         }
         let written = Written::deserialize(value).map_err(de::Error::custom)?;
+        // With no pattern it would be no rule, and its sources would limit nothing.
+        if written.pattern.is_empty() {
+            return Err(de::Error::custom(
+                "pattern is empty: write a pattern the name must match, such as esp-*, or * for any name of these sources",
+            ));
+        }
         Ok(Self {
             patterns: written.pattern,
             sources: Some(name_sources(&written.sources).map_err(de::Error::custom)?),

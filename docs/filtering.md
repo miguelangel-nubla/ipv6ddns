@@ -273,7 +273,7 @@ tasks:
 
 A service belongs to the host, not to an address. So `service` takes or leaves all of a host's addresses, and the filter's other rules choose among them. A host is not taken before it has announced the service, or after the service has gone. The report's discovery section and `/status.json` show each host's services, with their types and instances written as here.
 
-A name can also be made of the services themselves, with `{service}`, `{instance}` and `{txt:KEY}`: see [names from services](hostnames.md#names-from-services). They use the services the task's `service` filters select.
+A name can also be made of the services themselves, with `{service}`, `{instance}` and `{txt:KEY}`: see [names from services](hostnames.md#names-from-services). They use the services the task's `service` filters select, all its filters together: for hosts whose names come from different services, write a task for each.
 
 A name still has only the host's addresses, never the service's port: a client that connects by the name must know the port.
 
