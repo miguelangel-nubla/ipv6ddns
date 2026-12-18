@@ -202,10 +202,22 @@ jobs:
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "v$VERSION" --notes-file notes.md --draft $flags
           gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false
+
+  # The flake's users follow stable: github:miguelangel-nubla/ipv6ddns/stable. A job of its own,
+  # which can be run again alone if it fails: publish can't, once its release is out.
+  stable:
+    needs:
+      - version
+      - publish
+    if: needs.version.outputs.prerelease != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
       -
-        # The flake's users follow stable: github:miguelangel-nubla/ipv6ddns/stable.
         name: The stable branch
-        if: needs.version.outputs.prerelease != 'true'
         run: |
           if gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/stable" >/dev/null 2>&1; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/stable" -f sha="$GITHUB_SHA" -F force=false >/dev/null
