@@ -5,6 +5,8 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use icu_normalizer::DecomposingNormalizerBorrowed;
+use icu_properties::CodePointMapData;
+use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 
 /// The longest DNS label.
 const MAX_LENGTH: usize = 63;
@@ -14,6 +16,19 @@ const PLACEHOLDERS: [&str; 3] = ["localhost", "none", "null"];
 
 /// Apostrophes, dropped rather than made hyphens: `Ana's iPhone` is `anas-iphone`, as Apple writes it.
 const APOSTROPHES: [char; 4] = ['\'', '\u{2019}', '\u{2018}', '\u{2bc}'];
+
+/// What is written and never seen, dropped: the soft hyphen, the spaces of no width, the word joiner
+/// and the byte order mark.
+const UNSEEN: [char; 4] = ['\u{ad}', '\u{200b}', '\u{2060}', '\u{feff}'];
+
+/// The joiners, which Persian and the scripts of India spell with: kept in a word of their script,
+/// where IDNA allows them, and dropped anywhere else.
+const JOINERS: [char; 2] = ['\u{200c}', '\u{200d}'];
+
+/// Whether it is a mark that goes on the letter before it: an accent, a Thai tone, a virama.
+fn mark(c: char) -> bool {
+    GeneralCategoryGroup::Mark.contains(CodePointMapData::<GeneralCategory>::new().get(c))
+}
 
 /// A host's name: one DNS label, lower case, of letters, digits and hyphens. It is whatever the
 /// device claims: nothing proves it, and two hosts can claim the same one.
@@ -101,9 +116,9 @@ fn ascii(label: &str) -> Option<String> {
         match c {
             'a'..='z' | '0'..='9' => name.push(c),
             'A'..='Z' => name.push(c.to_ascii_lowercase()),
+            c if APOSTROPHES.contains(&c) || UNSEEN.contains(&c) || JOINERS.contains(&c) => {}
             // The accents a decomposed letter is followed by.
-            '\u{300}'..='\u{36f}' => {}
-            c if APOSTROPHES.contains(&c) => {}
+            c if mark(c) => {}
             c => match latin(c) {
                 Some(letters) => name.push_str(letters),
                 None if c.is_alphanumeric() => return None,
@@ -135,14 +150,21 @@ fn punycode(label: &str) -> Option<String> {
     let mut text = String::with_capacity(label.len());
     for c in label.chars() {
         match c {
-            c if APOSTROPHES.contains(&c) => {}
-            c if c.is_alphanumeric()
-                || matches!(c, '\u{300}'..='\u{36f}' | '\u{3099}' | '\u{309a}') =>
-            {
-                text.extend(c.to_lowercase());
+            c if APOSTROPHES.contains(&c) || UNSEEN.contains(&c) => {}
+            // A mark or a joiner belongs to the letter before it: a word cut at it would be another
+            // word, as a Thai one cut at each tone. With no letter before it, it is dropped.
+            c if mark(c) || JOINERS.contains(&c) => {
+                if !(text.is_empty() || text.ends_with('-')) {
+                    text.push(c);
+                }
             }
+            c if c.is_alphanumeric() => text.extend(c.to_lowercase()),
             _ => text.push('-'),
         }
+    }
+    // A joiner where IDNA has no use for it, as in Latin or before a hyphen: without them.
+    if text.contains(JOINERS) && idna::domain_to_ascii(&text).is_err() {
+        text.retain(|c| !JOINERS.contains(&c));
     }
     // Each letter takes at least a character after `xn--`, so the text can't be longer than that.
     let mut text = tidy(&text, MAX_LENGTH - 4);
@@ -279,6 +301,51 @@ mod tests {
         }
     }
 
+    /// A mark stays on its letter, and a joiner in its word: a hyphen in their place cut the word.
+    #[test]
+    fn keeps_the_marks_and_joiners_a_script_is_written_with() {
+        let shown = |s: &str| HostName::clean(s).and_then(|name| name.unicode());
+        for (claimed, name) in [
+            // Thai, with its tones.
+            (
+                "\u{e2b}\u{e49}\u{e2d}\u{e07}\u{e19}\u{e31}\u{e48}\u{e07}\u{e40}\u{e25}\u{e48}\u{e19}",
+                "\u{e2b}\u{e49}\u{e2d}\u{e07}\u{e19}\u{e31}\u{e48}\u{e07}\u{e40}\u{e25}\u{e48}\u{e19}",
+            ),
+            // Hindi, with a virama.
+            (
+                "\u{92c}\u{948}\u{920}\u{915} \u{915}\u{915}\u{94d}\u{937}",
+                "\u{92c}\u{948}\u{920}\u{915}-\u{915}\u{915}\u{94d}\u{937}",
+            ),
+            // Persian, with a joiner of no width.
+            (
+                "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+                "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
+            ),
+            // A mark or a joiner with no letter before it is dropped.
+            (
+                "\u{e49} \u{200d}\u{41a}\u{443}\u{445}\u{43d}\u{44f}",
+                "\u{43a}\u{443}\u{445}\u{43d}\u{44f}",
+            ),
+        ] {
+            assert_eq!(shown(claimed).as_deref(), Some(name), "{claimed:?}");
+        }
+        for (claimed, name) in [
+            // What is never seen is no hyphen.
+            ("na\u{ad}s", "nas"),
+            ("na\u{200b}s\u{feff}", "nas"),
+            ("na\u{200d}s", "nas"),
+            // A joiner between pictures, which are punctuation.
+            ("\u{1f468}\u{200d}\u{1f469} TV", "tv"),
+            // A joiner IDNA has no use for, among letters of another script.
+            (
+                "\u{41a}\u{443}\u{200d}\u{445}\u{43d}\u{44f}",
+                "xn--j1agri5c",
+            ),
+        ] {
+            assert_eq!(clean(claimed).as_deref(), Some(name), "{claimed:?}");
+        }
+    }
+
     #[test]
     fn cuts_a_long_name_at_a_hyphen() {
         assert_eq!(clean(&"a".repeat(70)), Some("a".repeat(63)));
@@ -309,6 +376,8 @@ mod tests {
             "Sal\u{f3}n \u{41a}\u{443}\u{445}\u{43d}\u{44f}",
             "\u{5c45}\u{9593}\u{306e}\u{30c6}\u{30ec}\u{30d3}",
             "Gr\u{f6}\u{df}e",
+            "\u{e2b}\u{e49}\u{e2d}\u{e07}",
+            "\u{645}\u{6cc}\u{200c}\u{62e}\u{648}\u{627}\u{647}\u{645}",
             &"word-".repeat(20),
             &"\u{41a}\u{443}\u{445}".repeat(30),
         ] {
