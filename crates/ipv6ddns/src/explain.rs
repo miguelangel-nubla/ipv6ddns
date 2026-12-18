@@ -273,7 +273,12 @@ pub fn read(status: &Value, config: &Config) -> Result<(Snapshot, Given), String
                         .and_then(|port| u16::try_from(port).ok())
                         .unwrap_or_default(),
                     target: service["host"].as_str().unwrap_or_default().to_string(),
-                    txt: Vec::new(),
+                    txt: service["txt"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(|(key, value)| (key.clone(), value.as_str().map(str::to_string)))
+                        .collect(),
                 },
                 on: strings(&service["on"])
                     .iter()
@@ -715,6 +720,34 @@ tasks:
             explain(&config, &snapshot, &given, "printer")
                 .unwrap_err()
                 .starts_with("none of the 2 hosts the running ipv6ddns knows is printer")
+        );
+    }
+
+    /// A service is read back with its TXT record, which a filter asks of and a name is made of.
+    #[test]
+    fn a_service_is_read_back_with_its_txt_record() {
+        let config = config::load(
+            &CONFIG.replace(
+                "  everyone:\n",
+                "  printers:\n    hosts:\n      - service:\n          type: _ipp._tcp\n          txt:\n            note: \"Office*\"\n    names:\n      lan:\n        - \"{txt:note}\"\n  everyone:\n",
+            ),
+            &Sources::none(),
+        )
+        .unwrap();
+        let mut status = status();
+        status["hosts"][1]["services"] = serde_json::json!([{
+            "type": "_ipp._tcp",
+            "instance": "Printer",
+            "port": 631,
+            "host": "printer.local",
+            "txt": {"note": "Office 2", "duplex": null},
+            "on": ["eth0"],
+        }]);
+        let (snapshot, given) = read(&status, &config).unwrap();
+        let said = explain(&config, &snapshot, &given, "2001:db8::66").unwrap();
+        assert!(
+            said.contains("2001:db8::66  takes  → office-2.lan"),
+            "{said}"
         );
     }
 
