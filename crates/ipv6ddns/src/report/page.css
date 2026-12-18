@@ -1,0 +1,96 @@
+/* The colors, and a class for each, come before this: COLORS in report.rs.
+
+   f-e is a line that folds: f-h is the line itself, with its mark, f-t, and what it shows when
+   folded, f-s; f-b is the lines under it. */
+
+/* As wide as the widest line, so that the window scrolls it, not a box of its own. */
+body {
+  margin: 0;
+  width: max-content;
+  min-width: 100%;
+  background: var(--background);
+  color: var(--text);
+}
+
+pre {
+  margin: 0;
+  padding: 16px;
+  font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+f-t {
+  position: relative;
+}
+
+f-t,
+.heading {
+  cursor: pointer;
+}
+
+/* The mark is drawn to the left of its line, and takes no room in it. */
+f-t::before {
+  content: "\25be";
+  position: absolute;
+  margin-left: -1.6ch;
+  color: var(--quiet);
+}
+
+/* Folded by the reader, or from the start (d) until the reader opens it. */
+f-e.shut > f-h > f-t::before,
+.js f-e.d:not(.open) > f-h > f-t::before {
+  content: "\25b8";
+}
+
+f-e.shut > f-b,
+.js f-e.d:not(.open) > f-b {
+  display: none;
+}
+
+f-s {
+  display: none;
+  color: var(--quiet);
+}
+
+f-e.shut > f-h > f-s,
+.js f-e.d:not(.open) > f-h > f-s {
+  display: inline;
+}
+
+/* What the filter leaves out. */
+.u.x {
+  display: none;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+a[href]:hover {
+  text-decoration: underline;
+}
+
+a:target {
+  outline: 1px solid var(--quiet);
+  outline-offset: 2px;
+}
+
+/* It stays in view when the window scrolls to the right. */
+.toggles {
+  position: sticky;
+  left: 0;
+  box-sizing: border-box;
+  width: fit-content;
+  max-width: 100vw;
+  padding: 8px 16px 0;
+  font: 13px ui-sans-serif, system-ui, sans-serif;
+  color: var(--quiet);
+}
+
+.toggles label {
+  white-space: nowrap;
+}
+
+body:has(#hide-link-local:checked) .link-local {
+  display: none;
+}

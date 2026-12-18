@@ -2044,126 +2044,54 @@ pub const COLORS: &[(&str, &str, &str)] = &[
     ("quiet", "#64748b", "#94a3b8"),
 ];
 
+/// The page, with a place for each of its parts, as `{{folds.js}}`: see [`filled`].
+const PAGE: &str = include_str!("report/page.html");
+
+const STYLE: &str = include_str!("report/page.css");
+
 /// How the page redraws itself: every five seconds it fetches itself and replaces its lines with
 /// the new report's, where it has them. It waits while text is selected, and while the page is
 /// hidden. Without scripts, the page stays as sent.
-pub const REFRESH: &str = r#"<script>
-(function () {
-  var pre = document.querySelector("pre");
-  if (!pre || !window.fetch || !window.DOMParser) return;
-  var selecting = function () {
-    var selection = window.getSelection && window.getSelection();
-    return selection && !selection.isCollapsed;
-  };
-  setInterval(function () {
-    if (document.hidden || selecting()) return;
-    fetch(location.href, { headers: { Accept: "text/html" }, cache: "no-store" })
-      .then(function (response) { return response.ok ? response.text() : null; })
-      .then(function (html) {
-        if (html === null || selecting()) return;
-        var fresh = new DOMParser().parseFromString(html, "text/html").querySelector("pre");
-        if (!fresh) return;
-        var x = window.scrollX, y = window.scrollY, left = pre.scrollLeft;
-        pre.innerHTML = fresh.innerHTML;
-        if (window.ipv6ddnsDrawn) window.ipv6ddnsDrawn();
-        window.scrollTo(x, y);
-        pre.scrollLeft = left;
-      })
-      .catch(function () {});
-  }, 5000);
-})();
-</script>"#;
+const REFRESH: &str = include_str!("report/refresh.js");
 
 /// What folds and filters the page. A line with lines under it folds at its mark, and a section at
 /// its title too; what the reader folded or opened is remembered in browser storage, by line key,
 /// and restored each time the page redraws. A link opens whatever its target is folded in. The
 /// filter shows only the lines directly under a title, and a zone's names, that contain its text.
 /// Without JavaScript nothing folds.
-pub const FOLDS: &str = r#"<script>
-(function () {
-  var pre = document.querySelector("pre");
-  if (!pre || !pre.closest) return;
-  var filter = document.getElementById("filter");
-  var folds = {};
-  try { folds = JSON.parse(localStorage.getItem("folds") || "{}") || {}; } catch (e) {}
-  var save = function () {
-    try { localStorage.setItem("folds", JSON.stringify(folds)); } catch (e) {}
-  };
-  var folded = function (entry) {
-    return entry.classList.contains("shut") ||
-      (entry.classList.contains("d") && !entry.classList.contains("open"));
-  };
-  var set = function (entry, shut) {
-    entry.classList.toggle("shut", shut);
-    entry.classList.toggle("open", !shut);
-    folds[entry.getAttribute("data-k")] = shut ? 1 : 0;
-  };
-  var drawn = function () {
-    var entries = pre.querySelectorAll("f-e");
-    for (var i = 0; i < entries.length; i++) {
-      var key = entries[i].getAttribute("data-k");
-      if (Object.prototype.hasOwnProperty.call(folds, key)) {
-        entries[i].classList.add(folds[key] ? "shut" : "open");
-      }
-    }
-    var text = filter ? filter.value.trim().toLowerCase() : "";
-    var units = pre.querySelectorAll(".u");
-    for (var j = 0; j < units.length; j++) {
-      units[j].classList.toggle(
-        "x", text !== "" && units[j].textContent.toLowerCase().indexOf(text) < 0);
-    }
-  };
-  var reveal = function (hash) {
-    var id = hash.slice(1);
-    try { id = decodeURIComponent(id); } catch (e) {}
-    var place = id && document.getElementById(id);
-    if (!place) return null;
-    for (var entry = place.closest("f-e"); entry;
-         entry = entry.parentElement && entry.parentElement.closest("f-e")) {
-      if (folded(entry)) set(entry, false);
-    }
-    if (place.closest(".u.x") && filter) { filter.value = ""; drawn(); }
-    save();
-    return place;
-  };
-  pre.addEventListener("click", function (event) {
-    var link = event.target.closest("a[href^='#']");
-    if (link) { reveal(link.getAttribute("href")); return; }
-    var mark = event.target.closest("f-t, .heading");
-    var entry = mark && mark.closest("f-e");
-    if (!entry) return;
-    set(entry, !folded(entry));
-    save();
-  });
-  window.addEventListener("hashchange", function () {
-    var place = reveal(location.hash);
-    if (place) place.scrollIntoView();
-  });
-  if (filter) filter.addEventListener("input", drawn);
-  window.ipv6ddnsDrawn = drawn;
-  drawn();
-  if (location.hash) {
-    var place = reveal(location.hash);
-    if (place) place.scrollIntoView();
-  }
-})();
-</script>"#;
+const FOLDS: &str = include_str!("report/folds.js");
 
-/// What the page lets the reader hide: the link-local addresses, with everything under each. CSS
-/// hides them while the box is ticked, without a script; the script remembers the box in browser
-/// storage. The box stays outside the lines the page redraws.
-pub const TOGGLES: &str = r#"<div class="toggles"><input type="search" id="filter" placeholder="filter: a name, a MAC, an address" size="34"> <label><input type="checkbox" id="hide-link-local"> hide link-local</label></div>
-<script>
-(function () {
-  var box = document.getElementById("hide-link-local");
-  try {
-    box.checked = localStorage.getItem("hide-link-local") === "1";
-    box.addEventListener("change", function () {
-      localStorage.setItem("hide-link-local", box.checked ? "1" : "0");
-    });
-  } catch (e) {}
-})();
-</script>"#;
+/// Remembers the box that hides the link-local addresses, with everything under each, in browser
+/// storage. CSS hides them while the box is ticked, without a script. The box stays outside the
+/// lines the page redraws.
+const TOGGLES: &str = include_str!("report/toggles.js");
+
+/// A template with its parts in their places. It goes over the template once, so a part that
+/// contains the mark of a place, as a name in the report may, is drawn as it is.
+fn filled(template: &str, parts: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some((before, after)) = rest.split_once("{{") {
+        out.push_str(before);
+        let part = after.split_once("}}").and_then(|(name, after)| {
+            let (_, part) = parts.iter().find(|(of, _)| *of == name)?;
+            Some((part, after))
+        });
+        match part {
+            Some((part, after)) => {
+                out.push_str(part);
+                rest = after;
+            }
+            // Not a place: as it is.
+            None => {
+                out.push_str("{{");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
 /// A section's title, without its colon: `Discovery`.
 fn title(section: &Line) -> &str {
@@ -2478,8 +2406,19 @@ pub fn page(sections: &[Line]) -> String {
             format!(".{name} {{ color: var(--{name});{weight} }}\n")
         })
         .collect();
-    format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"color-scheme\" content=\"light dark\">\n<title>ipv6ddns</title>\n<style>\n:root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\nbody {{ margin: 0; background: var(--background); color: var(--text); }}\npre {{ margin: 0; padding: 16px; overflow-x: auto; font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}\nf-t, .heading {{ cursor: pointer; }}\nf-t::before {{ content: \"\\25be\"; position: absolute; margin-left: -1.6ch; color: var(--quiet); }}\nf-e.shut > f-h > f-t::before, .js f-e.d:not(.open) > f-h > f-t::before {{ content: \"\\25b8\"; }}\nf-e.shut > f-b, .js f-e.d:not(.open) > f-b {{ display: none; }}\nf-s {{ display: none; color: var(--quiet); }}\nf-e.shut > f-h > f-s, .js f-e.d:not(.open) > f-h > f-s {{ display: inline; }}\n.u.x {{ display: none; }}\na {{ color: inherit; text-decoration: none; }}\na[href]:hover {{ text-decoration: underline; }}\na:target {{ outline: 1px solid var(--quiet); outline-offset: 2px; }}\n{classes}.toggles {{ padding: 8px 16px 0; font: 13px ui-sans-serif, system-ui, sans-serif; color: var(--quiet); }}\nbody:has(#hide-link-local:checked) .link-local {{ display: none; }}\n</style>\n<script>document.documentElement.className = \"js\";</script>\n</head>\n<body>\n{TOGGLES}\n<pre>{body}</pre>\n{FOLDS}\n{REFRESH}\n</body>\n</html>\n"
+    let colors = format!(
+        ":root {{ {light} }}\n@media (prefers-color-scheme: dark) {{ :root {{ {dark} }} }}\n{classes}"
+    );
+    filled(
+        PAGE,
+        &[
+            ("colors", colors.trim_end()),
+            ("page.css", STYLE.trim_end()),
+            ("toggles.js", TOGGLES.trim_end()),
+            ("report", &body),
+            ("folds.js", FOLDS.trim_end()),
+            ("refresh.js", REFRESH.trim_end()),
+        ],
     )
 }
 
