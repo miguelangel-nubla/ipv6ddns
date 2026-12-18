@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stops a commit with a secret or a real address in it. Turn it on in a clone with:
+#
+#	git config core.hooksPath .githooks
+#
+# git commit --no-verify goes past it; CI looks again.
+if ! command -v gitleaks >/dev/null; then
+	echo "pre-commit: gitleaks is not installed, so nothing looked for secrets" >&2
+	exit 0
+fi
+exec "$(git rev-parse --show-toplevel)/tools/secret-scan.sh" --staged
