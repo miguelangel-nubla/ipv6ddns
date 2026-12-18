@@ -1,6 +1,6 @@
 # What gitleaks looks for in the commits: see tools/secret-scan.sh. Its own rules, which know the
-# keys and tokens, and three of this project: a public address, or a maker's MAC, that isn't one of the
-# documentation's is most often a real host's, pasted with a capture or a command's output.
+# keys and tokens, and four of this project: a public address, a maker's MAC or a domain that isn't one of
+# the documentation's is most often a real one, pasted with a capture or a command's output.
 #
 # A value that is no secret is allowed here by what it is, not by its file: a test is where a real
 # one is pasted. A single line can say so itself, with a comment: gitleaks:allow
@@ -73,7 +73,7 @@ regexes = [
 id = "mac-address"
 description = "A maker's MAC address: use 00:00:5e:00:53:00 to 00:00:5e:00:53:ff"
 # With all that follows it, so that a longer row of bytes, as a fingerprint, is told apart.
-regex = '''(?i)(?:^|[^0-9a-z:-])((?:[0-9a-f]{2}:){5,}[0-9a-f]{2}|(?:[0-9a-f]{2}-){5,}[0-9a-f]{2})\b'''
+regex = '''(?i)(?:^|[^0-9a-z:-])((?:[0-9a-f]{2}:){5,}[0-9a-f]{2}|(?:[0-9a-f]{2}-){5,}[0-9a-f]{2}|[0-9a-f]{12}\.local)\b'''
 [[rules.allowlists]]
 description = "A longer row of bytes"
 regexes = ['''^(?:[0-9A-Fa-f]{2}[:-]){6}''']
@@ -91,10 +91,91 @@ regexes = [
   '''^12:34:56:''',
   '''(?i)^00[:-]1a[:-]2b[:-]3c[:-]4d[:-]''',
   '''(?i):(?:01:02:03|11:22:33|12:34:56|aa:bb:cc|00:00:0[01])$''',
+  '''(?i)112233\.local$''',
   '''^04:00:00:00:00:14$''',
   '''^00:01:00:01:aa:bb$''',
   '''^70:b3:d5:(?:7f:ff:ff|80:00:00)$''',
   '''^8c:1f:64:af:[ab]1:23$''',
+]
+
+[[rules]]
+id = "domain"
+description = "A domain that isn't one of the documentation's: use example.com, example.net, example.org or a name under .test"
+# The endings a home's or a company's domain most often has, less those that are more often a
+# field or a method in the code, such as .zone, .host, .at, .id, .to and .live.
+regex = '''(?i)\b((?:[0-9a-z_](?:[0-9a-z_-]*[0-9a-z])?\.)+(?:com|net|org|io|dev|eu|me|app|cloud|info|co|biz|xyz|online|site|tech|house|casa|ovh|tv|cc|gg|ly|us|uk|ca|au|nz|de|fr|es|cat|gal|it|nl|pt|be|ch|pl|se|no|dk|fi|ie|cz|ru|ua|tr|cn|jp|kr|br|mx|ar|cl|li|lt|eus|store|website|world|digital|homes|ninja|rocks|wtf))\.?(?:$|[^0-9a-z_(.-])'''
+[[rules.allowlists]]
+description = "The documentation's, and this project's"
+regexes = [
+  '''(?i)(?:^|\.)example\.(?:com|net|org)$''',
+  '''(?i)(?:^|\.)ipv6ddns\.com$''',
+]
+[[rules.allowlists]]
+description = "What the program talks to: the providers, the resolvers and the sources"
+regexes = [
+  '''(?i)(?:^|\.)amazonaws\.com$''',
+  '''(?i)(?:^|\.)amazonaws\.com\.cn$''',
+  '''(?i)(?:^|\.)cloudflare\.com$''',
+  '''(?i)(?:^|\.)digitalocean\.com$''',
+  '''(?i)(?:^|\.)gandi\.net$''',
+  '''(?i)(?:^|\.)hetzner\.cloud$''',
+  '''(?i)(?:^|\.)ovh\.com$''',
+  '''(?i)(?:^|\.)ovhcloud\.com$''',
+  '''(?i)(?:^|\.)porkbun\.com$''',
+  '''(?i)(?:^|\.)desec\.io$''',
+  '''(?i)(?:^|\.)letsencrypt\.org$''',
+  '''(?i)^dns\.nextdns\.io$''',
+  '''(?i)(?:^|\.)quad9\.net$''',
+  '''(?i)(?:^|\.)opendns\.com$''',
+  '''(?i)(?:^|\.)icanhazip\.com$''',
+  '''(?i)(?:^|\.)ident\.me$''',
+  '''(?i)(?:^|\.)ipify\.org$''',
+  '''(?i)(?:^|\.)jsdelivr\.net$''',
+  '''(?i)(?:^|\.)standards-oui\.ieee\.org$''',
+  '''(?i)(?:^|\.)myaddr\.l\.google\.com$''',
+]
+[[rules.allowlists]]
+description = "A host's own name is under these two: only the names made up, and theirs"
+regexes = [
+  '''(?i)^(?:(?:_acme-challenge\.)?(?:my)?nas\.|www\.)?duckdns\.org$''',
+  '''(?i)^(?:(?:nas\.)?(?:example|another)\.)?dedyn\.io$''',
+]
+[[rules.allowlists]]
+description = "What the documentation, the packages and the tools link to"
+regexes = [
+  '''(?i)(?:^|\.)github\.com$''',
+  '''(?i)(?:^|\.)ghcr\.io$''',
+  '''(?i)(?:^|\.)lscr\.io$''',
+  '''(?i)^workers\.dev$''',
+  '''(?i)(?:^|\.)apache\.org$''',
+  '''(?i)(?:^|\.)archlinux\.org$''',
+  '''(?i)(?:^|\.)conventionalcommits\.org$''',
+  '''(?i)(?:^|\.)debian\.org$''',
+  '''(?i)(?:^|\.)git-cliff\.org$''',
+  '''(?i)(?:^|\.)golang\.org$''',
+  '''(?i)(?:^|\.)home-assistant\.io$''',
+  '''(?i)(?:^|\.)json-schema\.org$''',
+  '''(?i)(?:^|\.)mikrotik\.com$''',
+  '''(?i)(?:^|\.)rfc-editor\.org$''',
+  '''(?i)(?:^|\.)shields\.io$''',
+  '''(?i)(?:^|\.)ubnt\.com$''',
+  '''(?i)(?:^|\.)unpkg\.com$''',
+  '''(?i)(?:^|\.)w3\.org$''',
+  '''(?i)(?:^|\.)xmlsoap\.org$''',
+  '''(?i)(?:^|\.)zensical\.org$''',
+]
+[[rules.allowlists]]
+description = "Made up in the tests, the maintainer's mail, and a log's facility"
+regexes = [
+  '''^(?:a\.)?b\.dev$''',
+  '''^a\.dev$''',
+  '''^[ab]\.com$''',
+  '''^(?:nas\.)?other\.org$''',
+  '''^(?:zone-|nas)example\.com$''',
+  '''^(?:server|printer)\.mydomain\.com$''',
+  '''^Room\.TV$''',
+  '''^gmail\.com$''',
+  '''^daemon\.info$''',
 ]
 
 [[allowlists]]

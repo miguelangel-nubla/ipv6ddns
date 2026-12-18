@@ -26,7 +26,7 @@ cargo test --workspace
 CI runs all three on Linux, macOS and Windows. It also runs:
 
 - `cargo deny check`: the crates' licences, advisories and sources, against [`deny.toml`](deny.toml);
-- `tools/secret-scan.sh`: secrets, and real public addresses and MACs, in the commits, against [`.gitleaks.toml`](.gitleaks.toml);
+- `tools/secret-scan.sh`: secrets, and real public addresses, MACs and domains, in the commits, against [`.gitleaks.toml`](.gitleaks.toml);
 - the platform-specific lints, for every release target;
 - the live tests described below.
 
@@ -36,7 +36,7 @@ The repository is public, so a secret that CI finds is already out. To have each
 git config core.hooksPath .githooks
 ```
 
-In examples and tests, use the addresses reserved for documentation: `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32` and `3fff::/20`, and the MACs `00:00:5e:00:53:00` to `00:00:5e:00:53:ff`. If gitleaks stops something that is neither a secret nor a real address, allow its value in `.gitleaks.toml`, or end the line with a `gitleaks:allow` comment.
+In examples and tests, use the addresses reserved for documentation: `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`, `2001:db8::/32` and `3fff::/20`, the MACs `00:00:5e:00:53:00` to `00:00:5e:00:53:ff`, and the domains `example.com`, `example.net` and `example.org`, or a name under `.test`. A site that a page links to, or that the program talks to, is added to the `domain` rule's lists in `.gitleaks.toml`. If gitleaks stops something that is neither a secret nor a real address, allow its value in `.gitleaks.toml`, or end the line with a `gitleaks:allow` comment.
 
 The slow jobs run on the release pull request, weekly, and by hand (*Actions*, *ci*, *Run workflow*): building every target, starting each Linux build under QEMU emulation of its processor, the package test, the Nix check, and UniFi OS. A pull request or a push to `main` runs only the slow jobs its files affect, as decided by [`tools/ci-plan.sh`](tools/ci-plan.sh): the packages for `packaging/`, the Nix package for `nix/` and `Cargo.lock`, and discovery's live test on macOS for `crates/discovery/` and `Cargo.lock` (macOS runners are often short). Run the full set by hand on a branch whose change might build on one system and not another, such as a new crate with C code. `ci-ok`, the last job, passes when every other job passed or was skipped, and is the one check `main` requires.
 
