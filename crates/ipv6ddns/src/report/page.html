@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>ipv6ddns</title>
+<style>
+{{colors}}
+{{page.css}}
+</style>
+<script>document.documentElement.className = "js";</script>
+</head>
+<body>
+<div class="toggles">
+  <input type="search" id="filter" placeholder="filter: a name, a MAC, an address" size="34">
+  <label><input type="checkbox" id="hide-link-local"> hide link-local</label>
+</div>
+<script>
+{{toggles.js}}
+</script>
+<pre>{{report}}</pre>
+<script>
+{{folds.js}}
+</script>
+<script>
+{{refresh.js}}
+</script>
+</body>
+</html>

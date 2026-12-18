@@ -251,13 +251,13 @@ fn the_page_folds_what_has_lines_under_it_and_many_start_folded() {
     // The window scrolls the wide lines, not a box of their own: its scroll bar would be at the end
     // of the report, and the marks would stay behind.
     assert!(!many.contains("overflow"), "{many}");
-    assert!(many.contains("f-t { position: relative; }"), "{many}");
+    assert!(many.contains("f-t {\n  position: relative;\n}"), "{many}");
     // The folding and filtering are in the page, and redrawn lines are folded again.
-    assert!(many.contains(FOLDS) && many.contains("id=\"filter\""));
+    assert!(many.contains(FOLDS) && many.contains(TOGGLES) && many.contains("id=\"filter\""));
     assert!(many.contains("<script>document.documentElement.className = \"js\";</script>"));
     assert!(REFRESH.contains("window.ipv6ddnsDrawn()"));
     assert!(
-        many.contains(".js f-e.d:not(.open) > f-b { display: none; }"),
+        many.contains(".js f-e.d:not(.open) > f-b {\n  display: none;\n}"),
         "{many}"
     );
 }
@@ -369,6 +369,16 @@ fn a_line_is_its_parts_each_with_its_role() {
             (Paint::Role(Role::Zone), "b"),
         ]
     );
+}
+
+/// Every place of the page is filled, and what the report says is never taken for one.
+#[test]
+fn the_page_has_its_parts_and_the_report_cannot_name_one() {
+    let empty = page(&[]);
+    assert!(!empty.contains("{{"), "{empty}");
+    let named = page(&[Line::new("{{folds.js}} {{")]);
+    assert!(named.contains("{{folds.js}} {{"), "{named}");
+    assert_eq!(named.matches(FOLDS).count(), 1, "{named}");
 }
 
 /// Every class a part is drawn in has a color in the page.
@@ -1166,7 +1176,7 @@ fn the_services_go_under_their_instance_and_a_child_shows_only_times_that_differ
     assert!(!hidden.contains("192.168.1.64"), "{page}");
     assert_eq!(page.matches("<f-x").count(), 1, "{page}");
     assert!(page.contains("<input type=\"checkbox\" id=\"hide-link-local\">"));
-    assert!(page.contains("body:has(#hide-link-local:checked) .link-local { display: none; }"));
+    assert!(page.contains("body:has(#hide-link-local:checked) .link-local {\n  display: none;\n}"));
     assert!(page.contains("localStorage"));
 }
 
