@@ -32,10 +32,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release
-  cancel-in-progress: false
-
 jobs:
   version:
     runs-on: ubuntu-latest
@@ -104,6 +100,9 @@ jobs:
     needs:
       - version
       - ci
+    # One at a time. Here and not on the workflow: there, a run of a push that releases nothing
+    # would wait with the others, and take the place of a release that waits.
+    concurrency: release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -120,6 +119,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      -
+        # Two runs of one version, as one by hand while a push's is at it: the second stops here,
+        # before it writes over the images of the first.
+        name: It is not released yet
+        run: |
+          if [ "$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" = false ]; then
+            echo "::error::v$VERSION is released already."
+            exit 1
+          fi
       -
         name: A prerelease's version
         if: needs.version.outputs.prerelease == 'true'
@@ -198,6 +206,10 @@ jobs:
           else
             tools/release-notes.sh "$VERSION" >notes.md
             flags=--latest
+          fi
+          # A draft a run that failed left behind: this one makes it again, whole.
+          if [ "$(gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "v$VERSION" --repo "$GITHUB_REPOSITORY" --yes
           fi
           gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "v$VERSION" --notes-file notes.md --draft $flags
