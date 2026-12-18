@@ -604,13 +604,13 @@ What landed between e88e976 and cef07c3, reviewed on 2026-12-18: names made labe
 - **Whether a name came by a reverse query.** Every place that makes a `NameOrigin::Protocol` agrees (LLMNR and DNS do, mDNS by the record's type, the rest don't), and an mDNS name of a memory file from before the flag is skipped and counted.
 - **The one reverse name.** The rank, the shortest TTL, `ptr: false` names left out before the empty name between is looked for, and the ranks merged across spellings in `view_of`.
 - **`mac: []` and `hostname: []` are no rule,** as any filter's empty list; only `service: []` is refused, since a service filter without a type selects nothing.
+- **`{service}` takes the services of every filter of the task** (`Task::services`, `crates/config/src/lib.rs`), not only of the filter that took the host. Meant: a task's filters say together what it takes, and hosts named by different services go in a task each, as `docs/filtering.md` says.
 - **The report's page.** `filled` goes over the template once, so a name in the report can't be taken for a place. `the_page_has_its_parts_and_the_report_cannot_name_one` (`report_tests.rs`).
 - **The workflows.** `actionlint` and `shellcheck` pass; no untrusted text reaches a `run:` but through `env`, and no workflow runs on `pull_request_target`.
 
 #### Open questions
 
 - **A name of Latin and Hebrew or Arabic letters loses one of the two** (`hostname.rs: punycode`). IDNA allows no label of both directions, and the cut from the end keeps what comes first: `TV סלון` is `tv`, and every `Samsung` with a room in Hebrew is `samsung`. The owner's call: keep the longer part, write a label IDNA would refuse (still a DNS label, shown as `xn--`), or leave it.
-- **`{service}` takes the services of every filter of the task** (`Task::services`, `crates/config/src/lib.rs`), not only of the filter that took the host: with `- service: _ipp._tcp` and `- mac: <the NAS>` with `service: _smb._tcp`, a printer that also offers `_smb._tcp` is in `smb`. `docs/hostnames.md` reads either way.
 
 #### Fixed
 

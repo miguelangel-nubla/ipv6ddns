@@ -132,7 +132,8 @@ pub struct Task {
 
 impl Task {
     /// The services of a host that `{service}` and `{instance}` make names of: those the
-    /// task's `service` filters select, or every one when a filter has no `service`.
+    /// task's `service` filters select, or every one when a filter has no `service`. The filters
+    /// count together, whichever took the host: hosts named by different services go in a task each.
     pub fn services<'a>(
         &'a self,
         host: &'a discovery::Host,
