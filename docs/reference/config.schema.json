@@ -4400,7 +4400,8 @@
                       "type": "array",
                       "items": {
                         "$ref": "#/$defs/Pattern"
-                      }
+                      },
+                      "minItems": 1
                     }
                   ]
                 },

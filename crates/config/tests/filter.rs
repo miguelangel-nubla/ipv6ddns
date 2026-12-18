@@ -545,6 +545,8 @@ fn a_hostname_filter_names_its_sources_each_once() {
     );
     assert!(wrong("hostname:\n  pattern: esp-*\n  sources: []").contains("sources is empty"));
     assert!(wrong("hostname:\n  pattern: esp-*").contains("sources"));
+    // With no pattern the sources would limit nothing.
+    assert!(wrong("hostname:\n  pattern: []\n  sources: [dhcp]").contains("pattern is empty"));
 }
 
 #[test]
@@ -641,6 +643,19 @@ fn a_filter_says_what_is_wrong_in_its_own_words() {
     assert!(read("service:\n  instance: tv").contains("missing field `type`"));
     assert!(read("service:\n  type: _ipp._tcp\n  instance: ''").contains("is not a pattern"));
     assert!(read("service:\n  type: _ipp._tcp\n  name: tv").contains("unknown field `name`"));
+    assert!(
+        read("service:\n  type: _ipp._tcp\n  txt:\n    FN: a*\n    fn: b*")
+            .contains("the TXT key fn is written twice, as FN and fn")
+    );
+    for key in ["a=b", "a b", "''", "caf\u{e9}"] {
+        assert!(
+            read(&format!(
+                "service:\n  type: _ipp._tcp\n  txt:\n    {key}: x"
+            ))
+            .contains("is not a TXT key"),
+            "{key}"
+        );
+    }
     assert!(read("ip:\n  type: [global]").contains("unknown field `ip`"));
     for mac in [
         "00:11:22:00:00:00/ff:ff:ff",

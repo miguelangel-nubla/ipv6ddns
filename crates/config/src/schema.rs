@@ -30,7 +30,7 @@ pub(crate) fn hostname_filter(generator: &mut SchemaGenerator) -> Schema {
                 "properties": {
                     "pattern": {
                         "description": "A pattern one of the host's names matches, or a list of them.",
-                        "anyOf": [pattern, { "type": "array", "items": pattern }]
+                        "anyOf": [pattern, { "type": "array", "items": pattern, "minItems": 1 }]
                     },
                     "sources": {
                         "description": "Only names from these sources count.",
