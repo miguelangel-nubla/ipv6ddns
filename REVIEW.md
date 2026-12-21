@@ -443,6 +443,7 @@ The parts:
 - **A push file left by 0.31 stopped the start.** Now skipped with a warning. `a_file_of_0_31_is_passed_over` (`push.rs`).
 - **Only the current Kea lease file was read.** Now the older files first. `keas_files_are_read_oldest_first_as_kea_loads_them` (`plugins/src/parse/freebsd.rs`).
 - **The MikroTik plugin failed whole when one table trapped.** Now that table is empty, with a warning. `a_router_is_read_whole_and_a_table_it_refuses_is_none` (`mikrotik.rs`).
+- **The MikroTik plugin logged in at every reading, and RouterOS writes its flash at every login** (the user's last login time: two sectors each on RouterOS 7.24, none for a command on an open connection; measured on a CRS317 with `/system resource`'s `write-sect-total`). The connection is now kept for readings less than five minutes apart, and a reading on a kept connection that closed, or that doesn't answer within 10 seconds, is asked again on a new one. `it_logs_in_once_for_readings_close_together`, `a_kept_connection_that_closed_or_went_silent_is_read_again_on_a_new_one` (`plugins/src/mikrotik.rs`); six readings of a real CRS317 were one login.
 - **Every command source failed when the configuration was given without its folder**, as `--config config.yaml`: its folder was the empty path, which no program can be run in ("No such file or directory"). It is now `.`. `a_configuration_given_without_its_folder_is_of_the_folder_ipv6ddns_runs_in` (`crates/ipv6ddns/src/main.rs`); found in the HAOS VM.
 - **What a command prints was read without bound.** Now at most 64 KiB, then the program is ended. `a_program_is_run_and_one_that_fails_or_hangs_is_an_error` (`command.rs`).
 - **A UniFi answer of JSON that is not a list read as a router with no clients.** Now an error with what the console said. `an_answer_that_is_no_list_is_an_error_and_not_a_router_with_no_clients` (`plugins/src/unifi.rs`).
@@ -454,6 +455,7 @@ The parts:
 
 - On pfSense and OPNsense with Kea, hosts no longer drop out after the hourly cleanup.
 - RouterOS 6 without the ipv6 package reports its ARP neighbors and leases.
+- A MikroTik router shows one API login of the plugin, not one a minute, and its flash is no longer written for each.
 - A UniFi plugin whose console answers an error shows failing, not 0 neighbors.
 - On pfSense or OPNsense with Kea, a host that releases its lease stops being reported with its DHCP name.
 - With Kea's DHCPv6, delegated prefixes no longer become AAAA records.

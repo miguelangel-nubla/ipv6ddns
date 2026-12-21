@@ -1,9 +1,12 @@
 //! A MikroTik router, over its API: its IPv6 neighbors, its ARP table, its DHCP server's leases,
 //! and with `own_addresses` its own addresses.
 
-use routers::routeros::{RouterOs, Row};
+use std::time::{Duration, Instant};
+
+use routers::routeros::{Connection, RouterOs, Row};
 use routers::tls;
 use serde::Deserialize;
+use tokio::time::timeout;
 use tracing::warn;
 use values::Secret;
 
@@ -167,6 +170,14 @@ const OWN: [&str; 3] = [
     "/ipv6/address/print",
 ];
 
+/// How long a connection waits for the next reading before it is closed instead of used again. A
+/// firewall between here and the router forgets a connection that is quiet for long, and readings
+/// that far apart log in seldom anyway.
+const KEEP: Duration = Duration::from_secs(300);
+/// How long a kept connection may take to answer a reading before a new one is opened instead: a
+/// router that went away without closing it never answers.
+const KEPT_ANSWER: Duration = Duration::from_secs(10);
+
 /// A MikroTik router, read over its API.
 pub struct Mikrotik {
     client: RouterOs,
@@ -174,6 +185,14 @@ pub struct Mikrotik {
     own: Option<OwnAddresses>,
     /// The tables the router refused at the last reading, already reported.
     refused: std::collections::BTreeSet<&'static str>,
+    /// The last reading's connection and when it ended, for the next reading. RouterOS writes a
+    /// user's last login time to its flash at every login, so a reading a minute wears the flash
+    /// with two sectors each (measured on RouterOS 7.24); a command on an open connection writes
+    /// none.
+    kept: Option<(Connection, Instant)>,
+    /// [`KEEP`] and [`KEPT_ANSWER`], which a test shortens.
+    keep: Duration,
+    kept_answer: Duration,
 }
 
 impl Mikrotik {
@@ -182,21 +201,83 @@ impl Mikrotik {
             client: settings.client(),
             own: settings.own_addresses.clone().filter(|own| own.enabled),
             refused: std::collections::BTreeSet::new(),
+            kept: None,
+            keep: KEEP,
+            kept_answer: KEPT_ANSWER,
         }
     }
+}
+
+/// What a router answered to a reading's commands.
+struct Asked {
+    /// Each of [`TABLES`].
+    tables: Vec<(&'static str, Result<Vec<Row>, String>)>,
+    /// The three of [`OWN`], or the note of the one that failed: `None` when they weren't asked.
+    own: Option<Result<Vec<Vec<Row>>, String>>,
+}
+
+/// Asks a reading's commands, and with `own` those of the router's own addresses unless every
+/// table failed.
+async fn ask(connection: &mut Connection, own: bool) -> Asked {
+    let mut tables = Vec::new();
+    for command in TABLES {
+        tables.push((command, connection.ask(&[command]).await));
+    }
+    let mut asked = Asked { tables, own: None };
+    if !own || asked.tables.iter().all(|(_, rows)| rows.is_err()) {
+        return asked;
+    }
+    let mut rows = Vec::new();
+    for command in OWN {
+        match connection.ask(&[command]).await {
+            Ok(table) => rows.push(table),
+            Err(error) => {
+                asked.own = Some(Err(format!(
+                    "own_addresses: {command} couldn't be read, so the router's own addresses aren't reported: {error}"
+                )));
+                return asked;
+            }
+        }
+    }
+    asked.own = Some(Ok(rows));
+    asked
 }
 
 #[async_trait::async_trait]
 impl Source for Mikrotik {
     async fn read(&mut self) -> Result<Report, Error> {
+        let own = self.own.is_some();
+        // The kept connection is taken out while it is used, so a reading that is abandoned
+        // halfway, as at the plugin's deadline, closes it. What it answered counts only when it is
+        // still usable after: if it broke at any command, as after the router restarted, the whole
+        // reading is asked again on a new one, which a reading allows since it changes nothing.
+        if let Some((mut connection, used)) = self.kept.take()
+            && used.elapsed() < self.keep
+            && let Ok(asked) = timeout(self.kept_answer, ask(&mut connection, own)).await
+            && connection.usable()
+        {
+            self.kept = Some((connection, Instant::now()));
+            return self.report(asked);
+        }
         let mut connection = self.client.connect().await.map_err(Error)?;
+        let asked = ask(&mut connection, own).await;
+        if connection.usable() {
+            self.kept = Some((connection, Instant::now()));
+        }
+        self.report(asked)
+    }
+}
+
+impl Mikrotik {
+    /// The report of what the router answered.
+    fn report(&mut self, asked: Asked) -> Result<Report, Error> {
         // A table the router refuses, such as IPv6 neighbors when its package is off, counts as
         // empty, and the others are still read: the reading fails only when all three fail, as a
         // broken connection fails each. Each refusal is reported once while it lasts.
-        let mut asked = Vec::new();
-        for command in TABLES {
-            asked.push((command, connection.ask(&[command]).await));
-        }
+        let Asked {
+            tables: mut asked,
+            own,
+        } = asked;
         if asked.iter().all(|(_, rows)| rows.is_err()) {
             self.refused.clear();
             let (_, error) = asked.swap_remove(0);
@@ -227,19 +308,14 @@ impl Source for Mikrotik {
         if let Some(settings) = &self.own {
             // A refused table of these is shown in the status: the router's user may lack access to
             // it.
-            let mut own = Vec::new();
-            for command in OWN {
-                match connection.ask(&[command]).await {
-                    Ok(rows) => own.push(rows),
-                    Err(error) => {
-                        report.notes.push(format!(
-                            "own_addresses: {command} couldn't be read, so the router's own addresses aren't reported: {error}"
-                        ));
-                        own.clear();
-                        break;
-                    }
+            let own = match own {
+                Some(Ok(rows)) => rows,
+                Some(Err(note)) => {
+                    report.notes.push(note);
+                    Vec::new()
                 }
-            }
+                None => Vec::new(),
+            };
             if let [interfaces, ip, ipv6] = own.as_slice() {
                 let mut listed = self::own(interfaces, ip);
                 listed.extend(self::own(interfaces, ipv6));
@@ -410,6 +486,95 @@ mod tests {
         );
     }
 
+    /// A router that logs anyone in and has one ARP neighbor. It counts its logins. On its first
+    /// connection it does what `then` says once it has answered the first reading's three tables.
+    async fn counting(then: &'static str) -> (String, std::sync::Arc<std::sync::Mutex<usize>>) {
+        use routers::routeros::{read_sentence, sentence};
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = listener.local_addr().unwrap().to_string();
+        let logins = std::sync::Arc::new(std::sync::Mutex::new(0));
+        let counted = std::sync::Arc::clone(&logins);
+        tokio::spawn(async move {
+            let mut first = true;
+            let mut silent = Vec::new();
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let then = if std::mem::take(&mut first) { then } else { "" };
+                let mut answered = 0;
+                while let Ok(words) = read_sentence(&mut stream).await {
+                    if answered == 4 && then == "silent" {
+                        break;
+                    }
+                    let mut answer = Vec::new();
+                    match words[0].as_str() {
+                        "/login" => *counted.lock().unwrap() += 1,
+                        "/ip/arp/print" => answer.extend(sentence(&[
+                            "!re",
+                            "=address=192.168.88.9",
+                            "=mac-address=00:11:22:33:44:09",
+                        ])),
+                        _ => {}
+                    }
+                    answer.extend(sentence(&["!done"]));
+                    stream.write_all(&answer).await.unwrap();
+                    answered += 1;
+                    if answered == 4 && then == "close" {
+                        break;
+                    }
+                }
+                if then == "silent" {
+                    silent.push(stream);
+                }
+            }
+        });
+        (at, logins)
+    }
+
+    fn of(address: String) -> Mikrotik {
+        Mikrotik::new(&Settings {
+            address,
+            username: "api".into(),
+            password: Secret::new("x"),
+            tls: false,
+            tls_fingerprint: None,
+            own_addresses: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn it_logs_in_once_for_readings_close_together() {
+        let (at, logins) = counting("").await;
+        let mut router = of(at);
+        for _ in 0..3 {
+            assert_eq!(router.read().await.unwrap().neighbors.len(), 1);
+        }
+        assert_eq!(*logins.lock().unwrap(), 1);
+
+        // Readings further apart than a connection is kept each log in.
+        router.keep = Duration::ZERO;
+        assert_eq!(router.read().await.unwrap().neighbors.len(), 1);
+        assert_eq!(*logins.lock().unwrap(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_kept_connection_that_closed_or_went_silent_is_read_again_on_a_new_one() {
+        for then in ["close", "silent"] {
+            let (at, logins) = counting(then).await;
+            let mut router = of(at);
+            router.kept_answer = Duration::from_millis(300);
+            assert_eq!(router.read().await.unwrap().neighbors.len(), 1);
+            let started = Instant::now();
+            // The same reading, and no failure: the router is there.
+            assert_eq!(router.read().await.unwrap().neighbors.len(), 1, "{then}");
+            assert!(started.elapsed() < Duration::from_secs(5), "{then}");
+            assert_eq!(*logins.lock().unwrap(), 2, "{then}");
+            // The new connection is kept in turn.
+            assert_eq!(router.read().await.unwrap().neighbors.len(), 1, "{then}");
+            assert_eq!(*logins.lock().unwrap(), 2, "{then}");
+        }
+    }
+
     #[tokio::test]
     async fn a_router_is_read_whole_and_a_table_it_refuses_is_none() {
         for refused in ["", "/ipv6/neighbor/print", "all"] {
@@ -462,7 +627,10 @@ mod tests {
                 tls_fingerprint: None,
                 own_addresses: None,
             };
-            let read = Mikrotik::new(&settings).read().await;
+            let mut router = Mikrotik::new(&settings);
+            let read = router.read().await;
+            // A refusal is an answer: the connection is kept all the same.
+            assert!(router.kept.is_some(), "{refused}");
             match refused {
                 "all" => assert!(read.unwrap_err().0.contains("no such command prefix"),),
                 _ => {
