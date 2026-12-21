@@ -351,6 +351,7 @@ The parts:
 - **OpenWrt: a removed address that a lease still serves failed the update.** Now, when every wanted address is served, it is taken as served from elsewhere; a reload that didn't take is no longer seen by the look-up for a removal alone. `an_address_removed_that_a_lease_still_serves_is_no_failure` (`openwrt.rs`).
 - **Cloudflare wrote a TXT text with quotes or backslashes unescaped, and compared what it had with the escapes kept.** Such a text was removed and written again at each pass. Now it is written with `quoted` and read with `unquoted`, as the other providers do. `a_text_with_quotes_is_written_escaped_and_read_as_the_same` (`cloudflare.rs`); the fake keeps the content as given, so how Cloudflare itself reads it is not shown.
 - **SSH with `host_key`: a host that showed the pinned key and then failed was told as having another key.** Now that arm takes only a key other than the pinned one, and the failure itself is told. No test: the fake SSH server can't fail after showing its key. `routers/src/ssh.rs: connect`.
+- **Every command over SSH was a connection and a login of its own**: one a minute for a plugin, and four or more for one OpenWrt update. The connection of a command that ended is now kept for the next, and closes by itself after five minutes without one. A kept connection that closed, or that doesn't open a channel within 10 seconds, is replaced before the command is sent; a command already sent is never sent again, since it may have changed the host. `commands_close_together_share_a_login_and_ones_far_apart_do_not`, `a_kept_connection_that_closed_or_went_silent_is_replaced_before_the_command`, `a_command_cut_on_a_kept_connection_is_not_sent_again` (`routers/src/ssh.rs`).
 - **The same code in several providers.** `PerRecord::delete` takes the name, so Gravity's wrapper is gone; `canonical_set` and `written` (`records.rs`) are the one place for a set's canonical values and its TXT quoting; `Http::build` makes the client once; `routers::ssh::check_host_key` is the one check of `host_key`, for OpenWrt, Windows and the SSH plugin.
 
 #### What a user can notice
@@ -361,6 +362,7 @@ The parts:
 - A MikroTik router or plugin sending more than 16 MiB in one answer fails at once.
 - A name with its own records equal to a wildcard's loses them; under a wildcard, a name that wants no records of a type gets one no-op update per pass.
 - An OpenWrt or Windows zone, or the SSH plugin, whose connection drops during a command fails and retries.
+- An SSH plugin, and an OpenWrt or Windows zone over SSH, log in once for commands less than five minutes apart.
 - During a prefix change a name keeps its old address until the new one is written.
 - A wrong clock is named as the cause of an RFC 2136 refusal; a Windows zone over SSH without `host_key` warns once.
 - Large OPNsense, pfSense, AdGuard Home and Pi-hole servers keep working; a Route 53 alias stays.

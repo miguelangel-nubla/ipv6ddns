@@ -5,14 +5,20 @@ use std::time::Duration;
 
 use russh::client::{self, AuthResult, Handle};
 use russh::keys::{Algorithm, EcdsaCurve, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::{ChannelMsg, Disconnect, Preferred};
+use russh::{Channel, ChannelMsg, Disconnect, Preferred};
 use tokio::time::timeout;
 use values::{KeyFile, Secret};
 
 /// How long connecting and the key exchange may take.
 const CONNECT: Duration = Duration::from_secs(10);
-/// How long the login and the command may take, after the key exchange.
+/// How long the login may take after the key exchange, and how long the command after that.
 const RUN: Duration = Duration::from_secs(120);
+/// How long a connection waits for the next command before it closes. Commands that far apart log
+/// in seldom anyway, and a firewall on the way forgets a connection that is quiet for long.
+const KEEP: Duration = Duration::from_secs(300);
+/// How long a kept connection may take to accept the next command before a new connection is made
+/// instead: a host that went away without closing it never answers.
+const KEPT_ANSWER: Duration = Duration::from_secs(10);
 /// The most output read from a command; a router's list of hosts is far less.
 const LONGEST: usize = 4 << 20;
 
@@ -30,10 +36,27 @@ pub struct Ssh {
     pub host_key: Option<String>,
     /// How long connecting and the key exchange may take.
     pub connect_timeout: Duration,
-    /// How long the login and the command may take after that.
+    /// How long the login may take after that, and how long the command after the login.
     pub run_timeout: Duration,
+    /// How long a connection is kept for the next command, which then needs no login; zero keeps
+    /// none. Each login is a key exchange and a line in the host's log, and on some routers a
+    /// write to their flash.
+    pub keep: Duration,
+    /// How long a kept connection may take to accept the next command.
+    pub kept_answer: Duration,
     /// The key types that showed the pinned key, asked for first next time.
     found: Mutex<usize>,
+    /// The logged-in connection of the last command that ended, for the next.
+    kept: Mutex<Option<Kept>>,
+}
+
+/// A logged-in connection, and the fingerprint of the key its host showed.
+struct Kept(Handle<Check>, String);
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "a connection to the host of {}", self.1)
+    }
 }
 
 /// What a command printed, and the key its host showed.
@@ -53,6 +76,12 @@ pub fn check_host_key(host_key: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Closes a connection, without waiting long for a host that no longer answers.
+async fn close(session: Handle<Check>) {
+    let closing = session.disconnect(Disconnect::ByApplication, "", "");
+    let _ = timeout(Duration::from_secs(1), closing).await;
 }
 
 /// The key types a host is asked for, in turn. A host shows one key, of the first asked type it
@@ -115,25 +144,76 @@ impl Ssh {
             host_key,
             connect_timeout: CONNECT,
             run_timeout: RUN,
+            keep: KEEP,
+            kept_answer: KEPT_ANSWER,
             found: Mutex::new(0),
+            kept: Mutex::new(None),
         }
     }
 
     /// Runs a command and returns what it printed. A host whose key is not the pinned one gets
     /// nothing but the key exchange: no password and no command.
+    ///
+    /// The connection of a command that ended is kept for the next, for [`Ssh::keep`]. A kept
+    /// connection that closed meanwhile, or that doesn't accept the command in time, is replaced
+    /// by a new one before the command is sent. Once it is sent, a failure is the command's: it is
+    /// not sent again, since it may have changed the host.
     pub async fn run(&self, command: &str) -> Result<Output, String> {
-        let (mut session, fingerprint) = self.connect().await?;
-        let result = timeout(self.run_timeout, self.run_on(&mut session, command))
+        let late = |what: &str| {
+            format!(
+                "{}: {what} didn't finish within {} seconds",
+                self.address,
+                self.run_timeout.as_secs()
+            )
+        };
+        let (session, fingerprint, channel) = match self.on_kept().await {
+            Some(begun) => begun,
+            None => {
+                let (mut session, fingerprint) = self.connect().await?;
+                let begun = timeout(self.run_timeout, self.begin(&mut session))
+                    .await
+                    .unwrap_or_else(|_| Err(late("the login")));
+                match begun {
+                    Ok(channel) => (session, fingerprint, channel),
+                    Err(error) => {
+                        close(session).await;
+                        return Err(error);
+                    }
+                }
+            }
+        };
+        // If this is abandoned halfway, as at a plugin's deadline, the connection is dropped with
+        // it and not kept.
+        let result = timeout(self.run_timeout, self.run_on(channel, command))
             .await
-            .unwrap_or_else(|_| {
-                Err(format!(
-                    "{}: the command didn't finish within {} seconds",
-                    self.address,
-                    self.run_timeout.as_secs()
-                ))
-            });
-        let _ = session.disconnect(Disconnect::ByApplication, "", "").await;
+            .unwrap_or_else(|_| Err(late("the command")));
+        if result.is_ok() && !self.keep.is_zero() && !session.is_closed() {
+            let before = self
+                .kept
+                .lock()
+                .ok()
+                .and_then(|mut kept| kept.replace(Kept(session, fingerprint.clone())));
+            // Of two commands at once, one connection is kept.
+            if let Some(Kept(other, _)) = before {
+                close(other).await;
+            }
+        } else {
+            close(session).await;
+        }
         result.map(|text| Output { text, fingerprint })
+    }
+
+    /// The kept connection with a channel open for the next command, when there is one that still
+    /// answers.
+    async fn on_kept(&self) -> Option<(Handle<Check>, String, Channel<client::Msg>)> {
+        let Kept(session, fingerprint) = self.kept.lock().ok()?.take()?;
+        if !session.is_closed()
+            && let Ok(Ok(channel)) = timeout(self.kept_answer, session.channel_open_session()).await
+        {
+            return Some((session, fingerprint, channel));
+        }
+        close(session).await;
+        None
     }
 
     async fn connect(&self) -> Result<(Handle<Check>, String), String> {
@@ -142,6 +222,10 @@ impl Ssh {
         for turn in 0..KINDS {
             let at = (first + turn) % KINDS;
             let mut config = client::Config::default();
+            // A kept connection closes by itself when no command came for that long.
+            if !self.keep.is_zero() {
+                config.inactivity_timeout = Some(self.keep);
+            }
             if let Some(kinds) = kinds(at) {
                 config.preferred = Preferred {
                     key: kinds.into(),
@@ -209,7 +293,8 @@ impl Ssh {
         })
     }
 
-    async fn run_on(&self, session: &mut Handle<Check>, command: &str) -> Result<String, String> {
+    /// Logs in on a new connection and opens the channel of its first command.
+    async fn begin(&self, session: &mut Handle<Check>) -> Result<Channel<client::Msg>, String> {
         let failed = |what: &str, error: russh::Error| format!("{}: {what}: {error}", self.address);
         let mut accepted = false;
         let mut tried = Vec::new();
@@ -253,10 +338,18 @@ impl Ssh {
                 self.username
             ));
         }
-        let mut channel = session
+        session
             .channel_open_session()
             .await
-            .map_err(|error| failed("no command could be run", error))?;
+            .map_err(|error| failed("no command could be run", error))
+    }
+
+    async fn run_on(
+        &self,
+        mut channel: Channel<client::Msg>,
+        command: &str,
+    ) -> Result<String, String> {
+        let failed = |what: &str, error: russh::Error| format!("{}: {what}: {error}", self.address);
         channel
             .exec(true, command)
             .await
@@ -319,7 +412,9 @@ mod tests {
         // How many connections each run took.
         let mut connections = Vec::new();
         for host_key in &server.host_keys {
-            let ssh = client(&server.address, "secret", Some(host_key));
+            let mut ssh = client(&server.address, "secret", Some(host_key));
+            // A connection for each run, to count them.
+            ssh.keep = Duration::ZERO;
             // Twice: the second time, the type that showed the key is asked for first.
             for _ in 0..2 {
                 let before = seen(|s| s.connections);
@@ -367,6 +462,81 @@ mod tests {
             .await
             .unwrap();
         assert!(server.host_keys.contains(&output.fingerprint));
+    }
+
+    #[tokio::test]
+    async fn commands_close_together_share_a_login_and_ones_far_apart_do_not() {
+        let server = ssh_server::start("root", "secret", echo()).await;
+        let seen = |count: fn(&Seen) -> usize| count(&server.seen.lock().unwrap());
+        let ssh = client(&server.address, "secret", Some(&server.host_keys[0]));
+        for command in ["one", "two", "three"] {
+            let output = ssh.run(command).await.unwrap();
+            assert_eq!(output.text, format!("ran {command}"));
+            assert_eq!(output.fingerprint, server.host_keys[0]);
+        }
+        assert_eq!((seen(|s| s.connections), seen(|s| s.logins)), (1, 1));
+
+        // Past its time the connection closed by itself, and the next command logs in.
+        let mut brief = client(&server.address, "secret", Some(&server.host_keys[0]));
+        brief.keep = Duration::from_millis(300);
+        brief.run("four").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        brief.run("five").await.unwrap();
+        assert_eq!((seen(|s| s.connections), seen(|s| s.logins)), (3, 3));
+        assert_eq!(seen(|s| s.commands.len()), 5);
+    }
+
+    #[tokio::test]
+    async fn a_kept_connection_that_closed_or_went_silent_is_replaced_before_the_command() {
+        for then in [ssh_server::CLOSE, ssh_server::SILENT] {
+            let answer: Answer = Arc::new(move |command: &str| {
+                let then = if command == "first" { then } else { "" };
+                Some(format!("ran {command}{then}"))
+            });
+            let server = ssh_server::start("root", "secret", answer).await;
+            let mut ssh = client(&server.address, "secret", None);
+            ssh.kept_answer = Duration::from_millis(300);
+            assert_eq!(ssh.run("first").await.unwrap().text, "ran first");
+            // Time for the host's close to arrive.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let started = std::time::Instant::now();
+            assert_eq!(
+                ssh.run("second").await.unwrap().text,
+                "ran second",
+                "{then}"
+            );
+            assert!(started.elapsed() < Duration::from_secs(5), "{then}");
+            // The new connection is kept in turn.
+            assert_eq!(ssh.run("third").await.unwrap().text, "ran third", "{then}");
+            let seen = server.seen.lock().unwrap();
+            assert_eq!((seen.connections, seen.logins), (2, 2), "{then}");
+            assert_eq!(seen.commands, ["first", "second", "third"], "{then}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_cut_on_a_kept_connection_is_not_sent_again() {
+        let answer: Answer = Arc::new(|command: &str| {
+            let cut = if command == "uci commit" {
+                ssh_server::CUT
+            } else {
+                ""
+            };
+            Some(format!("ran {command}{cut}"))
+        });
+        let server = ssh_server::start("root", "secret", answer).await;
+        let ssh = client(&server.address, "secret", None);
+        ssh.run("uci show").await.unwrap();
+        let error = ssh.run("uci commit").await.unwrap_err();
+        assert!(
+            error.contains("closed before the command finished"),
+            "{error}"
+        );
+        // What failed isn't kept: the next command logs in.
+        ssh.run("uci show").await.unwrap();
+        let seen = server.seen.lock().unwrap();
+        assert_eq!(seen.commands, ["uci show", "uci commit", "uci show"]);
+        assert_eq!((seen.connections, seen.logins), (2, 2));
     }
 
     #[tokio::test]
