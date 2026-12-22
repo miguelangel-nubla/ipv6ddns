@@ -351,6 +351,7 @@ The parts:
 - **OpenWrt: a removed address that a lease still serves failed the update.** Now, when every wanted address is served, it is taken as served from elsewhere; a reload that didn't take is no longer seen by the look-up for a removal alone. `an_address_removed_that_a_lease_still_serves_is_no_failure` (`openwrt.rs`).
 - **Cloudflare wrote a TXT text with quotes or backslashes unescaped, and compared what it had with the escapes kept.** Such a text was removed and written again at each pass. Now it is written with `quoted` and read with `unquoted`, as the other providers do. `a_text_with_quotes_is_written_escaped_and_read_as_the_same` (`cloudflare.rs`); the fake keeps the content as given, so how Cloudflare itself reads it is not shown.
 - **SSH with `host_key`: a host that showed the pinned key and then failed was told as having another key.** Now that arm takes only a key other than the pinned one, and the failure itself is told. No test: the fake SSH server can't fail after showing its key. `routers/src/ssh.rs: connect`.
+- **Every command over SSH was a connection and a login of its own**: one a minute for a plugin, and four or more for one OpenWrt update. The connection of a command that ended is now kept for the next, and closes by itself after five minutes without one. A kept connection that closed, or that doesn't open a channel within 10 seconds, is replaced before the command is sent; a command already sent is never sent again, since it may have changed the host. `commands_close_together_share_a_login_and_ones_far_apart_do_not`, `a_kept_connection_that_closed_or_went_silent_is_replaced_before_the_command`, `a_command_cut_on_a_kept_connection_is_not_sent_again` (`routers/src/ssh.rs`).
 - **The same code in several providers.** `PerRecord::delete` takes the name, so Gravity's wrapper is gone; `canonical_set` and `written` (`records.rs`) are the one place for a set's canonical values and its TXT quoting; `Http::build` makes the client once; `routers::ssh::check_host_key` is the one check of `host_key`, for OpenWrt, Windows and the SSH plugin.
 
 #### What a user can notice
@@ -361,6 +362,7 @@ The parts:
 - A MikroTik router or plugin sending more than 16 MiB in one answer fails at once.
 - A name with its own records equal to a wildcard's loses them; under a wildcard, a name that wants no records of a type gets one no-op update per pass.
 - An OpenWrt or Windows zone, or the SSH plugin, whose connection drops during a command fails and retries.
+- An SSH plugin, and an OpenWrt or Windows zone over SSH, log in once for commands less than five minutes apart.
 - During a prefix change a name keeps its old address until the new one is written.
 - A wrong clock is named as the cause of an RFC 2136 refusal; a Windows zone over SSH without `host_key` warns once.
 - Large OPNsense, pfSense, AdGuard Home and Pi-hole servers keep working; a Route 53 alias stays.
@@ -443,6 +445,7 @@ The parts:
 - **A push file left by 0.31 stopped the start.** Now skipped with a warning. `a_file_of_0_31_is_passed_over` (`push.rs`).
 - **Only the current Kea lease file was read.** Now the older files first. `keas_files_are_read_oldest_first_as_kea_loads_them` (`plugins/src/parse/freebsd.rs`).
 - **The MikroTik plugin failed whole when one table trapped.** Now that table is empty, with a warning. `a_router_is_read_whole_and_a_table_it_refuses_is_none` (`mikrotik.rs`).
+- **The MikroTik plugin logged in at every reading, and RouterOS writes its flash at every login** (the user's last login time: two sectors each on RouterOS 7.24, none for a command on an open connection; measured on a CRS317 with `/system resource`'s `write-sect-total`). The connection is now kept for readings less than five minutes apart, and a reading on a kept connection that closed, or that doesn't answer within 10 seconds, is asked again on a new one. `it_logs_in_once_for_readings_close_together`, `a_kept_connection_that_closed_or_went_silent_is_read_again_on_a_new_one` (`plugins/src/mikrotik.rs`); six readings of a real CRS317 were one login.
 - **Every command source failed when the configuration was given without its folder**, as `--config config.yaml`: its folder was the empty path, which no program can be run in ("No such file or directory"). It is now `.`. `a_configuration_given_without_its_folder_is_of_the_folder_ipv6ddns_runs_in` (`crates/ipv6ddns/src/main.rs`); found in the HAOS VM.
 - **What a command prints was read without bound.** Now at most 64 KiB, then the program is ended. `a_program_is_run_and_one_that_fails_or_hangs_is_an_error` (`command.rs`).
 - **A UniFi answer of JSON that is not a list read as a router with no clients.** Now an error with what the console said. `an_answer_that_is_no_list_is_an_error_and_not_a_router_with_no_clients` (`plugins/src/unifi.rs`).
@@ -454,6 +457,7 @@ The parts:
 
 - On pfSense and OPNsense with Kea, hosts no longer drop out after the hourly cleanup.
 - RouterOS 6 without the ipv6 package reports its ARP neighbors and leases.
+- A MikroTik router shows one API login of the plugin, not one a minute, and its flash is no longer written for each.
 - A UniFi plugin whose console answers an error shows failing, not 0 neighbors.
 - On pfSense or OPNsense with Kea, a host that releases its lease stops being reported with its DHCP name.
 - With Kea's DHCPv6, delegated prefixes no longer become AAAA records.

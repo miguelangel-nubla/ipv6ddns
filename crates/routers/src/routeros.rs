@@ -49,6 +49,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 pub struct Connection {
     stream: Box<dyn Stream>,
     address: String,
+    /// Whether a command was sent whose answer wasn't read to its end.
+    midway: bool,
 }
 
 /// Encodes the length of a word, as it is written before the word.
@@ -172,6 +174,7 @@ impl RouterOs {
         let mut connection = Connection {
             stream,
             address: address.clone(),
+            midway: false,
         };
         let name = format!("=name={}", self.username);
         let password = format!("=password={}", self.password.expose());
@@ -197,10 +200,21 @@ impl RouterOs {
 }
 
 impl Connection {
+    /// Whether the next command can be asked on it: every answer so far was read to its end. It is
+    /// false after a command that the connection failed, that the router ended with `!fatal`, whose
+    /// answer was too long, or that was abandoned halfway. A command the router refused with
+    /// `!trap` leaves it usable.
+    pub fn usable(&self) -> bool {
+        !self.midway
+    }
+
     /// Runs a command and returns the rows of its answer.
     pub async fn ask(&mut self, words: &[&str]) -> Result<Vec<Row>, String> {
         let command = words.first().copied().unwrap_or_default().to_string();
-        let failed = |what: String| format!("{}: {command}: {what}", self.address);
+        let address = self.address.clone();
+        let failed = |what: String| format!("{address}: {command}: {what}");
+        // Until the answer's end is read: every other way out leaves the answer unread.
+        self.midway = true;
         self.stream
             .write_all(&sentence(words))
             .await
@@ -223,6 +237,7 @@ impl Connection {
                     rows.push(fields(rest));
                 }
                 "!done" => {
+                    self.midway = false;
                     return match trap {
                         Some(why) => Err(failed(why)),
                         None => {
@@ -350,6 +365,7 @@ mod tests {
         let error = connection.ask(&["/ip/nothing"]).await.unwrap_err();
         assert_eq!(error, format!("{address}: /ip/nothing: no such command"));
         // The connection still works after a command that failed.
+        assert!(connection.usable());
         assert_eq!(connection.ask(&["/ip/arp/print"]).await.unwrap().len(), 2);
     }
 
@@ -422,6 +438,7 @@ mod tests {
         let mut connection = Connection {
             stream: Box::new(near),
             address: "router".to_string(),
+            midway: false,
         };
         tokio::spawn(async move {
             let _ = read_sentence(&mut far).await;
@@ -441,6 +458,7 @@ mod tests {
             error,
             "router: /ip/arp/print: the answer was cut short: more than 16777216 bytes"
         );
+        assert!(!connection.usable(), "the rest of the answer is unread");
     }
 
     #[tokio::test]

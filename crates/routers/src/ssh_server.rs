@@ -31,11 +31,19 @@ YAAAAgdYhcHUwmOhYVsOZJet1GksYQ9GCYO1xLyRKut5rBg4MAAAAA
 ";
 
 /// What a command prints, or `None` for a command that never ends. Text ending with [`CUT`] is
-/// printed without it, and the connection is then cut before the command ends.
+/// printed without it, and the connection is then cut before the command ends. Text ending with
+/// [`CLOSE`] or [`SILENT`] is printed without it and the command ends; then the host closes the
+/// connection, or leaves it open and answers nothing more on it.
 pub type Answer = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// Marks an answer whose connection is cut, as when a router reboots.
 pub const CUT: &str = "<cut>";
+
+/// Marks an answer after which the host closes the connection, as one that restarts later.
+pub const CLOSE: &str = "<close>";
+
+/// Marks an answer after which the host says nothing more on the connection, as one that went away.
+pub const SILENT: &str = "<silent>";
 
 /// What the server saw.
 #[derive(Debug, Default)]
@@ -98,6 +106,8 @@ pub async fn start_with_keys(
                 password: password.clone(),
                 answer: Arc::clone(&answer),
                 seen: Arc::clone(&shared),
+                silent: Vec::new(),
+                went_silent: false,
             };
             let config = Arc::clone(&config);
             tokio::spawn(async move {
@@ -132,6 +142,9 @@ struct Handler {
     password: String,
     answer: Answer,
     seen: Arc<Mutex<Seen>>,
+    /// After [`SILENT`]: the channels asked for and never answered.
+    silent: Vec<(Channel<Msg>, server::ChannelOpenHandle)>,
+    went_silent: bool,
 }
 
 impl server::Handler for Handler {
@@ -150,11 +163,15 @@ impl server::Handler for Handler {
 
     async fn channel_open_session(
         &mut self,
-        _channel: Channel<Msg>,
+        channel: Channel<Msg>,
         reply: server::ChannelOpenHandle,
         _session: &mut Session,
     ) -> Result<(), Self::Error> {
-        reply.accept().await;
+        if self.went_silent {
+            self.silent.push((channel, reply));
+        } else {
+            reply.accept().await;
+        }
         Ok(())
     }
 
@@ -177,10 +194,19 @@ impl server::Handler for Handler {
                 session.data(channel, printed.as_bytes().to_vec())?;
                 return Err(russh::Error::Disconnect);
             }
-            session.data(channel, text.into_bytes())?;
+            let (text, then) = match (text.strip_suffix(CLOSE), text.strip_suffix(SILENT)) {
+                (Some(text), _) => (text, CLOSE),
+                (_, Some(text)) => (text, SILENT),
+                _ => (text.as_str(), ""),
+            };
+            session.data(channel, text.as_bytes().to_vec())?;
             session.exit_status_request(channel, 0)?;
             session.eof(channel)?;
             session.close(channel)?;
+            if then == CLOSE {
+                session.disconnect(russh::Disconnect::ByApplication, "", "")?;
+            }
+            self.went_silent = then == SILENT;
         }
         Ok(())
     }

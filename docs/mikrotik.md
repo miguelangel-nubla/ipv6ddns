@@ -19,6 +19,7 @@ The provider and the plugin both use the RouterOS API.
   /user add name=ipv6ddns-discovery group=ipv6ddns-discovery address=192.168.88.10/32 password=...
   ```
   The provider needs `read`, `write` and `api`, since it changes `/ip/dns/static`. Give it a separate user, so the plugin's user can't change the router.
+- **The plugin logs in once and keeps its connection** for its next readings, when they are less than five minutes apart. RouterOS writes a user's last login time to its flash at every login, so a login a minute would wear it for nothing. If the connection closes, as when the router restarts, the plugin logs in again at its next reading. A password changed on the router is asked for only then.
 
 How the connection is secured:
 

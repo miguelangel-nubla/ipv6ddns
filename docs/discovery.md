@@ -375,6 +375,8 @@ plugins:
 
 Each type's keys are in the [reference](reference/configuration.md#plugins). Give an SSH plugin its `host_key`: without it, any host is trusted, and the log shows the fingerprint to put there.
 
+A plugin logs in once and keeps its connection for its next readings, when they are less than five minutes apart, so the router's log has one login and not one a minute. If the connection closes, as when the router restarts, the plugin logs in again at its next reading. UniFi's keeps its session the same way.
+
 A plugin takes only the neighbors the router has confirmed lately, so the addresses of hosts that left do expire. A lease alone finds nobody, since a router keeps the lease of a host that left: it only names the host of an address something else found.
 
 ### The router's own addresses
