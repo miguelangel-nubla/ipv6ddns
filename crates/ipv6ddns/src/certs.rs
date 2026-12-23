@@ -439,6 +439,7 @@ mod tests {
             certificate: folder.join("none.pem"),
             key: folder.join("none.key"),
             acme: Some(config::dns::Acme {
+                alias: None,
                 names: vec!["DNS.lan.example.com".into(), "*.Lan.example.com".into()],
                 zone: "example.com".into(),
                 email: None,

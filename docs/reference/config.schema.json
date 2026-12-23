@@ -4273,7 +4273,15 @@
           "items": {
             "type": "string"
           },
-          "description": "The names the certificate is for, relative to the zone. Wildcards are allowed."
+          "description": "The names the certificate is for, relative to the zone. Wildcards are allowed. A name of\nanother domain is written in full with a dot at its end, such as `dns.lan.example.com.`:\nit needs `alias`."
+        },
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "For names of another domain: the name in the zone, relative to it, where their challenges\nare written. At the other domain's DNS, each name's `_acme-challenge` name must be a CNAME\nto it, so that domain's DNS needs no key here.",
+          "default": null
         },
         "zone": {
           "type": "string",

@@ -304,8 +304,15 @@ pub struct Certificate {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Acme {
-    /// The names the certificate is for, relative to the zone. Wildcards are allowed.
+    /// The names the certificate is for, relative to the zone. Wildcards are allowed. A name of
+    /// another domain is written in full with a dot at its end, such as `dns.lan.example.com.`:
+    /// it needs `alias`.
     pub names: Vec<String>,
+    /// For names of another domain: the name in the zone, relative to it, where their challenges
+    /// are written. At the other domain's DNS, each name's `_acme-challenge` name must be a CNAME
+    /// to it, so that domain's DNS needs no key here.
+    #[serde(default)]
+    pub alias: Option<String>,
     /// The zone, one of `zones`, where the challenge's TXT record is written. Its provider must
     /// support TXT records.
     pub zone: String,
@@ -1837,12 +1844,27 @@ pub(crate) fn permissions(
             Some((_, false)) => problems.push(Problem::at(&format!("{at}.zone"), format!("the provider of the zone {} writes no TXT records, which a challenge needs: use a zone whose provider does", acme.zone))),
             Some((origin, true)) => {
                 for (j, spelled) in acme.names.iter().enumerate() {
-                    match origin.as_ref().map(|origin| crate::names::in_zone(spelled, origin)) {
+                    match origin.as_ref().map(|origin| crate::names::of_certificate(spelled, origin).map(|full| (full.is_within(origin), full))) {
                         Some(Err(message)) => problems.push(Problem::at(&format!("{at}.names[{j}]"), message)),
-                        Some(Ok(full)) => {
+                        // A name of another domain: its challenge is written at the alias.
+                        Some(Ok((false, full))) => {
+                            if acme.alias.is_none() {
+                                problems.push(Problem::at(&format!("{at}.names[{j}]"), format!("{full} is not in the zone {}: write alias, a name in the zone such as acme-challenge, and make _acme-challenge.{} a CNAME to it at that domain's DNS", acme.zone, full.as_str().trim_start_matches("*."))));
+                            }
+                        }
+                        Some(Ok((true, full))) => {
                             // A wildcard's challenge is the one of the name it is under.
                             let of = full.as_str().trim_start_matches("*.").to_ascii_lowercase();
                             taken.insert(format!("_acme-challenge.{of}"), at.clone());
+                        }
+                        None => {}
+                    }
+                }
+                if let Some(alias) = &acme.alias {
+                    match origin.as_ref().map(|origin| crate::names::in_zone(alias, origin)) {
+                        Some(Err(message)) => problems.push(Problem::at(&format!("{at}.alias"), message)),
+                        Some(Ok(full)) => {
+                            taken.insert(full.as_str().to_ascii_lowercase(), at.clone());
                         }
                         None => {}
                     }

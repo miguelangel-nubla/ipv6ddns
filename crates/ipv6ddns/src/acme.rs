@@ -258,6 +258,19 @@ async fn settled(zone: &Fqdn, records: &BTreeMap<Fqdn, BTreeSet<String>>) {
     }
 }
 
+/// Where a challenge is written: at its own name when that is in the zone. The challenge name of
+/// a name of another domain is a CNAME, kept at that domain's DNS, to `acme.alias` in the zone:
+/// the authority follows it, so the challenge is written there.
+fn written_at(at: Fqdn, zone: &Fqdn, settings: &config::Acme) -> Result<Fqdn, String> {
+    if at.is_within(zone) {
+        return Ok(at);
+    }
+    let alias = settings.alias.as_deref().ok_or_else(|| {
+        format!("{at} is not in the zone {zone}, and there is no acme.alias to write it at")
+    })?;
+    config::names::in_zone(alias, zone).map_err(|error| format!("acme.alias: {error}"))
+}
+
 /// The zone, and the full names from `acme.names`.
 async fn names_of(
     settings: &config::Acme,
@@ -270,7 +283,7 @@ async fn names_of(
     let mut names = Vec::new();
     for spelled in &settings.names {
         names.push(
-            config::names::in_zone(spelled, &zone)
+            config::names::of_certificate(spelled, &zone)
                 .map_err(|error| format!("acme.names: {error}"))?,
         );
     }
@@ -404,6 +417,7 @@ async fn get(
             let at: Fqdn = format!("_acme-challenge.{}", of.trim_start_matches("*."))
                 .parse()
                 .map_err(|_| format!("{of} isn't a name a challenge can be written for"))?;
+            let at = written_at(at, &zone, settings)?;
             records
                 .entry(at)
                 .or_default()
@@ -463,8 +477,13 @@ async fn get(
             .map_err(|error| format!("the authority didn't check the challenges: {error}"))?;
         if status != OrderStatus::Ready {
             return Err(format!(
-                "the authority didn't find the challenge records: the order is {status:?}. Does the zone {} serve what its provider is sent?",
-                settings.zone
+                "the authority didn't find the challenge records: the order is {status:?}. Does the zone {} serve what its provider is sent?{}",
+                settings.zone,
+                if settings.alias.is_some() {
+                    " Is the _acme-challenge name of each name of another domain a CNAME to acme.alias, at that domain's DNS?"
+                } else {
+                    ""
+                }
             ));
         }
         let key = order
@@ -681,6 +700,37 @@ mod tests {
         );
         std::fs::write(directory_file(&files), directory).unwrap();
         (Cert::new(of, &files).unwrap(), files)
+    }
+
+    #[test]
+    fn a_challenge_of_another_domain_is_written_at_the_alias() {
+        let zone: Fqdn = "example.com".parse().unwrap();
+        let settings = |alias: Option<&str>| -> config::Acme {
+            serde_json::from_value(serde_json::json!({
+                "names": ["dns.example.org."],
+                "zone": "public",
+                "alias": alias,
+            }))
+            .unwrap()
+        };
+        let own: Fqdn = "_acme-challenge.dns.example.com".parse().unwrap();
+        let other: Fqdn = "_acme-challenge.dns.example.org".parse().unwrap();
+        assert_eq!(
+            written_at(own.clone(), &zone, &settings(Some("alias"))).unwrap(),
+            own,
+            "a name of the zone at its own challenge name"
+        );
+        assert_eq!(
+            written_at(other.clone(), &zone, &settings(Some("alias")))
+                .unwrap()
+                .as_str(),
+            "alias.example.com"
+        );
+        assert!(
+            written_at(other, &zone, &settings(None))
+                .unwrap_err()
+                .contains("no acme.alias")
+        );
     }
 
     #[tokio::test]

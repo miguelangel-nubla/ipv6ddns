@@ -1606,6 +1606,59 @@ resolvers:
 }
 
 #[test]
+fn a_certificate_s_name_of_another_domain_needs_an_alias_in_the_zone() {
+    let text = |alias: &str| {
+        format!(
+            r#"
+state_dir: /var/lib/ipv6ddns
+listeners:
+  lan:
+    listen:
+      - dns://192.168.1.2
+      - tls://192.168.1.2
+    tls: home
+resolvers:
+  lan:
+    listeners:
+      - lan
+    upstream: 192.168.1.1
+certificates:
+  home:
+    acme:
+      names:
+        - dns.lan.example.org.
+      zone: public
+{alias}
+zones:
+  public:
+    provider: cloudflare
+    token: abc
+    zone: example.com
+"#
+        )
+    };
+    let config = load(&text("      alias: acme-alias"), &sources())
+        .unwrap_or_else(|problems| panic!("{problems:#?}"));
+    let acme = config.certificates["home"].acme.as_ref().unwrap();
+    assert_eq!(acme.alias.as_deref(), Some("acme-alias"));
+
+    let problems = load(&text(""), &sources()).unwrap_err();
+    assert!(
+        problems.iter().any(|problem| problem
+            .to_string()
+            .contains("dns.lan.example.org is not in the zone public: write alias")),
+        "{problems:#?}"
+    );
+    let problems = load(&text("      alias: acme.example.net."), &sources()).unwrap_err();
+    assert!(
+        problems
+            .iter()
+            .any(|problem| problem.to_string().contains("certificates.home.acme.alias")),
+        "{problems:#?}"
+    );
+}
+
+#[test]
 fn a_certificate_is_got_by_acme_for_names_of_a_zone_that_writes_text() {
     let text = r#"
 state_dir: /var/lib/ipv6ddns

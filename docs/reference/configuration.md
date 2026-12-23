@@ -393,7 +393,8 @@ A certificate obtained over ACME from an authority such as Let's Encrypt, using 
 
 | Key | Takes | |
 |---|---|---|
-| `names` | list of string | **Required.** The names the certificate is for, relative to the zone. Wildcards are allowed. |
+| `names` | list of string | **Required.** The names the certificate is for, relative to the zone. Wildcards are allowed. A name of another domain is written in full with a dot at its end, such as `dns.lan.example.com.`: it needs `alias`. |
+| `alias` | string | For names of another domain: the name in the zone, relative to it, where their challenges are written. At the other domain's DNS, each name's `_acme-challenge` name must be a CNAME to it, so that domain's DNS needs no key here. |
 | `zone` | string | **Required.** The zone, one of `zones`, where the challenge's TXT record is written. Its provider must support TXT records. |
 | `email` | string | An email address the authority may contact about the account. |
 | `directory` | string | The ACME directory URL of the authority. Default: Let's Encrypt. When it changes, for example from the staging directory, the certificate is requested again at start. |

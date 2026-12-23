@@ -15,6 +15,7 @@ PEBBLE_IMAGE=${PEBBLE_IMAGE:-ghcr.io/letsencrypt/pebble:2.8.0@sha256:d9080f68f6c
 
 prefix=ipv6ddns-live-acme-$$
 zone=live-acme.example
+other=live-other.example
 work=$(mktemp -d)
 
 cleanup() {
@@ -53,7 +54,9 @@ options {
 	directory "/var/cache/bind";
 	listen-on { any; };
 	listen-on-v6 { none; };
-	recursion no;
+	# As the resolver Pebble asks: it follows the other domain's CNAME into the zone.
+	recursion yes;
+	allow-recursion { any; };
 	allow-query { any; };
 	dnssec-validation no;
 };
@@ -66,6 +69,10 @@ zone "$zone" {
 	file "/var/lib/bind/$zone.zone";
 	update-policy { grant live-key. zonesub ANY; };
 };
+zone "$other" {
+	type primary;
+	file "/var/lib/bind/$other.zone";
+};
 CONF
 cat >"$work/bind/$zone.zone" <<ZONE
 \$TTL 300
@@ -73,9 +80,16 @@ cat >"$work/bind/$zone.zone" <<ZONE
 @	IN NS ns.$zone.
 ns	IN A 127.0.0.1
 ZONE
+# Another domain, which no key can change: the challenge name of its name is a CNAME into the zone.
+cat >"$work/bind/$other.zone" <<ZONE
+\$TTL 300
+@	IN SOA ns.$zone. hostmaster.$zone. 1 3600 600 86400 60
+@	IN NS ns.$zone.
+_acme-challenge.dns	IN CNAME alias.$zone.
+ZONE
 chmod -R a+rX "$work/bind"
 docker run -d --name "$prefix-bind" --platform linux/amd64 -p 127.0.0.1::53/udp -p 127.0.0.1::53/tcp -v "$work/bind:/etc/bind/live:ro" --entrypoint sh "$BIND_IMAGE" -c "
-	cp /etc/bind/live/$zone.zone /var/lib/bind/ && chown bind:bind /var/lib/bind/$zone.zone
+	cp /etc/bind/live/$zone.zone /etc/bind/live/$other.zone /var/lib/bind/ && chown bind:bind /var/lib/bind/$zone.zone /var/lib/bind/$other.zone
 	exec named -u bind -g -c /etc/bind/live/named.conf" >/dev/null
 wait_for BIND docker exec "$prefix-bind" dig +short +tcp @127.0.0.1 "$zone" SOA
 bind_address=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$prefix-bind")
@@ -89,6 +103,7 @@ wait_for Pebble curl -fsk "$directory"
 docker cp "$prefix-pebble:/test/certs/pebble.minica.pem" "$work/pebble-root.pem" >/dev/null
 
 export IPV6DDNS_LIVE_ACME="{\"directory\":\"$directory\",\"root\":\"$work/pebble-root.pem\",\"zone\":\"live\",\"names\":[\"acme\",\"*.acme\"],\"email\":\"live@$zone\"}"
+export IPV6DDNS_LIVE_ACME_ALIAS="{\"directory\":\"$directory\",\"root\":\"$work/pebble-root.pem\",\"zone\":\"live\",\"names\":[\"dns.$other.\"],\"alias\":\"alias\"}"
 export IPV6DDNS_LIVE_RFC2136="{\"server\":\"127.0.0.1:$(port bind 53/tcp)\",\"zone\":\"$zone\",\"ttl\":\"5m\",\"tsig_key\":\"live-key\",\"tsig_secret\":\"$bind_secret\"}"
 IPV6DDNS_LIVE_RFC2136_DNS="127.0.0.1:$(port bind 53/udp)"
 export IPV6DDNS_LIVE_RFC2136_DNS
