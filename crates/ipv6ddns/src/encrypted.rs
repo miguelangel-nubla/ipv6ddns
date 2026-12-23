@@ -1442,6 +1442,7 @@ mod tests {
             certificate: folder.join("pending.pem"),
             key: folder.join("pending.key"),
             acme: Some(config::dns::Acme {
+                alias: None,
                 names: vec!["pending.example.com".into()],
                 zone: "example.com".into(),
                 email: None,

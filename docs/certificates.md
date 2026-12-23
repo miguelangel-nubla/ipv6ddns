@@ -63,6 +63,7 @@ zones:
 
 - **`names`** are the names the certificate is for, relative to the zone in `zone`, like a task's names. A wildcard such as `*.lan` works too.
 - **`zone`** is your public domain's zone, one of `zones`, where the challenge record is written. Its provider must be able to write TXT records, as marked in the [providers reference](reference/providers.md). A DuckDNS name has only one TXT record, so its certificate can only be for that name.
+- **`alias`** is for [a name of another domain](#a-name-of-another-domain).
 - **`email`** (optional) is an address Let's Encrypt may write to about the account. It no longer sends mail about expiring certificates.
 - **`directory`** is the authority, Let's Encrypt by default. Its staging directory, `https://acme-staging-v02.api.letsencrypt.org/directory`, has no rate limits but signs certificates no client trusts: use it to try out the setup. Once it works, switch to the real one; the staging certificate is replaced at the next start.
 - **`root`** is the PEM certificate of your own authority that signs the directory's certificate. Without it, the directory's certificate is checked against the system's trusted authorities.
@@ -76,3 +77,33 @@ The certificate and its key are written to `certificate` and `key`, by default `
 - **A changed `directory`** also takes effect at the next start: a certificate from another directory is requested again. The directory is recorded beside the certificate, in `fullchain.pem.directory`; without that file, the certificate is requested again too.
 - **Challenge records are always removed**, however an attempt ends: success, an error, or a stop. They are recorded in a file beside the certificate while they may still be at the zone, so a start after ipv6ddns was killed mid-attempt removes them too.
 - **Other TXT records of the name stay.** Each challenge value is added beside the name's existing TXT records and removed on its own. Duck DNS can't read its records, so there the name gets only the certificate's values.
+
+## A name of another domain
+
+A key that can write a domain's records can get a certificate for any name in it. To get a certificate for one name without holding such a key, point that name's challenge at a zone this machine may write:
+
+1. At the name's own DNS, add one CNAME, once: `_acme-challenge.dns.lan.example.com` to `dns-challenge.example.net`.
+2. Write the name in full, with a dot at its end, and `alias`, the CNAME's target, relative to the zone:
+
+<!-- part -->
+```yaml
+certificates:
+  home:
+    acme:
+      names:
+        - dns.lan.example.com.     # in full: it is not in the zone challenges
+      zone: challenges
+      alias: dns-challenge         # dns-challenge.example.net
+
+zones:
+  challenges:
+    provider: cloudflare
+    token: ${file:cloudflare_token}  # of example.net only
+    zone: example.net
+```
+
+The authority follows the CNAME and reads the challenge at `dns-challenge.example.net`, where ipv6ddns writes it and removes it. The key of `example.net` can get this certificate and no other of `example.com`.
+
+- **Every name of another domain uses the one `alias`**, each with its own CNAME to it. Names in the zone keep their own `_acme-challenge` names.
+- **The CNAME is not looked up**: a resolver at home often answers for the name's domain itself. If it is missing, the authority finds no challenge, and the report says so.
+- **A wildcard's CNAME** is the one of the name it is under: `*.lan.example.com.` needs `_acme-challenge.lan.example.com`.

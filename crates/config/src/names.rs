@@ -306,6 +306,18 @@ pub fn in_zone(text: &str, zone: &Fqdn) -> Result<Fqdn, String> {
     zone.child(text).map_err(|error| error.to_string())
 }
 
+/// The full name of one of a certificate's names. As [`in_zone`], but a name with a trailing dot
+/// outside the zone is kept: it is a name of another domain, whose challenge is written in the
+/// zone where its `_acme-challenge` CNAME leads.
+pub fn of_certificate(text: &str, zone: &Fqdn) -> Result<Fqdn, String> {
+    if text != "@" && text.ends_with('.') {
+        return text
+            .parse()
+            .map_err(|error: ParseFqdnError| error.to_string());
+    }
+    in_zone(text, zone)
+}
+
 impl<'de> Deserialize<'de> for NameSpec {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
@@ -518,6 +530,17 @@ mod tests {
             in_zone("nas.example.org", &zone()).unwrap().as_str(),
             "nas.example.org.example.com"
         );
+        assert_eq!(
+            of_certificate("nas.example.org.", &zone())
+                .unwrap()
+                .as_str(),
+            "nas.example.org"
+        );
+        assert_eq!(
+            of_certificate("nas", &zone()).unwrap().as_str(),
+            "nas.example.com"
+        );
+        assert_eq!(of_certificate("@", &zone()).unwrap(), zone());
         let error = in_zone("nas.example.org.", &zone()).unwrap_err();
         assert_eq!(
             error,

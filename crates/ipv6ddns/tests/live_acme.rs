@@ -219,3 +219,57 @@ async fn a_certificate_is_got_written_and_shown_and_its_challenges_are_removed()
         .unwrap();
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_of_another_domain_is_got_by_a_challenge_at_the_alias_in_the_zone() {
+    let (Some(acme), Some(zone), Ok(dns)) = (
+        settings("IPV6DDNS_LIVE_ACME_ALIAS"),
+        settings("IPV6DDNS_LIVE_RFC2136"),
+        std::env::var("IPV6DDNS_LIVE_RFC2136_DNS"),
+    ) else {
+        return;
+    };
+    let origin = zone["zone"].as_str().unwrap().to_string();
+    let name = acme["names"][0]
+        .as_str()
+        .unwrap()
+        .trim_end_matches('.')
+        .to_string();
+    let http = providers::Http::new().unwrap();
+    let provider = providers::Settings::read("rfc2136", zone)
+        .unwrap()
+        .unwrap()
+        .build(&http)
+        .unwrap();
+    let folder =
+        std::env::temp_dir().join(format!("ipv6ddns-live-acme-alias-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let files = config::Certificate {
+        certificate: folder.join("tls/other/fullchain.pem"),
+        key: folder.join("tls/other/privkey.pem"),
+        acme: Some(serde_json::from_value(acme).unwrap()),
+    };
+    let certificate = Cert::new("other", &files).unwrap();
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(ipv6ddns::acme::run(
+        Arc::clone(&certificate),
+        files.clone(),
+        Arc::clone(&provider),
+        stop.clone(),
+    ));
+    let got = tokio::time::timeout(Duration::from_secs(120), async {
+        while certificate.shown().is_none() {
+            let failed = certificate.getting.lock().unwrap().error.clone();
+            assert_eq!(failed, None, "it could not be got");
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+    assert!(got.is_ok(), "no certificate within two minutes");
+    assert_eq!(certificate.shown().unwrap().names, [name]);
+    // The challenge was written at the alias, and is removed.
+    assert!(texts(&dns, &format!("alias.{origin}")).await.is_empty());
+    stop.cancel();
+    task.await.unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+}
