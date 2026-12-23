@@ -188,7 +188,8 @@ impl Cert {
                 let mut names: Vec<String> = self
                     .declared
                     .iter()
-                    .map(|name| name.to_ascii_lowercase())
+                    // A name of another domain is written in full, with a dot at its end.
+                    .map(|name| name.trim_end_matches('.').to_ascii_lowercase())
                     .collect();
                 in_order(&mut names);
                 names
@@ -440,7 +441,11 @@ mod tests {
             key: folder.join("none.key"),
             acme: Some(config::dns::Acme {
                 alias: None,
-                names: vec!["DNS.lan.example.com".into(), "*.Lan.example.com".into()],
+                names: vec![
+                    "DNS.lan.example.com".into(),
+                    "*.Lan.example.com".into(),
+                    "dns.example.org.".into(),
+                ],
                 zone: "example.com".into(),
                 email: None,
                 directory: "https://acme.example/directory".into(),
@@ -450,9 +455,17 @@ mod tests {
         let certificate = Cert::new("home", &files).unwrap();
         assert!(certificate.shown().is_none());
         // In zone order: the wildcard of lan.example.com before its other names.
+        // A name of another domain without the dot it is written with: a listener's server_name
+        // is compared with it.
+        let mut names = certificate.names();
+        names.sort();
         assert_eq!(
-            certificate.names(),
-            ["*.lan.example.com", "dns.lan.example.com"]
+            names,
+            [
+                "*.lan.example.com",
+                "dns.example.org",
+                "dns.lan.example.com"
+            ]
         );
         std::fs::write(&files.certificate, "not yet").unwrap();
         let said = logged(|| certificate.renew());
