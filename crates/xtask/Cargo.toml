@@ -17,7 +17,7 @@ ipv6ddns = { path = "../ipv6ddns" }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-jsonschema = { version = "0.65", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 
 [lints]
 workspace = true
