@@ -833,6 +833,29 @@ fn ago(at: std::time::SystemTime) -> i64 {
 
 /// The guard: its alarms, the routers and DHCP servers it heard, and the state of sending its
 /// alarms.
+/// An alarm as reported: what it is about, what was seen, and when; in red while it is ongoing.
+fn alarm(alarm: &discovery::guard::Alarm) -> Line {
+    let mut line = Line::new(format!("{}: ", alarm.kind.title()))
+        .part(Role::Address, &alarm.subject)
+        .text(format!(": {}", alarm.text));
+    if let Some(on) = &alarm.on {
+        line = line.text(" on ").part(Role::Interface, on);
+    }
+    let times = match alarm.count {
+        1 => String::new(),
+        n => format!(", {n} times since {}s ago", ago(alarm.first)),
+    };
+    line = line.part(
+        Role::Quiet,
+        format!(" (the last {}s ago{times})", ago(alarm.last)),
+    );
+    if alarm.active {
+        line.mood(Mood::Fails)
+    } else {
+        line.text(": ended")
+    }
+}
+
 fn guard(state: &State) -> Option<Line> {
     let guarded = std::sync::Arc::clone(&state.guarded.borrow());
     if !guarded.enabled {
@@ -848,27 +871,7 @@ fn guard(state: &State) -> Option<Line> {
     if guarded.alarms.is_empty() {
         under.push(Line::new("no alarm in the last day").mood(Mood::Works));
     }
-    for alarm in &guarded.alarms {
-        let mut line = Line::new(format!("{}: ", alarm.kind.title()))
-            .part(Role::Address, &alarm.subject)
-            .text(format!(": {}", alarm.text));
-        if let Some(on) = &alarm.on {
-            line = line.text(" on ").part(Role::Interface, on);
-        }
-        let times = match alarm.count {
-            1 => String::new(),
-            n => format!(", {n} times since {}s ago", ago(alarm.first)),
-        };
-        line = line.part(
-            Role::Quiet,
-            format!(" (the last {}s ago{times})", ago(alarm.last)),
-        );
-        under.push(if alarm.active {
-            line.mood(Mood::Fails)
-        } else {
-            line.text(": ended")
-        });
-    }
+    under.extend(guarded.alarms.iter().map(alarm));
     let heard = |what: &str, all: &[discovery::guard::Heard]| {
         if all.is_empty() {
             return None;
@@ -1678,30 +1681,155 @@ fn checking(address: &discovery::Address, now: Instant) -> Option<String> {
     (left <= EXPIRES_SOON).then(|| format!("! expires in {}", lasting(left)))
 }
 
-/// The parts of the configuration that run but do nothing, as logged, once each.
-fn warnings(state: &State) -> Option<Line> {
-    let warnings = state.events.warnings();
-    if warnings.is_empty() {
+/// The lines that fail under a line, each with the lines it is under, and the rest left out: what
+/// a section says is wrong, as the section says it. A failing line keeps what is under it, which
+/// is why it fails; a section's title keeps only the failing lines. Counts the failing lines that
+/// have none failing under them.
+fn failing(line: &Line, depth: usize, count: &mut usize) -> Option<Line> {
+    let alone = || Line {
+        text: line.text.clone(),
+        mood: line.mood,
+        under: Vec::new(),
+        marks: line.marks.clone(),
+        wraps: line.wraps,
+        hides: line.hides,
+    };
+    let under: Vec<Line> = line
+        .under
+        .iter()
+        .filter_map(|under| failing(under, depth + 1, count))
+        .collect();
+    if !under.is_empty() {
+        return Some(alone().with(under));
+    }
+    if line.mood != Mood::Fails {
         return None;
     }
-    let under = warnings
-        .iter()
-        .map(|warning| {
-            let mut line = warning
-                .said
-                .clone()
-                .part(Role::Quiet, format!(" (since {})", date(warning.at)))
-                .mood(Mood::Waits);
-            line.wraps = true;
-            line
-        })
-        .collect();
-    Some(
-        Line::section("Warnings")
-            .text(format!(" {}", warnings.len()))
-            .mood(Mood::Waits)
-            .with(under),
-    )
+    *count += 1;
+    Some(if depth == 0 { alone() } else { line.clone() })
+}
+
+/// What is wrong, by how much it matters: what fails now, each line under its section's title as
+/// that section says it; the guard's alarms that ended in the last day; and the parts of the
+/// configuration that run but do nothing, as logged, once each. The report's first section, the
+/// Home Assistant device and `/status.json` all read it, so they agree.
+pub struct Problems {
+    /// How many lines fail now.
+    pub failing: usize,
+    fails: Vec<Line>,
+    ended: Vec<Line>,
+    warnings: Vec<Line>,
+}
+
+impl Problems {
+    /// What is wrong in these sections, and what the guard and the warnings add.
+    fn of(state: &State, sections: &[Line]) -> Self {
+        let mut count = 0;
+        let fails = sections
+            .iter()
+            .filter_map(|section| failing(section, 0, &mut count))
+            .collect();
+        let guarded = std::sync::Arc::clone(&state.guarded.borrow());
+        let ended = guarded
+            .alarms
+            .iter()
+            .filter(|alarm| guarded.enabled && !alarm.active)
+            .map(|ended| alarm(ended).mood(Mood::Waits))
+            .collect();
+        let warnings = state
+            .events
+            .warnings()
+            .iter()
+            .map(|warning| {
+                let mut line = warning
+                    .said
+                    .clone()
+                    .part(Role::Quiet, format!(" (since {})", date(warning.at)))
+                    .mood(Mood::Waits);
+                line.wraps = true;
+                line
+            })
+            .collect();
+        Self {
+            failing: count,
+            fails,
+            ended,
+            warnings,
+        }
+    }
+
+    /// How many of the guard's alarms ended in the last day.
+    pub fn ended(&self) -> usize {
+        self.ended.len()
+    }
+
+    /// How many parts of the configuration run but do nothing.
+    pub fn warnings(&self) -> usize {
+        self.warnings.len()
+    }
+
+    /// The report's section: none when nothing is wrong.
+    fn section(self) -> Option<Line> {
+        let many = |n: usize, one: &str, more: &str| match n {
+            1 => format!("1 {one}"),
+            n => format!("{n} {more}"),
+        };
+        let mut said = Vec::new();
+        let mut under = Vec::new();
+        if self.failing > 0 {
+            said.push(format!("{} failing", self.failing));
+            under.push(Line::new("failing:").mood(Mood::Fails).with(self.fails));
+        }
+        if !self.ended.is_empty() {
+            said.push(many(self.ended.len(), "alarm ended", "alarms ended"));
+            under.push(
+                Line::new("alarms that ended in the last day:")
+                    .mood(Mood::Waits)
+                    .with(self.ended),
+            );
+        }
+        if !self.warnings.is_empty() {
+            said.push(many(self.warnings.len(), "warning", "warnings"));
+            under.push(Line::new("warnings:").mood(Mood::Waits).with(self.warnings));
+        }
+        if under.is_empty() {
+            return None;
+        }
+        let mood = if self.failing > 0 {
+            Mood::Fails
+        } else {
+            Mood::Waits
+        };
+        Some(
+            Line::section("Problems")
+                .text(format!(" {}", said.join(", ")))
+                .mood(mood)
+                .with(under),
+        )
+    }
+}
+
+/// The sections that can say something fails, without those that only describe what was found
+/// (the tasks, the networks, the discovered hosts, the traffic, the configuration, the process):
+/// those are long, and nothing in them fails.
+fn checked(state: &State, now: Instant) -> Vec<Line> {
+    let mut sections = vec![zones(state, now)];
+    sections.extend(sources(state));
+    sections.extend(plugins(state));
+    sections.extend(resolvers(state));
+    sections.extend(listeners(state));
+    sections.extend(advertised(state));
+    sections.extend(guard(state));
+    sections.extend(certificates(state));
+    sections.extend(blocklists(state));
+    sections.extend(device(state));
+    sections
+}
+
+/// What is wrong now, without building the whole report: for what asks often, such as the Home
+/// Assistant device.
+pub fn problems(state: &State) -> Problems {
+    Problems::of(state, &checked(state, Instant::now()))
 }
 
 /// Recent events, newest first, each with its time.
@@ -1955,9 +2083,8 @@ fn device(state: &State) -> Option<Line> {
 /// The report of the current state: its sections, each with its contents.
 pub fn report(state: &State) -> Vec<Line> {
     let now = Instant::now();
-    // What there is: problems, the names, and recent events.
-    let mut sections: Vec<Line> = warnings(state).into_iter().collect();
-    sections.push(zones(state, now));
+    // What there is: the names, and recent events.
+    let mut sections = vec![zones(state, now)];
     sections.extend(recent(state));
     // Why: the tasks that give the names and what they take from, the sources, and what discovery
     // found, with the plugins that feed it.
@@ -1977,6 +2104,10 @@ pub fn report(state: &State) -> Vec<Line> {
     sections.push(traffic(state));
     sections.extend(configuration(state));
     sections.push(process(state));
+    // First of all, what is wrong in any of them.
+    if let Some(problems) = Problems::of(state, &sections).section() {
+        sections.insert(0, problems);
+    }
     sections
 }
 

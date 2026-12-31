@@ -9,7 +9,7 @@ import asyncio
 import base64
 import sys
 
-from aioesphomeapi import APIClient
+from aioesphomeapi import APIClient, BinarySensorInfo, SensorInfo
 from aioesphomeapi.model import build_device_unique_id
 
 ZERO_NOISE_PSK = base64.b64encode(bytes(32)).decode()
@@ -44,11 +44,18 @@ async def main():
     # The guard entities, present wherever discovery runs: a problem per kind of alarm, and the
     # last alarm.
     guard = ["alarm_address_conflict", "alarm_rogue_dhcp", "alarm_rogue_router", "alarm_spoofed_address", "last_alarm"]
-    assert sorted(by_id) == sorted(["discovered_hosts", "home_vpn_lan_example_com_addresses", "update_now", *guard]), sorted(by_id)
+    # What is wrong: a problem, and a count of each kind, there whether or not anything is wrong.
+    counts = {"problems_failing": "failing", "problems_alarms_ended": "alarms", "problems_warnings": "warnings"}
+    problems = ["problems", *counts]
+    assert sorted(by_id) == sorted(["discovered_hosts", "home_vpn_lan_example_com_addresses", "update_now", *guard, *problems]), sorted(by_id)
+    assert isinstance(by_id["problems"], BinarySensorInfo) and by_id["problems"].device_class == "problem", by_id["problems"]
+    for key, unit in counts.items():
+        assert isinstance(by_id[key], SensorInfo) and by_id[key].unit_of_measurement == unit and by_id[key].device_id == 0, by_id[key]
+    assert [by_id[key].name for key in problems] == ["Problems", "Problems failing", "Problems alarms ended", "Problems warnings"]
     assert by_id["home_vpn_lan_example_com_addresses"].name == "vpn.lan.example.com addresses"
     # A name has many entities, which Home Assistant adds disabled. The device entities are enabled.
     disabled = {key: entity.disabled_by_default for key, entity in by_id.items()}
-    assert disabled == {"discovered_hosts": False, "home_vpn_lan_example_com_addresses": True, "update_now": False, **{key: False for key in guard}}, disabled
+    assert disabled == {"discovered_hosts": False, "home_vpn_lan_example_com_addresses": True, "update_now": False, **{key: False for key in [*guard, *problems]}}, disabled
     states = {}
     client.subscribe_states(lambda state: states.__setitem__(state.key, state))
     asked = []
@@ -58,6 +65,16 @@ async def main():
             break
         await asyncio.sleep(0.1)
     assert asked == [("sensor.router_wan_ip", "")], asked
+    # Each count has a number from the start, and nothing fails here.
+    for _ in range(50):
+        if all(by_id[key].key in states for key in problems):
+            break
+        await asyncio.sleep(0.1)
+    assert states[by_id["problems"].key].state is False, states
+    for key in counts:
+        state = states[by_id[key].key]
+        assert not state.missing_state and state.state == int(state.state) and state.state >= 0, state
+    assert states[by_id["problems_failing"].key].state == 0.0, states
 
     # The state of the entity reaches the name, which the device then reports.
     client.send_home_assistant_state("sensor.router_wan_ip", "", "203.0.113.7")

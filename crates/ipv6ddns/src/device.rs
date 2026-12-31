@@ -440,6 +440,7 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
         },
         Now::Number(hosts as f32),
     ));
+    out.extend(problems(&crate::report::problems(state)));
     out.extend(alarms(&state.guarded.borrow()));
     out.push((
         Entity {
@@ -455,6 +456,52 @@ pub fn entities(state: &State) -> Vec<(Entity, Now)> {
         Now::None,
     ));
     out
+}
+
+/// What is wrong, as the report's first section has it: a problem, on while anything fails, and a
+/// count of each kind, which is 0 when there is none, so each always has a number.
+fn problems(now: &crate::report::Problems) -> Vec<(Entity, Now)> {
+    let entity = |id: &str, name: &str, kind: Kind| Entity {
+        id: id.to_string(),
+        name: name.to_string(),
+        kind,
+        diagnostic: false,
+        disabled_by_default: false,
+        device: None,
+    };
+    let count = |id: &str, name: &str, unit: &'static str, icon: &'static str, n: usize| {
+        (
+            entity(id, name, Kind::Count { unit, icon }),
+            Now::Number(n as f32),
+        )
+    };
+    vec![
+        (
+            entity("problems", "Problems", Kind::Problem),
+            Now::On(now.failing > 0),
+        ),
+        count(
+            "problems_failing",
+            "Problems failing",
+            "failing",
+            "mdi:alert-circle-outline",
+            now.failing,
+        ),
+        count(
+            "problems_alarms_ended",
+            "Problems alarms ended",
+            "alarms",
+            "mdi:shield-check-outline",
+            now.ended(),
+        ),
+        count(
+            "problems_warnings",
+            "Problems warnings",
+            "warnings",
+            "mdi:alert-outline",
+            now.warnings(),
+        ),
+    ]
 }
 
 /// The guard's entities, when it runs: a problem sensor per alarm kind, on while an alarm of that
@@ -921,6 +968,84 @@ mod tests {
         assert_ne!(first[0], first[1]);
         assert_eq!(first[2], "lan_nas_lan_example_com_addresses");
         assert_eq!(ids(), first, "the same at each look");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_is_wrong_is_a_problem_and_a_count_of_each_kind_which_is_0_when_there_is_none() {
+        let shown = |state: &State| -> Vec<(String, Now)> {
+            problems(&crate::report::problems(state))
+                .into_iter()
+                .map(|(entity, now)| (entity.id, now))
+                .collect()
+        };
+        let mut state = State::empty();
+        // Nothing wrong: every count is there, at 0.
+        assert_eq!(
+            shown(&state),
+            [
+                ("problems".to_string(), Now::On(false)),
+                ("problems_failing".to_string(), Now::Number(0.0)),
+                ("problems_alarms_ended".to_string(), Now::Number(0.0)),
+                ("problems_warnings".to_string(), Now::Number(0.0)),
+            ]
+        );
+        // They are among the device's entities whether or not the guard runs.
+        let ids: Vec<String> = entities(&state)
+            .into_iter()
+            .map(|(entity, _)| entity.id)
+            .collect();
+        for id in [
+            "problems",
+            "problems_failing",
+            "problems_alarms_ended",
+            "problems_warnings",
+        ] {
+            assert!(ids.iter().any(|known| known == id), "{id} in {ids:?}");
+        }
+        // An alarm that goes on fails; one that ended and a warning are counted apart, and are
+        // not a problem by themselves.
+        let at = std::time::SystemTime::now();
+        let alarm = |kind, subject: &str, active| {
+            discovery::guard::Alarm::example(kind, subject, Some("eth0"), "seen", at, 1, active)
+        };
+        let guarded = |alarms| {
+            watch::channel(Arc::new(discovery::guard::Guarded {
+                enabled: true,
+                alarms,
+                ..Default::default()
+            }))
+            .1
+        };
+        state.guarded = guarded(vec![alarm(
+            discovery::guard::Kind::Conflict,
+            "192.168.1.9",
+            false,
+        )]);
+        state
+            .events
+            .warn("there is a push source, and no web server");
+        assert_eq!(
+            shown(&state),
+            [
+                ("problems".to_string(), Now::On(false)),
+                ("problems_failing".to_string(), Now::Number(0.0)),
+                ("problems_alarms_ended".to_string(), Now::Number(1.0)),
+                ("problems_warnings".to_string(), Now::Number(1.0)),
+            ]
+        );
+        state.guarded = guarded(vec![
+            alarm(discovery::guard::Kind::RogueRouter, "fe80::66", true),
+            alarm(discovery::guard::Kind::Conflict, "192.168.1.9", false),
+        ]);
+        assert_eq!(
+            shown(&state),
+            [
+                ("problems".to_string(), Now::On(true)),
+                ("problems_failing".to_string(), Now::Number(1.0)),
+                ("problems_alarms_ended".to_string(), Now::Number(1.0)),
+                ("problems_warnings".to_string(), Now::Number(1.0)),
+            ]
+        );
     }
 
     #[test]

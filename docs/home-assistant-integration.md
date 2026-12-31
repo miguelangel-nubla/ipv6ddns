@@ -104,6 +104,8 @@ A configuration copied whole to a second machine, with its `key` or state file, 
 | *name* last update | When the name's records were last updated |
 | *name* update | A problem, when the name's last update failed |
 | Discovered hosts | How many hosts discovery knows |
+| Problems | A problem, on while anything is failing: the report's [Problems](web-report.md#reading-the-report) section has what |
+| Problems failing, Problems alarms ended, Problems warnings | How many things are failing now, how many [alarms](alerts.md) ended in the last day, and how many parts of the configuration run but do nothing. Each is 0 when there is none, so it always has a number |
 | Rogue router advertisement, Rogue DHCP server, Spoofed address, Address conflict | One problem entity per kind of [alarm](alerts.md), on while an alarm of that kind lasts |
 | Last alarm | The last alarm's kind and what was seen, with `(ended)` once it has ended, or `none` |
 | Update now | A button that sends every name's addresses to its provider again, now, whether or not they changed |
@@ -118,7 +120,7 @@ A Home Assistant state holds 255 characters, about six full IPv6 addresses. If a
 
 ### Devices and entity ids
 
-Discovered hosts, the alarms and Update now belong to the ipv6ddns device itself. The alarm entities exist while the [guard](alerts.md) runs.
+Discovered hosts, the problems, the alarms and Update now belong to the ipv6ddns device itself. The alarm entities exist while the [guard](alerts.md) runs; the problems entities always do.
 
 Each zone has its own device, which Home Assistant shows linked to the main one ("via ipv6ddns"). For a zone `lan` it is "ipv6ddns lan", or, if you set `friendly_name`, that name and the zone. A name's entities are on its zone's device, so a name in two zones gives two sets of entities, one on each zone's device.
 
