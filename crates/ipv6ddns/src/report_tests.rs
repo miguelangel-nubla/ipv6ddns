@@ -536,9 +536,41 @@ async fn what_fails_has_its_error_under_it() {
         assert!(drawn.contains(said), "{said}\nin\n{drawn}");
     }
     assert!(!drawn.contains("the log"), "{drawn}");
+    assert!(!drawn.contains("Recent:"), "none yet");
+    // What fails is also first of all, under its section's title, with its error.
+    let sections = report(&state);
     assert!(
-        !drawn.contains("Warnings:") && !drawn.contains("Recent:"),
-        "none yet"
+        sections[0].text.starts_with("Problems: ") && sections[0].text.ends_with(" failing"),
+        "{}",
+        sections[0].text
+    );
+    assert_eq!(sections[0].mood, Mood::Fails);
+    // What asks often, without the whole report, counts the same.
+    let whole = Problems::of(&state, &sections[1..]);
+    let quick = problems(&state);
+    assert!(quick.failing > 0);
+    assert_eq!(
+        (quick.failing, quick.ended(), quick.warnings()),
+        (whole.failing, whole.ended(), whole.warnings())
+    );
+    assert_eq!(
+        sections[0].text,
+        format!("Problems: {} failing", quick.failing)
+    );
+    let first = text(&sections[..1]);
+    for said in [
+        "    failing:\n        DNS: ",
+        "            lan: lan.example.com, at technitium\n                nas.lan.example.com: it failed (task lan; retry in 1m0s, after an error)\n                    the provider answered 403: the token may not write\n",
+        "        Sources:",
+        "            router (openwrt): it failed; read 2 times\n                ssh: the host key differs\n",
+    ] {
+        assert!(first.contains(said), "{said}\nin\n{first}");
+    }
+    // What works or waits is not there.
+    assert!(!first.contains("waiting for Home Assistant"), "{first}");
+    assert!(
+        !first.contains("warnings:") && !first.contains("alarms"),
+        "{first}"
     );
     // The page has the same errors, in the detail color.
     let page = page(&report(&state));
@@ -546,6 +578,67 @@ async fn what_fails_has_its_error_under_it() {
         page.contains("<span class=\"quiet\">api.ipify.org: the connection timed out</span>"),
         "{page}"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_alarm_is_first_of_all_while_it_goes_on_and_for_a_day_after_it_ended() {
+    use discovery::guard::{Alarm, Guarded, Kind};
+    use std::sync::Arc;
+    use std::time::SystemTime;
+    use tokio::sync::watch;
+    let alarm = |kind, subject: &str, text: &str, active| {
+        Alarm::example(
+            kind,
+            subject,
+            Some("eth0"),
+            text,
+            SystemTime::now(),
+            1,
+            active,
+        )
+    };
+    let mut state = State::empty();
+    let guarded = |alarms| {
+        watch::channel(Arc::new(Guarded {
+            enabled: true,
+            alarms,
+            ..Guarded::default()
+        }))
+        .1
+    };
+    // None: no problems section.
+    state.guarded = guarded(Vec::new());
+    assert!(!text(&report(&state)).contains("Problems:"));
+    // One that goes on fails; one that ended is told apart, below it.
+    state.guarded = guarded(vec![
+        alarm(
+            Kind::RogueRouter,
+            "fe80::66",
+            "it advertised itself as a default router",
+            true,
+        ),
+        alarm(Kind::Conflict, "192.168.1.9", "two hosts claim it", false),
+    ]);
+    let sections = report(&state);
+    assert_eq!(sections[0].text, "Problems: 1 failing, 1 alarm ended");
+    assert_eq!(sections[0].mood, Mood::Fails);
+    let first = text(&sections[..1]);
+    let router = first.find("    failing:\n        Guard:\n            Rogue router advertisement: fe80::66: it advertised itself as a default router on eth0 (the last ");
+    let conflict = first.find("    alarms that ended in the last day:\n        Address conflict: 192.168.1.9: two hosts claim it on eth0 (the last ");
+    assert!(router.is_some() && router < conflict, "{first}");
+    assert!(first.trim_end().ends_with(": ended"), "{first}");
+    // The ended one alone is not a failure.
+    state.guarded = guarded(vec![alarm(
+        Kind::Conflict,
+        "192.168.1.9",
+        "two hosts claim it",
+        false,
+    )]);
+    let sections = report(&state);
+    assert_eq!(sections[0].text, "Problems: 1 alarm ended");
+    assert_eq!(sections[0].mood, Mood::Waits);
+    // The guard's own section still has both.
+    assert!(text(&sections[1..]).contains("Guard:\n    Address conflict: 192.168.1.9"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -591,14 +684,15 @@ async fn a_name_says_why_it_waits_and_the_warnings_and_events_are_shown() {
         .events
         .push(Mood::Works, "a.lan.example.com written in lan: 2001:db8::1");
     let sections = report(&state);
-    assert!(sections[0].text.starts_with("Warnings: 1"), "near the top");
+    assert_eq!(sections[0].text, "Problems: 1 warning", "first of all");
+    assert_eq!(sections[0].mood, Mood::Waits);
     let drawn = text(&sections);
     for said in [
         "a.lan.example.com: (tasks lan, nas; writing now)\n",
         "b.lan.example.com: (tasks lan, nas; next update in 8s, after a change)\n",
         "c.lan.example.com: (tasks lan, nas; next update now, as asked)\n",
         "d.lan.example.com: (tasks lan, nas; last update 0s ago)\n",
-        "Warnings: 1\n    zone lan: the name \"a b\" is left out: it is not a name (since ",
+        "Problems: 1 warning\n    warnings:\n        zone lan: the name \"a b\" is left out: it is not a name (since ",
         "Recent:\n    ",
         "Z a.lan.example.com written in lan: 2001:db8::1\n",
         "Z warning: zone lan: the name \"a b\" is left out: it is not a name\n",

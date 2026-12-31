@@ -654,8 +654,10 @@ pub fn status(state: &State) -> Value {
             json!({"at": crate::report::date(event.at), "mood": mood, "text": event.text()})
         })
         .collect();
+    let problems = crate::report::problems(state);
     json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "problems": {"failing": problems.failing, "alarms_ended": problems.ended(), "warnings": problems.warnings()},
         "warnings": warnings,
         "events": events,
         "zones": zones,

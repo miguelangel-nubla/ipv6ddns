@@ -16,6 +16,7 @@ The guard runs wherever discovery runs. All its keys are in the [configuration r
 Every alarm shows up:
 
 - in the log, as a warning when it begins and a line when it ends;
+- in the report's `Problems:` section, first of all, while it goes on and for a day after it ended;
 - in the report's `Guard:` section, together with the routers and DHCP servers heard, and in `/status.json` as `guard`;
 - in `Recent:`, the report's last events;
 - in the metrics, as `ipv6ddns_guard_alarms{kind="rogue_router"}`: the number of active alarms of each kind;

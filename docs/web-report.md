@@ -71,6 +71,7 @@ zones:
 
 `/status.json` has, at the top level:
 
+- `problems`, with how many things are `failing`, how many `alarms_ended` in the last day and how many `warnings` there are;
 - `warnings` and the last `events`, as in the report;
 - `zones`, with each name's addresses and the state of its updates;
 - `tasks`, with the hosts each filter took and left, and [why](filtering.md#why-an-address-is-taken-or-left);
@@ -93,7 +94,7 @@ The web report, or `--live` in a terminal, shows each name with its addresses, t
 
 From top to bottom:
 
-- **Warnings** are parts of the configuration that run but do nothing, such as a name a task gives that isn't in its zone. Each is listed once, with when it was first reported; the log has them too.
+- **Problems** is there only when something is wrong, and says it by how much it matters. First what is **failing** now, anywhere in the report, in red: a name whose update failed, a source, a plugin, a certificate, a resolver that isn't serving, a blocklist never downloaded, an ongoing [alarm](alerts.md) of the guard, a router or DHCP server that isn't allowed. Each is under its section's title, as that section says it, with its error. Then the guard's **alarms that ended** in the last day. Then the **warnings**: parts of the configuration that run but do nothing, such as a name a task gives that isn't in its zone. Each is listed once, with when it was first reported; the log has them too.
 - **The names**: each zone's names and their addresses, in the order of the zone's tree. A name comes before the names under it, and names at the same level are sorted A to Z, with numbers by value: `example.com`, `2.a.example.com`, `10.a.example.com`, `b.example.com`. Each name says which tasks give it, and why its next update waits: `writing now`, `next update in 8s, after a change`, `retry in 40s, after an error`, or `next update now, as asked`.
 - **Recent** is the last 30 events, newest first, each with its time in UTC: a name written, or its update failed; a host given a name, or no longer named; a source's addresses changed, or it failed or works again; a plugin's reading failed or works again; a certificate obtained, renewed, or failing; a blocklist downloaded, or its download failed; Home Assistant connected or gone; and the warnings. A host seen again is not an event.
 - **Why**: the tasks, with the hosts each took and left, the sources, the plugins, the networks of the links, and the [discovered hosts](discovery.md#the-hosts-in-the-report) with their names. The **two times** beside a host's name or address are how long ago it was first seen, and how long it has left before it expires.
