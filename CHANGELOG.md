@@ -4,6 +4,22 @@ What changed in each release of ipv6ddns. Releases up to v0.31.2 are described i
 [GitHub releases](https://github.com/miguelangel-nubla/ipv6ddns/releases); those from 0.32.0 to 0.35.0 are withdrawn. The
 [migration page](https://ipv6ddns.com/migration/) says what changed from 0.31 on.
 
+## [0.38.0](https://github.com/miguelangel-nubla/ipv6ddns/releases/tag/v0.38.0)
+
+### Features
+
+- **certificates:** A name of another domain, by a challenge at an alias (#80) ([20855b3](https://github.com/miguelangel-nubla/ipv6ddns/commit/20855b3f40e5b01fcab8fa796a6d9855af0fffda))
+- **report:** What is wrong first, by severity, and in Home Assistant (#88) ([63b7619](https://github.com/miguelangel-nubla/ipv6ddns/commit/63b7619bd5f1f6855ff824321be73bc291d06eeb))
+
+### Fixes
+
+- **plugins:** Keep the router's connection between readings (#78) ([2df8de2](https://github.com/miguelangel-nubla/ipv6ddns/commit/2df8de26c08c05e4340b7b02818485d3ba801c98))
+- **certificates:** A name of another domain covers a server_name (#81) ([a92423b](https://github.com/miguelangel-nubla/ipv6ddns/commit/a92423b3eeb13a2aa6a87976d8d79867021b4a8c))
+
+### Dependencies
+
+- **deps:** Bump the cargo group across 1 directory with 9 updates (#87) ([2edcb20](https://github.com/miguelangel-nubla/ipv6ddns/commit/2edcb200463a75df1f867793fc45fb25df68dfed))
+
 ## [0.37.3](https://github.com/miguelangel-nubla/ipv6ddns/releases/tag/v0.37.3)
 
 ### Fixes
